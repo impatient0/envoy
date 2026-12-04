@@ -1,0 +1,2502 @@
+package com.impatient0.envoy.runner;
+
+import com.impatient0.envoy.llm.LlmContentPart;
+import com.impatient0.envoy.llm.LlmMessage;
+import com.impatient0.envoy.llm.LlmRequest;
+import com.impatient0.envoy.llm.LlmResponse;
+import com.impatient0.envoy.llm.LlmRouter;
+import com.impatient0.envoy.llm.LlmToolCall;
+import com.impatient0.envoy.llm.LlmToolDefinition;
+import com.impatient0.envoy.llm.LlmUsage;
+import com.impatient0.envoy.llm.PromptBlock;
+import com.impatient0.envoy.llm.ResolvedLlmRoute;
+import com.impatient0.envoy.mcp.AbortedDraftSummary;
+import com.impatient0.envoy.mcp.DialogClient;
+import com.impatient0.envoy.mcp.MessageRecord;
+import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
+import com.impatient0.envoy.mcp.ReadChatResponse;
+import com.impatient0.envoy.mcp.SearchChatHistoryResponse;
+import com.impatient0.envoy.mcp.StyleProfile;
+import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
+import com.impatient0.envoy.mcp.TgCadenceToolException;
+import com.impatient0.envoy.mcp.WritePolicyReason;
+import com.impatient0.envoy.media.InboundMediaPipeline;
+import com.impatient0.envoy.media.JailedDocumentException;
+import com.impatient0.envoy.media.JailedDocumentStore;
+import com.impatient0.envoy.media.MediaProperties;
+import com.impatient0.envoy.media.WebSearchClient;
+import com.impatient0.envoy.media.WebSearchException;
+import com.impatient0.envoy.observability.EnvoyMetrics;
+import com.impatient0.envoy.policy.EarlyReadMode;
+import com.impatient0.envoy.policy.MediaPolicyEvaluator;
+import com.impatient0.envoy.policy.PolicyMode;
+import com.impatient0.envoy.policy.PolicyResolver;
+import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.policy.ToolpackShaper;
+import com.impatient0.envoy.scheduler.FocusPacingEngine;
+import com.impatient0.envoy.scheduler.TurnPacingClassifier;
+import com.impatient0.envoy.state.ContactSettings;
+import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.Directive;
+import com.impatient0.envoy.state.DirectiveRepository;
+import com.impatient0.envoy.state.MediaArtifact;
+import com.impatient0.envoy.state.MediaArtifactRepository;
+import com.impatient0.envoy.state.ShadowDraft;
+import com.impatient0.envoy.state.ShadowDraftRepository;
+import com.impatient0.envoy.state.SurfacedAbortRepository;
+import com.impatient0.envoy.state.TurnTelemetry;
+import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
+import com.impatient0.envoy.webhook.WebhookBurstMessage;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Core M2.1 per-dialog turn runner executing the 4-block session-pinned prompt loop over isolated
+ * {@code /mcp/dialog} clients (ADR 0002, ADR 0003, ADR 0004).
+ */
+public final class DialogTurnRunner implements TurnHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(DialogTurnRunner.class);
+    private static final Set<String> VALID_DIRECTIVE_STATUSES =
+            Set.of("confirmed", "declined", "tentative", "needs_owner_input");
+
+    private final PolicyResolver policyResolver;
+    private final ToolpackShaper toolpackShaper;
+    private final DialogToolCatalog toolCatalog;
+    private final DialogClientOpener dialogClientOpener;
+    private final LlmRouter llmRouter;
+    private final PromptAssembler promptAssembler;
+    private final PromptResourceLoader promptResources;
+    private final CacheSessionStore sessionStore;
+    private final ContactMemoryProvider memoryProvider;
+    private final EscalationHandler escalationHandler;
+    private final ShadowDraftNotifier shadowDraftNotifier;
+    private final DirectiveRepository directiveRepository;
+    private final SurfacedAbortRepository surfacedAbortRepository;
+    private final ShadowDraftRepository shadowDraftRepository;
+    private final TurnTelemetryRepository turnTelemetryRepository;
+    private final RunnerProperties runnerProperties;
+    private final JailedDocumentStore jailedDocumentStore;
+    private final WebSearchClient webSearchClient;
+    private final DialogTokenMinter tokenMinter;
+    private final TgCadenceReadOnlyOperations tgCadenceReadOnly;
+    private final String defaultDialogMcpBaseUrl;
+    private final Duration tokenRefreshMargin;
+    private final int tokenTtlSec;
+    private final DirectiveOutcomeRecorder directiveOutcomeRecorder;
+    private final InboundMediaPipeline inboundMediaPipeline;
+    private final MediaArtifactRepository mediaArtifactRepository;
+    private final FocusPacingEngine focusPacingEngine;
+    private final TurnPacingClassifier turnPacingClassifier;
+    private final ContactSettingsService contactSettingsService;
+    private final EnvoyMetrics metrics;
+    private final ConcurrentHashMap<Long, Instant> lastVisibleActionByChat = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, CachedDialogEndpoint> cachedEndpointsByChat = new ConcurrentHashMap<>();
+    private final JsonMapper jsonMapper;
+    private final Clock clock;
+
+    /**
+     * Functional seam for minting scoped single-chat {@code /mcp/dialog} tokens ({@code "ro"} or {@code "rw"};
+     * Cadence Protocol v1.2 §4.1, ADR 0006 §1).
+     */
+    @FunctionalInterface
+    public interface DialogTokenMinter {
+        MintedDialogTokenResponse mintDialogToken(long chatId, String mode, int ttlSec);
+    }
+
+    public DialogTurnRunner(
+            PolicyResolver policyResolver,
+            ToolpackShaper toolpackShaper,
+            DialogToolCatalog toolCatalog,
+            DialogClientOpener dialogClientOpener,
+            LlmRouter llmRouter,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            CacheSessionStore sessionStore,
+            ContactMemoryProvider memoryProvider,
+            EscalationHandler escalationHandler,
+            ShadowDraftNotifier shadowDraftNotifier,
+            DirectiveRepository directiveRepository,
+            SurfacedAbortRepository surfacedAbortRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            RunnerProperties runnerProperties,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        this(
+                policyResolver,
+                toolpackShaper,
+                toolCatalog,
+                dialogClientOpener,
+                llmRouter,
+                promptAssembler,
+                promptResources,
+                sessionStore,
+                memoryProvider,
+                escalationHandler,
+                shadowDraftNotifier,
+                directiveRepository,
+                surfacedAbortRepository,
+                shadowDraftRepository,
+                turnTelemetryRepository,
+                runnerProperties,
+                JailedDocumentStore.disabled(),
+                WebSearchClient.disabled(),
+                jsonMapper,
+                clock);
+    }
+
+    public DialogTurnRunner(
+            PolicyResolver policyResolver,
+            ToolpackShaper toolpackShaper,
+            DialogToolCatalog toolCatalog,
+            DialogClientOpener dialogClientOpener,
+            LlmRouter llmRouter,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            CacheSessionStore sessionStore,
+            ContactMemoryProvider memoryProvider,
+            EscalationHandler escalationHandler,
+            ShadowDraftNotifier shadowDraftNotifier,
+            DirectiveRepository directiveRepository,
+            SurfacedAbortRepository surfacedAbortRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            RunnerProperties runnerProperties,
+            JailedDocumentStore jailedDocumentStore,
+            WebSearchClient webSearchClient,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        this(
+                policyResolver,
+                toolpackShaper,
+                toolCatalog,
+                dialogClientOpener,
+                llmRouter,
+                promptAssembler,
+                promptResources,
+                sessionStore,
+                memoryProvider,
+                escalationHandler,
+                shadowDraftNotifier,
+                directiveRepository,
+                surfacedAbortRepository,
+                shadowDraftRepository,
+                turnTelemetryRepository,
+                runnerProperties,
+                jailedDocumentStore,
+                webSearchClient,
+                null,
+                null,
+                "http://127.0.0.1:8765",
+                Duration.ofSeconds(60),
+                900,
+                jsonMapper,
+                clock);
+    }
+
+    public DialogTurnRunner(
+            PolicyResolver policyResolver,
+            ToolpackShaper toolpackShaper,
+            DialogToolCatalog toolCatalog,
+            DialogClientOpener dialogClientOpener,
+            LlmRouter llmRouter,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            CacheSessionStore sessionStore,
+            ContactMemoryProvider memoryProvider,
+            EscalationHandler escalationHandler,
+            ShadowDraftNotifier shadowDraftNotifier,
+            DirectiveRepository directiveRepository,
+            SurfacedAbortRepository surfacedAbortRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            RunnerProperties runnerProperties,
+            JailedDocumentStore jailedDocumentStore,
+            WebSearchClient webSearchClient,
+            DialogTokenMinter tokenMinter,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            String defaultDialogMcpBaseUrl,
+            Duration tokenRefreshMargin,
+            int tokenTtlSec,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        this(
+                policyResolver,
+                toolpackShaper,
+                toolCatalog,
+                dialogClientOpener,
+                llmRouter,
+                promptAssembler,
+                promptResources,
+                sessionStore,
+                memoryProvider,
+                escalationHandler,
+                shadowDraftNotifier,
+                directiveRepository,
+                surfacedAbortRepository,
+                shadowDraftRepository,
+                turnTelemetryRepository,
+                runnerProperties,
+                jailedDocumentStore,
+                webSearchClient,
+                tokenMinter,
+                tgCadenceReadOnly,
+                defaultDialogMcpBaseUrl,
+                tokenRefreshMargin,
+                tokenTtlSec,
+                null,
+                jsonMapper,
+                clock);
+    }
+
+    public DialogTurnRunner(
+            PolicyResolver policyResolver,
+            ToolpackShaper toolpackShaper,
+            DialogToolCatalog toolCatalog,
+            DialogClientOpener dialogClientOpener,
+            LlmRouter llmRouter,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            CacheSessionStore sessionStore,
+            ContactMemoryProvider memoryProvider,
+            EscalationHandler escalationHandler,
+            ShadowDraftNotifier shadowDraftNotifier,
+            DirectiveRepository directiveRepository,
+            SurfacedAbortRepository surfacedAbortRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            RunnerProperties runnerProperties,
+            JailedDocumentStore jailedDocumentStore,
+            WebSearchClient webSearchClient,
+            DialogTokenMinter tokenMinter,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            String defaultDialogMcpBaseUrl,
+            Duration tokenRefreshMargin,
+            int tokenTtlSec,
+            DirectiveOutcomeRecorder directiveOutcomeRecorder,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        this(
+                policyResolver,
+                toolpackShaper,
+                toolCatalog,
+                dialogClientOpener,
+                llmRouter,
+                promptAssembler,
+                promptResources,
+                sessionStore,
+                memoryProvider,
+                escalationHandler,
+                shadowDraftNotifier,
+                directiveRepository,
+                surfacedAbortRepository,
+                shadowDraftRepository,
+                turnTelemetryRepository,
+                runnerProperties,
+                jailedDocumentStore,
+                webSearchClient,
+                tokenMinter,
+                tgCadenceReadOnly,
+                defaultDialogMcpBaseUrl,
+                tokenRefreshMargin,
+                tokenTtlSec,
+                directiveOutcomeRecorder,
+                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
+                null,
+                jsonMapper,
+                clock);
+    }
+
+    public DialogTurnRunner(
+            PolicyResolver policyResolver,
+            ToolpackShaper toolpackShaper,
+            DialogToolCatalog toolCatalog,
+            DialogClientOpener dialogClientOpener,
+            LlmRouter llmRouter,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            CacheSessionStore sessionStore,
+            ContactMemoryProvider memoryProvider,
+            EscalationHandler escalationHandler,
+            ShadowDraftNotifier shadowDraftNotifier,
+            DirectiveRepository directiveRepository,
+            SurfacedAbortRepository surfacedAbortRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            RunnerProperties runnerProperties,
+            JailedDocumentStore jailedDocumentStore,
+            WebSearchClient webSearchClient,
+            DialogTokenMinter tokenMinter,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            String defaultDialogMcpBaseUrl,
+            Duration tokenRefreshMargin,
+            int tokenTtlSec,
+            DirectiveOutcomeRecorder directiveOutcomeRecorder,
+            InboundMediaPipeline inboundMediaPipeline,
+            MediaArtifactRepository mediaArtifactRepository,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        this(
+                policyResolver,
+                toolpackShaper,
+                toolCatalog,
+                dialogClientOpener,
+                llmRouter,
+                promptAssembler,
+                promptResources,
+                sessionStore,
+                memoryProvider,
+                escalationHandler,
+                shadowDraftNotifier,
+                directiveRepository,
+                surfacedAbortRepository,
+                shadowDraftRepository,
+                turnTelemetryRepository,
+                runnerProperties,
+                jailedDocumentStore,
+                webSearchClient,
+                tokenMinter,
+                tgCadenceReadOnly,
+                defaultDialogMcpBaseUrl,
+                tokenRefreshMargin,
+                tokenTtlSec,
+                directiveOutcomeRecorder,
+                inboundMediaPipeline,
+                mediaArtifactRepository,
+                null,
+                null,
+                jsonMapper,
+                clock);
+    }
+
+    public DialogTurnRunner(
+            PolicyResolver policyResolver,
+            ToolpackShaper toolpackShaper,
+            DialogToolCatalog toolCatalog,
+            DialogClientOpener dialogClientOpener,
+            LlmRouter llmRouter,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            CacheSessionStore sessionStore,
+            ContactMemoryProvider memoryProvider,
+            EscalationHandler escalationHandler,
+            ShadowDraftNotifier shadowDraftNotifier,
+            DirectiveRepository directiveRepository,
+            SurfacedAbortRepository surfacedAbortRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            RunnerProperties runnerProperties,
+            JailedDocumentStore jailedDocumentStore,
+            WebSearchClient webSearchClient,
+            DialogTokenMinter tokenMinter,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            String defaultDialogMcpBaseUrl,
+            Duration tokenRefreshMargin,
+            int tokenTtlSec,
+            DirectiveOutcomeRecorder directiveOutcomeRecorder,
+            InboundMediaPipeline inboundMediaPipeline,
+            MediaArtifactRepository mediaArtifactRepository,
+            FocusPacingEngine focusPacingEngine,
+            TurnPacingClassifier turnPacingClassifier,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        this(
+                policyResolver,
+                toolpackShaper,
+                toolCatalog,
+                dialogClientOpener,
+                llmRouter,
+                promptAssembler,
+                promptResources,
+                sessionStore,
+                memoryProvider,
+                escalationHandler,
+                shadowDraftNotifier,
+                directiveRepository,
+                surfacedAbortRepository,
+                shadowDraftRepository,
+                turnTelemetryRepository,
+                runnerProperties,
+                jailedDocumentStore,
+                webSearchClient,
+                tokenMinter,
+                tgCadenceReadOnly,
+                defaultDialogMcpBaseUrl,
+                tokenRefreshMargin,
+                tokenTtlSec,
+                directiveOutcomeRecorder,
+                inboundMediaPipeline,
+                mediaArtifactRepository,
+                focusPacingEngine,
+                turnPacingClassifier,
+                null,
+                jsonMapper,
+                clock);
+    }
+
+    public DialogTurnRunner(
+            PolicyResolver policyResolver,
+            ToolpackShaper toolpackShaper,
+            DialogToolCatalog toolCatalog,
+            DialogClientOpener dialogClientOpener,
+            LlmRouter llmRouter,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            CacheSessionStore sessionStore,
+            ContactMemoryProvider memoryProvider,
+            EscalationHandler escalationHandler,
+            ShadowDraftNotifier shadowDraftNotifier,
+            DirectiveRepository directiveRepository,
+            SurfacedAbortRepository surfacedAbortRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            RunnerProperties runnerProperties,
+            JailedDocumentStore jailedDocumentStore,
+            WebSearchClient webSearchClient,
+            DialogTokenMinter tokenMinter,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            String defaultDialogMcpBaseUrl,
+            Duration tokenRefreshMargin,
+            int tokenTtlSec,
+            DirectiveOutcomeRecorder directiveOutcomeRecorder,
+            InboundMediaPipeline inboundMediaPipeline,
+            MediaArtifactRepository mediaArtifactRepository,
+            FocusPacingEngine focusPacingEngine,
+            TurnPacingClassifier turnPacingClassifier,
+            ContactSettingsService contactSettingsService,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        this(
+                policyResolver,
+                toolpackShaper,
+                toolCatalog,
+                dialogClientOpener,
+                llmRouter,
+                promptAssembler,
+                promptResources,
+                sessionStore,
+                memoryProvider,
+                escalationHandler,
+                shadowDraftNotifier,
+                directiveRepository,
+                surfacedAbortRepository,
+                shadowDraftRepository,
+                turnTelemetryRepository,
+                runnerProperties,
+                jailedDocumentStore,
+                webSearchClient,
+                tokenMinter,
+                tgCadenceReadOnly,
+                defaultDialogMcpBaseUrl,
+                tokenRefreshMargin,
+                tokenTtlSec,
+                directiveOutcomeRecorder,
+                inboundMediaPipeline,
+                mediaArtifactRepository,
+                focusPacingEngine,
+                turnPacingClassifier,
+                contactSettingsService,
+                EnvoyMetrics.noop(),
+                jsonMapper,
+                clock);
+    }
+
+    public DialogTurnRunner(
+            PolicyResolver policyResolver,
+            ToolpackShaper toolpackShaper,
+            DialogToolCatalog toolCatalog,
+            DialogClientOpener dialogClientOpener,
+            LlmRouter llmRouter,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            CacheSessionStore sessionStore,
+            ContactMemoryProvider memoryProvider,
+            EscalationHandler escalationHandler,
+            ShadowDraftNotifier shadowDraftNotifier,
+            DirectiveRepository directiveRepository,
+            SurfacedAbortRepository surfacedAbortRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            RunnerProperties runnerProperties,
+            JailedDocumentStore jailedDocumentStore,
+            WebSearchClient webSearchClient,
+            DialogTokenMinter tokenMinter,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            String defaultDialogMcpBaseUrl,
+            Duration tokenRefreshMargin,
+            int tokenTtlSec,
+            DirectiveOutcomeRecorder directiveOutcomeRecorder,
+            InboundMediaPipeline inboundMediaPipeline,
+            MediaArtifactRepository mediaArtifactRepository,
+            FocusPacingEngine focusPacingEngine,
+            TurnPacingClassifier turnPacingClassifier,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics metrics,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
+        this.toolpackShaper = Objects.requireNonNull(toolpackShaper, "toolpackShaper must not be null");
+        this.toolCatalog = Objects.requireNonNull(toolCatalog, "toolCatalog must not be null");
+        this.dialogClientOpener = Objects.requireNonNull(dialogClientOpener, "dialogClientOpener must not be null");
+        this.llmRouter = Objects.requireNonNull(llmRouter, "llmRouter must not be null");
+        this.promptAssembler = Objects.requireNonNull(promptAssembler, "promptAssembler must not be null");
+        this.promptResources = Objects.requireNonNull(promptResources, "promptResources must not be null");
+        this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore must not be null");
+        this.memoryProvider = Objects.requireNonNull(memoryProvider, "memoryProvider must not be null");
+        this.escalationHandler = Objects.requireNonNull(escalationHandler, "escalationHandler must not be null");
+        this.shadowDraftNotifier = Objects.requireNonNull(shadowDraftNotifier, "shadowDraftNotifier must not be null");
+        this.directiveRepository = Objects.requireNonNull(directiveRepository, "directiveRepository must not be null");
+        this.surfacedAbortRepository = Objects.requireNonNull(surfacedAbortRepository, "surfacedAbortRepository must not be null");
+        this.shadowDraftRepository = Objects.requireNonNull(shadowDraftRepository, "shadowDraftRepository must not be null");
+        this.turnTelemetryRepository = Objects.requireNonNull(turnTelemetryRepository, "turnTelemetryRepository must not be null");
+        this.runnerProperties = Objects.requireNonNull(runnerProperties, "runnerProperties must not be null");
+        this.jailedDocumentStore = Objects.requireNonNull(jailedDocumentStore, "jailedDocumentStore must not be null");
+        this.webSearchClient = Objects.requireNonNull(webSearchClient, "webSearchClient must not be null");
+        this.tokenMinter = tokenMinter;
+        this.tgCadenceReadOnly = tgCadenceReadOnly;
+        this.defaultDialogMcpBaseUrl = (defaultDialogMcpBaseUrl == null || defaultDialogMcpBaseUrl.isBlank())
+                ? "http://127.0.0.1:8765"
+                : defaultDialogMcpBaseUrl.strip();
+        this.tokenRefreshMargin = (tokenRefreshMargin == null || tokenRefreshMargin.isNegative())
+                ? Duration.ofSeconds(60)
+                : tokenRefreshMargin;
+        this.tokenTtlSec = tokenTtlSec > 0 ? tokenTtlSec : 900;
+        this.inboundMediaPipeline = Objects.requireNonNull(
+                inboundMediaPipeline, "inboundMediaPipeline must not be null");
+        this.mediaArtifactRepository = mediaArtifactRepository;
+        this.focusPacingEngine = focusPacingEngine != null
+                ? focusPacingEngine
+                : new FocusPacingEngine(this.policyResolver.catalogProvider());
+        this.turnPacingClassifier = turnPacingClassifier != null
+                ? turnPacingClassifier
+                : TurnPacingClassifier.deterministicOnly(this.policyResolver.catalogProvider());
+        this.contactSettingsService = contactSettingsService;
+        this.metrics = metrics == null ? EnvoyMetrics.noop() : metrics;
+        this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
+        this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.directiveOutcomeRecorder = directiveOutcomeRecorder != null
+                ? directiveOutcomeRecorder
+                : defaultDirectiveRecorder(this.directiveRepository, this.clock);
+    }
+
+    private static DirectiveOutcomeRecorder defaultDirectiveRecorder(DirectiveRepository repo, Clock clock) {
+        return (directiveId, status, summary, evidenceMsgId, evidenceQuote) -> {
+            Instant now = clock.instant();
+            repo.resolveWithEvidence(directiveId, status, summary, evidenceMsgId, evidenceQuote, now, now);
+            String missionId = repo.findById(directiveId).map(Directive::missionId).orElse(null);
+            return new DirectiveOutcomeRecorder.Result(directiveId, missionId, status, null, false);
+        };
+    }
+
+    @Override
+    public void handle(DialogTurnContext context) throws InterruptedException {
+        Objects.requireNonNull(context, "context must not be null");
+        if (context.isCancelled()) {
+            context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+            return;
+        }
+
+        switch (context.trigger()) {
+            case DialogTurnTrigger.IncomingBurstTrigger incoming ->
+                    handleIncomingBurst(context, incoming.payload());
+            case DialogTurnTrigger.DelayedBurstTrigger delayed ->
+                    handleScheduledWake(
+                            context,
+                            delayed.chatId(),
+                            false,
+                            delayed.dialogMcpUrl(),
+                            delayed.cachedDialogToken(),
+                            delayed.tokenExpiresAt(),
+                            delayed.burstMessages(),
+                            delayed.abortedDraft(),
+                            null,
+                            null);
+            case DialogTurnTrigger.ProactiveWakeTrigger proactive ->
+                    handleScheduledWake(
+                            context,
+                            proactive.chatId(),
+                            true,
+                            proactive.dialogMcpUrl(),
+                            proactive.cachedDialogToken(),
+                            proactive.tokenExpiresAt(),
+                            List.of(),
+                            null,
+                            proactive.reason(),
+                            proactive.payloadJson());
+        }
+    }
+
+    private void handleIncomingBurst(DialogTurnContext context, IncomingBurstWebhookPayload latest)
+            throws InterruptedException {
+        long chatId = context.chatId();
+        ContactSettings settings = resolveSettings(chatId);
+        if (settings.autonomyPaused()) {
+            log.debug("Skipping LLM turn for chat_id={}: autonomy_paused=true", chatId);
+            return;
+        }
+        ResolvedPolicy policy = resolvePolicy(chatId, settings);
+        if (policy.mode() == PolicyMode.IGNORE || policy.mode() == PolicyMode.OBSERVE_ONLY) {
+            log.debug("Skipping LLM turn for chat_id={} under mode={}", chatId, policy.mode());
+            return;
+        }
+
+        List<Directive> activeDirectives = directiveRepository.findActiveByChatId(chatId);
+        List<String> shapedToolNames = toolpackShaper.shapeTools(
+                policy,
+                jailedDocumentStore.isAvailable(),
+                webSearchClient.isAvailable(),
+                !activeDirectives.isEmpty(),
+                memoryProvider.isAvailable());
+        List<LlmToolDefinition> toolDefs = toolCatalog.resolve(shapedToolNames);
+        Instant turnStart = clock.instant();
+        ZoneId zoneId = runnerProperties.resolvedZoneId();
+
+        // ADR 0006 §1: Mint scoped "rw" only for autonomous turns, "ro" for shadow_draft.
+        String requiredMode = requiredTokenMode(policy);
+        DialogEndpoint endpoint = resolveOrRefreshDialogEndpoint(
+                chatId, requiredMode, null, null, null, turnStart);
+
+        try (DialogClient dialogClient = dialogClientOpener.open(endpoint.url(), endpoint.token())) {
+            if (context.isCancelled()) {
+                return;
+            }
+
+            CacheSession.SessionFingerprint fingerprint =
+                    CacheSession.SessionFingerprint.of(policy, activeDirectives);
+
+            CacheSession session = sessionStore
+                    .getValid(
+                            chatId,
+                            fingerprint,
+                            policy.sessionIdleTtl(),
+                            runnerProperties.getMaxSessionTurns(),
+                            policy.dynamicContextBudgetTokens(),
+                            turnStart)
+                    .orElse(null);
+
+            ReadChatResponse readResponse;
+            if (session == null) {
+                readResponse = dialogClient.readChat(runnerProperties.getMaxInitialHistoryMessages(), null, null, null);
+            } else {
+                // ADR 0003 §1: Warm turns strictly reconcile after_msg_id and append at the tail.
+                readResponse = dialogClient.readChat(null, null, null, session.lastReconciledMsgId());
+            }
+
+            if (context.isCancelled()) {
+                return;
+            }
+
+            reconcileHumanMessageSafely(chatId, readResponse.lastHumanMessageAt());
+
+            List<WebhookBurstMessage> allBurstMessages = context.coalescedBursts().stream()
+                    .flatMap(b -> b.burstMessages().stream())
+                    .toList();
+            int effectiveUnreadCount = readResponse.unreadCount() > 0 ? readResponse.unreadCount() : latest.unreadCount();
+            boolean daemonInChat = readResponse.daemonInChat() || latest.daemonInChat();
+            Long authoritativeLastInChat = maxNullable(readResponse.lastDaemonInChatAt(), latest.lastDaemonInChatAt());
+            focusPacingEngine.reconcileViewport(chatId, daemonInChat, authoritativeLastInChat, turnStart);
+            boolean recentlyInChat = computeRecentlyInChat(chatId, latest, readResponse, session, turnStart);
+            List<MessageRecord> activePeerMessages = selectActivePeerMessages(
+                    readResponse, session, allBurstMessages, false, effectiveUnreadCount);
+
+            InboundMediaPipeline.TurnMediaPlan mediaPlan = inboundMediaPipeline.processTurnMedia(
+                    new InboundMediaPipeline.TurnMediaInput(
+                            chatId,
+                            policy,
+                            endpoint.url(),
+                            endpoint.token(),
+                            readResponse.messages(),
+                            activePeerMessages,
+                            supportsVision(policy.model()),
+                            recentlyInChat,
+                            effectiveUnreadCount));
+
+            if (context.isCancelled()) {
+                return;
+            }
+
+            if (mediaPlan.shouldShortCircuitPreLlm()) {
+                handlePreLlmEscalationShortCircuit(
+                        chatId,
+                        latest.displayName(),
+                        policy,
+                        effectiveUnreadCount,
+                        policy.typingPatience(),
+                        recentlyInChat,
+                        session,
+                        mediaPlan.preLlmSilentEscalation(),
+                        dialogClient);
+                return;
+            }
+
+            boolean earlyReadSent = false;
+            Instant earlyTypingStartedAt = null;
+            Double earlyTypingDelaySec = null;
+            EarlyReadResult earlyReadResult = tryEarlyReadBeforeLlm(
+                    chatId,
+                    policy,
+                    effectiveUnreadCount,
+                    daemonInChat,
+                    readResponse,
+                    activePeerMessages,
+                    allBurstMessages,
+                    dialogClient);
+            if (earlyReadResult.outcome() == EarlyReadOutcome.TAKEOVER_ABORT) {
+                return;
+            }
+            if (earlyReadResult.outcome() == EarlyReadOutcome.SENT) {
+                earlyReadSent = true;
+                if (daemonInChat) {
+                    earlyTypingStartedAt = clock.instant();
+                    earlyTypingDelaySec = earlyReadResult.typingDelaySec();
+                }
+                effectiveUnreadCount = 0;
+                recentlyInChat = true;
+                lastVisibleActionByChat.put(chatId, clock.instant());
+            }
+
+            Map<Long, MediaArtifact> mergedArtifacts = loadHistoricalAndTurnArtifacts(
+                    chatId, readResponse.messages(), mediaPlan.turnArtifacts());
+            List<LlmContentPart.ImagePart> activeImages = collectActiveImages(mediaPlan.activeImagePartsByMsgId());
+
+            if (session == null) {
+                // ADR 0005 §1, §5: peer_message omits style_profile; fetch once per cold-start session via /mcp/ro.
+                StyleProfile effectiveStyle = fetchStyleProfileSafely(chatId, policy.styleSampleTurns());
+                session = wakeNewSession(
+                        chatId,
+                        latest.displayName(),
+                        latest.username(),
+                        settings.externalPeerId(),
+                        effectiveStyle,
+                        policy,
+                        activeDirectives,
+                        fingerprint,
+                        readResponse,
+                        activePeerMessages,
+                        zoneId,
+                        turnStart,
+                        mergedArtifacts,
+                        mediaPlan.activeVisualMsgIds(),
+                        activeImages);
+                sessionStore.put(session);
+            } else {
+                reconcileWarmSession(
+                        session,
+                        readResponse,
+                        zoneId,
+                        mergedArtifacts,
+                        mediaPlan.activeVisualMsgIds(),
+                        activeImages);
+            }
+
+            if (context.isCancelled()) {
+                return;
+            }
+
+            // ADR 0003 §1: Deduplicate aborted_draft surfacing at most once per job_id in data/envoy.db.
+            AbortedDraftSummary newlySurfacedAbort = resolveNewlySurfacedAbort(
+                    chatId, latest.abortedDraft(), readResponse.lastAbortedDraft(), turnStart);
+
+            String block4Suffix = promptAssembler.buildBlock4VolatileSuffix(
+                    turnStart,
+                    zoneId,
+                    effectiveUnreadCount,
+                    newlySurfacedAbort,
+                    allBurstMessages,
+                    null,
+                    null,
+                    mediaPlan.mediaGateNotices(),
+                    recentlyInChat,
+                    readResponse.activeOutboundJob());
+
+            TurnTarget target = new TurnTarget(
+                    chatId,
+                    latest.displayName(),
+                    latest.username(),
+                    settings.externalPeerId(),
+                    policy.typingPatience(),
+                    recentlyInChat,
+                    mediaPlan.pendingSoftStallEscalation());
+
+            executeTurnLoop(
+                    context,
+                    session,
+                    policy,
+                    target,
+                    effectiveUnreadCount,
+                    allBurstMessages,
+                    toolDefs,
+                    block4Suffix,
+                    earlyReadSent,
+                    earlyTypingStartedAt,
+                    earlyTypingDelaySec,
+                    dialogClient);
+        }
+    }
+
+    private void handleScheduledWake(
+            DialogTurnContext context,
+            long chatId,
+            boolean proactive,
+            String dialogMcpUrl,
+            String cachedDialogToken,
+            Instant tokenExpiresAt,
+            List<WebhookBurstMessage> burstMessages,
+            AbortedDraftSummary wakeAbortedDraft,
+            String wakeReason,
+            String proactivePayloadJson)
+            throws InterruptedException {
+        Instant turnStart = clock.instant();
+        ZoneId zoneId = runnerProperties.resolvedZoneId();
+
+        // ADR 0006 §1–§4: Resolve Envoy-owned ContactSettings + 3-tier policy before minting or reading.
+        ContactSettings preSettings = resolveSettings(chatId);
+        ResolvedPolicy prePolicy = resolvePolicy(chatId, preSettings);
+        if (prePolicy.mode() == PolicyMode.IGNORE || prePolicy.mode() == PolicyMode.OBSERVE_ONLY) {
+            log.debug("Silently cancelling scheduled wake pre-read for chat_id={} under mode={}", chatId, prePolicy.mode());
+            context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+            return;
+        }
+
+        // While paused, open read_chat with a read-only token so last_human_message_at reconciliation can run
+        // without granting write capability; upgrade to "rw" below if reconciled and policy is AUTONOMOUS.
+        String initialMode = preSettings.autonomyPaused() ? "ro" : requiredTokenMode(prePolicy);
+        DialogEndpoint endpoint = resolveOrRefreshDialogEndpoint(
+                chatId, initialMode, dialogMcpUrl, cachedDialogToken, tokenExpiresAt, turnStart);
+
+        DialogClient upgradedClient = null;
+        try (DialogClient preCheckClient = dialogClientOpener.open(endpoint.url(), endpoint.token())) {
+            DialogClient activeClient = preCheckClient;
+            if (context.isCancelled()) {
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                return;
+            }
+
+            CacheSession peeked = sessionStore.peek(chatId).orElse(null);
+            if (peeked != null
+                    && sessionStore.getValid(
+                            chatId,
+                            peeked.fingerprint(),
+                            prePolicy.sessionIdleTtl(),
+                            runnerProperties.getMaxSessionTurns(),
+                            prePolicy.dynamicContextBudgetTokens(),
+                            turnStart).isEmpty()) {
+                peeked = null;
+            }
+            ReadChatResponse readResponse = peeked == null
+                    ? preCheckClient.readChat(runnerProperties.getMaxInitialHistoryMessages(), null, null, null)
+                    : preCheckClient.readChat(null, null, null, peeked.lastReconciledMsgId());
+
+            if (context.isCancelled()) {
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                return;
+            }
+
+            // ADR 0006 §4: Reconcile factual last_human_message_at BEFORE checking autonomyPaused.
+            reconcileHumanMessageSafely(chatId, readResponse.lastHumanMessageAt());
+
+            // ADR 0004 §3: Silently cancel scheduled wakes when owner is active or (for delayed bursts) already replied.
+            if (readResponse.humanActiveInChatRecently()) {
+                log.info("Silently cancelling scheduled wake for chat_id={}: human active in chat recently", chatId);
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                return;
+            }
+            if (!proactive && readResponse.unreadCount() == 0) {
+                log.info("Silently cancelling delayed burst wake for chat_id={}: unread_count == 0", chatId);
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                return;
+            }
+
+            ContactSettings settings = resolveSettings(chatId);
+            if (settings.autonomyPaused()) {
+                log.info("Silently cancelling scheduled wake for chat_id={}: autonomy_paused == true", chatId);
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                return;
+            }
+
+            ResolvedPolicy policy = resolvePolicy(chatId, settings);
+            if (policy.mode() == PolicyMode.IGNORE || policy.mode() == PolicyMode.OBSERVE_ONLY) {
+                log.debug("Silently cancelling scheduled wake for chat_id={} under mode={}", chatId, policy.mode());
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                return;
+            }
+
+            String requiredMode = requiredTokenMode(policy);
+            if (!requiredMode.equalsIgnoreCase(endpoint.mode())) {
+                endpoint = resolveOrRefreshDialogEndpoint(
+                        chatId, requiredMode, null, null, null, clock.instant());
+                upgradedClient = dialogClientOpener.open(endpoint.url(), endpoint.token());
+                activeClient = upgradedClient;
+                if (context.isCancelled()) {
+                    context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                    return;
+                }
+            }
+
+            List<Directive> activeDirectives = directiveRepository.findActiveByChatId(chatId);
+            List<String> shapedToolNames = toolpackShaper.shapeTools(
+                    policy,
+                    jailedDocumentStore.isAvailable(),
+                    webSearchClient.isAvailable(),
+                    !activeDirectives.isEmpty(),
+                    memoryProvider.isAvailable());
+            List<LlmToolDefinition> toolDefs = toolCatalog.resolve(shapedToolNames);
+
+            CacheSession.SessionFingerprint fingerprint =
+                    CacheSession.SessionFingerprint.of(policy, activeDirectives);
+            CacheSession session = sessionStore
+                    .getValid(
+                            chatId,
+                            fingerprint,
+                            policy.sessionIdleTtl(),
+                            runnerProperties.getMaxSessionTurns(),
+                            policy.dynamicContextBudgetTokens(),
+                            turnStart)
+                    .orElse(null);
+
+            if (session == null && peeked != null) {
+                // Warm candidate expired or fingerprint drifted while sleeping; reload full initial window.
+                readResponse = activeClient.readChat(runnerProperties.getMaxInitialHistoryMessages(), null, null, null);
+                if (context.isCancelled()) {
+                    context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                    return;
+                }
+            }
+
+            String displayName = (readResponse.displayName() == null || readResponse.displayName().isBlank())
+                    ? "Peer " + chatId
+                    : readResponse.displayName();
+            String username = readResponse.username();
+            String externalPeerId = settings.externalPeerId();
+            int effectiveUnreadCount = readResponse.unreadCount();
+            double patience = policy.typingPatience();
+
+            boolean daemonInChat = readResponse.daemonInChat();
+            focusPacingEngine.reconcileViewport(chatId, daemonInChat, readResponse.lastDaemonInChatAt(), turnStart);
+            boolean recentlyInChat = computeRecentlyInChat(chatId, null, readResponse, session, turnStart);
+            List<MessageRecord> activePeerMessages = selectActivePeerMessages(
+                    readResponse, session, burstMessages, proactive, effectiveUnreadCount);
+
+            InboundMediaPipeline.TurnMediaPlan mediaPlan = inboundMediaPipeline.processTurnMedia(
+                    new InboundMediaPipeline.TurnMediaInput(
+                            chatId,
+                            policy,
+                            endpoint.url(),
+                            endpoint.token(),
+                            readResponse.messages(),
+                            activePeerMessages,
+                            supportsVision(policy.model()),
+                            recentlyInChat,
+                            effectiveUnreadCount));
+
+            if (context.isCancelled()) {
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                return;
+            }
+
+            if (mediaPlan.shouldShortCircuitPreLlm()) {
+                handlePreLlmEscalationShortCircuit(
+                        chatId,
+                        displayName,
+                        policy,
+                        effectiveUnreadCount,
+                        patience,
+                        recentlyInChat,
+                        session,
+                        mediaPlan.preLlmSilentEscalation(),
+                        activeClient);
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+                return;
+            }
+
+            boolean earlyReadSent = false;
+            Instant earlyTypingStartedAt = null;
+            Double earlyTypingDelaySec = null;
+            EarlyReadResult earlyReadResult = tryEarlyReadBeforeLlm(
+                    chatId,
+                    policy,
+                    effectiveUnreadCount,
+                    daemonInChat,
+                    readResponse,
+                    activePeerMessages,
+                    burstMessages,
+                    activeClient);
+            if (earlyReadResult.outcome() == EarlyReadOutcome.TAKEOVER_ABORT) {
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                return;
+            }
+            if (earlyReadResult.outcome() == EarlyReadOutcome.SENT) {
+                earlyReadSent = true;
+                if (daemonInChat) {
+                    earlyTypingStartedAt = clock.instant();
+                    earlyTypingDelaySec = earlyReadResult.typingDelaySec();
+                }
+                effectiveUnreadCount = 0;
+                recentlyInChat = true;
+                lastVisibleActionByChat.put(chatId, clock.instant());
+            }
+
+            Map<Long, MediaArtifact> mergedArtifacts = loadHistoricalAndTurnArtifacts(
+                    chatId, readResponse.messages(), mediaPlan.turnArtifacts());
+            List<LlmContentPart.ImagePart> activeImages = collectActiveImages(mediaPlan.activeImagePartsByMsgId());
+
+            if (session == null) {
+                // ADR 0005 §1, §5: scheduled wakes omit cached style_profile; fetch once per cold-start session via /mcp/ro.
+                StyleProfile effectiveStyle = fetchStyleProfileSafely(chatId, policy.styleSampleTurns());
+                session = wakeNewSession(
+                        chatId,
+                        displayName,
+                        username,
+                        externalPeerId,
+                        effectiveStyle,
+                        policy,
+                        activeDirectives,
+                        fingerprint,
+                        readResponse,
+                        activePeerMessages,
+                        zoneId,
+                        turnStart,
+                        mergedArtifacts,
+                        mediaPlan.activeVisualMsgIds(),
+                        activeImages);
+                sessionStore.put(session);
+            } else {
+                reconcileWarmSession(
+                        session,
+                        readResponse,
+                        zoneId,
+                        mergedArtifacts,
+                        mediaPlan.activeVisualMsgIds(),
+                        activeImages);
+            }
+
+            if (context.isCancelled()) {
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                return;
+            }
+
+            AbortedDraftSummary newlySurfacedAbort = resolveNewlySurfacedAbort(
+                    chatId, wakeAbortedDraft, readResponse.lastAbortedDraft(), turnStart);
+            String block4Suffix = promptAssembler.buildBlock4VolatileSuffix(
+                    turnStart,
+                    zoneId,
+                    effectiveUnreadCount,
+                    newlySurfacedAbort,
+                    burstMessages,
+                    wakeReason,
+                    proactivePayloadJson,
+                    mediaPlan.mediaGateNotices(),
+                    recentlyInChat,
+                    readResponse.activeOutboundJob());
+
+            TurnTarget target = new TurnTarget(
+                    chatId,
+                    displayName,
+                    username,
+                    externalPeerId,
+                    patience,
+                    recentlyInChat,
+                    mediaPlan.pendingSoftStallEscalation());
+
+            executeTurnLoop(
+                    context,
+                    session,
+                    policy,
+                    target,
+                    effectiveUnreadCount,
+                    burstMessages,
+                    toolDefs,
+                    block4Suffix,
+                    earlyReadSent,
+                    earlyTypingStartedAt,
+                    earlyTypingDelaySec,
+                    activeClient);
+            context.markWakeOutcome(
+                    context.isCancelled()
+                            ? DialogTurnTrigger.WakeTerminalStatus.CANCELLED
+                            : DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+        } finally {
+            if (upgradedClient != null) {
+                // Close any upgraded client opened separately from preCheckClient.
+                try {
+                    upgradedClient.close();
+                } catch (RuntimeException ex) {
+                    log.debug("Failed to close upgraded dialog client for chat_id={}: {}", chatId, ex.getMessage());
+                }
+            }
+        }
+    }
+
+    private ContactSettings resolveSettings(long chatId) {
+        return contactSettingsService != null
+                ? contactSettingsService.getOrDefault(chatId)
+                : ContactSettings.defaultFor(chatId);
+    }
+
+    private ResolvedPolicy resolvePolicy(long chatId, ContactSettings settings) {
+        return policyResolver.resolve(chatId, settings.tags());
+    }
+
+    private static String requiredTokenMode(ResolvedPolicy policy) {
+        return policy.mode() == PolicyMode.AUTONOMOUS ? "rw" : "ro";
+    }
+
+    private void reconcileHumanMessageSafely(long chatId, Long lastHumanMessageAt) {
+        if (contactSettingsService == null || lastHumanMessageAt == null) {
+            return;
+        }
+        contactSettingsService.reconcileHumanMessage(chatId, Instant.ofEpochSecond(lastHumanMessageAt));
+    }
+
+    private DialogEndpoint resolveOrRefreshDialogEndpoint(
+            long chatId,
+            String requiredMode,
+            String dialogMcpUrl,
+            String cachedDialogToken,
+            Instant tokenExpiresAt,
+            Instant now) {
+        CachedDialogEndpoint cached = cachedEndpointsByChat.get(chatId);
+        if (cached != null
+                && cached.token() != null
+                && !cached.token().isBlank()
+                && cached.expiresAt() != null
+                && cached.expiresAt().isAfter(now.plus(tokenRefreshMargin))
+                && requiredMode.equalsIgnoreCase(cached.mode())) {
+            return new DialogEndpoint(cached.url(), cached.token(), cached.mode());
+        }
+        boolean triggerTokenValid = cachedDialogToken != null
+                && !cachedDialogToken.isBlank()
+                && tokenExpiresAt != null
+                && tokenExpiresAt.isAfter(now.plus(tokenRefreshMargin));
+        if (triggerTokenValid) {
+            String url = (dialogMcpUrl != null && !dialogMcpUrl.isBlank())
+                    ? dialogMcpUrl
+                    : joinDialogEndpoint(defaultDialogMcpBaseUrl);
+            return new DialogEndpoint(url, cachedDialogToken, requiredMode);
+        }
+        if (tokenMinter == null) {
+            throw new IllegalStateException(
+                    "DialogTokenMinter is required to mint or refresh " + requiredMode + " dialog token for chat_id=" + chatId);
+        }
+        MintedDialogTokenResponse minted = tokenMinter.mintDialogToken(chatId, requiredMode, tokenTtlSec);
+        String url = (minted.dialogMcpUrl() != null && !minted.dialogMcpUrl().isBlank())
+                ? minted.dialogMcpUrl()
+                : joinDialogEndpoint(defaultDialogMcpBaseUrl);
+        String mintedMode = (minted.mode() != null && !minted.mode().isBlank())
+                ? minted.mode().strip().toLowerCase(Locale.ROOT)
+                : requiredMode;
+        Instant exp = minted.exp() > 0 ? Instant.ofEpochSecond(minted.exp()) : now.plusSeconds(tokenTtlSec);
+        cachedEndpointsByChat.put(chatId, new CachedDialogEndpoint(url, minted.dialogMcpToken(), mintedMode, exp));
+        return new DialogEndpoint(url, minted.dialogMcpToken(), mintedMode);
+    }
+
+    private static String joinDialogEndpoint(String baseUrl) {
+        String trimmed = baseUrl.strip();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed + "/mcp/dialog";
+    }
+
+    private StyleProfile fetchStyleProfileSafely(long chatId, Integer maxSamples) {
+        if (tgCadenceReadOnly == null) {
+            return null;
+        }
+        try {
+            return tgCadenceReadOnly.getStyleProfile(chatId, maxSamples).orElse(null);
+        } catch (RuntimeException ex) {
+            log.warn("Failed to fetch StyleProfile via /mcp/ro for chat_id={}, falling back to cold-start notes", chatId, ex);
+            return null;
+        }
+    }
+
+    /**
+     * Policy-gated pre-LLM {@code mark_as_read} with viewport headroom hold (ADR 0005 §3).
+     * Strictly invoked only after pre-LLM media checks pass.
+     */
+    private EarlyReadResult tryEarlyReadBeforeLlm(
+            long chatId,
+            ResolvedPolicy policy,
+            int effectiveUnreadCount,
+            boolean daemonInChat,
+            ReadChatResponse readResponse,
+            List<MessageRecord> activePeerMessages,
+            List<WebhookBurstMessage> burstMessages,
+            DialogClient dialogClient) {
+        if (policy.mode() != PolicyMode.AUTONOMOUS || effectiveUnreadCount <= 0) {
+            return EarlyReadResult.skipped();
+        }
+        EarlyReadMode mode = policy.earlyReadBeforeLlm();
+        boolean eligible = switch (mode) {
+            case NEVER -> false;
+            case IN_CHAT_ONLY -> daemonInChat;
+            case ALWAYS_AFTER_MEDIA_GATE -> true;
+        };
+        if (!eligible) {
+            return EarlyReadResult.skipped();
+        }
+        long upToMsgId = findHighestPeerMsgId(readResponse, burstMessages);
+        if (upToMsgId <= 0L) {
+            return EarlyReadResult.skipped();
+        }
+        double headroomSec = focusPacingEngine.earlyReadHeadroomSec();
+        double offlineSec = focusPacingEngine.sampleOfflineDelaySec(chatId, clock.instant());
+        // Cadence Protocol v1.3 / ADR 0005 §3: Overlap in-chat LLM latency with char-scaled read beat + pre-send typing.
+        Boolean startTyping = daemonInChat ? Boolean.TRUE : null;
+        Double typingDelaySec = daemonInChat
+                ? focusPacingEngine.computeInChatReadBeatSec(countUnreadPeerChars(activePeerMessages, burstMessages))
+                : null;
+        try {
+            dialogClient.markAsRead(upToMsgId, headroomSec, offlineSec, startTyping, typingDelaySec);
+            return new EarlyReadResult(EarlyReadOutcome.SENT, typingDelaySec);
+        } catch (TgCadenceToolException ex) {
+            if (ex.isSilentAbort()) {
+                // ADR 0004 §4, ADR 0005 §3: clean silent abort before LLM inference on [human_takeover_active].
+                focusPacingEngine.resetOnTakeover(chatId);
+                log.info("Early mark_as_read silently aborted due to [{}] for chat_id={}", ex.reason().code(), chatId);
+                return new EarlyReadResult(EarlyReadOutcome.TAKEOVER_ABORT, null);
+            }
+            log.warn("Early mark_as_read failed for chat_id={} up_to_msg_id={}: {}", chatId, upToMsgId, ex.getMessage());
+            return EarlyReadResult.skipped();
+        } catch (RuntimeException ex) {
+            log.warn("Unexpected error during early mark_as_read for chat_id={}: {}", chatId, ex.getMessage());
+            return EarlyReadResult.skipped();
+        }
+    }
+
+    private void trimEarlyReadHoldSafely(long chatId, DialogClient dialogClient) {
+        double offlineSec = focusPacingEngine.sampleOfflineDelaySec(chatId, clock.instant());
+        try {
+            dialogClient.leaveChat(0.0, offlineSec);
+        } catch (RuntimeException ex) {
+            log.debug("Runner-internal leave_chat failed after noop for chat_id={}: {}", chatId, ex.getMessage());
+        }
+    }
+
+    private static int countUnreadPeerChars(
+            List<MessageRecord> activePeerMessages, List<WebhookBurstMessage> burstMessages) {
+        Map<Long, Integer> charsByMsgId = new LinkedHashMap<>();
+        if (activePeerMessages != null) {
+            for (MessageRecord msg : activePeerMessages) {
+                if (msg != null && msg.deletedAt() == null) {
+                    charsByMsgId.put(msg.msgId(), msg.text() == null ? 0 : msg.text().length());
+                }
+            }
+        }
+        if (burstMessages != null) {
+            for (WebhookBurstMessage bm : burstMessages) {
+                if (bm != null) {
+                    charsByMsgId.putIfAbsent(bm.msgId(), bm.text() == null ? 0 : bm.text().length());
+                }
+            }
+        }
+        int total = 0;
+        for (int len : charsByMsgId.values()) {
+            total += len;
+        }
+        return total;
+    }
+
+    private static Double computeInChatTypingCreditSec(
+            Instant earlyTypingStartedAt, Double earlyTypingDelaySec, Instant now) {
+        if (earlyTypingStartedAt == null || now == null) {
+            return null;
+        }
+        double elapsedSec = Duration.between(earlyTypingStartedAt, now).toMillis() / 1000.0;
+        // ADR 0005 §3: Deduct the char-scaled pre-send read/think beat before crediting elapsed LLM time.
+        double readBeatSec = (earlyTypingDelaySec != null
+                        && Double.isFinite(earlyTypingDelaySec)
+                        && earlyTypingDelaySec >= 0.0)
+                ? earlyTypingDelaySec
+                : 0.5;
+        double creditSec = elapsedSec - readBeatSec;
+        return creditSec > 0.0 ? Math.min(30.0, creditSec) : null;
+    }
+
+    private static long findHighestPeerMsgId(
+            ReadChatResponse readResponse, List<WebhookBurstMessage> burstMessages) {
+        long maxId = 0L;
+        if (readResponse != null && readResponse.messages() != null) {
+            for (MessageRecord m : readResponse.messages()) {
+                if (m != null && m.deletedAt() == null && "peer".equals(resolveOrigin(m)) && m.msgId() > maxId) {
+                    maxId = m.msgId();
+                }
+            }
+        }
+        if (burstMessages != null) {
+            for (WebhookBurstMessage bm : burstMessages) {
+                if (bm != null && bm.msgId() > maxId) {
+                    maxId = bm.msgId();
+                }
+            }
+        }
+        return maxId;
+    }
+
+    private static List<TurnPacingClassifier.TurnContextLine> recentContextLines(CacheSession session) {
+        if (session == null || session.seenSnapshots().isEmpty()) {
+            return List.of();
+        }
+        List<CacheSession.MessageSnapshot> ordered = session.seenSnapshots().entrySet().stream()
+                .filter(e -> e.getKey() != null && e.getValue() != null)
+                .filter(e -> e.getValue().text() != null && !e.getValue().text().isBlank())
+                .sorted(Map.Entry.comparingByKey())
+                .map(Map.Entry::getValue)
+                .toList();
+        int start = Math.max(0, ordered.size() - 6);
+        List<TurnPacingClassifier.TurnContextLine> lines = new ArrayList<>(ordered.size() - start);
+        for (int i = start; i < ordered.size(); i++) {
+            CacheSession.MessageSnapshot snap = ordered.get(i);
+            String role = "peer".equals(snap.origin()) ? "peer" : "owner";
+            lines.add(new TurnPacingClassifier.TurnContextLine(role, snap.text()));
+        }
+        return lines;
+    }
+
+    private enum EarlyReadOutcome {
+        SKIPPED,
+        SENT,
+        TAKEOVER_ABORT
+    }
+
+    private record EarlyReadResult(EarlyReadOutcome outcome, Double typingDelaySec) {
+        static EarlyReadResult skipped() {
+            return new EarlyReadResult(EarlyReadOutcome.SKIPPED, null);
+        }
+    }
+
+    private boolean supportsVision(String model) {
+        ResolvedLlmRoute route = llmRouter.resolveRoute(model);
+        return route == null || route.supportsVision();
+    }
+
+    private boolean computeRecentlyInChat(
+            long chatId,
+            IncomingBurstWebhookPayload webhook,
+            ReadChatResponse readResponse,
+            CacheSession existingSession,
+            Instant now) {
+        Duration window = policyResolver.catalogProvider().current().defaults().recentInChatWindow();
+        boolean webhookDaemonInChat = webhook != null && webhook.daemonInChat();
+        boolean readDaemonInChat = readResponse.daemonInChat();
+        if (readDaemonInChat || webhookDaemonInChat) {
+            return true;
+        }
+        Long webhookLastAt = webhook != null ? webhook.lastDaemonInChatAt() : null;
+        Long readLastAt = readResponse.lastDaemonInChatAt();
+        Long authoritativeLastAt = maxNullable(readLastAt, webhookLastAt);
+        if (authoritativeLastAt != null) {
+            return isWithinWindow(Instant.ofEpochSecond(authoritativeLastAt), now, window);
+        }
+
+        // Fall back only when tg-cadence viewport fields are absent (lastDaemonInChatAt == null && !daemonInChat).
+        if (readResponse.activeOutboundJob() != null) {
+            return true;
+        }
+        Instant localVisible = lastVisibleActionByChat.get(chatId);
+        Instant latestDaemonMsg = findLatestDaemonMessageInstant(readResponse, existingSession);
+        Instant latestFallback = maxNullable(localVisible, latestDaemonMsg);
+        return latestFallback != null && isWithinWindow(latestFallback, now, window);
+    }
+
+    private static boolean isWithinWindow(Instant then, Instant now, Duration window) {
+        Duration elapsed = Duration.between(then, now);
+        return elapsed.compareTo(Duration.ofSeconds(-2)) >= 0 && elapsed.compareTo(window) <= 0;
+    }
+
+    private static Instant findLatestDaemonMessageInstant(
+            ReadChatResponse readResponse, CacheSession existingSession) {
+        long maxTs = 0L;
+        if (readResponse != null && readResponse.messages() != null) {
+            for (MessageRecord m : readResponse.messages()) {
+                if (m != null && m.deletedAt() == null && "daemon".equals(resolveOrigin(m)) && m.timestamp() > maxTs) {
+                    maxTs = m.timestamp();
+                }
+            }
+        }
+        if (existingSession != null) {
+            for (CacheSession.MessageSnapshot snap : existingSession.seenSnapshots().values()) {
+                if ("daemon".equals(snap.origin()) && snap.timestampSec() > maxTs) {
+                    maxTs = snap.timestampSec();
+                }
+            }
+        }
+        return maxTs > 0L ? Instant.ofEpochSecond(maxTs) : null;
+    }
+
+    private static <T extends Comparable<T>> T maxNullable(T a, T b) {
+        if (a == null) {
+            return b;
+        }
+        if (b == null) {
+            return a;
+        }
+        return a.compareTo(b) >= 0 ? a : b;
+    }
+
+    private static String resolveOrigin(MessageRecord m) {
+        if (m.origin() != null && !m.origin().isBlank()) {
+            return m.origin().strip().toLowerCase(Locale.ROOT);
+        }
+        return m.isOutgoing() ? "human" : "peer";
+    }
+
+    private static List<MessageRecord> selectActivePeerMessages(
+            ReadChatResponse readResponse,
+            CacheSession existingSession,
+            List<WebhookBurstMessage> burstMessages,
+            boolean proactive,
+            int effectiveUnreadCount) {
+        if (readResponse == null || readResponse.messages() == null || readResponse.messages().isEmpty()) {
+            return List.of();
+        }
+        List<MessageRecord> sorted = readResponse.messages().stream()
+                .filter(Objects::nonNull)
+                .filter(m -> m.deletedAt() == null)
+                .sorted(Comparator.comparingLong(MessageRecord::msgId))
+                .toList();
+
+        if (existingSession != null) {
+            return sorted.stream()
+                    .filter(m -> !existingSession.seenSnapshots().containsKey(m.msgId()))
+                    .filter(m -> "peer".equals(resolveOrigin(m)))
+                    .toList();
+        }
+
+        if (burstMessages != null && !burstMessages.isEmpty()) {
+            Set<Long> burstIds = new LinkedHashSet<>();
+            for (WebhookBurstMessage bm : burstMessages) {
+                if (bm != null) {
+                    burstIds.add(bm.msgId());
+                }
+            }
+            return sorted.stream()
+                    .filter(m -> burstIds.contains(m.msgId()))
+                    .filter(m -> "peer".equals(resolveOrigin(m)))
+                    .toList();
+        }
+
+        if (!proactive && effectiveUnreadCount > 0) {
+            List<MessageRecord> trailing = new ArrayList<>();
+            for (int i = sorted.size() - 1; i >= 0 && trailing.size() < effectiveUnreadCount; i--) {
+                MessageRecord m = sorted.get(i);
+                if (!"peer".equals(resolveOrigin(m))) {
+                    break;
+                }
+                trailing.add(m);
+            }
+            return trailing.reversed();
+        }
+        return List.of();
+    }
+
+    private Map<Long, MediaArtifact> loadHistoricalAndTurnArtifacts(
+            long chatId, List<MessageRecord> messages, Map<Long, MediaArtifact> turnArtifacts) {
+        Map<Long, MediaArtifact> merged = new LinkedHashMap<>(turnArtifacts);
+        if (mediaArtifactRepository != null && messages != null) {
+            for (MessageRecord m : messages) {
+                if (m != null
+                        && m.deletedAt() == null
+                        && m.mediaType() != null
+                        && !m.mediaType().isBlank()
+                        && !merged.containsKey(m.msgId())) {
+                    mediaArtifactRepository.findByChatIdAndMsgId(chatId, m.msgId())
+                            .ifPresent(artifact -> merged.put(m.msgId(), artifact));
+                }
+            }
+        }
+        return merged;
+    }
+
+    private static List<LlmContentPart.ImagePart> collectActiveImages(
+            Map<Long, List<LlmContentPart.ImagePart>> byMsgId) {
+        if (byMsgId == null || byMsgId.isEmpty()) {
+            return List.of();
+        }
+        List<LlmContentPart.ImagePart> images = new ArrayList<>();
+        byMsgId.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .forEach(entry -> images.addAll(entry.getValue()));
+        return images;
+    }
+
+    private void handlePreLlmEscalationShortCircuit(
+            long chatId,
+            String displayName,
+            ResolvedPolicy policy,
+            int unreadCount,
+            double typingPatience,
+            boolean recentlyInChat,
+            CacheSession existingSession,
+            InboundMediaPipeline.PreLlmEscalation preLlm,
+            DialogClient dialogClient)
+            throws InterruptedException {
+        EscalationRequest req = new EscalationRequest(
+                chatId,
+                displayName,
+                policy,
+                unreadCount,
+                preLlm.reason(),
+                preLlm.summary(),
+                null,
+                List.of(),
+                typingPatience,
+                preLlm.thumbnail(),
+                recentlyInChat);
+        escalationHandler.handle(req, dialogClient);
+        Instant now = clock.instant();
+        String sessionKey = existingSession != null
+                ? existingSession.sessionKey()
+                : "pre-llm-" + chatId + "-" + UUID.randomUUID().toString().substring(0, 8);
+        turnTelemetryRepository.insert(new TurnTelemetry(
+                null,
+                chatId,
+                sessionKey,
+                policy.primaryTag(),
+                policy.model(),
+                policy.cacheTtl().yamlValue(),
+                "escalate_to_owner",
+                0,
+                0,
+                0,
+                0,
+                null,
+                0L,
+                now));
+        metrics.recordTurnCompleted(
+                policy.primaryTag(),
+                policy.model(),
+                "escalate_to_owner",
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                null,
+                null,
+                0L);
+        log.info(
+                "Completed pre-LLM escalation turn chat_id={} session_key={} profile={} model={} terminal_action=escalate_to_owner tool_rounds=0 reason={}",
+                chatId,
+                sessionKey,
+                policy.primaryTag(),
+                policy.model(),
+                preLlm.reason());
+    }
+
+    private CacheSession wakeNewSession(
+            long chatId,
+            String displayName,
+            String username,
+            String externalPeerId,
+            StyleProfile styleProfile,
+            ResolvedPolicy policy,
+            List<Directive> activeDirectives,
+            CacheSession.SessionFingerprint fingerprint,
+            ReadChatResponse readResponse,
+            List<MessageRecord> activePeerMessages,
+            ZoneId zoneId,
+            Instant now,
+            Map<Long, MediaArtifact> mediaArtifacts,
+            Set<Long> activeVisualMsgIds,
+            List<LlmContentPart.ImagePart> activeImages) {
+        String block1 = promptAssembler.buildBlock1(promptResources.runtimeRules(), promptResources.ownerProfile());
+        ContactMemorySnapshot memorySnapshot = memoryProvider
+                .loadOnWake(chatId, externalPeerId, policy)
+                .orElse(null);
+        String block2 = promptAssembler.buildBlock2(
+                chatId,
+                displayName,
+                username,
+                policy,
+                styleProfile,
+                memorySnapshot,
+                activeDirectives);
+
+        long lastMsgId = 0L;
+        Long lastTs = null;
+        List<MessageRecord> sortedMessages = new ArrayList<>();
+        if (readResponse.messages() != null) {
+            for (MessageRecord m : readResponse.messages()) {
+                if (m == null) {
+                    continue;
+                }
+                if (m.msgId() > lastMsgId) {
+                    lastMsgId = m.msgId();
+                }
+                if (lastTs == null || m.timestamp() > lastTs) {
+                    lastTs = m.timestamp();
+                }
+                if (m.deletedAt() == null) {
+                    sortedMessages.add(m);
+                }
+            }
+        }
+        sortedMessages.sort(Comparator.comparingLong(MessageRecord::msgId));
+
+        Map<Long, CacheSession.MessageSnapshot> snapshots = new LinkedHashMap<>();
+        String initialHistoryText = "";
+        Long windowStartMsgId = null;
+
+        if (!sortedMessages.isEmpty()) {
+            // ADR 0003 §1: trim older messages to fit initial_history_budget_tokens while always
+            // preserving active-turn/unread messages (or at least the newest message).
+            int maxStartIndex = sortedMessages.size() - 1;
+            if (activePeerMessages != null && !activePeerMessages.isEmpty()) {
+                Set<Long> activeIds = new LinkedHashSet<>();
+                for (MessageRecord active : activePeerMessages) {
+                    if (active != null) {
+                        activeIds.add(active.msgId());
+                    }
+                }
+                for (int i = 0; i < sortedMessages.size(); i++) {
+                    if (activeIds.contains(sortedMessages.get(i).msgId())) {
+                        maxStartIndex = i;
+                        break;
+                    }
+                }
+            }
+
+            List<MessageRecord> keptMessages = sortedMessages;
+            initialHistoryText = promptAssembler.renderHistoryChunk(
+                    sortedMessages,
+                    snapshots,
+                    null,
+                    zoneId,
+                    true,
+                    mediaArtifacts,
+                    activeVisualMsgIds);
+
+            int budget = policy.initialHistoryBudgetTokens();
+            if (TokenEstimator.estimateTokens(initialHistoryText) > budget && maxStartIndex > 0) {
+                int low = 1;
+                int high = maxStartIndex;
+                int bestIdx = maxStartIndex;
+                String bestText = null;
+                Map<Long, CacheSession.MessageSnapshot> bestSnapshots = null;
+                while (low <= high) {
+                    int mid = (low + high) >>> 1;
+                    List<MessageRecord> candidate = sortedMessages.subList(mid, sortedMessages.size());
+                    Map<Long, CacheSession.MessageSnapshot> candidateSnaps = new LinkedHashMap<>();
+                    String candidateText = promptAssembler.renderHistoryChunk(
+                            candidate,
+                            candidateSnaps,
+                            null,
+                            zoneId,
+                            true,
+                            mediaArtifacts,
+                            activeVisualMsgIds);
+                    if (TokenEstimator.estimateTokens(candidateText) <= budget) {
+                        bestIdx = mid;
+                        bestText = candidateText;
+                        bestSnapshots = candidateSnaps;
+                        high = mid - 1;
+                    } else {
+                        low = mid + 1;
+                    }
+                }
+                keptMessages = sortedMessages.subList(bestIdx, sortedMessages.size());
+                if (bestText == null) {
+                    bestSnapshots = new LinkedHashMap<>();
+                    bestText = promptAssembler.renderHistoryChunk(
+                            keptMessages,
+                            bestSnapshots,
+                            null,
+                            zoneId,
+                            true,
+                            mediaArtifacts,
+                            activeVisualMsgIds);
+                }
+                initialHistoryText = bestText;
+                snapshots = bestSnapshots;
+            }
+            windowStartMsgId = keptMessages.getFirst().msgId();
+        }
+
+        List<LlmMessage> initialMessages = new ArrayList<>();
+        if (!initialHistoryText.isEmpty() || !activeImages.isEmpty()) {
+            List<LlmContentPart> parts = new ArrayList<>();
+            if (!initialHistoryText.isEmpty()) {
+                parts.add(new LlmContentPart.TextPart(initialHistoryText));
+            }
+            parts.addAll(activeImages);
+            initialMessages.add(new LlmMessage(LlmMessage.Role.USER, parts, false, null));
+        }
+
+        String stickySessionId = "tg-chat-" + chatId;
+        String sessionKey = stickySessionId + "-" + UUID.randomUUID().toString().substring(0, 8);
+        return new CacheSession(
+                chatId,
+                sessionKey,
+                stickySessionId,
+                fingerprint,
+                styleProfile,
+                block1,
+                block2,
+                windowStartMsgId,
+                lastMsgId,
+                lastTs,
+                snapshots,
+                initialMessages,
+                now);
+    }
+
+    private void reconcileWarmSession(
+            CacheSession session,
+            ReadChatResponse readResponse,
+            ZoneId zoneId,
+            Map<Long, MediaArtifact> mediaArtifacts,
+            Set<Long> activeVisualMsgIds,
+            List<LlmContentPart.ImagePart> activeImages) {
+        String deltaText = promptAssembler.renderHistoryChunk(
+                readResponse.messages(),
+                session.seenSnapshots(),
+                session.lastTimestampSec(),
+                zoneId,
+                false,
+                mediaArtifacts,
+                activeVisualMsgIds);
+        if (!deltaText.isEmpty() || !activeImages.isEmpty()) {
+            List<LlmContentPart> parts = new ArrayList<>();
+            if (!deltaText.isEmpty()) {
+                parts.add(new LlmContentPart.TextPart(deltaText));
+            }
+            parts.addAll(activeImages);
+            session.appendHistoryMessage(new LlmMessage(LlmMessage.Role.USER, parts, false, null));
+        }
+        for (MessageRecord m : readResponse.messages()) {
+            session.advanceWatermark(m.msgId(), m.timestamp());
+        }
+    }
+
+    private AbortedDraftSummary resolveNewlySurfacedAbort(
+            long chatId,
+            AbortedDraftSummary webhookAbort,
+            AbortedDraftSummary readChatAbort,
+            Instant now) {
+        AbortedDraftSummary candidate = webhookAbort != null ? webhookAbort : readChatAbort;
+        if (candidate == null || candidate.jobId() == null || candidate.jobId().isBlank()) {
+            return null;
+        }
+        int inserted = surfacedAbortRepository.recordIfAbsent(candidate.jobId(), chatId, now);
+        return inserted > 0 ? candidate : null;
+    }
+
+    private void executeTurnLoop(
+            DialogTurnContext context,
+            CacheSession session,
+            ResolvedPolicy policy,
+            TurnTarget target,
+            int unreadCount,
+            List<WebhookBurstMessage> burstMessages,
+            List<LlmToolDefinition> toolDefs,
+            String block4Suffix,
+            boolean earlyReadSent,
+            Instant earlyTypingStartedAt,
+            Double earlyTypingDelaySec,
+            DialogClient dialogClient)
+            throws InterruptedException {
+        List<PromptBlock> systemBlocks = List.of(
+                new PromptBlock(session.block1Text(), true),
+                new PromptBlock(session.block2Text(), true));
+
+        List<LlmMessage> workingHistory = new ArrayList<>(session.appendOnlyHistory());
+        List<LlmMessage> committedDelta = new ArrayList<>();
+        LlmUsage totalUsage = LlmUsage.ZERO;
+        long totalLatencyMs = 0L;
+        int toolRounds = 0;
+        int lastRoundInputTokens = 0;
+        String terminalAction = "noop";
+        boolean abortedByTakeover = false;
+        boolean escalationCalled = false;
+        Double holdInChatSec = null;
+        String pacingDwell = null;
+        Double pacingPatience = null;
+        Boolean pacingLlmClassified = null;
+        int maxRounds = Math.max(1, runnerProperties.getMaxToolRounds());
+
+        Instant remainingEarlyTypingStartedAt = earlyTypingStartedAt;
+        Double remainingEarlyTypingDelaySec = earlyTypingDelaySec;
+        for (int round = 0; round < maxRounds; round++) {
+            if (context.isCancelled()) {
+                return;
+            }
+            List<LlmMessage> requestMessages = assembleRequestMessages(workingHistory, block4Suffix);
+            LlmRequest request = new LlmRequest(
+                    context.chatId(),
+                    session.stickySessionId(),
+                    policy.model(),
+                    policy.cacheTtl(),
+                    policy.reasoningEffort(),
+                    toolDefs,
+                    systemBlocks,
+                    requestMessages,
+                    null);
+
+            LlmResponse response = llmRouter.complete(request);
+            toolRounds++;
+            totalUsage = totalUsage.plus(response.usage());
+            totalLatencyMs += response.latencyMs();
+            lastRoundInputTokens = response.usage().inputTokens()
+                    + response.usage().cacheCreationInputTokens()
+                    + response.usage().cacheReadInputTokens();
+
+            if (context.isCancelled()) {
+                return;
+            }
+
+            if (!response.hasToolCalls()) {
+                // Safe fail-closed default: plain assistant prose is never auto-sent to Telegram.
+                terminalAction = "noop";
+                break;
+            }
+
+            List<LlmContentPart> assistantParts = new ArrayList<>();
+            if (response.textContent() != null && !response.textContent().isBlank()) {
+                assistantParts.add(new LlmContentPart.TextPart(response.textContent()));
+            }
+            for (LlmToolCall call : response.toolCalls()) {
+                assistantParts.add(new LlmContentPart.ToolUsePart(call.id(), call.name(), call.arguments()));
+            }
+            LlmMessage assistantMsg = new LlmMessage(
+                    LlmMessage.Role.ASSISTANT, assistantParts, false, response.reasoningContent());
+
+            List<LlmContentPart> toolResults = new ArrayList<>();
+            boolean turnFinished = false;
+
+            for (LlmToolCall call : response.toolCalls()) {
+                ToolExecutionOutcome outcome = executeToolCall(
+                        call,
+                        session,
+                        policy,
+                        target,
+                        unreadCount,
+                        burstMessages,
+                        remainingEarlyTypingStartedAt,
+                        remainingEarlyTypingDelaySec,
+                        dialogClient);
+                if ("send_message".equals(call.name())) {
+                    remainingEarlyTypingStartedAt = null;
+                    remainingEarlyTypingDelaySec = null;
+                }
+                if (outcome.pacing() != null) {
+                    holdInChatSec = outcome.pacing().holdInChatSec();
+                    pacingDwell = outcome.pacing().pacingDwell();
+                    pacingPatience = outcome.pacing().pacingPatience();
+                    pacingLlmClassified = outcome.pacing().pacingLlmClassified();
+                }
+                toolResults.add(new LlmContentPart.ToolResultPart(
+                        call.id(), call.name(), outcome.resultJson(), outcome.isError()));
+                if ("escalate_to_owner".equals(outcome.terminalAction())) {
+                    escalationCalled = true;
+                }
+                if (outcome.abortedByTakeover()) {
+                    terminalAction = outcome.terminalAction();
+                    abortedByTakeover = true;
+                    turnFinished = true;
+                    break;
+                }
+                if (outcome.terminal()) {
+                    terminalAction = outcome.terminalAction();
+                    turnFinished = true;
+                }
+            }
+
+            LlmMessage toolResultMsg = new LlmMessage(LlmMessage.Role.TOOL_RESULT, toolResults, false, null);
+            workingHistory.add(assistantMsg);
+            workingHistory.add(toolResultMsg);
+            if (!abortedByTakeover) {
+                committedDelta.add(assistantMsg);
+                committedDelta.add(toolResultMsg);
+            }
+
+            if (turnFinished) {
+                break;
+            }
+        }
+
+        // ADR 0004 §2, §4: Hard runner fallback into Mode 1 Silent Escalation if LLM failed to call escalate_to_owner.
+        if (target.pendingEscalation() != null
+                && !escalationCalled
+                && !abortedByTakeover
+                && !context.isCancelled()) {
+            InboundMediaPipeline.PendingSoftStallEscalation pending = target.pendingEscalation();
+            EscalationRequest fallbackReq = new EscalationRequest(
+                    target.chatId(),
+                    target.displayName(),
+                    policy,
+                    unreadCount,
+                    pending.reason(),
+                    pending.summary(),
+                    null,
+                    List.of(),
+                    target.typingPatience(),
+                    pending.thumbnail(),
+                    false);
+            escalationHandler.handle(fallbackReq, dialogClient);
+            terminalAction = "escalate_to_owner";
+        }
+
+        // ADR 0005 §1, §3: Trim pre-LLM mark_as_read headroom hold immediately if the turn resolved to noop.
+        if (earlyReadSent
+                && "noop".equals(terminalAction)
+                && !abortedByTakeover
+                && !context.isCancelled()) {
+            trimEarlyReadHoldSafely(target.chatId(), dialogClient);
+        }
+
+        // Persist strictly append-only Block 3 additions into CacheSession (Block 4 volatile suffix is never persisted).
+        for (LlmMessage deltaMsg : committedDelta) {
+            session.appendHistoryMessage(deltaMsg);
+        }
+        Instant completedAt = clock.instant();
+        session.recordTurnCompleted(completedAt, lastRoundInputTokens);
+        double focusAfter = focusPacingEngine.currentFocus(context.chatId(), completedAt);
+
+        turnTelemetryRepository.insert(new TurnTelemetry(
+                null,
+                context.chatId(),
+                session.sessionKey(),
+                policy.primaryTag(),
+                policy.model(),
+                policy.cacheTtl().yamlValue(),
+                terminalAction,
+                totalUsage.inputTokens(),
+                totalUsage.outputTokens(),
+                totalUsage.cacheCreationInputTokens(),
+                totalUsage.cacheReadInputTokens(),
+                totalUsage.costRub(),
+                totalLatencyMs,
+                completedAt,
+                totalUsage.costUsd(),
+                totalUsage.reasoningTokens(),
+                toolRounds,
+                focusAfter,
+                holdInChatSec,
+                pacingDwell,
+                pacingPatience,
+                pacingLlmClassified));
+
+        metrics.recordTurnCompleted(
+                policy.primaryTag(),
+                policy.model(),
+                terminalAction,
+                toolRounds,
+                totalUsage.inputTokens(),
+                totalUsage.outputTokens(),
+                totalUsage.cacheCreationInputTokens(),
+                totalUsage.cacheReadInputTokens(),
+                totalUsage.reasoningTokens(),
+                totalUsage.costUsd(),
+                totalUsage.costRub(),
+                totalLatencyMs);
+
+        log.info(
+                "Completed dialog turn chat_id={} session_key={} profile={} model={} terminal_action={} "
+                        + "tool_rounds={} input_tokens={} cache_read_tokens={} output_tokens={} "
+                        + "reasoning_tokens={} cost_usd={} latency_ms={} focus_after={} hold_in_chat_sec={}",
+                context.chatId(),
+                session.sessionKey(),
+                policy.primaryTag(),
+                policy.model(),
+                terminalAction,
+                toolRounds,
+                totalUsage.inputTokens(),
+                totalUsage.cacheReadInputTokens(),
+                totalUsage.outputTokens(),
+                totalUsage.reasoningTokens(),
+                totalUsage.costUsd() != null ? String.format(Locale.ROOT, "%.6f", totalUsage.costUsd()) : "null",
+                totalLatencyMs,
+                String.format(Locale.ROOT, "%.3f", focusAfter),
+                holdInChatSec != null ? String.format(Locale.ROOT, "%.2f", holdInChatSec) : "null");
+    }
+
+    /**
+     * Marks the trailing stable Block 3 entry with {@code cacheBreakpoint = true} (Breakpoint 3) and appends
+     * Block 4 as a separate uncached trailing user entry so Block 3 stays byte-identical across turns (ADR 0003 §1).
+     */
+    private static List<LlmMessage> assembleRequestMessages(List<LlmMessage> block3History, String block4Suffix) {
+        List<LlmMessage> result = new ArrayList<>(block3History.size() + 1);
+        for (int i = 0; i < block3History.size(); i++) {
+            boolean isBreakpoint = (i == block3History.size() - 1);
+            result.add(block3History.get(i).withCacheBreakpoint(isBreakpoint));
+        }
+        result.add(LlmMessage.userText(block4Suffix));
+        return result;
+    }
+
+    private ToolExecutionOutcome executeToolCall(
+            LlmToolCall call,
+            CacheSession session,
+            ResolvedPolicy policy,
+            TurnTarget target,
+            int unreadCount,
+            List<WebhookBurstMessage> burstMessages,
+            Instant earlyTypingStartedAt,
+            Double earlyTypingDelaySec,
+            DialogClient dialogClient)
+            throws InterruptedException {
+        Map<String, Object> args = call.arguments();
+        try {
+            return switch (call.name()) {
+                case "read_chat" -> {
+                    ReadChatResponse resp = dialogClient.readChat(
+                            asInteger(args.get("limit")),
+                            asLong(args.get("before_msg_id")),
+                            asLong(args.get("around_msg_id")),
+                            asLong(args.get("after_msg_id")));
+                    yield ToolExecutionOutcome.nonTerminal(toJson(resp));
+                }
+                case "search_chat_history" -> {
+                    String query = asString(args.get("query"));
+                    if (query == null || query.isBlank()) {
+                        yield ToolExecutionOutcome.error("{\"error\":\"query is required\"}");
+                    }
+                    SearchChatHistoryResponse resp = dialogClient.searchChatHistory(query, asInteger(args.get("limit")));
+                    yield ToolExecutionOutcome.nonTerminal(toJson(resp));
+                }
+                case "recall_memory" -> {
+                    String question = asString(args.get("question"));
+                    if (question == null || question.isBlank()) {
+                        yield ToolExecutionOutcome.error("{\"error\":\"question is required\"}");
+                    }
+                    if (!memoryProvider.isAvailable()) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "recall_memory is disabled or not configured")));
+                    }
+                    String answer = memoryProvider.recallMemory(
+                            target.chatId(), target.externalPeerId(), policy, question);
+                    yield ToolExecutionOutcome.nonTerminal(toJson(Map.of("answer", answer)));
+                }
+                case "record_directive_outcome" -> handleRecordDirectiveOutcome(args, session, target);
+                case "send_message" -> {
+                    List<String> bubbles = extractBubbles(args.get("text"));
+                    if (bubbles.isEmpty()) {
+                        yield ToolExecutionOutcome.error("{\"error\":\"text must contain at least one non-blank bubble\"}");
+                    }
+                    Boolean markRead = asBoolean(args.get("mark_read"));
+                    Long replyTo = asLong(args.get("reply_to_msg_id"));
+                    // ADR 0005 §2, §4: Classify post-send pacing outside the persona LLM and inject
+                    // survival-sampled viewport hold & offline linger durations into /mcp/dialog.
+                    TurnPacingClassifier.PacingDecision pacing = turnPacingClassifier.classify(
+                            target.chatId(), recentContextLines(session), bubbles);
+                    double dwellBoost = turnPacingClassifier.resolveDwellBoost(pacing.dwell());
+                    double effectivePatience =
+                            turnPacingClassifier.resolvePatience(pacing.patience(), target.typingPatience());
+                    double nextFocus = focusPacingEngine.recordOutboundSend(
+                            target.chatId(), dwellBoost, clock.instant());
+                    double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(nextFocus);
+                    double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(nextFocus);
+                    Double typingCreditSec = computeInChatTypingCreditSec(
+                            earlyTypingStartedAt, earlyTypingDelaySec, clock.instant());
+                    OutboundJobQueuedResponse queued = dialogClient.sendMessage(
+                            bubbles,
+                            markRead,
+                            effectivePatience,
+                            replyTo,
+                            holdInChatSec,
+                            offlineDelaySec,
+                            typingCreditSec);
+                    lastVisibleActionByChat.put(target.chatId(), clock.instant());
+                    resolveActiveOneShotDirectives(target.chatId(), queued);
+                    yield ToolExecutionOutcome.terminal(
+                            "send_message",
+                            toJson(queued),
+                            new PacingTelemetry(
+                                    holdInChatSec,
+                                    pacing.dwell().name().toLowerCase(Locale.ROOT),
+                                    effectivePatience,
+                                    pacing.llmClassified()));
+                }
+                case "send_reaction" -> {
+                    Long msgId = asLong(args.get("msg_id"));
+                    if (msgId == null) {
+                        yield ToolExecutionOutcome.error("{\"error\":\"msg_id is required\"}");
+                    }
+                    String emoji = asString(args.get("emoji"));
+                    Boolean markRead = asBoolean(args.get("mark_read"));
+                    double nextFocus = focusPacingEngine.recordOutboundAck(target.chatId(), clock.instant());
+                    double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(nextFocus);
+                    double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(nextFocus);
+                    OutboundJobQueuedResponse queued = dialogClient.sendReaction(
+                            msgId, emoji, markRead, target.typingPatience(), holdInChatSec, offlineDelaySec);
+                    lastVisibleActionByChat.put(target.chatId(), clock.instant());
+                    yield ToolExecutionOutcome.terminal(
+                            "send_reaction",
+                            toJson(queued),
+                            new PacingTelemetry(holdInChatSec, null, target.typingPatience(), null));
+                }
+                case "edit_message" -> {
+                    Long msgId = asLong(args.get("msg_id"));
+                    String text = asString(args.get("text"));
+                    if (msgId == null || text == null || text.isBlank()) {
+                        yield ToolExecutionOutcome.error("{\"error\":\"msg_id and text are required\"}");
+                    }
+                    OutboundJobQueuedResponse queued = dialogClient.editMessage(msgId, text);
+                    lastVisibleActionByChat.put(target.chatId(), clock.instant());
+                    yield ToolExecutionOutcome.terminal("edit_message", toJson(queued));
+                }
+                case "delete_message" -> {
+                    Long msgId = asLong(args.get("msg_id"));
+                    if (msgId == null) {
+                        yield ToolExecutionOutcome.error("{\"error\":\"msg_id is required\"}");
+                    }
+                    OutboundJobQueuedResponse queued = dialogClient.deleteMessage(msgId);
+                    lastVisibleActionByChat.put(target.chatId(), clock.instant());
+                    yield ToolExecutionOutcome.terminal("delete_message", toJson(queued));
+                }
+                case "mark_as_read" -> {
+                    Long upTo = asLong(args.get("up_to_msg_id"));
+                    if (upTo == null) {
+                        yield ToolExecutionOutcome.error("{\"error\":\"up_to_msg_id is required\"}");
+                    }
+                    double nextFocus = focusPacingEngine.recordOutboundAck(target.chatId(), clock.instant());
+                    double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(nextFocus);
+                    double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(nextFocus);
+                    OutboundJobQueuedResponse queued = dialogClient.markAsRead(upTo, holdInChatSec, offlineDelaySec);
+                    lastVisibleActionByChat.put(target.chatId(), clock.instant());
+                    yield ToolExecutionOutcome.terminal(
+                            "mark_as_read",
+                            toJson(queued),
+                            new PacingTelemetry(holdInChatSec, null, null, null));
+                }
+                case "save_shadow_draft" -> {
+                    List<String> bubbles = extractBubbles(args.get("bubbles"));
+                    if (bubbles.isEmpty()) {
+                        yield ToolExecutionOutcome.error("{\"error\":\"bubbles must contain at least one non-blank string\"}");
+                    }
+                    String notes = asString(args.get("notes"));
+                    Long triggerMsgId = burstMessages.isEmpty() ? null : burstMessages.getLast().msgId();
+                    ShadowDraft draft = new ShadowDraft(
+                            "draft-" + UUID.randomUUID().toString().substring(0, 12),
+                            target.chatId(),
+                            toJson(bubbles),
+                            notes,
+                            "pending",
+                            triggerMsgId,
+                            clock.instant(),
+                            null);
+                    shadowDraftRepository.insert(draft);
+                    shadowDraftNotifier.notifyCreated(draft, policy, target.displayName());
+                    yield ToolExecutionOutcome.terminal(
+                            "save_shadow_draft", toJson(Map.of("draft_id", draft.draftId(), "status", "pending")));
+                }
+                case "escalate_to_owner" -> {
+                    String reason = asString(args.get("reason"));
+                    String summary = asString(args.get("summary"));
+                    if (reason == null || reason.isBlank()) {
+                        reason = target.pendingEscalation() != null
+                                ? target.pendingEscalation().reason()
+                                : "unspecified";
+                    }
+                    EscalationRequest.MediaThumbnail thumbnail = target.pendingEscalation() != null
+                            ? target.pendingEscalation().thumbnail()
+                            : null;
+                    EscalationRequest req = new EscalationRequest(
+                            target.chatId(),
+                            target.displayName(),
+                            policy,
+                            unreadCount,
+                            reason,
+                            summary == null ? "" : summary,
+                            asString(args.get("suggested_reply")),
+                            extractBubbles(args.get("soft_stall_bubbles")),
+                            target.typingPatience(),
+                            thumbnail,
+                            target.recentlyInChat());
+                    escalationHandler.handle(req, dialogClient);
+                    yield ToolExecutionOutcome.terminal(
+                            "escalate_to_owner", toJson(Map.of("status", "escalated", "reason", reason)));
+                }
+                case "noop" -> ToolExecutionOutcome.terminal(
+                        "noop", toJson(Map.of("status", "noop", "reason", Objects.requireNonNullElse(asString(args.get("reason")), ""))));
+                case "list_jailed_docs" -> {
+                    if (!jailedDocumentStore.isAvailable()) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "Document jail is not configured or unavailable")));
+                    }
+                    try {
+                        JailedDocumentStore.JailedDocListResult result = jailedDocumentStore.listDocs();
+                        yield ToolExecutionOutcome.nonTerminal(toJson(result));
+                    } catch (JailedDocumentException ex) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", ex.getMessage())));
+                    }
+                }
+                case "read_jailed_doc" -> {
+                    String path = asString(args.get("path"));
+                    if (path == null || path.isBlank()) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "path is required")));
+                    }
+                    if (!jailedDocumentStore.isAvailable()) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "Document jail is not configured or unavailable")));
+                    }
+                    try {
+                        JailedDocumentStore.JailedDocReadResult result = jailedDocumentStore.readDoc(path);
+                        yield ToolExecutionOutcome.nonTerminal(toJson(result));
+                    } catch (JailedDocumentException ex) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", ex.getMessage())));
+                    }
+                }
+                case "web_search" -> {
+                    String query = asString(args.get("query"));
+                    if (query == null || query.isBlank()) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "query is required")));
+                    }
+                    if (!webSearchClient.isAvailable()) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "web_search is disabled or not configured")));
+                    }
+                    try {
+                        WebSearchClient.WebSearchResponse result = webSearchClient.search(query);
+                        yield ToolExecutionOutcome.nonTerminal(toJson(Map.of(
+                                "query", result.query(),
+                                "result_count", result.results().size(),
+                                "truncated", result.truncated(),
+                                "results", result.formattedOutput())));
+                    } catch (WebSearchException | IllegalArgumentException ex) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", ex.getMessage())));
+                    }
+                }
+                default -> ToolExecutionOutcome.error("{\"error\":\"Unknown tool: " + call.name() + "\"}");
+            };
+        } catch (TgCadenceToolException ex) {
+            if (ex.isSilentAbort()) {
+                // ADR 0004 §4, ADR 0005 §2: treat [human_takeover_active] as a clean silent abort and zero focus.
+                focusPacingEngine.resetOnTakeover(target.chatId());
+                log.info("Cleanly aborting turn for chat_id={} due to [{}]", target.chatId(), ex.reason().code());
+                return ToolExecutionOutcome.takeoverAbort("aborted_human_takeover", toJson(Map.of("aborted", ex.reason().code())));
+            }
+            if (ex.reason() != WritePolicyReason.UNKNOWN) {
+                String action = "aborted_" + ex.reason().code();
+                log.info("Stopping turn for chat_id={} due to write policy reason={}", target.chatId(), ex.reason().code());
+                return ToolExecutionOutcome.takeoverAbort(action, toJson(Map.of("aborted", ex.reason().code())));
+            }
+            return ToolExecutionOutcome.error(toJson(Map.of("error", ex.getMessage())));
+        }
+    }
+
+    private ToolExecutionOutcome handleRecordDirectiveOutcome(
+            Map<String, Object> args, CacheSession session, TurnTarget target) {
+        String rawStatus = asString(args.get("status"));
+        if (rawStatus == null || rawStatus.isBlank()) {
+            return ToolExecutionOutcome.error(toJson(Map.of("error", "status is required")));
+        }
+        String status = rawStatus.strip().toLowerCase(Locale.ROOT);
+        if (!VALID_DIRECTIVE_STATUSES.contains(status)) {
+            return ToolExecutionOutcome.error(toJson(Map.of(
+                    "error", "status must be one of: confirmed, declined, tentative, needs_owner_input")));
+        }
+
+        String summary = asString(args.get("summary"));
+        if (summary == null || summary.isBlank()) {
+            return ToolExecutionOutcome.error(toJson(Map.of("error", "summary is required")));
+        }
+
+        List<Directive> activeDirectives = directiveRepository.findActiveByChatId(target.chatId());
+        if (activeDirectives.isEmpty()) {
+            return ToolExecutionOutcome.error(toJson(Map.of(
+                    "error", "No active directive exists for chat_id=" + target.chatId())));
+        }
+
+        String requestedId = asString(args.get("directive_id"));
+        Directive targetDirective;
+        if (requestedId == null || requestedId.isBlank()) {
+            if (activeDirectives.size() > 1) {
+                return ToolExecutionOutcome.error(toJson(Map.of(
+                        "error", "directive_id is required when multiple active directives exist")));
+            }
+            targetDirective = activeDirectives.getFirst();
+        } else {
+            String trimmedId = requestedId.strip();
+            targetDirective = activeDirectives.stream()
+                    .filter(d -> d.directiveId().equals(trimmedId))
+                    .findFirst()
+                    .orElse(null);
+            if (targetDirective == null) {
+                return ToolExecutionOutcome.error(toJson(Map.of(
+                        "error", "Active directive not found: " + trimmedId)));
+            }
+        }
+
+        Long evidenceMsgId = asLong(args.get("evidence_msg_id"));
+        String evidenceQuote = asString(args.get("evidence_quote"));
+        String cleanQuote = (evidenceQuote == null || evidenceQuote.isBlank()) ? null : evidenceQuote.strip();
+
+        // ADR 0004 §5 anti-completion-bias validation: peer-answered outcomes require post-directive peer evidence.
+        if (!"needs_owner_input".equals(status)) {
+            if (evidenceMsgId == null) {
+                return ToolExecutionOutcome.error(toJson(Map.of(
+                        "error", "evidence_msg_id is required for status '" + status + "'")));
+            }
+            CacheSession.MessageSnapshot snap = session.seenSnapshots().get(evidenceMsgId);
+            if (snap == null) {
+                return ToolExecutionOutcome.error(toJson(Map.of(
+                        "error", "evidence_msg_id " + evidenceMsgId + " does not exist in observed chat messages")));
+            }
+            if (!"peer".equals(snap.origin())) {
+                return ToolExecutionOutcome.error(toJson(Map.of(
+                        "error", "evidence_msg_id " + evidenceMsgId + " must reference a peer message (origin=" + snap.origin() + ")")));
+            }
+            if (snap.timestampSec() < targetDirective.createdAt().getEpochSecond()) {
+                return ToolExecutionOutcome.error(toJson(Map.of(
+                        "error", "evidence_msg_id " + evidenceMsgId + " predates directive creation; cannot resolve prematurely without a post-directive peer reply")));
+            }
+        }
+
+        DirectiveOutcomeRecorder.Result recorded = directiveOutcomeRecorder.recordOutcome(
+                targetDirective.directiveId(), status, summary.strip(), evidenceMsgId, cleanQuote);
+        return ToolExecutionOutcome.nonTerminal(toJson(recorded));
+    }
+
+    private void resolveActiveOneShotDirectives(long chatId, OutboundJobQueuedResponse queued) {
+        // ADR 0004 §5: deterministically resolve fire-and-forget one_shot directives only after send_message succeeds.
+        List<Directive> activeDirectives = directiveRepository.findActiveByChatId(chatId);
+        String summary = "One-shot message queued (job_id=" + queued.jobId() + ")";
+        for (Directive directive : activeDirectives) {
+            if (directive.oneShot()) {
+                directiveOutcomeRecorder.recordOutcome(
+                        directive.directiveId(), "confirmed", summary, null, null);
+            }
+        }
+    }
+
+    private record TurnTarget(
+            long chatId,
+            String displayName,
+            String username,
+            String externalPeerId,
+            double typingPatience,
+            boolean recentlyInChat,
+            InboundMediaPipeline.PendingSoftStallEscalation pendingEscalation) {}
+
+    private record DialogEndpoint(String url, String token, String mode) {}
+
+    private record CachedDialogEndpoint(String url, String token, String mode, Instant expiresAt) {}
+
+    private String toJson(Object value) {
+        try {
+            return jsonMapper.writeValueAsString(value);
+        } catch (JacksonException ex) {
+            return "{}";
+        }
+    }
+
+    private static List<String> extractBubbles(Object raw) {
+        if (raw == null) {
+            return List.of();
+        }
+        if (raw instanceof String s) {
+            return s.isBlank() ? List.of() : List.of(s);
+        }
+        if (raw instanceof Collection<?> col) {
+            List<String> result = new ArrayList<>();
+            for (Object item : col) {
+                if (item != null) {
+                    String str = item.toString();
+                    if (!str.isBlank()) {
+                        result.add(str);
+                    }
+                }
+            }
+            return List.copyOf(result);
+        }
+        return List.of();
+    }
+
+    private static String asString(Object value) {
+        return value == null ? null : value.toString();
+    }
+
+    private static Integer asInteger(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Number n) {
+            return n.intValue();
+        }
+        try {
+            return Integer.parseInt(value.toString().trim());
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private static Long asLong(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Number n) {
+            return n.longValue();
+        }
+        try {
+            return Long.parseLong(value.toString().trim());
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private static Boolean asBoolean(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Boolean b) {
+            return b;
+        }
+        return Boolean.parseBoolean(value.toString().trim());
+    }
+
+    private record PacingTelemetry(
+            Double holdInChatSec,
+            String pacingDwell,
+            Double pacingPatience,
+            Boolean pacingLlmClassified) {}
+
+    private record ToolExecutionOutcome(
+            boolean terminal,
+            boolean abortedByTakeover,
+            boolean isError,
+            String terminalAction,
+            String resultJson,
+            PacingTelemetry pacing) {
+
+        static ToolExecutionOutcome nonTerminal(String json) {
+            return new ToolExecutionOutcome(false, false, false, null, json, null);
+        }
+
+        static ToolExecutionOutcome terminal(String action, String json) {
+            return new ToolExecutionOutcome(true, false, false, action, json, null);
+        }
+
+        static ToolExecutionOutcome terminal(String action, String json, PacingTelemetry pacing) {
+            return new ToolExecutionOutcome(true, false, false, action, json, pacing);
+        }
+
+        static ToolExecutionOutcome takeoverAbort(String action, String json) {
+            return new ToolExecutionOutcome(true, true, true, action, json, null);
+        }
+
+        static ToolExecutionOutcome error(String json) {
+            return new ToolExecutionOutcome(false, false, true, null, json, null);
+        }
+    }
+}

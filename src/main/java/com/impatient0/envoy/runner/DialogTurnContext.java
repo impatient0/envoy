@@ -1,0 +1,88 @@
+package com.impatient0.envoy.runner;
+
+import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+
+/**
+ * Execution context passed to {@link TurnHandler} on a per-{@code chat_id} virtual thread.
+ */
+public final class DialogTurnContext {
+
+    private final long chatId;
+    private final DialogTurnTrigger trigger;
+    private final IncomingBurstWebhookPayload latestBurst;
+    private final List<IncomingBurstWebhookPayload> coalescedBursts;
+    private final BooleanSupplier cancelledSignal;
+    private final AtomicReference<DialogTurnTrigger.WakeTerminalStatus> wakeOutcome = new AtomicReference<>();
+
+    public DialogTurnContext(
+            long chatId,
+            IncomingBurstWebhookPayload latestBurst,
+            List<IncomingBurstWebhookPayload> coalescedBursts,
+            BooleanSupplier cancelledSignal) {
+        this(
+                new DialogTurnTrigger.IncomingBurstTrigger(
+                        Objects.requireNonNull(latestBurst, "latestBurst must not be null")),
+                coalescedBursts,
+                cancelledSignal);
+        if (chatId != latestBurst.chatId()) {
+            throw new IllegalArgumentException("chatId must match latestBurst.chatId()");
+        }
+    }
+
+    public DialogTurnContext(
+            DialogTurnTrigger trigger,
+            List<IncomingBurstWebhookPayload> coalescedBursts,
+            BooleanSupplier cancelledSignal) {
+        this.trigger = Objects.requireNonNull(trigger, "trigger must not be null");
+        this.chatId = trigger.chatId();
+        this.latestBurst = trigger instanceof DialogTurnTrigger.IncomingBurstTrigger incoming
+                ? incoming.payload()
+                : null;
+        this.coalescedBursts = coalescedBursts == null ? List.of() : List.copyOf(coalescedBursts);
+        this.cancelledSignal = Objects.requireNonNull(cancelledSignal, "cancelledSignal must not be null");
+    }
+
+    public long chatId() {
+        return chatId;
+    }
+
+    public DialogTurnTrigger trigger() {
+        return trigger;
+    }
+
+    /**
+     * Latest inbound webhook payload when triggered by an immediate {@link DialogTurnTrigger.IncomingBurstTrigger},
+     * or {@code null} for scheduled delayed/proactive wakes.
+     */
+    public IncomingBurstWebhookPayload latestBurst() {
+        return latestBurst;
+    }
+
+    /**
+     * All immediate bursts coalesced into this turn in arrival order (oldest first, {@link #latestBurst()} last).
+     */
+    public List<IncomingBurstWebhookPayload> coalescedBursts() {
+        return coalescedBursts;
+    }
+
+    /**
+     * Returns {@code true} if this turn was superseded by a newer burst or coordinator shutdown.
+     */
+    public boolean isCancelled() {
+        return cancelledSignal.getAsBoolean() || Thread.currentThread().isInterrupted();
+    }
+
+    public void markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus status) {
+        if (status != null) {
+            wakeOutcome.compareAndSet(null, status);
+        }
+    }
+
+    public DialogTurnTrigger.WakeTerminalStatus wakeOutcome() {
+        return wakeOutcome.get();
+    }
+}

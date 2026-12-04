@@ -1,0 +1,441 @@
+# Envoy declarative policy configuration (ADR 0003, ADR 0004, ADR 0005, & ADR 0006).
+# Pre-seeded with global behavioral defaults, Primary Policy Profiles, composable Modifier Overlays, and optional per-chat overrides.
+
+defaults:
+  allow_untagged_active_mode: false
+  typing_patience: 0.65
+  availability_windows:
+    - "08:00-23:30"
+  allow_emergency_quiet_hours_bypass: false
+  availability_jitter: 20m
+  burst_settle:
+    base_min: 1s
+    base_max: 2500ms
+    typing_extend: 4s
+    max_wait: 20s
+  focus:
+    half_life: 150s
+    peer_message_boost: 0.10
+    ack_boost: 0.15
+    in_chat_reconcile_focus: 0.75
+    pickup_exponent: 1.0
+    warm_min_delay: 1s
+    warm_max_delay: 4s
+    high_focus_mean_hold: 75s
+    low_focus_mean_hold: 8s
+    max_hold: 240s
+    hold_shape: 1.8
+    low_focus_mean_offline: 10s
+    high_focus_mean_offline: 30s
+    min_offline: 5s
+    max_offline: 60s
+    early_read_headroom: 45s
+    read_beat_min: 1200ms
+    read_beat_max: 4500ms
+    read_beat_cps: 35.0
+  urgent_min_delay: 1s
+  urgent_max_delay: 60s
+  emergency_min_delay: 0s
+  emergency_max_delay: 5s
+  semantic_classifier:
+    model: ""
+    timeout: 5s
+    max_tokens: 48
+    urgency_enabled: false
+    pacing_enabled: false
+    pacing_timeout: 2s
+    dwell_boosts:
+      low: 0.05
+      normal: 0.30
+      high: 0.60
+    patience_values:
+      low: 0.25
+      normal: 0.65
+      high: 0.90
+  recent_in_chat_window: 10s
+  style_sample_turns: 8
+  stt_model: google/gemini-3-flash-preview
+  stt_extract_tone: false
+  vision_summary_model: same
+  initial_history_budget_tokens: 20000
+  dynamic_context_budget_tokens: 35000
+
+toolpacks:
+  none:
+    tools: []
+  personal:
+    tools:
+      - read_chat
+      - search_chat_history
+      - recall_memory
+      - send_message
+      - send_reaction
+      - edit_message
+      - delete_message
+      - mark_as_read
+  colleague:
+    tools:
+      - read_chat
+      - search_chat_history
+      - recall_memory
+      - list_jailed_docs
+      - read_jailed_doc
+      - send_message
+      - send_reaction
+      - edit_message
+      - delete_message
+      - mark_as_read
+  client:
+    tools:
+      - read_chat
+      - search_chat_history
+      - recall_memory
+      - list_jailed_docs
+      - read_jailed_doc
+      - web_search
+      - send_message
+      - send_reaction
+      - edit_message
+      - delete_message
+      - mark_as_read
+
+primary_profiles:
+  untagged:
+    description: "Fail-closed fallback for contacts with no assigned tags; ignores messages and disables memory sync."
+    priority: 0
+    mode: ignore
+    honcho_sync: false
+    allowed_honcho_scopes: []
+    toolpack: none
+    model: none
+    reasoning_effort: none
+    cache_ttl: 5m
+    session_idle_ttl: 5m
+    cold_start_voice_notes: []
+    early_read_before_llm: never
+    pickup_curve:
+      min_delay: 0s
+      max_delay: 0s
+      urgency_multiplier: 1.0
+    media_rules:
+      unknown_media_action: ignore
+      photo:
+        action: ignore
+        max_size_bytes: 0
+        exceed_action: ignore
+      voice:
+        action: ignore
+        max_duration_sec: 0
+        max_size_bytes: 0
+        exceed_action: ignore
+      audio:
+        action: ignore
+        max_duration_sec: 0
+        max_size_bytes: 0
+        exceed_action: ignore
+      video_note:
+        action: ignore
+        max_duration_sec: 0
+        max_size_bytes: 0
+        exceed_action: ignore
+      video:
+        action: ignore
+        max_duration_sec: 0
+        max_size_bytes: 0
+        exceed_action: ignore
+      gif:
+        action: ignore
+        max_duration_sec: 0
+        max_size_bytes: 0
+        exceed_action: ignore
+      sticker:
+        static_action: ignore
+        animated_action: ignore
+        max_size_bytes: 0
+        exceed_action: ignore
+      document:
+        action: ignore
+        max_size_bytes: 0
+        allowed_extensions: []
+        allowed_mime_types: []
+        exceed_action: ignore
+        disallowed_action: ignore
+
+  friend:
+    description: "Casual personal chats with relaxed daytime/evening windows, short multi-bubble replies, and personal_shareable memory."
+    priority: 20
+    mode: autonomous
+    honcho_sync: true
+    allowed_honcho_scopes:
+      - personal_shareable
+    toolpack: personal
+    model: moonshotai/kimi-k3.1-pro
+    reasoning_effort: low
+    cache_ttl: 5m
+    session_idle_ttl: 5m
+    stt_extract_tone: true
+    cold_start_voice_notes:
+      - "Casual, concise, authentic Telegram phrasing; short multi-bubble replies and natural restraint."
+    instructions:
+      - "Do not invent false concrete claims about the owner's work, accounts, or recent events not present in chat history, memory, or owner profile; keep casual banter light and deflect naturally at a high level rather than escalating minor unknowns."
+    early_read_before_llm: always_after_media_gate
+    pickup_curve:
+      min_delay: 30s
+      max_delay: 20m
+      urgency_multiplier: 0.25
+      availability_windows:
+        - "10:00-23:30"
+      allow_emergency_quiet_hours_bypass: true
+    media_rules:
+      unknown_media_action: decline_naturally
+      photo:
+        action: process
+        max_size_bytes: 10485760
+        exceed_action: decline_naturally
+      voice:
+        action: process
+        max_duration_sec: 180
+        max_size_bytes: 10485760
+        exceed_action: escalate
+      audio:
+        action: process
+        max_duration_sec: 300
+        max_size_bytes: 15728640
+        exceed_action: escalate
+      video_note:
+        action: process
+        max_duration_sec: 90
+        max_size_bytes: 15728640
+        exceed_action: escalate
+      video:
+        action: process
+        max_duration_sec: 45
+        max_size_bytes: 20971520
+        exceed_action: escalate
+      gif:
+        action: process
+        max_duration_sec: 20
+        max_size_bytes: 10485760
+        exceed_action: ignore
+      sticker:
+        static_action: process
+        animated_action: process
+        max_size_bytes: 2097152
+        exceed_action: ignore
+      document:
+        action: process
+        max_size_bytes: 5242880
+        allowed_extensions:
+          - .pdf
+          - .txt
+          - .md
+          - .csv
+          - .docx
+          - .xlsx
+        allowed_mime_types:
+          - application/pdf
+          - text/plain
+          - text/markdown
+          - text/csv
+          - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+          - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+        exceed_action: escalate
+        disallowed_action: escalate
+
+  colleague:
+    description: "Work-hours professional communication with work memory scope, jailed doc access, and conservative escalation."
+    priority: 30
+    mode: autonomous
+    honcho_sync: true
+    allowed_honcho_scopes:
+      - work
+    toolpack: colleague
+    model: anthropic/claude-sonnet-5.5
+    reasoning_effort: low
+    cache_ttl: 1h
+    session_idle_ttl: 1h
+    cold_start_voice_notes:
+      - "Polite, direct, concise professional warmth; clear commitments and follow-ups."
+    instructions:
+      - "Never guess or fabricate technical, schedule, or commitment details not grounded in chat history, memory, owner profile, or tools; escalate to the owner when uncertain."
+    early_read_before_llm: in_chat_only
+    pickup_curve:
+      min_delay: 2m
+      max_delay: 15m
+      urgency_multiplier: 0.3
+      availability_windows:
+        - "08:30-19:30"
+    media_rules:
+      unknown_media_action: escalate
+      photo:
+        action: process
+        max_size_bytes: 10485760
+        exceed_action: escalate
+      voice:
+        action: process
+        max_duration_sec: 240
+        max_size_bytes: 15728640
+        exceed_action: escalate
+      audio:
+        action: process
+        max_duration_sec: 300
+        max_size_bytes: 15728640
+        exceed_action: escalate
+      video_note:
+        action: process
+        max_duration_sec: 90
+        max_size_bytes: 15728640
+        exceed_action: escalate
+      video:
+        action: process
+        max_duration_sec: 45
+        max_size_bytes: 20971520
+        exceed_action: escalate
+      gif:
+        action: ignore
+        max_duration_sec: 15
+        max_size_bytes: 5242880
+        exceed_action: ignore
+      sticker:
+        static_action: process
+        animated_action: process
+        max_size_bytes: 2097152
+        exceed_action: ignore
+      document:
+        action: process
+        max_size_bytes: 15728640
+        allowed_extensions:
+          - .pdf
+          - .txt
+          - .md
+          - .csv
+          - .docx
+          - .xlsx
+        allowed_mime_types:
+          - application/pdf
+          - text/plain
+          - text/markdown
+          - text/csv
+          - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+          - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+        exceed_action: escalate
+        disallowed_action: escalate
+
+  client:
+    description: "External client communication with fast business-hours pickup, web search, and strict anti-overcommitment rules."
+    priority: 40
+    mode: autonomous
+    honcho_sync: true
+    allowed_honcho_scopes:
+      - work
+    toolpack: client
+    model: anthropic/claude-sonnet-5.5
+    reasoning_effort: medium
+    cache_ttl: 1h
+    session_idle_ttl: 1h
+    cold_start_voice_notes:
+      - "Clear, courteous, reliable business communication; never overcommit timelines or pricing."
+    instructions:
+      - "Never guess or fabricate pricing, timelines, deliverables, or factual commitments not grounded in chat history, memory, owner profile, or tools; escalate to the owner when uncertain."
+    early_read_before_llm: in_chat_only
+    pickup_curve:
+      min_delay: 1m
+      max_delay: 10m
+      urgency_multiplier: 0.25
+      availability_windows:
+        - "09:00-20:00"
+    media_rules:
+      unknown_media_action: escalate
+      photo:
+        action: process
+        max_size_bytes: 10485760
+        exceed_action: escalate
+      voice:
+        action: process
+        max_duration_sec: 240
+        max_size_bytes: 15728640
+        exceed_action: escalate
+      audio:
+        action: process
+        max_duration_sec: 300
+        max_size_bytes: 15728640
+        exceed_action: escalate
+      video_note:
+        action: process
+        max_duration_sec: 90
+        max_size_bytes: 15728640
+        exceed_action: escalate
+      video:
+        action: process
+        max_duration_sec: 45
+        max_size_bytes: 20971520
+        exceed_action: escalate
+      gif:
+        action: ignore
+        max_duration_sec: 15
+        max_size_bytes: 5242880
+        exceed_action: ignore
+      sticker:
+        static_action: process
+        animated_action: process
+        max_size_bytes: 2097152
+        exceed_action: ignore
+      document:
+        action: process
+        max_size_bytes: 20971520
+        allowed_extensions:
+          - .pdf
+          - .txt
+          - .md
+          - .csv
+          - .docx
+          - .xlsx
+        allowed_mime_types:
+          - application/pdf
+          - text/plain
+          - text/markdown
+          - text/csv
+          - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+          - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+        exceed_action: escalate
+        disallowed_action: escalate
+
+modifiers:
+  vip:
+    description: "Fast 24/7 pickup with medium reasoning effort and emergency quiet-hours bypass."
+    priority: 10
+    reasoning_effort: medium
+    pickup_curve:
+      min_delay: 15s
+      max_delay: 2m
+      availability_windows:
+        - "00:00-23:59"
+      allow_emergency_quiet_hours_bypass: true
+
+  1h_cache:
+    description: "Extends prompt-cache TTL and session idle retention to 1 hour for high-frequency chats."
+    priority: 20
+    cache_ttl: 1h
+    session_idle_ttl: 1h
+
+  instant_pickup:
+    description: "Near-instant 0–5s pickup with 24/7 availability for live testing or urgent threads."
+    priority: 30
+    pickup_curve:
+      min_delay: 0s
+      max_delay: 5s
+      availability_windows:
+        - "00:00-23:59"
+
+  shadow:
+    description: "Forces shadow_draft mode so every reply queues for owner approval before sending."
+    priority: 90
+    mode: shadow_draft
+
+  no_honcho:
+    description: "Disables passive Honcho memory mirroring and revokes all recall_memory scopes."
+    priority: 100
+    honcho_sync: false
+    allowed_honcho_scopes: []
+
+chat_overrides: {}

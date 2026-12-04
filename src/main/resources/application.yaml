@@ -1,0 +1,158 @@
+spring:
+  application:
+    name: envoy
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: jdbc:sqlite:data/envoy.db
+    driver-class-name: org.sqlite.JDBC
+    hikari:
+      pool-name: envoy-sqlite
+      maximum-pool-size: 4
+  flyway:
+    enabled: true
+    locations:
+      - classpath:db/migration
+
+server:
+  port: 8770
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+envoy:
+  policy:
+    config-path: config/policies.yaml
+  webhook:
+    secret: ${TG_CADENCE_WEBHOOK_SECRET:}
+    replay-window: 300s
+  tg-cadence:
+    base-url: ${TG_CADENCE_BASE_URL:http://127.0.0.1:8765}
+    control-token: ${TG_CADENCE_CONTROL_TOKEN:}
+    ro-token: ${TG_CADENCE_RO_TOKEN:}
+    connect-timeout: 5s
+    request-timeout: 15s
+  llm:
+    default-provider: ${ENVOY_LLM_DEFAULT_PROVIDER:openrouter}
+    connect-timeout: 10s
+    request-timeout: 60s
+    providers:
+      openrouter:
+        preset: openrouter
+        base-url: ${OPENROUTER_BASE_URL:https://openrouter.ai/api/v1}
+        api-key: ${OPENROUTER_API_KEY:}
+        max-tokens: 2048
+        app-title: Envoy
+      anthropic:
+        preset: anthropic
+        base-url: ${ANTHROPIC_BASE_URL:https://api.anthropic.com}
+        api-key: ${ANTHROPIC_API_KEY:}
+        anthropic-version: 2023-06-01
+        max-tokens: 2048
+      google:
+        preset: google
+        base-url: ${GOOGLE_GEMINI_BASE_URL:https://generativelanguage.googleapis.com/v1beta/openai}
+        api-key: ${GEMINI_API_KEY:}
+        max-tokens: 2048
+      moonshot:
+        preset: moonshot
+        base-url: ${MOONSHOT_BASE_URL:https://api.moonshot.ai/v1}
+        api-key: ${MOONSHOT_API_KEY:}
+        max-tokens: 2048
+      aitunnel:
+        preset: aitunnel
+        base-url: ${AITUNNEL_BASE_URL:https://api.aitunnel.ru/v1}
+        api-key: ${AITUNNEL_API_KEY:}
+        max-tokens: 2048
+    model-routes:
+      "[moonshotai/kimi-k3.1-pro]":
+        provider: openrouter
+        openrouter-provider:
+          order:
+            - wafer
+            - relace
+          allow-fallbacks: true
+  runner:
+    owner-profile-path: ${ENVOY_OWNER_PROFILE_PATH:config/owner-profile.md}
+    timezone: ${ENVOY_TIMEZONE:+03:00}
+    max-initial-history-messages: 250
+    max-session-turns: 40
+    max-tool-rounds: 5
+    soft-stall-allowed-reasons:
+      - large_video
+      - oversized_media
+      - unsupported_media
+      - vision_unsupported
+      - capability_limit
+      - tool_unavailable
+      - owner_lookup_required
+    soft-stall-poll-interval: 1s
+    soft-stall-drain-timeout: 60s
+  scheduler:
+    enabled: ${ENVOY_SCHEDULER_ENABLED:true}
+    poll-interval: 5s
+    token-refresh-margin: 60s
+    token-ttl-sec: 900
+  hermes:
+    webhook-url: ${HERMES_WEBHOOK_URL:}
+    webhook-secret: ${HERMES_WEBHOOK_SECRET:}
+    connect-timeout: 3s
+    request-timeout: 10s
+    max-attempts: 3
+    retry-base-delay: 1s
+  mcp-server:
+    endpoint: ${ENVOY_MCP_ENDPOINT:/mcp}
+    token: ${ENVOY_MCP_TOKEN:}
+  admin:
+    token: ${ENVOY_ADMIN_TOKEN:}
+    ui-enabled: ${ENVOY_ADMIN_UI_ENABLED:true}
+    cookie-secure: ${ENVOY_ADMIN_COOKIE_SECURE:auto}
+    session-ttl: ${ENVOY_ADMIN_SESSION_TTL:24h}
+  missions:
+    deadline-sweep-enabled: ${ENVOY_MISSION_DEADLINE_SWEEP_ENABLED:true}
+    deadline-sweep-interval: 15s
+  honcho:
+    enabled: ${ENVOY_HONCHO_ENABLED:false}
+    base-url: ${ENVOY_HONCHO_BASE_URL:http://127.0.0.1:8000}
+    api-key: ${ENVOY_HONCHO_API_KEY:}
+    workspace-id: ${ENVOY_HONCHO_WORKSPACE_ID:envoy}
+    owner-peer-id: ${ENVOY_HONCHO_OWNER_PEER_ID:owner}
+    envoy-peer-id: ${ENVOY_HONCHO_ENVOY_PEER_ID:envoy_proxy}
+    connect-timeout: 3s
+    request-timeout: 10s
+    chat-timeout: 45s
+    sync-interval: 60s
+    sync-initial-delay: 60s
+    max-conclusions: 25
+    chat-reasoning-level: low
+  tools:
+    docs-jail:
+      root-dir: ${DOCS_JAIL_DIR:}
+      max-depth: 4
+      max-files: 200
+      max-read-bytes: 65536
+    web-search:
+      enabled: ${ENVOY_WEB_SEARCH_ENABLED:false}
+      provider: ${ENVOY_WEB_SEARCH_PROVIDER:tavily}
+      base-url: ${TAVILY_BASE_URL:https://api.tavily.com}
+      api-key: ${TAVILY_API_KEY:}
+      max-results: 5
+      connect-timeout: 5s
+      request-timeout: 10s
+      max-output-bytes: 8192
+  media:
+    download-timeout: 15s
+    download-max-bytes: 26214400
+    ffmpeg:
+      binary: ffmpeg
+      timeout: 30s
+      max-keyframes: 4
+      max-frame-width: 1024
+      jpeg-quality: 4
+    vision-summary:
+      timeout: 20s
+      context-message-count: 8

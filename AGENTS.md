@@ -1,0 +1,185 @@
+<!-- AGENT-RIG:START -->
+<!-- Managed by `rig init` / `rig update`. Do not edit between AGENT-RIG:START and AGENT-RIG:END. -->
+# Universal Agentic Engineering Rules (`agent-rig`)
+
+## Epistemic Hygiene & Investigation First
+
+Never speculate about code, configuration, or behavior you have not opened and read.
+During direct interactive pairing, state the root cause and cite the exact file and line that proves it before proposing or executing a fix.
+When preparing tasks for autonomous delegation, ground requirements against live core files and existing ADRs until zero open product, UX, or architectural decisions remain before writing a task brief.
+If a requirement has genuine ambiguity that changes data structures, public interfaces, runtime schemas, or user-visible behavior, stop and ask a brief, direct question before writing code.
+When implementing a non-obvious domain invariant or ADR decision in code, add a concise comment next to the code citing the governing doc or ADR during implementation.
+Do not gold-plate, add speculative abstractions, or refactor adjacent code outside the task scope.
+
+---
+
+## Session-Per-Worktree Isolation
+
+By default, parallel agent sessions never share a working tree:
+
+1. **Root checkout stays attached to `main` as a merge-only trunk for code** and code files are never edited directly.
+   Documentation, backlog, and project context files (`docs/`, `README.md`, `AGENTS.md`) may be edited and committed directly on `main`, guarded by automated doc linters in `.rig/hooks/pre-commit`.
+   `hooks/guard-main-checkout-edits.mjs` blocks direct code edits and edits to the demarcated agent-rig block in `AGENTS.md`, and `.rig/hooks/pre-commit` (along with `.rig/hooks/pre-merge-commit`) ensures only Cold-Verifier-stamped merge commits, verified doc-only commits, or `.rig/` / vendored harness asset updates land on `main`.
+   Standard operations (`git pull`, `git status`) work natively in the root checkout.
+2. **Work happens in a linked git worktree** on a `<type>/<slug>` branch (`feature/<slug>`, `fix/<slug>`, `docs/<slug>`, `chore/<slug>`):
+   - When dispatching subagents, spawn each Worker in an isolated worktree using the harness's native worktree-isolation option (or create a worktree under `.worktrees/<slug>`).
+   - When working directly in a session, enter a linked worktree via the harness's native worktree tool or `git worktree add .worktrees/<slug> -b <type>/<slug>` before editing any file.
+   - If the repository has a `node_modules` directory at the root, symlink it into the worktree (`ln -s ../../node_modules node_modules`) unless the branch modifies dependencies.
+     `hooks/guard-symlinked-node-modules.mjs` blocks `npm`/`pnpm`/`yarn`/`bun` installs against a symlinked `node_modules`.
+3. **Merging to `main` happens only when requested by the user**:
+   - **Local single-developer workflow:**
+     Merges verified worktree branches in the attached root checkout via [`skills/merge-to-main/SKILL.md`](skills/merge-to-main/SKILL.md).
+   - **Multi-developer / team Pull Request workflow:**
+     Still develops and verifies every slice inside an isolated linked worktree (`<type>/<slug>`) and runs the Cold Verifier ([`agents/verifier.md`](agents/verifier.md)).
+     When authorized by the user, push the worktree branch to the remote to open a Pull Request verified by CI (`rig-verify.yml`, seeded from templates/ci/rig-verify.yml) before merging into `main`.
+     After merge, the root checkout runs `git pull` and removes the linked worktree.
+
+---
+
+## Two-Gear Execution Model & `Executor != Verifier`
+
+Work is structured into two explicit, user-selected operational gears while preserving `Executor != Verifier` and session-per-worktree isolation across both gears:
+
+1. **Gear 1 — Interactive Pairing (Default Mode):**
+   The main session operates as a hands-on **Player-Coach** in the `architect` tier.
+   It reads code deeply alongside the user, co-designs domain contracts, algorithms, and interfaces, edits files directly inside a linked git worktree, and commits with `Unmandated-call:` trailers.
+   Before declaring a slice complete or merging to `main`, it must spawn a fresh **Verifier** subagent governed by [`agents/verifier.md`](agents/verifier.md) with command execution enabled to run the verification gate live in the worktree without editing files.
+2. **Gear 2 — Autonomous Dispatch ([`skills/dispatch/SKILL.md`](skills/dispatch/SKILL.md)):**
+   Invoked explicitly when the user requests `/dispatch`, "sweep the backlog", or runs a multi-slice implementation plan.
+   The main session operates as a **Tech Lead Orchestrator**:
+   it grounds candidate items only until the `Open Decisions = 0` boundary, partitions tasks into **Bucket 1 (Dispatch Now)** and **Bucket 2 (Ask User First)**, dispatches isolated **Worker** subagents governed by [`agents/worker.md`](agents/worker.md) in linked worktrees, and audits each completed Worker branch with a fresh **Verifier** subagent.
+   The Tech Lead must stop investigating as soon as high-level ambiguity is cleared rather than pre-solving local implementation details or writing code in Task Briefs, must verify a clean `main` working tree before spawning subagents, must dispatch independent slices concurrently while sequencing slices that have functional dependencies or anticipated structural/code-motion conflicts, and updates the backlog (`docs/`) directly on `main` after a wave is merged rather than delegating backlog edits to Workers.
+
+### Human-Gated Boundaries (UI & Domain Contracts)
+
+Autonomous subagents may not mutate visual layouts or system contracts without prior human authorization:
+- **UI & Interaction Boundary:**
+  Governed by [`rules/ui-change-gate.md`](rules/ui-change-gate.md).
+- **Domain & Schema Contract Boundary:**
+  Governed by [`rules/contract-change-gate.md`](rules/contract-change-gate.md).
+
+### Execution Tiers & Subagent Model Selection
+
+Work is structured across four canonical execution tiers whose active model and effort bindings are configured per harness via `rig profile` (and hydrated into your harness's active skills and subagent definitions):
+- **`architect`**: Main session / Tech Lead, interactive milestone and backlog grounding ([`skills/ground/SKILL.md`](skills/ground/SKILL.md)), triage, backlog management, doc auditing ([`skills/doc-audit/SKILL.md`](skills/doc-audit/SKILL.md)), repo onboarding ([`skills/rig-onboard/SKILL.md`](skills/rig-onboard/SKILL.md)), session wrap-up ([`skills/wrap-up/SKILL.md`](skills/wrap-up/SKILL.md)), ADR authoring, and handling Worker stop triggers.
+- **`worker`**: Isolated implementation subagents running in linked worktrees governed by [`agents/worker.md`](agents/worker.md).
+- **`verifier`**: Cold audit subagent governed by [`agents/verifier.md`](agents/verifier.md).
+- **`utility`**: Fast mechanical procedures ([`skills/merge-to-main/SKILL.md`](skills/merge-to-main/SKILL.md), [`skills/rig-update/SKILL.md`](skills/rig-update/SKILL.md), [`skills/secure-credential-handoff/SKILL.md`](skills/secure-credential-handoff/SKILL.md)) and targeted read-only research subagents.
+  Whenever launching a subagent, explicitly pass the tier's resolved subagent model selector from the hydrated subagent definition or skill instructions (or query `rig model resolve <role>`) rather than defaulting to `inherit`.
+
+---
+
+## CLI Entry Points (`rig`)
+
+Agents can discover and run core `rig` CLI commands directly across sessions and worktrees:
+- `rig status [<target-dir>]` — inspect repository rig configuration, active hooks, and installed skills.
+- `rig check-docs [<target-dir>] [--fix]` — verify internal Markdown link resolution, heading anchors, and doc reachability (pass `--fix` to refresh managed documentation index blocks).
+- `rig reflow-docs [<target-dir>] [--check]` — enforce or verify one-sentence-per-line Markdown formatting.
+- `rig attach [<target-dir>]` — configure `core.hooksPath .rig/hooks`, attach `main` in the root checkout, and register a cloned repository without creating scaffolding worktrees.
+- `rig verify-stamp [<target-dir>]` — record a Cold Verifier pass stamp (`<git-common-dir>/rig/verified/<head-sha>.json`, with automatic fallback to `${XDG_CACHE_HOME:-~/.cache}/agent-rig/verified/` when `.git` is mounted read-only) on a clean non-`main` branch before merging.
+- `rig allow remote <host> [--ttl <duration> | --permanent]` — temporarily allowlist a remote host in `<git-common-dir>/rig/allowed-remotes.json` (default `24h`, shared across worktrees; use `--list`, `--revoke <host>`, or `--clear` to inspect or revoke, or annotate exact `Host` stanzas in `~/.ssh/config` with `# agent-rig: allow` as a permanent manual fallback).
+- `rig update [--all] [--repo <target-dir>]` — refresh global harness plugins, check initialized repositories for pending updates, or selectively update clean repositories ([`skills/rig-update/SKILL.md`](skills/rig-update/SKILL.md)).
+- `rig eject [<target-dir>]` — cleanly remove `.rig/` and unset `core.hooksPath` while preserving `AGENTS.md` and `docs/`.
+
+---
+
+## Commit Discipline & Attribution Trailers
+
+- Use Conventional Commits (`feat(scope): ...`, `fix(scope): ...`, `docs: ...`, `test: ...`, `chore: ...`).
+- Keep commits atomic: one logical slice per commit, with tests passing before commit.
+- On delegated or autonomous slices, record `Unmandated-call: <choice> — <rationale> (<file>:<line>)` (or `Unmandated-call: none`) on every commit per the canonical trailer rules, positive/negative examples, and Stop Trigger #2 boundary in [`agents/worker.md`](agents/worker.md).
+
+---
+
+## Documentation Graph Rules
+
+Every Markdown file in a rigged repository follows two mechanical invariants enforced by `scripts/check-doc-links.mjs` and `scripts/reflow-docs.mjs` plus one authority hierarchy:
+
+1. **One sentence per line:**
+   Do not hard-wrap mid-sentence or put multiple sentences on one line.
+2. **Resolved, reachable link graph:**
+   - Every relative link and `#fragment` heading anchor must resolve.
+   - Cross-references to repo docs must use standard Markdown links, never wiki-style brackets, wildcard globs, or bare backticked doc paths.
+   - Every file under `docs/` must be reachable from `AGENTS.md`, `CLAUDE.md`, a `SKILL.md` file under `skills/`, or a rule file under `rules/`.
+   - Every backticked repo path (`src/...`, `scripts/...`, `bin/...`, `hooks/...`, `skills/...`, `agents/...`) must exist on disk or be struck through (`~~\`scripts/removed.mjs\`~~`) when documenting a deletion.
+3. **Truth & authority hierarchy (`docs/` >> code >> `README.md`):**
+   - Normative intent flows from `docs/` (with ADRs under `docs/adr/` as the primary authority for architectural decisions, contracts, schemas, invariants, and rejected alternatives) >> live code (truth for current runtime behavior) >> `README.md` (human overview).
+   - `AGENTS.md` `# Project Context` owns operational facts (build/test commands, environment caveats, concise guardrails) and links *inward* to `docs/`;
+     `README.md`, slice-level backlog docs, and any optional directional `roadmap.md` under `docs/` likewise link *inward* to `docs/adr/`, and an ADR must never depend on `README.md`, the backlog, or a roadmap for normative details.
+   - Keep `docs/` work-tracking lifecycles separate:
+     an optional `roadmap.md` under `docs/` holds directional multi-milestone epics (edited directly on `main` by humans or interactive planning sessions, never dispatched directly), while the repository backlog holds concrete slice-level work items ready for execution or blocked on one concrete condition or decision (use [`skills/ground/SKILL.md`](skills/ground/SKILL.md) to turn a milestone into grounded slices).
+   - When live code and `docs/` disagree, treat it as explicit drift to resolve (fix the code or update/supersede the doc) rather than treating `README.md` as normative or letting `AGENTS.md` outgrow `docs/adr/`.
+<!-- AGENT-RIG:END -->
+
+<!-- AGENT-RIG:DOCS:START -->
+<!-- Managed by `rig update` / `rig check-docs`. Do not edit between AGENT-RIG:DOCS:START and AGENT-RIG:DOCS:END. -->
+## Documentation Index
+
+- [`docs/backlog.md`](docs/backlog.md) — Backlog — Actionability-tiered slice-level engineering backlog for Envoy.
+- [`docs/cadence-protocol.md`](docs/cadence-protocol.md) — Cadence Protocol Specification (`v1`) — Canonical Cadence Protocol v1 wire specification between Envoy and messenger transport connectors.
+- [`docs/deployment.md`](docs/deployment.md) — Deployment Guide — Deployment-tool-agnostic guide for running Envoy in production, covering companion services, network topology, configuration reference, secret pairing, connector and owner control-plane wiring, storage, backups, and upgrades.
+- [`docs/owner-control-protocol.md`](docs/owner-control-protocol.md) — Owner Control Protocol Specification (`v1`) — Canonical Owner Control Protocol v1 wire specification between Envoy and owner control-plane consumers.
+- [`docs/replay-eval.md`](docs/replay-eval.md) — Offline Historical Replay Evaluation Guide — Guide for running Envoy's standalone offline historical replay evaluator (ReplayEvalCli) to benchmark models, reasoning levels, and prompt changes.
+- [`docs/roadmap.md`](docs/roadmap.md) — Roadmap — Directional post-MVP roadmap and multi-slice epics for Envoy.
+- [`docs/adr/README.md`](docs/adr/README.md) — Architecture Decision Records (`docs/adr/`) — Architecture Decision Records governing Envoy's Java 25 runtime stack, three-tier memory and prompt caching, Honcho isolation, policy engine, media pipeline, probabilistic focus pacing, Envoy-owned contact settings, sparse SQLite policy overrides, 3-tier admin dashboard, and bidirectional Hermes orchestration.
+<!-- AGENT-RIG:DOCS:END -->
+
+# Project Context
+
+**Envoy** (`com.impatient0.envoy`) is a single-process **Java 25 LTS** (`Spring Boot` + Virtual Threads, Maven Wrapper `./mvnw`) per-dialog Telegram DM agent runtime, declarative YAML policy engine, passive Honcho memory synchronizer, and bidirectional **Hermes Agent** mission runner.
+It is deployed as a single container on a private container network alongside a Cadence Protocol connector (reference: `tg-cadence` — MTProto transport, SQLite conversation mirror, humanized micro-cadence, and capability tokens), optional self-hosted **Honcho** (PostgreSQL + `pgvector`), and an owner control plane (reference: **Hermes Agent** — owner Telegram control plane and scheduler), independent of any specific host or provisioning pipeline ([`docs/deployment.md`](docs/deployment.md)).
+
+Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`docs/cadence-protocol.md`](docs/cadence-protocol.md), and [`docs/owner-control-protocol.md`](docs/owner-control-protocol.md), while slice-level work and post-MVP direction live in [`docs/backlog.md`](docs/backlog.md) and [`docs/roadmap.md`](docs/roadmap.md) (summarized for humans in [`README.md`](README.md)):
+- Canonical Cadence Protocol `v1` wire specification (Envoy owns the protocol; messenger transport connectors such as `tg-cadence` vendor and implement it):
+  [`docs/cadence-protocol.md`](docs/cadence-protocol.md).
+- Canonical Owner Control Protocol `v1` wire specification (Envoy owns the protocol; owner control-plane consumers such as Hermes Agent implement it):
+  [`docs/owner-control-protocol.md`](docs/owner-control-protocol.md).
+- Canonical harness-agnostic driving-agent skill for Envoy's Owner Control Protocol (vendored by control-plane deployments; must stay in sync with [`docs/owner-control-protocol.md`](docs/owner-control-protocol.md) and live `/mcp` / webhook behavior):
+  [`skills/envoy/SKILL.md`](skills/envoy/SKILL.md).
+- Java 25 runtime flags, thin-adapter rules, and bidirectional `tg-cadence` / Hermes topology:
+  [`docs/adr/0002-java25-stack-and-system-topology.md`](docs/adr/0002-java25-stack-and-system-topology.md).
+- 4-block session-pinned prompt caching, multi-provider cache affinity, 3-peer Honcho provenance, and Scope firewall:
+  [`docs/adr/0003-memory-prompt-caching-and-honcho-isolation.md`](docs/adr/0003-memory-prompt-caching-and-honcho-isolation.md).
+- YAML multi-tag policy resolution, cache-safe media pipeline, persistent macro-pacing, two-mode stealth escalation, and Hermes missions:
+  [`docs/adr/0004-policy-engine-media-pacing-and-missions.md`](docs/adr/0004-policy-engine-media-pacing-and-missions.md).
+- Unified probabilistic `focus` pacing engine, cross-repo delay boundary (Cadence Protocol `v1.1` raw webhooks + survival-sampled viewport holds + `leave_chat`), policy-gated `early_read_before_llm`, unified `semantic_classifier`, and pure-Java offline pacing simulator:
+  [`docs/adr/0005-focus-pacing-and-cross-repo-delay-boundary.md`](docs/adr/0005-focus-pacing-and-cross-repo-delay-boundary.md).
+- Envoy-owned per-chat settings (`chat_settings`), 3-tier access `mode` / `typing_patience`, pause latch with `last_human_message_at` reconciliation, Cadence Protocol `v1.2` (`control` token + scoped `mint_dialog_token` + `cancel_outbound_jobs`), and Owner Control Protocol `v1.1` (`/mcp` contact management):
+  [`docs/adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md`](docs/adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md).
+- Sparse leaf-path SQLite `policy_overrides` overlay (`CompositePolicyCatalogProvider`), unified per-chat `mode`, `raw_wake_at` pending-wake re-clamping, Owner Control Protocol `v1.3` selective `/mcp` overrides, authenticated `/admin/api/**` (`ENVOY_ADMIN_TOKEN` + signed `HttpOnly` cookie), and React + TypeScript + Vite Dashboard GUI:
+  [`docs/adr/0007-policy-overrides-admin-api-and-dashboard.md`](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md).
+
+## Domain & Java 25 Engineering Invariants
+
+- **Strict transport boundary & wire protocol ownership:**
+  Envoy embeds zero MTProto clients, zero secondary Telegram bots, and zero duplicate conversation mirror tables;
+  `tg-cadence` owns Telegram history and micro-cadence, while Envoy's local SQLite WAL store (`data/envoy.db`, migrated via Flyway) holds strictly Envoy operational state ([ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md)).
+  Envoy is the canonical source of truth for [`docs/cadence-protocol.md`](docs/cadence-protocol.md), [`docs/owner-control-protocol.md`](docs/owner-control-protocol.md), and the harness-agnostic driving-agent skill [`skills/envoy/SKILL.md`](skills/envoy/SKILL.md);
+  any wire-level MCP, webhook, or media-route change must update the corresponding specification (and [`skills/envoy/SKILL.md`](skills/envoy/SKILL.md) for owner-control changes) first and be synced to downstream Cadence connectors (`tg-cadence`, etc.) or owner control-plane consumers (Hermes Agent, etc.).
+- **Java 25 runtime baseline:**
+  Target Java 25 LTS (`<maven.compiler.release>25</maven.compiler.release>`), Spring Boot `4.0.x` (Jackson 3 `tools.jackson.*`), and Jdbi 3 over SQLite WAL (`spring.threads.virtual.enabled=true` relying on JEP 491 non-pinning `synchronized` monitors), `-XX:+UseCompactObjectHeaders` (JEP 519), and Leyden AOT caches (`-XX:AOTCacheOutput` / `-XX:AOTCache`) in container builds ([ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md)).
+  Keep policy/toolpack defaults strictly in YAML (`config/policies.yaml`), never hardcoded in Java loaders.
+- **No Spring AI `ChatClient` / `ChatMemory` magic on the DM prompt path:**
+  Never route per-dialog persona completions through high-level Spring AI `ChatClient` advisors or `ChatMemory` wrappers;
+  use the explicit JDK 25 `HttpClient` + Jackson 3 wire adapters (`OpenAiCompletionsLlmClient` and `AnthropicMessagesLlmClient` behind `LlmRouter`) with provider logistics kept strictly in `src/main/resources/application.yaml` rather than `config/policies.yaml` ([ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md), [ADR 0003](docs/adr/0003-memory-prompt-caching-and-honcho-isolation.md)).
+- **Programmatic per-dialog MCP isolation & zero `MCP_SECRET` sharing:**
+  Per-dialog actors connect exclusively to `tg-cadence`'s `chat_id`-free `/mcp/dialog` surface (and `GET /media/dialog/{msg_id}`) via programmatic `HttpClientStreamableHttpTransport` instances per single-chat Bearer token;
+  Envoy never holds `tg-cadence`'s `MCP_SECRET` and mints scoped single-chat `"ro"` (for `shadow_draft`) or `"rw"` (for `autonomous` and `approve_draft`) tokens solely via `mint_dialog_token(chat_id, mode, ttl_sec)` on `tg-cadence` `/mcp` using `TG_CADENCE_CONTROL_TOKEN` ([ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md), [ADR 0006](docs/adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md)).
+- **Prompt-cache prefix immutability & three-layer prompt separation:**
+  Keep Block 1 mechanics-only (`src/main/resources/prompts/dm-runtime-rules.md` plus optional gitignored `config/owner-profile.md`), freeze `StyleProfile` and additive `instructions` in per-chat Block 2 on wake-up, keep Block 3 strictly append-only, and never mutate in-session image blocks mid-session ([ADR 0003](docs/adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md)).
+- **Honcho 3-peer anti-poisoning, Scope isolation, & Uvicorn HTTP/1.1 hygiene:**
+  Enforce 3-peer provenance (`envoy_peer` with `observe_me = false`), enroll each DM session strictly into per-chat scope `tg_dm_<chat_id>`, bound recall via `HonchoScopeFirewall` (mutually exclusive `session_id` vs. `scope`), and pin cleartext `http://` Honcho calls to `HTTP_1_1` with split connect/request/chat timeouts ([ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md), [ADR 0003](docs/adr/0003-memory-prompt-caching-and-honcho-isolation.md)).
+- **Stealth escalation & takeover race discipline:**
+  Never expose `get_job_status`, `get_message_media`, `leave_chat`, or `cancel_outbound_jobs` to the LLM (`ToolpackShaper.FORBIDDEN_LLM_TOOLS`);
+  drain `send_message` via runner-internal `get_job_status(job_id)` polling before persisting Envoy's local `chat_settings` pause latch and calling `cancel_outbound_jobs(reason)` on Soft-Stall escalations, and treat `tg-cadence` `[human_takeover_active]` errors as clean silent aborts ([ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0006](docs/adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md)).
+- **Security & deployment hygiene:**
+  Never read, log, or print secrets (`.env`, Bearer tokens, `WEBHOOK_SECRET`, API keys, session files, or real phone numbers);
+  evaluate media policies on webhook metadata before fetching binaries, wrap STT transcripts and PDFBox/POI text in untrusted-peer delimiters, and confine business doc tools to a symlink-rejecting `DOCS_JAIL_DIR`.
+- **Deployment-target neutrality:**
+  Keep this repository's docs and code free of host-, VPS-, or pipeline-specific details (hostnames, host paths of other services, provisioning-repo variable names);
+  generic deployment contracts live in [`docs/deployment.md`](docs/deployment.md), and consumer-specific wiring belongs in the consuming deployment repository.
+
+## Test & Verification Gate
+
+- Verification gate: `./mvnw test && rig check-docs && rig reflow-docs --check` (plus `npm --prefix frontend test && npm --prefix frontend run build` when touching `frontend/` or `/admin/api/**` contracts; using a pre-warmed gitignored `.m2/` directory inside the workspace root so linked `.worktrees/<slug>` branches verify offline inside restricted sandboxes; `TgCadenceCrossSdkLoopbackTest` runs live Java↔Python loopback interop automatically when sibling `../tg-cadence` is present and skips gracefully via JUnit `Assumptions` otherwise; opt-in `@Tag("live")` tests are excluded by default via `<excludedGroups>live</excludedGroups>` and run via `-Dgroups=live -DexcludedGroups=none`).
+- Configuration file naming: Prefer `.yaml` over `.yml` for project configuration files (e.g., `application.yaml`, `config/policies.yaml`).

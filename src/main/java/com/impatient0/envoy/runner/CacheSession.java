@@ -1,0 +1,239 @@
+package com.impatient0.envoy.runner;
+
+import com.impatient0.envoy.llm.LlmContentPart;
+import com.impatient0.envoy.llm.LlmMessage;
+import com.impatient0.envoy.mcp.MessageRecord;
+import com.impatient0.envoy.mcp.StyleProfile;
+import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.state.Directive;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * In-memory per-{@code chat_id} Cache Session holding frozen Block 1/2 prefixes and append-only Block 3 history (ADR 0003 §1).
+ * Accessed exclusively by the chat's serialized virtual-thread actor in {@link DialogActorCoordinator}.
+ */
+public final class CacheSession {
+
+    private final long chatId;
+    private final String sessionKey;
+    private final String stickySessionId;
+    private final SessionFingerprint fingerprint;
+    private final StyleProfile frozenStyleProfile;
+    private final String block1Text;
+    private final String block2Text;
+    private final Long windowStartMsgId;
+    private long lastReconciledMsgId;
+    private Long lastTimestampSec;
+    private final Map<Long, MessageSnapshot> seenSnapshots;
+    private final List<LlmMessage> appendOnlyHistory;
+    private Instant lastActiveAt;
+    private int turnCount;
+    private int wakeBaselineTokens;
+    private int estimatedTokens;
+
+    public CacheSession(
+            long chatId,
+            String sessionKey,
+            String stickySessionId,
+            SessionFingerprint fingerprint,
+            StyleProfile frozenStyleProfile,
+            String block1Text,
+            String block2Text,
+            Long windowStartMsgId,
+            long lastReconciledMsgId,
+            Long lastTimestampSec,
+            Map<Long, MessageSnapshot> seenSnapshots,
+            List<LlmMessage> initialHistory,
+            Instant createdAt) {
+        this.chatId = chatId;
+        this.sessionKey = Objects.requireNonNull(sessionKey, "sessionKey must not be null");
+        this.stickySessionId = Objects.requireNonNull(stickySessionId, "stickySessionId must not be null");
+        this.fingerprint = Objects.requireNonNull(fingerprint, "fingerprint must not be null");
+        this.frozenStyleProfile = frozenStyleProfile;
+        this.block1Text = Objects.requireNonNull(block1Text, "block1Text must not be null");
+        this.block2Text = Objects.requireNonNull(block2Text, "block2Text must not be null");
+        this.windowStartMsgId = windowStartMsgId;
+        this.lastReconciledMsgId = lastReconciledMsgId;
+        this.lastTimestampSec = lastTimestampSec;
+        this.seenSnapshots = new LinkedHashMap<>(seenSnapshots);
+        this.appendOnlyHistory = new ArrayList<>(initialHistory);
+        this.lastActiveAt = Objects.requireNonNull(createdAt, "createdAt must not be null");
+        this.turnCount = 0;
+        int initialEstimated = estimateTokens(block1Text) + estimateTokens(block2Text) + estimateMessages(initialHistory);
+        this.wakeBaselineTokens = initialEstimated;
+        this.estimatedTokens = initialEstimated;
+    }
+
+    public long chatId() {
+        return chatId;
+    }
+
+    public String sessionKey() {
+        return sessionKey;
+    }
+
+    public String stickySessionId() {
+        return stickySessionId;
+    }
+
+    public SessionFingerprint fingerprint() {
+        return fingerprint;
+    }
+
+    public StyleProfile frozenStyleProfile() {
+        return frozenStyleProfile;
+    }
+
+    public String block1Text() {
+        return block1Text;
+    }
+
+    public String block2Text() {
+        return block2Text;
+    }
+
+    public Long windowStartMsgId() {
+        return windowStartMsgId;
+    }
+
+    public long lastReconciledMsgId() {
+        return lastReconciledMsgId;
+    }
+
+    public Long lastTimestampSec() {
+        return lastTimestampSec;
+    }
+
+    public Map<Long, MessageSnapshot> seenSnapshots() {
+        return seenSnapshots;
+    }
+
+    public List<LlmMessage> appendOnlyHistory() {
+        return List.copyOf(appendOnlyHistory);
+    }
+
+    public Instant lastActiveAt() {
+        return lastActiveAt;
+    }
+
+    public int turnCount() {
+        return turnCount;
+    }
+
+    public int wakeBaselineTokens() {
+        return wakeBaselineTokens;
+    }
+
+    public int estimatedTokens() {
+        return estimatedTokens;
+    }
+
+    public void appendHistoryMessage(LlmMessage message) {
+        Objects.requireNonNull(message, "message must not be null");
+        appendOnlyHistory.add(message.withCacheBreakpoint(false));
+        estimatedTokens += estimateMessage(message);
+    }
+
+    public void advanceWatermark(long msgId, Long timestampSec) {
+        if (msgId > lastReconciledMsgId) {
+            lastReconciledMsgId = msgId;
+        }
+        if (timestampSec != null && (lastTimestampSec == null || timestampSec > lastTimestampSec)) {
+            lastTimestampSec = timestampSec;
+        }
+    }
+
+    public void recordTurnCompleted(Instant now, int actualInputTokens) {
+        this.lastActiveAt = Objects.requireNonNull(now, "now must not be null");
+        if (actualInputTokens > 0) {
+            // ADR 0003 §1: latch provider-reported Turn-1 tokens once as baseline so dynamic_context_budget_tokens
+            // tracks real in-session growth without self-evicting on Turn 1.
+            if (this.turnCount == 0) {
+                this.wakeBaselineTokens = actualInputTokens;
+            }
+            this.estimatedTokens = actualInputTokens;
+        }
+        this.turnCount++;
+    }
+
+    static int estimateTokens(String text) {
+        return TokenEstimator.estimateTokens(text);
+    }
+
+    private static int estimateMessages(List<LlmMessage> messages) {
+        int sum = 0;
+        for (LlmMessage msg : messages) {
+            sum += estimateMessage(msg);
+        }
+        return sum;
+    }
+
+    private static int estimateMessage(LlmMessage msg) {
+        int sum = 4;
+        for (LlmContentPart part : msg.parts()) {
+            sum += switch (part) {
+                case LlmContentPart.TextPart tp -> estimateTokens(tp.text());
+                case LlmContentPart.ImagePart ignored -> 1200;
+                case LlmContentPart.AudioPart ap -> Math.clamp(ap.base64Data().length() / 256L, 256, 8192);
+                case LlmContentPart.ToolUsePart tu ->
+                        estimateTokens(tu.name()) + estimateTokens(tu.input().toString());
+                case LlmContentPart.ToolResultPart tr -> estimateTokens(tr.content());
+            };
+        }
+        return sum;
+    }
+
+    public record SessionFingerprint(
+            String primaryTag,
+            String mode,
+            String model,
+            String toolpack,
+            String cacheTtl,
+            List<String> instructions,
+            List<String> activeDirectiveIds) {
+
+        public static SessionFingerprint of(
+                ResolvedPolicy policy, List<Directive> activeDirectives) {
+            List<String> directiveIds = activeDirectives == null
+                    ? List.of()
+                    : activeDirectives.stream()
+                            .map(d -> d.directiveId()
+                                    + "|w=" + d.wrapUpOnly()
+                                    + "|o=" + d.oneShot()
+                                    + "|h=" + Integer.toHexString(Objects.hash(d.instruction(), d.definitionOfDone())))
+                            .toList();
+            return new SessionFingerprint(
+                    policy.primaryTag(),
+                    policy.mode().yamlValue(),
+                    policy.model(),
+                    policy.toolpack(),
+                    policy.cacheTtl().yamlValue(),
+                    List.copyOf(policy.instructions()),
+                    directiveIds);
+        }
+    }
+
+    public record MessageSnapshot(
+            String text,
+            Long editedAt,
+            String reactionsSignature,
+            String origin,
+            long timestampSec) {
+        public static MessageSnapshot from(MessageRecord record) {
+            String resolvedOrigin = record.origin() == null
+                    ? (record.isOutgoing() ? "human" : "peer")
+                    : record.origin();
+            return new MessageSnapshot(
+                    record.text(),
+                    record.editedAt(),
+                    PromptAssembler.formatReactions(record.reactions()),
+                    resolvedOrigin,
+                    record.timestamp());
+        }
+    }
+}

@@ -1,0 +1,196 @@
+package com.impatient0.envoy.runner;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
+import com.impatient0.envoy.webhook.WebhookBurstMessage;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+
+class DialogActorCoordinatorTest {
+
+    private static IncomingBurstWebhookPayload burst(long chatId, long msgId, String text) {
+        return new IncomingBurstWebhookPayload(
+                "incoming_burst",
+                chatId,
+                "Peer " + chatId,
+                null,
+                1,
+                List.of(new WebhookBurstMessage(
+                        msgId, text, null, null, null, "2026-11-25T18:00:00Z", false, null)),
+                null);
+    }
+
+    @Test
+    void executesDistinctChatsConcurrentlyOnVirtualThreads() throws Exception {
+        CountDownLatch bothStarted = new CountDownLatch(2);
+        CountDownLatch releaseBoth = new CountDownLatch(1);
+        List<Boolean> virtualFlags = new CopyOnWriteArrayList<>();
+
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+            virtualFlags.add(Thread.currentThread().isVirtual());
+            bothStarted.countDown();
+            releaseBoth.await(5, TimeUnit.SECONDS);
+        })) {
+            assertThat(coordinator.submit(burst(101L, 1L, "hello 101"))).isTrue();
+            assertThat(coordinator.submit(burst(202L, 1L, "hello 202"))).isTrue();
+
+            assertThat(bothStarted.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(virtualFlags).containsExactly(true, true);
+            releaseBoth.countDown();
+        }
+    }
+
+    @Test
+    void serializesTurnsPerChatAndCancelsSupersededTurnWhileCoalescingBursts() throws Exception {
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch firstInterrupted = new CountDownLatch(1);
+        CountDownLatch releaseFirstCleanup = new CountDownLatch(1);
+        CountDownLatch secondFinished = new CountDownLatch(1);
+
+        AtomicInteger concurrentExecutionsForSameChat = new AtomicInteger(0);
+        AtomicInteger maxConcurrent = new AtomicInteger(0);
+        List<List<Long>> executedBurstMsgIds = new CopyOnWriteArrayList<>();
+
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+            int active = concurrentExecutionsForSameChat.incrementAndGet();
+            maxConcurrent.accumulateAndGet(active, Math::max);
+            try {
+                if (ctx.latestBurst().burstMessages().getFirst().msgId() == 1L) {
+                    firstStarted.countDown();
+                    try {
+                        Thread.sleep(5_000);
+                    } catch (InterruptedException ex) {
+                        assertThat(ctx.isCancelled()).isTrue();
+                        firstInterrupted.countDown();
+                        // Hold briefly so two follow-up bursts coalesce before turn 1 exits.
+                        releaseFirstCleanup.await(3, TimeUnit.SECONDS);
+                        throw ex;
+                    }
+                } else {
+                    List<Long> msgIds = ctx.coalescedBursts().stream()
+                            .map(b -> b.burstMessages().getFirst().msgId())
+                            .toList();
+                    executedBurstMsgIds.add(msgIds);
+                    secondFinished.countDown();
+                }
+            } finally {
+                concurrentExecutionsForSameChat.decrementAndGet();
+            }
+        })) {
+            coordinator.submit(burst(555L, 1L, "first"));
+            assertThat(firstStarted.await(3, TimeUnit.SECONDS)).isTrue();
+
+            // Supersede turn 1 with burst 2.
+            coordinator.submit(burst(555L, 2L, "second"));
+            assertThat(firstInterrupted.await(3, TimeUnit.SECONDS)).isTrue();
+
+            // Submit burst 3 while turn 1 is winding down so burst 2 and 3 coalesce.
+            coordinator.submit(burst(555L, 3L, "third"));
+            releaseFirstCleanup.countDown();
+
+            assertThat(secondFinished.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(maxConcurrent.get()).isEqualTo(1);
+            assertThat(executedBurstMsgIds).containsExactly(List.of(2L, 3L));
+        }
+    }
+
+    @Test
+    void shutdownInterruptsInFlightTurnsAndDrainsActorThreads() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+
+        DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+            started.countDown();
+            try {
+                Thread.sleep(10_000);
+            } catch (InterruptedException ex) {
+                interrupted.countDown();
+                throw ex;
+            }
+        }, Duration.ofSeconds(3));
+
+        coordinator.submit(burst(777L, 1L, "blocking"));
+        assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
+
+        coordinator.close();
+
+        assertThat(interrupted.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(coordinator.activeThreadCount()).isZero();
+        assertThat(coordinator.activeActorCount()).isZero();
+        assertThat(coordinator.submit(burst(777L, 2L, "after close"))).isFalse();
+    }
+
+    @Test
+    void deliversWakeCallbacksAndDoesNotCancelActiveTurnForProactiveWake() throws Exception {
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch proactiveDone = new CountDownLatch(1);
+        CountDownLatch delayedCancelledDone = new CountDownLatch(1);
+        AtomicReference<DialogTurnTrigger.WakeTerminalStatus> proactiveStatus = new AtomicReference<>();
+        AtomicReference<DialogTurnTrigger.WakeTerminalStatus> delayedStatus = new AtomicReference<>();
+
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+            if (ctx.trigger() instanceof DialogTurnTrigger.IncomingBurstTrigger) {
+                firstStarted.countDown();
+                releaseFirst.await(3, TimeUnit.SECONDS);
+                assertThat(ctx.isCancelled()).isFalse();
+            } else if (ctx.trigger() instanceof DialogTurnTrigger.ProactiveWakeTrigger) {
+                ctx.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+            } else if (ctx.trigger() instanceof DialogTurnTrigger.DelayedBurstTrigger) {
+                ctx.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+            }
+        })) {
+            coordinator.submit(burst(888L, 1L, "active burst"));
+            assertThat(firstStarted.await(3, TimeUnit.SECONDS)).isTrue();
+
+            var proactive = new DialogTurnTrigger.ProactiveWakeTrigger(
+                    10L,
+                    888L,
+                    "mission_outreach",
+                    "{\"mission_id\":\"m1\"}",
+                    "http://127.0.0.1:8765/mcp/dialog",
+                    "secret-proactive-tok",
+                    Instant.now().plusSeconds(300),
+                    status -> {
+                        proactiveStatus.set(status);
+                        proactiveDone.countDown();
+                    });
+            assertThat(proactive.toString()).doesNotContain("secret-proactive-tok").contains("[REDACTED]");
+            assertThat(coordinator.submit(proactive)).isTrue();
+
+            // Proactive wake must wait behind active incoming burst rather than cancelling it.
+            Thread.sleep(50);
+            assertThat(proactiveDone.getCount()).isEqualTo(1);
+            releaseFirst.countDown();
+
+            assertThat(proactiveDone.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(proactiveStatus.get()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+
+            var delayed = new DialogTurnTrigger.DelayedBurstTrigger(
+                    11L,
+                    889L,
+                    "http://127.0.0.1:8765/mcp/dialog",
+                    "secret-delayed-tok",
+                    Instant.now().plusSeconds(300),
+                    List.of(),
+                    null,
+                    status -> {
+                        delayedStatus.set(status);
+                        delayedCancelledDone.countDown();
+                    });
+            assertThat(delayed.toString()).doesNotContain("secret-delayed-tok").contains("[REDACTED]");
+            assertThat(coordinator.submit(delayed)).isTrue();
+
+            assertThat(delayedCancelledDone.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(delayedStatus.get()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+        }
+    }
+}

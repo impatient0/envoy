@@ -1,0 +1,125 @@
+package com.impatient0.envoy.mcp;
+
+import io.modelcontextprotocol.client.McpSyncClient;
+import jakarta.annotation.PreDestroy;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.function.Supplier;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Static {@code /mcp/ro} read-only client used for passive Honcho sync and inbox inspection (ADR 0002 §2).
+ * Lazily initializes on first use so Spring contexts boot cleanly without live {@code tg-cadence}.
+ */
+public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, AutoCloseable {
+
+    private final JsonMapper jsonMapper;
+    private final McpTransportSupport.ManagedMcpSession session;
+
+    public TgCadenceReadOnlyClient(TgCadenceMcpProperties properties, JsonMapper jsonMapper) {
+        Objects.requireNonNull(properties, "properties must not be null");
+        this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
+        this.session = new McpTransportSupport.ManagedMcpSession(
+                "TgCadenceReadOnlyClient", () -> openReadOnlyClient(properties, this.jsonMapper));
+    }
+
+    TgCadenceReadOnlyClient(JsonMapper jsonMapper, Supplier<McpSyncClient> clientOpener) {
+        this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
+        this.session = new McpTransportSupport.ManagedMcpSession("TgCadenceReadOnlyClient", clientOpener);
+    }
+
+    @Override
+    public InboxStatusResponse getInboxStatus() {
+        return getInboxStatus(InboxStatusQuery.defaults());
+    }
+
+    @Override
+    public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+        InboxStatusQuery effective = query == null ? InboxStatusQuery.defaults() : query;
+        Map<String, Object> args = new HashMap<>();
+        putIfNonNull(args, "limit", effective.limit());
+        putIfNonNull(args, "cursor", effective.cursor());
+        putIfNonNull(args, "unread_only", effective.unreadOnly());
+        putIfNonNull(args, "chat_ids", effective.chatIds());
+        putIfNonNull(args, "since", effective.since());
+        putIfNonNull(args, "include_preview", effective.includePreview());
+        putIfNonNull(args, "preview_chars", effective.previewChars());
+        return session.executeWithStaleSessionRetry(
+                "get_inbox_status",
+                client -> McpTransportSupport.callTool(
+                        client, jsonMapper, "get_inbox_status", args, InboxStatusResponse.class));
+    }
+
+    @Override
+    public ReadChatResponse readChat(long chatId) {
+        return readChat(chatId, null, null, null, null);
+    }
+
+    @Override
+    public ReadChatResponse readChat(
+            long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chatId must be positive");
+        }
+        Map<String, Object> args = new HashMap<>();
+        args.put("chat_id", chatId);
+        putIfNonNull(args, "limit", limit);
+        putIfNonNull(args, "before_msg_id", beforeMsgId);
+        putIfNonNull(args, "around_msg_id", aroundMsgId);
+        putIfNonNull(args, "after_msg_id", afterMsgId);
+        return session.executeWithStaleSessionRetry(
+                "read_chat",
+                client -> McpTransportSupport.callTool(
+                        client, jsonMapper, "read_chat", args, ReadChatResponse.class));
+    }
+
+    @Override
+    public Optional<StyleProfile> getStyleProfile(long chatId) {
+        return getStyleProfile(chatId, null);
+    }
+
+    @Override
+    public Optional<StyleProfile> getStyleProfile(long chatId, Integer maxSamples) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chatId must be positive");
+        }
+        if (maxSamples != null && maxSamples <= 0) {
+            throw new IllegalArgumentException("maxSamples must be positive");
+        }
+        Map<String, Object> args = new HashMap<>();
+        args.put("chat_id", chatId);
+        putIfNonNull(args, "max_samples", maxSamples);
+        return session.executeWithStaleSessionRetry(
+                "get_style_profile",
+                client -> McpTransportSupport.callOptionalTool(
+                        client, jsonMapper, "get_style_profile", args, StyleProfile.class));
+    }
+
+    private static McpSyncClient openReadOnlyClient(TgCadenceMcpProperties properties, JsonMapper jsonMapper) {
+        if (!properties.hasRoToken()) {
+            throw new IllegalStateException(
+                    "envoy.tg-cadence.ro-token (TG_CADENCE_RO_TOKEN) is not configured");
+        }
+        String mcpRoUrl = McpTransportSupport.joinEndpointUrl(properties.baseUrl(), "/mcp/ro");
+        return McpTransportSupport.openClient(
+                mcpRoUrl,
+                properties.roToken(),
+                jsonMapper,
+                properties.connectTimeout(),
+                properties.requestTimeout());
+    }
+
+    @PreDestroy
+    @Override
+    public void close() {
+        session.close();
+    }
+
+    private static void putIfNonNull(Map<String, Object> map, String key, Object value) {
+        if (value != null) {
+            map.put(key, value);
+        }
+    }
+}

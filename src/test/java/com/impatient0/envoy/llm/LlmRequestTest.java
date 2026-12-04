@@ -1,0 +1,74 @@
+package com.impatient0.envoy.llm;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.impatient0.envoy.policy.CacheTtl;
+import com.impatient0.envoy.policy.ReasoningEffort;
+import java.time.Duration;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class LlmRequestTest {
+
+    @Test
+    void nineArgConstructorDefaultsRequestTimeoutToNull() {
+        LlmRequest request = new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "moonshotai/kimi-k3.1-pro",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.NONE,
+                List.of(),
+                List.of(new PromptBlock("rules", true)),
+                List.of(LlmMessage.userText("hi")),
+                512);
+
+        assertThat(request.requestTimeout()).isNull();
+    }
+
+    @Test
+    void tenArgConstructorRetainsPositiveRequestTimeoutAndRejectsZeroOrNegative() {
+        LlmRequest request = new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "moonshotai/kimi-k3.1-pro",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.NONE,
+                List.of(),
+                List.of(),
+                List.of(LlmMessage.userText("hi")),
+                256,
+                Duration.ofSeconds(20));
+
+        assertThat(request.requestTimeout()).isEqualTo(Duration.ofSeconds(20));
+
+        assertThatThrownBy(() -> new LlmRequest(
+                        42L,
+                        "tg-chat-42",
+                        "moonshotai/kimi-k3.1-pro",
+                        CacheTtl.FIVE_MINUTES,
+                        ReasoningEffort.NONE,
+                        List.of(),
+                        List.of(),
+                        List.of(LlmMessage.userText("hi")),
+                        256,
+                        Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("requestTimeout");
+
+        assertThatThrownBy(() -> new LlmRequest(
+                        42L,
+                        "tg-chat-42",
+                        "moonshotai/kimi-k3.1-pro",
+                        CacheTtl.FIVE_MINUTES,
+                        ReasoningEffort.NONE,
+                        List.of(),
+                        List.of(),
+                        List.of(LlmMessage.userText("hi")),
+                        256,
+                        Duration.ofMillis(-1)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("requestTimeout");
+    }
+}

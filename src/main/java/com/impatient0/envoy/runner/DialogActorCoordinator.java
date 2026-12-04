@@ -1,0 +1,289 @@
+package com.impatient0.envoy.runner;
+
+import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
+import jakarta.annotation.PreDestroy;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Routes incoming {@code tg-cadence} bursts into keyed per-{@code chat_id} virtual-thread actors.
+ * Different chats run concurrently; within a single {@code chat_id}, turns serialize strictly and
+ * newer bursts interrupt any superseded in-flight turn while coalescing pending bursts (ADR 0002 §1, §3).
+ */
+public class DialogActorCoordinator implements AutoCloseable {
+
+    private static final Logger log = LoggerFactory.getLogger(DialogActorCoordinator.class);
+    private static final Duration DEFAULT_SHUTDOWN_TIMEOUT = Duration.ofSeconds(5);
+
+    private final TurnHandler turnHandler;
+    private final Duration shutdownTimeout;
+    private final ConcurrentHashMap<Long, ChatActor> actors = new ConcurrentHashMap<>();
+    private final Set<Thread> activeThreads = ConcurrentHashMap.newKeySet();
+    private volatile boolean closed;
+
+    public DialogActorCoordinator(TurnHandler turnHandler) {
+        this(turnHandler, DEFAULT_SHUTDOWN_TIMEOUT);
+    }
+
+    public DialogActorCoordinator(TurnHandler turnHandler, Duration shutdownTimeout) {
+        this.turnHandler = Objects.requireNonNull(turnHandler, "turnHandler must not be null");
+        this.shutdownTimeout = shutdownTimeout == null ? DEFAULT_SHUTDOWN_TIMEOUT : shutdownTimeout;
+    }
+
+    /**
+     * Enqueues an immediate inbound webhook burst into the keyed {@code chat_id} mailbox.
+     *
+     * @return {@code true} if accepted, {@code false} if the coordinator is shutting down.
+     */
+    public boolean submit(IncomingBurstWebhookPayload payload) {
+        Objects.requireNonNull(payload, "payload must not be null");
+        return submit(new DialogTurnTrigger.IncomingBurstTrigger(payload));
+    }
+
+    /**
+     * Enqueues a generalized {@link DialogTurnTrigger} into the keyed {@code chat_id} mailbox
+     * without blocking on turn execution.
+     *
+     * @return {@code true} if accepted, {@code false} if the coordinator is shutting down.
+     */
+    public boolean submit(DialogTurnTrigger trigger) {
+        Objects.requireNonNull(trigger, "trigger must not be null");
+        if (closed) {
+            return false;
+        }
+        long chatId = trigger.chatId();
+        while (!closed) {
+            ChatActor actor = actors.computeIfAbsent(chatId, ChatActor::new);
+            EnqueueOutcome outcome = actor.enqueue(trigger);
+            if (outcome == EnqueueOutcome.RETIRED) {
+                actors.remove(chatId, actor);
+                continue;
+            }
+            if (outcome == EnqueueOutcome.CLOSED) {
+                return false;
+            }
+            if (outcome == EnqueueOutcome.START_NEW) {
+                startActorThread(actor);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    public int activeActorCount() {
+        return actors.size();
+    }
+
+    public int activeThreadCount() {
+        return activeThreads.size();
+    }
+
+    private void startActorThread(ChatActor actor) {
+        Thread thread = Thread.ofVirtual()
+                .name("envoy-chat-" + actor.chatId + "-actor")
+                .unstarted(() -> {
+                    try {
+                        actor.runLoop();
+                    } finally {
+                        activeThreads.remove(Thread.currentThread());
+                    }
+                });
+        activeThreads.add(thread);
+        if (closed) {
+            activeThreads.remove(thread);
+            actor.shutdown();
+            return;
+        }
+        thread.start();
+    }
+
+    @PreDestroy
+    @Override
+    public void close() {
+        closed = true;
+        for (ChatActor actor : actors.values()) {
+            actor.shutdown();
+        }
+        long deadlineNanos = System.nanoTime() + shutdownTimeout.toNanos();
+        for (Thread thread : List.copyOf(activeThreads)) {
+            thread.interrupt();
+        }
+        for (Thread thread : List.copyOf(activeThreads)) {
+            long remainingMs = Math.max(1L, (deadlineNanos - System.nanoTime()) / 1_000_000L);
+            if (System.nanoTime() >= deadlineNanos) {
+                break;
+            }
+            try {
+                thread.join(remainingMs);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+    }
+
+    private enum EnqueueOutcome {
+        START_NEW,
+        ENQUEUED,
+        RETIRED,
+        CLOSED
+    }
+
+    private static final class TurnExecution {
+        private final Thread thread;
+        private final AtomicBoolean cancelled = new AtomicBoolean(false);
+
+        TurnExecution(Thread thread) {
+            this.thread = thread;
+        }
+
+        void cancel() {
+            cancelled.set(true);
+            thread.interrupt();
+        }
+
+        boolean isCancelled() {
+            return cancelled.get();
+        }
+    }
+
+    private final class ChatActor {
+        private final long chatId;
+        private final List<DialogTurnTrigger> pending = new ArrayList<>();
+        private boolean running;
+        private boolean retired;
+        private TurnExecution activeTurn;
+
+        ChatActor(long chatId) {
+            this.chatId = chatId;
+        }
+
+        synchronized EnqueueOutcome enqueue(DialogTurnTrigger trigger) {
+            if (closed) {
+                return EnqueueOutcome.CLOSED;
+            }
+            if (retired) {
+                return EnqueueOutcome.RETIRED;
+            }
+            pending.add(trigger);
+            if (activeTurn != null && !(trigger instanceof DialogTurnTrigger.ProactiveWakeTrigger)) {
+                // Supersede the in-flight turn on the same chat_id immediately when new peer input arrives (ADR 0002 §3).
+                activeTurn.cancel();
+            }
+            if (!running) {
+                running = true;
+                return EnqueueOutcome.START_NEW;
+            }
+            return EnqueueOutcome.ENQUEUED;
+        }
+
+        synchronized void shutdown() {
+            retired = true;
+            List<DialogTurnTrigger> dropped = List.copyOf(pending);
+            pending.clear();
+            for (DialogTurnTrigger trigger : dropped) {
+                notifyWakeOutcome(trigger, DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+            }
+            if (activeTurn != null) {
+                activeTurn.cancel();
+            }
+        }
+
+        void runLoop() {
+            try {
+                while (!closed) {
+                    DialogTurnTrigger trigger;
+                    List<IncomingBurstWebhookPayload> coalescedBursts;
+                    TurnExecution turn;
+                    synchronized (this) {
+                        // Clear any prior interrupt while holding monitor and before publishing activeTurn.
+                        Thread.interrupted();
+                        if (closed || retired || pending.isEmpty()) {
+                            running = false;
+                            retired = true;
+                            actors.remove(chatId, this);
+                            return;
+                        }
+                        DialogTurnTrigger head = pending.getFirst();
+                        if (head instanceof DialogTurnTrigger.IncomingBurstTrigger) {
+                            coalescedBursts = new ArrayList<>();
+                            while (!pending.isEmpty()
+                                    && pending.getFirst() instanceof DialogTurnTrigger.IncomingBurstTrigger incoming) {
+                                pending.removeFirst();
+                                coalescedBursts.add(incoming.payload());
+                            }
+                            trigger = new DialogTurnTrigger.IncomingBurstTrigger(coalescedBursts.getLast());
+                        } else {
+                            trigger = pending.removeFirst();
+                            coalescedBursts = List.of();
+                        }
+                        turn = new TurnExecution(Thread.currentThread());
+                        activeTurn = turn;
+                    }
+
+                    DialogTurnContext context = new DialogTurnContext(
+                            trigger,
+                            coalescedBursts,
+                            turn::isCancelled);
+                    DialogTurnTrigger.WakeTerminalStatus finalWakeStatus =
+                            DialogTurnTrigger.WakeTerminalStatus.COMPLETED;
+                    try {
+                        turnHandler.handle(context);
+                        if (context.wakeOutcome() != null) {
+                            finalWakeStatus = context.wakeOutcome();
+                        } else if (context.isCancelled()) {
+                            finalWakeStatus = DialogTurnTrigger.WakeTerminalStatus.CANCELLED;
+                        }
+                    } catch (InterruptedException ex) {
+                        log.debug("Dialog turn interrupted for chat_id={}", chatId);
+                        finalWakeStatus = DialogTurnTrigger.WakeTerminalStatus.CANCELLED;
+                    } catch (RuntimeException | Error ex) {
+                        log.error("Unhandled failure in dialog turn for chat_id={}", chatId, ex);
+                        finalWakeStatus = DialogTurnTrigger.WakeTerminalStatus.FAILED;
+                    } finally {
+                        synchronized (this) {
+                            activeTurn = null;
+                            Thread.interrupted();
+                        }
+                        notifyWakeOutcome(trigger, finalWakeStatus);
+                    }
+                }
+            } finally {
+                List<DialogTurnTrigger> remaining;
+                synchronized (this) {
+                    activeTurn = null;
+                    running = false;
+                    retired = true;
+                    remaining = List.copyOf(pending);
+                    pending.clear();
+                    actors.remove(chatId, this);
+                }
+                for (DialogTurnTrigger trigger : remaining) {
+                    notifyWakeOutcome(trigger, DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                }
+            }
+        }
+
+        private void notifyWakeOutcome(
+                DialogTurnTrigger trigger, DialogTurnTrigger.WakeTerminalStatus status) {
+            try {
+                switch (trigger) {
+                    case DialogTurnTrigger.DelayedBurstTrigger delayed ->
+                            delayed.completionCallback().accept(status);
+                    case DialogTurnTrigger.ProactiveWakeTrigger proactive ->
+                            proactive.completionCallback().accept(status);
+                    case DialogTurnTrigger.IncomingBurstTrigger ignored -> {}
+                }
+            } catch (RuntimeException ex) {
+                log.warn("Wake completion callback failed for chat_id={}", chatId, ex);
+            }
+        }
+    }
+}

@@ -1,0 +1,230 @@
+package com.impatient0.envoy.admin;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasItem;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.impatient0.envoy.policy.PolicyCatalog;
+import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.policy.PolicyMode;
+import com.impatient0.envoy.state.PolicyOverride;
+import com.impatient0.envoy.state.PolicyOverrideRepository;
+import jakarta.servlet.http.Cookie;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+// Close the Spring context and HikariDataSource before JUnit deletes @TempDir so SQLite
+// WAL/SHM file handles (ADR 0002) are released deterministically prior to directory cleanup.
+@SpringBootTest
+@AutoConfigureMockMvc
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+class AdminRestApiIntegrationTest {
+
+    private static final String ADMIN_TOKEN = "integration-admin-secret";
+
+    @TempDir
+    static Path tempDir;
+
+    static Path policiesFile;
+
+    @BeforeAll
+    static void copyBaselinePolicies() throws Exception {
+        policiesFile = tempDir.resolve("policies.yaml");
+        Files.copy(Path.of("config/policies.yaml"), policiesFile);
+    }
+
+    @DynamicPropertySource
+    static void configureProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + tempDir.resolve("admin-it.db").toAbsolutePath());
+        registry.add("envoy.policy.config-path", () -> policiesFile.toAbsolutePath().toString());
+        registry.add("envoy.admin.token", () -> ADMIN_TOKEN);
+        registry.add("envoy.admin.ui-enabled", () -> "true");
+        registry.add("envoy.scheduler.enabled", () -> "false");
+        registry.add("envoy.missions.deadline-sweep-enabled", () -> "false");
+    }
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private PolicyOverrideRepository policyOverrideRepository;
+
+    @Autowired
+    private PolicyLoader policyLoader;
+
+    @Test
+    void endToEndCookieWorkflowContactsPoliciesQuarantineReloadAndExport() throws Exception {
+        // 1. Login and capture cookie
+        MvcResult login = mockMvc.perform(post("/admin/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"token\":\"" + ADMIN_TOKEN + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        Cookie cookie = new Cookie(
+                AdminSessionSigner.COOKIE_NAME,
+                extractCookieValue(login.getResponse().getHeader(HttpHeaders.SET_COOKIE)));
+
+        // 2. Patch contact settings & mode -> updated_by = "admin", provenance reflects sqlite_override
+        mockMvc.perform(patch("/admin/api/contacts/5501")
+                        .cookie(cookie)
+                        .header("X-Envoy-Admin-Request", "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "tags": ["friend"],
+                                  "external_peer_id": "friend_5501",
+                                  "mode_override": "shadow_draft"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.contact.chat_id").value(5501))
+                .andExpect(jsonPath("$.contact.policy_profile").value("friend"))
+                .andExpect(jsonPath("$.contact.policy_mode").value("shadow_draft"))
+                .andExpect(jsonPath("$.contact.mode_override").value("shadow_draft"))
+                .andExpect(jsonPath("$.contact.external_peer_id").value("friend_5501"))
+                .andExpect(jsonPath("$.provenance.fields[?(@.field_path=='mode')].source_tier")
+                        .value(hasItem("sqlite_override")))
+                .andExpect(jsonPath("$.provenance.fields[?(@.field_path=='mode')].updated_by")
+                        .value(hasItem("admin")));
+
+        PolicyOverride persistedMode = policyOverrideRepository
+                .findOne("chat", "5501", "mode")
+                .orElseThrow();
+        assertThat(persistedMode.updatedBy()).isEqualTo("admin");
+
+        // 3. Pause and resume contact
+        mockMvc.perform(post("/admin/api/contacts/5501/pause")
+                        .cookie(cookie)
+                        .header("X-Envoy-Admin-Request", "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"manual_admin_hold\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.autonomy_paused").value(true))
+                .andExpect(jsonPath("$.autonomy_paused_reason").value("manual_admin_hold"));
+
+        mockMvc.perform(post("/admin/api/contacts/5501/resume")
+                        .cookie(cookie)
+                        .header("X-Envoy-Admin-Request", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.autonomy_paused").value(false));
+
+        // 4. Patch 3-tier policies + dotted field reset + scope reset
+        mockMvc.perform(patch("/admin/api/policies/defaults/global")
+                        .cookie(cookie)
+                        .header("X-Envoy-Admin-Request", "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fields\":{\"typing_patience\":0.75}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fields[?(@.field_path=='typing_patience')].effective_value")
+                        .value(hasItem(0.75)));
+
+        mockMvc.perform(patch("/admin/api/policies/chat/5501")
+                        .cookie(cookie)
+                        .header("X-Envoy-Admin-Request", "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "fields": {
+                                    "pickup_curve.min_delay": "45s",
+                                    "pickup_curve.max_delay": "3m"
+                                  }
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fields[?(@.field_path=='pickup_curve.min_delay')].overridden")
+                        .value(hasItem(true)));
+
+        // Inspect GET /admin/api/policies with schema metadata & provenance
+        mockMvc.perform(get("/admin/api/policies").cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.defaults.scope_type").value("defaults"))
+                .andExpect(jsonPath("$.primary_profiles.friend.scope_key").value("friend"))
+                .andExpect(jsonPath("$.chat_overrides['5501'].scope_key").value("5501"))
+                .andExpect(jsonPath("$.toolpacks").isMap())
+                .andExpect(jsonPath("$.schema.defaults").isArray())
+                .andExpect(jsonPath("$.schema.chat[?(@.field_path=='mode')].enum_values")
+                        .isNotEmpty())
+                .andExpect(jsonPath("$.schema.chat[?(@.field_path=='mode')].mcp_writable")
+                        .value(hasItem(true)))
+                .andExpect(jsonPath("$.schema.chat[?(@.field_path=='toolpack')].mcp_writable")
+                        .value(hasItem(false)));
+
+        // Delete dotted leaf path
+        mockMvc.perform(delete("/admin/api/policies/chat/5501/fields/pickup_curve.min_delay")
+                        .cookie(cookie)
+                        .header("X-Envoy-Admin-Request", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fields[?(@.field_path=='pickup_curve.min_delay')].overridden")
+                        .value(hasItem(false)));
+
+        // Invalid policy write -> 400 Bad Request
+        mockMvc.perform(patch("/admin/api/policies/chat/5501")
+                        .cookie(cookie)
+                        .header("X-Envoy-Admin-Request", "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fields\":{\"toolpack\":\"does_not_exist\"}}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").exists());
+
+        // Export effective YAML parses cleanly via PolicyLoader
+        MvcResult exportResult = mockMvc.perform(get("/admin/api/policies/export").cookie(cookie))
+                .andExpect(status().isOk())
+                .andReturn();
+        PolicyCatalog exportedCatalog = policyLoader.loadYaml(exportResult.getResponse().getContentAsString());
+        assertThat(exportedCatalog.defaults().typingPatience()).isEqualTo(0.75);
+        assertThat(exportedCatalog.chatOverrides().get(5501L).mode()).isEqualTo(PolicyMode.SHADOW_DRAFT);
+
+        // 5. Simulate upstream YAML drift / invalid persisted override row -> reload surfaces quarantine warning & status count
+        policyOverrideRepository.upsert(new PolicyOverride(
+                "chat", "5501", "toolpack", "\"removed_pack\"", Instant.now(), "seed"));
+        mockMvc.perform(post("/admin/api/policies/reload")
+                        .cookie(cookie)
+                        .header("X-Envoy-Admin-Request", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reloaded").value(true))
+                .andExpect(jsonPath("$.quarantine_warnings[0].field_path").value("toolpack"));
+
+        mockMvc.perform(get("/admin/api/status").cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.policy_overrides_count").value(3))
+                .andExpect(jsonPath("$.quarantined_overrides_count").value(1))
+                .andExpect(jsonPath("$.ui_enabled").value(true));
+
+        // Clean up chat scope override via DELETE /admin/api/policies/{scopeType}/{scopeKey}
+        mockMvc.perform(delete("/admin/api/policies/chat/5501")
+                        .cookie(cookie)
+                        .header("X-Envoy-Admin-Request", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reset").value(true));
+        mockMvc.perform(get("/admin/api/status").cookie(cookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.policy_overrides_count").value(1))
+                .andExpect(jsonPath("$.quarantined_overrides_count").value(0));
+    }
+
+    private static String extractCookieValue(String setCookieHeader) {
+        int start = setCookieHeader.indexOf(AdminSessionSigner.COOKIE_NAME + "=");
+        int valueStart = start + AdminSessionSigner.COOKIE_NAME.length() + 1;
+        int end = setCookieHeader.indexOf(';', valueStart);
+        return end < 0 ? setCookieHeader.substring(valueStart) : setCookieHeader.substring(valueStart, end);
+    }
+}

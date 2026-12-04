@@ -1,0 +1,168 @@
+package com.impatient0.envoy.runner;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.impatient0.envoy.mcp.OutboundJobRecord;
+import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.policy.PolicyResolver;
+import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.state.Directive;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class PromptAssemblerTest {
+
+    private static final Instant NOW = Instant.parse("2026-11-30T01:00:00Z");
+
+    private final PromptAssembler assembler = new PromptAssembler();
+
+    @Test
+    void buildBlock4VolatileSuffixRendersRecentlyInChatOnlyWhenTrue() {
+        String activeBlock4 = assembler.buildBlock4VolatileSuffix(
+                NOW,
+                ZoneOffset.UTC,
+                1,
+                null,
+                List.of(),
+                null,
+                null,
+                List.of("[media_gate: escalate reason=large_video msg_id=10]"),
+                true);
+
+        assertThat(activeBlock4)
+                .startsWith("<turn_state>")
+                .endsWith("</turn_state>")
+                .contains("unread_count: 1")
+                .contains("recently_in_chat: true")
+                .contains("media_gate_notices:")
+                .contains("[media_gate: escalate reason=large_video msg_id=10]");
+
+        String inactiveBlock4 = assembler.buildBlock4VolatileSuffix(
+                NOW,
+                ZoneOffset.UTC,
+                1,
+                null,
+                List.of(),
+                null,
+                null,
+                List.of(),
+                false);
+
+        assertThat(inactiveBlock4)
+                .contains("unread_count: 1")
+                .doesNotContain("recently_in_chat");
+    }
+
+    @Test
+    void backwardCompatibleBlock4OverloadsOmitRecentlyInChat() {
+        String fiveArg = assembler.buildBlock4VolatileSuffix(NOW, ZoneOffset.UTC, 0, null, List.of());
+        String sevenArg = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 2, null, List.of(), "scheduled_wake", "{\"k\":1}");
+        String eightArg = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 2, null, List.of(), null, null, List.of());
+
+        assertThat(fiveArg).doesNotContain("recently_in_chat").doesNotContain("active_outbound_job");
+        assertThat(sevenArg).doesNotContain("recently_in_chat").doesNotContain("active_outbound_job");
+        assertThat(eightArg).doesNotContain("recently_in_chat").doesNotContain("active_outbound_job");
+        String nineArg = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 2, null, List.of(), null, null, List.of(), true);
+        assertThat(nineArg).contains("recently_in_chat: true").doesNotContain("active_outbound_job");
+    }
+
+    @Test
+    void buildBlock4VolatileSuffixSurfacesActiveOutboundJobWhenPresent() {
+        OutboundJobRecord inProgress = new OutboundJobRecord(
+                "job_abc",
+                101L,
+                "send_message",
+                List.of("first bubble", "second bubble"),
+                null,
+                null,
+                true,
+                0.65,
+                null,
+                "in_progress",
+                List.of(401L),
+                null,
+                1700000000L,
+                1700000001L);
+
+        String block4 = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 1, null, List.of(), null, null, List.of(), true, inProgress);
+        assertThat(block4)
+                .contains("active_outbound_job:")
+                .contains("  job_id: job_abc")
+                .contains("  job_type: send_message")
+                .contains("  status: in_progress")
+                .contains("  bubbles: [\"first bubble\" | \"second bubble\"]")
+                .contains("  sent_msg_ids: [401]");
+
+        OutboundJobRecord queuedNoSentIds = new OutboundJobRecord(
+                "job_q",
+                101L,
+                "send_message",
+                List.of("omw"),
+                null,
+                null,
+                true,
+                0.65,
+                null,
+                "queued",
+                List.of(),
+                null,
+                1700000000L,
+                1700000000L);
+        String block4Queued = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 1, null, List.of(), null, null, List.of(), false, queuedNoSentIds);
+        assertThat(block4Queued)
+                .contains("  job_id: job_q")
+                .contains("  status: queued")
+                .doesNotContain("sent_msg_ids:");
+    }
+
+    @Test
+    void dmRuntimeRulesDocumentMode2SoftStallAndMode1SilentEscalation() throws Exception {
+        PromptResourceLoader loader = PromptResourceLoader.loadFromConfig("nonexistent-owner-profile.md");
+        assertThat(loader.runtimeRules())
+                .contains("Mode 2 Soft-Stall")
+                .contains("Mode 1 Silent Escalation")
+                .contains("[media_gate: escalate ...]")
+                .contains("recently_in_chat: true")
+                .contains("MUST populate a non-empty `soft_stall_bubbles` array")
+                .contains("omit `soft_stall_bubbles`")
+                .contains("[ONE-SHOT]")
+                .contains("reply_to_msg_id")
+                .contains("active_outbound_job")
+                .contains("driving agent")
+                .contains("third person")
+                .doesNotContainIgnoringCase("hermes");
+
+        String toolsYaml = Files.readString(Path.of("src/main/resources/tools/dialog-tools.yaml"));
+        assertThat(toolsYaml)
+                .contains("active_outbound_job")
+                .contains("interleaved threads")
+                .doesNotContain("typing_delay_sec");
+    }
+
+    @Test
+    void buildBlock2SurfacesOneShotMarkerOnlyForOneShotDirectives() {
+        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+                .resolve(101L, List.of("friend"));
+        Directive oneShot = new Directive(
+                "dir-os", null, 101L, "Alice", "Tell Alice 5pm", "Send update", true,
+                "active", null, null, null, false, null, NOW, NOW, null);
+        Directive normal = new Directive(
+                "dir-rw", null, 101L, "Alice", "Ask Alice about Friday", "Alice confirms", false,
+                "active", null, null, null, false, null, NOW, NOW, null);
+
+        String block2 = assembler.buildBlock2(101L, "Alice", "alice", policy, null, null, List.of(oneShot, normal));
+        assertThat(block2)
+                .contains("- [dir-os] [ONE-SHOT] Tell Alice 5pm | definition_of_done: Send update")
+                .contains("- [dir-rw] Ask Alice about Friday | definition_of_done: Alice confirms")
+                .doesNotContain("[dir-rw] [ONE-SHOT]");
+    }
+}

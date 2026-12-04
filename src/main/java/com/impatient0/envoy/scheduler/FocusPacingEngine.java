@@ -1,0 +1,364 @@
+package com.impatient0.envoy.scheduler;
+
+import com.impatient0.envoy.policy.PickupCurve;
+import com.impatient0.envoy.policy.PolicyCatalog;
+import com.impatient0.envoy.policy.PolicyCatalogProvider;
+import com.impatient0.envoy.policy.ResolvedPolicy;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.DoubleSupplier;
+
+/**
+ * Unified probabilistic {@code focus} ([0.0, 1.0]) attention and presence timing engine (ADR 0005 §2).
+ * Replaces binary {@code active_window} and {@code BurstPressureTracker} with continuous exponential decay,
+ * saturating event boosts, viewport reconciliation across restarts, smooth pickup-delay interpolation,
+ * and exact closed-form survival-time sampling for {@code hold_in_chat_sec} and {@code offline_delay_sec}.
+ */
+public class FocusPacingEngine {
+
+    private static final double LN_2 = Math.log(2.0);
+    private static final double MIN_UNIFORM = 1e-12;
+    private static final double PICKUP_LOG_OFFSET_MS = 1000.0;
+    private static final double[] LANCZOS_COEFFS = {
+        0.99999999999980993,
+        676.5203681218851,
+        -1259.1392167224028,
+        771.32342877765313,
+        -176.61502916214059,
+        12.507343278686905,
+        -0.13857109526572012,
+        9.9843695780195716e-6,
+        1.5056327351493116e-7
+    };
+
+    private final PolicyCatalogProvider catalogProvider;
+    private final DoubleSupplier randomDouble;
+    private final ConcurrentHashMap<Long, FocusState> states = new ConcurrentHashMap<>();
+
+    public FocusPacingEngine(PolicyCatalogProvider catalogProvider) {
+        this(catalogProvider, () -> ThreadLocalRandom.current().nextDouble());
+    }
+
+    public FocusPacingEngine(PolicyCatalogProvider catalogProvider, DoubleSupplier randomDouble) {
+        this.catalogProvider = Objects.requireNonNull(catalogProvider, "catalogProvider must not be null");
+        this.randomDouble = Objects.requireNonNull(randomDouble, "randomDouble must not be null");
+    }
+
+    public FocusPacingEngine(PolicyCatalog catalog) {
+        this(PolicyCatalogProvider.staticCatalog(Objects.requireNonNull(catalog, "catalog must not be null")));
+    }
+
+    public FocusPacingEngine(PolicyCatalog catalog, DoubleSupplier randomDouble) {
+        this(
+                PolicyCatalogProvider.staticCatalog(Objects.requireNonNull(catalog, "catalog must not be null")),
+                randomDouble);
+    }
+
+    /**
+     * Returns the decayed {@code focus} value in {@code [0.0, 1.0]} for {@code chatId} at {@code now}
+     * without mutating state.
+     */
+    public double currentFocus(long chatId, Instant now) {
+        Objects.requireNonNull(now, "now must not be null");
+        FocusState state = states.get(chatId);
+        if (state == null) {
+            return 0.0;
+        }
+        return decay(state.focus(), state.updatedAt(), now, focusConfig());
+    }
+
+    /**
+     * Reconciles in-memory {@code focus} against authoritative {@code tg-cadence} viewport metadata
+     * ({@code daemon_in_chat} / {@code last_daemon_in_chat_at}) across cold starts or restarts (ADR 0005 §2).
+     */
+    public double reconcileViewport(
+            long chatId, boolean daemonInChat, Long lastDaemonInChatAtSec, Instant now) {
+        Objects.requireNonNull(now, "now must not be null");
+        PolicyCatalog.Defaults.Focus cfg = focusConfig();
+        FocusState updated = states.compute(chatId, (id, prev) -> {
+            double base = prev == null ? 0.0 : decay(prev.focus(), prev.updatedAt(), now, cfg);
+            double reconciled = applyViewportFloor(base, daemonInChat, lastDaemonInChatAtSec, now, cfg);
+            return new FocusState(reconciled, now);
+        });
+        return updated.focus();
+    }
+
+    /**
+     * Records an incoming peer burst of {@code messageCount} messages, reconciling viewport state first
+     * and applying saturating boosts {@code f' = 1 - (1 - f) * (1 - b_peer)^n} (ADR 0005 §2).
+     */
+    public double recordPeerMessages(
+            long chatId,
+            int messageCount,
+            boolean daemonInChat,
+            Long lastDaemonInChatAtSec,
+            Instant now) {
+        Objects.requireNonNull(now, "now must not be null");
+        int n = Math.max(1, messageCount);
+        PolicyCatalog.Defaults.Focus cfg = focusConfig();
+        FocusState updated = states.compute(chatId, (id, prev) -> {
+            double base = prev == null ? 0.0 : decay(prev.focus(), prev.updatedAt(), now, cfg);
+            double reconciled = applyViewportFloor(base, daemonInChat, lastDaemonInChatAtSec, now, cfg);
+            double boosted = 1.0 - (1.0 - reconciled) * Math.pow(1.0 - cfg.peerMessageBoost(), n);
+            return new FocusState(clampUnit(boosted), now);
+        });
+        return updated.focus();
+    }
+
+    /**
+     * Boosts {@code focus} after an outbound {@code send_message} using the classifier-mapped {@code dwellBoost}.
+     */
+    public double recordOutboundSend(long chatId, double dwellBoost, Instant now) {
+        Objects.requireNonNull(now, "now must not be null");
+        PolicyCatalog.Defaults.Focus cfg = focusConfig();
+        double safeBoost = Double.isFinite(dwellBoost) && dwellBoost > 0.0 ? Math.min(1.0, dwellBoost) : 0.0;
+        FocusState updated = states.compute(chatId, (id, prev) -> {
+            double base = prev == null ? 0.0 : decay(prev.focus(), prev.updatedAt(), now, cfg);
+            // ADR 0005 §2: Saturating boost matching recordPeerMessages so a single high-dwell turn never snaps to 1.0.
+            double boosted = 1.0 - (1.0 - base) * (1.0 - safeBoost);
+            return new FocusState(clampUnit(boosted), now);
+        });
+        return updated.focus();
+    }
+
+    /**
+     * Applies a lighter {@code ack_boost} after lightweight outbound acknowledgements
+     * ({@code send_reaction} or explicit {@code mark_as_read}).
+     */
+    public double recordOutboundAck(long chatId, Instant now) {
+        Objects.requireNonNull(now, "now must not be null");
+        PolicyCatalog.Defaults.Focus cfg = focusConfig();
+        double ackBoost = clampUnit(cfg.ackBoost());
+        FocusState updated = states.compute(chatId, (id, prev) -> {
+            double base = prev == null ? 0.0 : decay(prev.focus(), prev.updatedAt(), now, cfg);
+            // ADR 0005 §2: Saturating boost matching recordPeerMessages.
+            double boosted = 1.0 - (1.0 - base) * (1.0 - ackBoost);
+            return new FocusState(clampUnit(boosted), now);
+        });
+        return updated.focus();
+    }
+
+    /**
+     * Immediately zeroes {@code focus} for {@code chatId} on {@code human_takeover} (ADR 0005 §2).
+     */
+    public void resetOnTakeover(long chatId) {
+        states.remove(chatId);
+    }
+
+    /**
+     * Samples a smooth pickup delay before waking a dialog turn (ADR 0005 §2):
+     * {@code 0s} when {@code daemonInChat == true}; otherwise interpolates continuously as a function of
+     * {@code (1 - focus)^pickup_exponent} between the warm floor and the profile's {@code [min_delay, max_delay]}.
+     */
+    public Duration samplePickupDelay(ResolvedPolicy policy, double focus, boolean daemonInChat) {
+        Objects.requireNonNull(policy, "policy must not be null");
+        if (daemonInChat) {
+            return Duration.ZERO;
+        }
+        PickupCurve curve = policy.pickupCurve();
+        long coldMinMs = Math.max(0L, curve.minDelay().toMillis());
+        long coldMaxMs = Math.max(coldMinMs, curve.maxDelay().toMillis());
+        if (coldMinMs == 0L && coldMaxMs == 0L) {
+            return Duration.ZERO;
+        }
+
+        PolicyCatalog.Defaults.Focus cfg = focusConfig();
+        // Warm floor never exceeds the profile's cold-start bounds (e.g., instant_pickup 0s-5s).
+        long warmMinMs = Math.min(coldMinMs, Math.max(0L, cfg.warmMinDelay().toMillis()));
+        long warmMaxMs = Math.min(coldMaxMs, Math.max(warmMinMs, cfg.warmMaxDelay().toMillis()));
+
+        double g = Math.pow(1.0 - clampUnit(focus), cfg.pickupExponent());
+        long effMinMs = Math.round(lerp(warmMinMs, coldMinMs, g));
+        long effMaxMs = Math.max(effMinMs, Math.round(lerp(warmMaxMs, coldMaxMs, g)));
+        if (effMaxMs == effMinMs) {
+            return Duration.ofMillis(effMinMs);
+        }
+        double u = sampleUnit();
+        // Shifted log-uniform over [effMinMs, effMaxMs] preserves heavy-tailed human reply pickups
+        // (fast median with realistic upper tail) while handling effMinMs == 0 cleanly (ADR 0005 §2).
+        double lo = effMinMs + PICKUP_LOG_OFFSET_MS;
+        double hi = effMaxMs + PICKUP_LOG_OFFSET_MS;
+        long sampledMs = Math.round(lo * Math.pow(hi / lo, u) - PICKUP_LOG_OFFSET_MS);
+        return Duration.ofMillis(Math.min(effMaxMs, Math.max(effMinMs, sampledMs)));
+    }
+
+    /**
+     * Proportionally accelerates an already-pending wake's remaining delay when a follow-up peer burst
+     * raises {@code focus} from {@code focusBefore} to {@code focusAfter} (ADR 0005 §2).
+     * Avoids the downward order-statistics collapse caused by taking {@code min(existingWake, newRandomSample)}
+     * across multiple independent draws, while preserving strict monotonicity ({@code result <= remainingDelay}).
+     */
+    public Duration acceleratePendingDelay(
+            ResolvedPolicy policy,
+            Duration remainingDelay,
+            double focusBefore,
+            double focusAfter,
+            boolean daemonInChat) {
+        Objects.requireNonNull(policy, "policy must not be null");
+        if (daemonInChat || remainingDelay == null || remainingDelay.isZero() || remainingDelay.isNegative()) {
+            return Duration.ZERO;
+        }
+        long remainingMs = remainingDelay.toMillis();
+        PolicyCatalog.Defaults.Focus cfg = focusConfig();
+        double fBefore = clampUnit(focusBefore);
+        double fAfter = Math.max(fBefore, clampUnit(focusAfter));
+        double gBefore = Math.pow(1.0 - fBefore, cfg.pickupExponent());
+        double gAfter = Math.pow(1.0 - fAfter, cfg.pickupExponent());
+        if (gBefore <= 1e-9) {
+            return remainingDelay;
+        }
+        double ratio = Math.clamp(gAfter / gBefore, 0.0, 1.0);
+        long coldMinMs = Math.max(0L, policy.pickupCurve().minDelay().toMillis());
+        long warmMinMs = Math.min(coldMinMs, Math.max(0L, cfg.warmMinDelay().toMillis()));
+        long floorMs = Math.min(remainingMs, warmMinMs);
+        long scaledMs = Math.round(remainingMs * ratio);
+        return Duration.ofMillis(Math.min(remainingMs, Math.max(floorMs, scaledMs)));
+    }
+
+    /**
+     * Samples {@code hold_in_chat_sec} from the Weibull-shaped decaying-focus survival distribution
+     * {@code S(t) = exp(-[Gamma(1 + 1/k) * Lambda_1(t)]^k)} with linear mean hold
+     * {@code tau(f) = tau_low + (tau_high - tau_low) * f} (ADR 0005 §2).
+     */
+    public double sampleHoldInChatSec(long chatId, Instant now) {
+        return sampleHoldInChatSec(currentFocus(chatId, now));
+    }
+
+    public double sampleHoldInChatSec(double focus0) {
+        PolicyCatalog.Defaults.Focus cfg = focusConfig();
+        double maxHoldSec = cfg.maxHold().toMillis() / 1000.0;
+        if (maxHoldSec <= 0.0) {
+            return 0.0;
+        }
+        double f0 = clampUnit(focus0);
+        double tauHigh = Math.max(0.001, cfg.highFocusMeanHold().toMillis() / 1000.0);
+        double tauLow = Math.max(0.001, cfg.lowFocusMeanHold().toMillis() / 1000.0);
+        double halfLifeSec = Math.max(0.001, cfg.halfLife().toMillis() / 1000.0);
+        double kd = LN_2 / halfLifeSec;
+        double k = Math.max(1.0, cfg.holdShape());
+
+        double u = Math.max(MIN_UNIFORM, sampleUnit());
+        // ADR 0005 §2: Closed-form overflow-safe Weibull-shaped decaying-focus survival inverse.
+        double eEff = Math.pow(-Math.log(u), 1.0 / k) / gamma(1.0 + 1.0 / k);
+        double deltaTau = Math.max(0.0, tauHigh - tauLow);
+        double sampled;
+        if (deltaTau <= 1e-12 || f0 <= 1e-12) {
+            sampled = tauLow * eEff;
+        } else {
+            double a = kd * tauLow * eEff;
+            double logTerm = Math.log1p((deltaTau * f0 / tauLow) * (-Math.expm1(-a)));
+            sampled = (a + logTerm) / kd;
+        }
+        return Math.min(maxHoldSec, Math.max(0.0, sampled));
+    }
+
+    /**
+     * Samples {@code offline_delay_sec} from the focus-modulated chat-list linger hazard (ADR 0005 §2).
+     */
+    public double sampleOfflineDelaySec(long chatId, Instant now) {
+        return sampleOfflineDelaySec(currentFocus(chatId, now));
+    }
+
+    public double sampleOfflineDelaySec(double focus0) {
+        PolicyCatalog.Defaults.Focus cfg = focusConfig();
+        double minSec = cfg.minOffline().toMillis() / 1000.0;
+        double maxSec = cfg.maxOffline().toMillis() / 1000.0;
+        if (maxSec <= minSec) {
+            return Math.max(0.0, minSec);
+        }
+        double lowMean = cfg.lowFocusMeanOffline().toMillis() / 1000.0;
+        double highMean = cfg.highFocusMeanOffline().toMillis() / 1000.0;
+        double mean = lerp(lowMean, highMean, clampUnit(focus0));
+        double u = Math.max(MIN_UNIFORM, sampleUnit());
+        double sampled = -mean * Math.log(u);
+        return Math.min(maxSec, Math.max(minSec, sampled));
+    }
+
+    /**
+     * Returns the configured pre-LLM {@code mark_as_read} viewport headroom duration in seconds (ADR 0005 §3).
+     */
+    public double earlyReadHeadroomSec() {
+        return Math.max(0.0, focusConfig().earlyReadHeadroom().toMillis() / 1000.0);
+    }
+
+    /**
+     * Computes the char-scaled pre-send read/think beat in seconds before starting the typing
+     * indicator on an in-chat {@code early_read_before_llm} turn (ADR 0005 §3, Cadence Protocol v1.3).
+     */
+    public double computeInChatReadBeatSec(int unreadChars) {
+        PolicyCatalog.Defaults.Focus cfg = focusConfig();
+        double minSec = Math.max(0.0, cfg.readBeatMin().toMillis() / 1000.0);
+        double maxSec = Math.max(minSec, cfg.readBeatMax().toMillis() / 1000.0);
+        double cps = Math.max(1e-6, cfg.readBeatCps());
+        double raw = minSec + Math.max(0, unreadChars) / cps;
+        return Math.min(maxSec, Math.max(minSec, raw));
+    }
+
+    static double gamma(double z) {
+        double shifted = z - 1.0;
+        double x = LANCZOS_COEFFS[0];
+        for (int i = 1; i < LANCZOS_COEFFS.length; i++) {
+            x += LANCZOS_COEFFS[i] / (shifted + i);
+        }
+        double t = shifted + 7.5;
+        return Math.sqrt(2.0 * Math.PI) * Math.pow(t, shifted + 0.5) * Math.exp(-t) * x;
+    }
+
+    private PolicyCatalog.Defaults.Focus focusConfig() {
+        return catalogProvider.current().defaults().focus();
+    }
+
+    private double sampleUnit() {
+        double raw = randomDouble.getAsDouble();
+        if (!Double.isFinite(raw)) {
+            return 0.5;
+        }
+        return clampUnit(raw);
+    }
+
+    private static double applyViewportFloor(
+            double currentFocus,
+            boolean daemonInChat,
+            Long lastDaemonInChatAtSec,
+            Instant now,
+            PolicyCatalog.Defaults.Focus cfg) {
+        if (daemonInChat) {
+            return Math.max(currentFocus, cfg.inChatReconcileFocus());
+        }
+        if (lastDaemonInChatAtSec != null && lastDaemonInChatAtSec > 0L) {
+            Instant lastAt = Instant.ofEpochSecond(lastDaemonInChatAtSec);
+            double decayedFloor = decay(cfg.inChatReconcileFocus(), lastAt, now, cfg);
+            return Math.max(currentFocus, decayedFloor);
+        }
+        return currentFocus;
+    }
+
+    private static double decay(
+            double focus0, Instant from, Instant to, PolicyCatalog.Defaults.Focus cfg) {
+        if (focus0 <= 0.0 || from == null || to == null) {
+            return 0.0;
+        }
+        double dtSec = Math.max(0.0, Duration.between(from, to).toMillis() / 1000.0);
+        if (dtSec == 0.0) {
+            return clampUnit(focus0);
+        }
+        double halfLifeSec = Math.max(0.001, cfg.halfLife().toMillis() / 1000.0);
+        return clampUnit(focus0 * Math.pow(0.5, dtSec / halfLifeSec));
+    }
+
+    private static double lerp(double a, double b, double t) {
+        return a + (b - a) * t;
+    }
+
+    private static double clampUnit(double value) {
+        if (!Double.isFinite(value)) {
+            return 0.0;
+        }
+        return Math.max(0.0, Math.min(1.0, value));
+    }
+
+    private record FocusState(double focus, Instant updatedAt) {}
+}

@@ -1,0 +1,387 @@
+package com.impatient0.envoy.eval;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.time.Instant;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+class ReplayEvalCliTest {
+
+    private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
+
+    @RegisterExtension
+    static WireMockExtension wireMock = WireMockExtension.newInstance()
+            .options(wireMockConfig().dynamicPort())
+            .build();
+
+    @TempDir
+    Path tempDir;
+
+    @BeforeEach
+    void setUp() {
+        wireMock.resetAll();
+    }
+
+    @Test
+    void helpDocumentsAllEvalFlags() {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+
+        int code = ReplayEvalCli.run(
+                new String[] {"--help"},
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
+
+        assertThat(code).isZero();
+        assertThat(err.toString(StandardCharsets.UTF_8)).isEmpty();
+        assertThat(out.toString(StandardCharsets.UTF_8))
+                .contains("--db <path>")
+                .contains("--envoy-db <path>")
+                .contains("--style-profile-json <path>")
+                .contains("--app-config <path>")
+                .contains("--dry-run-prompts")
+                .contains("--format <markdown|json>")
+                .contains("--out <path>");
+    }
+
+    @Test
+    void runsEndToEndAgainstWireMockWithAppConfigEnvInterpolationStyleJsonAndOutputsMarkdownAndJson() throws Exception {
+        Path dbPath = tempDir.resolve("messages.db");
+        Path envoyDbPath = tempDir.resolve("envoy.db");
+        Path styleJsonPath = tempDir.resolve("style.json");
+        Path appConfigPath = tempDir.resolve("app.yaml");
+        Path mdOutPath = tempDir.resolve("reports/eval.md");
+
+        createSampleDb(dbPath, envoyDbPath);
+
+        Files.writeString(styleJsonPath, """
+                {
+                  "sample_size_turns": 5,
+                  "descriptors": ["теплый тон"],
+                  "top_emojis": ["🔥"],
+                  "top_reactions": ["👍"],
+                  "sample_turns": [
+                    {"peer_prompt": "привет!", "owner_bubbles": ["даров"]}
+                  ]
+                }
+                """, StandardCharsets.UTF_8);
+
+        Files.writeString(appConfigPath, """
+                envoy:
+                  llm:
+                    default-provider: ${EVAL_PROVIDER:openrouter}
+                    connect-timeout: 5s
+                    request-timeout: 15s
+                    providers:
+                      openrouter:
+                        preset: openrouter
+                        base-url: ${EVAL_OPENROUTER_URL:http://127.0.0.1:9999/v1}
+                        api-key: ${EVAL_OPENROUTER_KEY:}
+                        max-tokens: 512
+                        app-title: EnvoyEval
+                    model-routes:
+                      "[moonshotai/kimi-k3.1-pro]":
+                        provider: openrouter
+                        openrouter-provider:
+                          order:
+                            - wafer
+                          allow-fallbacks: true
+                  runner:
+                    owner-profile-path: nonexistent-owner-profile.md
+                    max-initial-history-messages: 100
+                    max-tool-rounds: 3
+                """, StandardCharsets.UTF_8);
+
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-cli-1",
+                                  "model": "moonshotai/kimi-k3.1-pro",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": null,
+                                      "tool_calls": [{
+                                        "id": "call_1",
+                                        "type": "function",
+                                        "function": {
+                                          "name": "send_message",
+                                          "arguments": "{\\"text\\":[\\"супер\\",\\"до вечера\\"]}"
+                                        }
+                                      }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                  }],
+                                  "usage": {
+                                    "prompt_tokens": 500,
+                                    "completion_tokens": 14,
+                                    "cache_creation_input_tokens": 400,
+                                    "cache_read_input_tokens": 300,
+                                    "cost": 0.0011
+                                  }
+                                }
+                                """)));
+
+        Map<String, String> env = Map.of(
+                "EVAL_OPENROUTER_URL", wireMock.baseUrl() + "/openrouter/v1",
+                "EVAL_OPENROUTER_KEY", "wiremock-secret-key");
+
+        // 1. Markdown output written to --out with --reasoning-effort override and --tag filter
+        ByteArrayOutputStream mdStdout = new ByteArrayOutputStream();
+        ByteArrayOutputStream mdErr = new ByteArrayOutputStream();
+        int mdCode = ReplayEvalCli.run(
+                new String[] {
+                    "--db=" + dbPath,
+                    "--envoy-db=" + envoyDbPath,
+                    "--style-profile-json", styleJsonPath.toString(),
+                    "--app-config", appConfigPath.toString(),
+                    "--tag", "friend",
+                    "--reasoning-effort", "low",
+                    "--windows=1",
+                    "--turns-per-window=2",
+                    "--session-gap-min=60",
+                    "--seed=7",
+                    "--format", "markdown",
+                    "--out", mdOutPath.toString()
+                },
+                new PrintStream(mdStdout, true, StandardCharsets.UTF_8),
+                new PrintStream(mdErr, true, StandardCharsets.UTF_8),
+                env::get);
+
+        assertThat(mdCode).isZero();
+        assertThat(mdErr.toString(StandardCharsets.UTF_8)).isEmpty();
+        assertThat(mdStdout.toString(StandardCharsets.UTF_8)).isEmpty();
+        assertThat(mdOutPath).exists();
+        String markdown = Files.readString(mdOutPath, StandardCharsets.UTF_8);
+        assertThat(markdown)
+                .contains("# Envoy Offline Historical Replay Evaluation")
+                .contains("## Aggregate Token, Cache, Cost & Latency Summary")
+                .contains("## Style-Tell Lint Comparison")
+                .contains("reasoning_effort=`low`")
+                .contains("супер");
+
+        wireMock.verify(2, postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions"))
+                .withRequestBody(matchingJsonPath("$.reasoning.effort", com.github.tomakehurst.wiremock.client.WireMock.equalTo("low")))
+                .withRequestBody(matchingJsonPath("$.provider.order[0]", com.github.tomakehurst.wiremock.client.WireMock.equalTo("wafer"))));
+
+        // 2. JSON output to stdout with --dry-run-prompts (0 extra WireMock calls)
+        wireMock.resetRequests();
+        ByteArrayOutputStream jsonOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream jsonErr = new ByteArrayOutputStream();
+        int dryCode = ReplayEvalCli.run(
+                new String[] {
+                    "--db", dbPath.toString(),
+                    "--tag", "friend",
+                    "--windows", "1",
+                    "--turns-per-window", "2",
+                    "--format", "json",
+                    "--dry-run-prompts"
+                },
+                new PrintStream(jsonOut, true, StandardCharsets.UTF_8),
+                new PrintStream(jsonErr, true, StandardCharsets.UTF_8),
+                env::get);
+
+        assertThat(dryCode).isZero();
+        assertThat(jsonErr.toString(StandardCharsets.UTF_8)).isEmpty();
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
+
+        JsonNode reportJson = JSON_MAPPER.readTree(jsonOut.toString(StandardCharsets.UTF_8));
+        assertThat(reportJson.path("dry_run").asBoolean()).isTrue();
+        assertThat(reportJson.path("windows_sampled").asInt()).isEqualTo(1);
+        assertThat(reportJson.path("total_turns").asInt()).isEqualTo(2);
+        assertThat(reportJson.path("turns")).hasSize(2);
+        assertThat(reportJson.path("style_tells").path("historical_baseline").path("total_turns").asInt()).isEqualTo(2);
+    }
+
+    @Test
+    void composesV6PolicyOverridesFromEnvoyDbIntoDryRunPrompts() throws Exception {
+        Path dbPath = tempDir.resolve("messages-v6.db");
+        Path envoyDbPath = tempDir.resolve("envoy-v6.db");
+        long t0 = Instant.parse("2026-12-01T11:00:00Z").getEpochSecond();
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE contacts (chat_id INTEGER PRIMARY KEY, username TEXT, display_name TEXT)");
+            st.execute("CREATE TABLE messages (chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, is_outgoing INTEGER NOT NULL, origin TEXT NOT NULL, text TEXT, timestamp INTEGER NOT NULL)");
+            st.execute("INSERT INTO contacts VALUES (101, 'alice', 'Alice')");
+            st.execute("INSERT INTO contacts VALUES (102, 'bob', 'Bob')");
+            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)")) {
+                insertMsg(ps, 101L, 1L, 0, "peer", "hey", t0);
+                insertMsg(ps, 101L, 2L, 1, "human", "hi!", t0 + 15);
+                insertMsg(ps, 101L, 3L, 0, "peer", "free tonight?", t0 + 30);
+                insertMsg(ps, 101L, 4L, 1, "human", "yep!", t0 + 45);
+                insertMsg(ps, 102L, 1L, 0, "peer", "work ping", t0 + 60);
+                insertMsg(ps, 102L, 2L, 1, "human", "pong", t0 + 75);
+                insertMsg(ps, 102L, 3L, 0, "peer", "follow up", t0 + 90);
+                insertMsg(ps, 102L, 4L, 1, "human", "ack", t0 + 105);
+            }
+        }
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + envoyDbPath.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE chat_settings (
+                        chat_id INTEGER PRIMARY KEY,
+                        tags_json TEXT NOT NULL
+                    )
+                    """);
+            st.execute("""
+                    CREATE TABLE policy_overrides (
+                        scope_type TEXT NOT NULL,
+                        scope_key TEXT NOT NULL,
+                        field_path TEXT NOT NULL,
+                        value_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        updated_by TEXT NOT NULL,
+                        PRIMARY KEY (scope_type, scope_key, field_path)
+                    )
+                    """);
+            st.execute("INSERT INTO chat_settings VALUES (101, '[\"friend\"]'), (102, '[\"client\"]')");
+            st.execute("""
+                    INSERT INTO policy_overrides VALUES
+                    ('primary_profile', 'friend', 'reasoning_effort', '"high"', '2026-12-01T00:00:00Z', 'admin'),
+                    ('chat', '101', 'model', '"openai/gpt-5-eval"', '2026-12-01T00:00:00Z', 'admin'),
+                    ('chat', '101', 'toolpack', '"none"', '2026-12-01T00:00:00Z', 'admin'),
+                    ('chat', '102', 'mode', '"ignore"', '2026-12-01T00:00:00Z', 'admin')
+                    """);
+        }
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        int code = ReplayEvalCli.run(
+                new String[] {
+                    "--db", dbPath.toString(),
+                    "--envoy-db", envoyDbPath.toString(),
+                    "--windows", "5",
+                    "--turns-per-window", "2",
+                    "--format", "json",
+                    "--dry-run-prompts"
+                },
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
+
+        assertThat(code).isZero();
+        assertThat(err.toString(StandardCharsets.UTF_8)).isEmpty();
+        JsonNode reportJson = JSON_MAPPER.readTree(out.toString(StandardCharsets.UTF_8));
+        assertThat(reportJson.path("total_turns").asInt()).isEqualTo(2);
+        assertThat(reportJson.path("turns").get(0).path("chat_id").asLong()).isEqualTo(101L);
+        assertThat(reportJson.path("turns").get(1).path("chat_id").asLong()).isEqualTo(101L);
+        JsonNode window = reportJson.path("windows").get(0);
+        assertThat(window.path("model").asString()).isEqualTo("openai/gpt-5-eval");
+        assertThat(window.path("reasoning_effort").asString()).isEqualTo("high");
+        assertThat(window.path("tool_names").toString()).doesNotContain("send_message");
+    }
+
+    @Test
+    void rejectsInvalidUsageAndMissingFilesWithProperExitCodes() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+
+        int missingDbArg = ReplayEvalCli.run(
+                new String[] {},
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
+        assertThat(missingDbArg).isEqualTo(2);
+
+        int badEffort = ReplayEvalCli.run(
+                new String[] {"--db", "foo.db", "--reasoning-effort", "extreme"},
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
+        assertThat(badEffort).isEqualTo(2);
+
+        int unknownFlag = ReplayEvalCli.run(
+                new String[] {"--db", "foo.db", "--bogus"},
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
+        assertThat(unknownFlag).isEqualTo(2);
+
+        int missingDbFile = ReplayEvalCli.run(
+                new String[] {"--db", tempDir.resolve("does-not-exist.db").toString()},
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
+        assertThat(missingDbFile).isEqualTo(1);
+    }
+
+    private static void createSampleDb(Path dbPath, Path envoyDbPath) throws Exception {
+        long t0 = Instant.parse("2026-12-01T11:00:00Z").getEpochSecond();
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE contacts (
+                        chat_id INTEGER PRIMARY KEY,
+                        username TEXT,
+                        display_name TEXT
+                    )
+                    """);
+            st.execute("""
+                    CREATE TABLE messages (
+                        chat_id INTEGER NOT NULL,
+                        msg_id INTEGER NOT NULL,
+                        is_outgoing INTEGER NOT NULL,
+                        origin TEXT NOT NULL,
+                        text TEXT,
+                        timestamp INTEGER NOT NULL
+                    )
+                    """);
+            st.execute("INSERT INTO contacts VALUES (101, 'alice', 'Alice')");
+            st.execute("INSERT INTO contacts VALUES (102, 'bob', 'Bob')");
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)")) {
+                insertMsg(ps, 101L, 1L, 0, "peer", "привет", t0);
+                insertMsg(ps, 101L, 2L, 1, "human", "привет!", t0 + 20);
+                insertMsg(ps, 101L, 3L, 0, "peer", "как дела?", t0 + 60);
+                insertMsg(ps, 101L, 4L, 1, "human", "норм, ты как?", t0 + 90);
+                insertMsg(ps, 102L, 1L, 0, "peer", "по работе", t0 + 100);
+                insertMsg(ps, 102L, 2L, 1, "human", "ок", t0 + 120);
+            }
+        }
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + envoyDbPath.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE chat_settings (
+                        chat_id INTEGER PRIMARY KEY,
+                        tags_json TEXT NOT NULL,
+                        mode_override TEXT
+                    )
+                    """);
+            st.execute("INSERT INTO chat_settings VALUES (101, '[\"friend\"]', NULL)");
+            st.execute("INSERT INTO chat_settings VALUES (102, '[\"client\"]', NULL)");
+        }
+    }
+
+    private static void insertMsg(
+            PreparedStatement ps, long chatId, long msgId, int outgoing, String origin, String text, long ts)
+            throws Exception {
+        ps.setLong(1, chatId);
+        ps.setLong(2, msgId);
+        ps.setInt(3, outgoing);
+        ps.setString(4, origin);
+        ps.setString(5, text);
+        ps.setLong(6, ts);
+        ps.executeUpdate();
+    }
+}

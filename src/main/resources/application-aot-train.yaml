@@ -1,0 +1,19 @@
+# Isolated Spring profile for Java 25 Leyden AOT training (-XX:AOTCacheOutput=envoy.aot, ADR 0002 §1).
+# Exercises Flyway, SQLite WAL, Jdbi, Jackson 3, PolicyLoader, and MVC/MCP wiring without external services.
+spring:
+  datasource:
+    url: jdbc:sqlite:${ENVOY_AOT_TRAIN_DB:/tmp/envoy-aot-train.db}
+
+server:
+  port: 0
+
+envoy:
+  scheduler:
+    enabled: false
+  missions:
+    deadline-sweep-enabled: false
+  honcho:
+    enabled: false
+  tools:
+    web-search:
+      enabled: false

@@ -1,0 +1,143 @@
+package com.impatient0.envoy.policy;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.impatient0.envoy.policy.PolicyOverrideSchema.FieldSpec;
+import com.impatient0.envoy.policy.PolicyOverrideSchema.ScopeType;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.DoubleNode;
+import tools.jackson.databind.node.IntNode;
+import tools.jackson.databind.node.LongNode;
+import tools.jackson.databind.node.NullNode;
+import tools.jackson.databind.node.StringNode;
+
+class PolicyOverrideSchemaTest {
+
+    private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
+    private final PolicyCatalog baseline = new PolicyLoader().load(Path.of("config/policies.yaml"));
+
+    @Test
+    void validatesScopeKeysPerScopeType() {
+        assertThat(PolicyOverrideSchema.validateScopeKey(ScopeType.DEFAULTS, "global", baseline))
+                .isEqualTo("global");
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateScopeKey(ScopeType.DEFAULTS, "other", baseline))
+                .isInstanceOf(PolicyValidationException.class);
+
+        assertThat(PolicyOverrideSchema.validateScopeKey(ScopeType.PRIMARY_PROFILE, "friend", baseline))
+                .isEqualTo("friend");
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateScopeKey(ScopeType.PRIMARY_PROFILE, "nonexistent", baseline))
+                .isInstanceOf(PolicyValidationException.class);
+
+        assertThat(PolicyOverrideSchema.validateScopeKey(ScopeType.MODIFIER, "vip", baseline))
+                .isEqualTo("vip");
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateScopeKey(ScopeType.MODIFIER, "nonexistent_mod", baseline))
+                .isInstanceOf(PolicyValidationException.class);
+
+        assertThat(PolicyOverrideSchema.validateScopeKey(ScopeType.CHAT, "12345", baseline))
+                .isEqualTo("12345");
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateScopeKey(ScopeType.CHAT, "0", baseline))
+                .isInstanceOf(PolicyValidationException.class);
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateScopeKey(ScopeType.CHAT, "-5", baseline))
+                .isInstanceOf(PolicyValidationException.class);
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateScopeKey(ScopeType.CHAT, "007", baseline))
+                .isInstanceOf(PolicyValidationException.class);
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateScopeKey(ScopeType.CHAT, "abc", baseline))
+                .isInstanceOf(PolicyValidationException.class);
+    }
+
+    @Test
+    void rejectsContainerObjectsAndUnknownFieldsWhileAllowingCanonicalLeaves() {
+        assertThat(PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, "focus.half_life").fieldPath())
+                .isEqualTo("focus.half_life");
+        assertThat(PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, "availability_windows").fieldPath())
+                .isEqualTo("availability_windows");
+        assertThat(PolicyOverrideSchema.validateFieldPath(ScopeType.PRIMARY_PROFILE, "priority").fieldPath())
+                .isEqualTo("priority");
+        assertThat(PolicyOverrideSchema.validateFieldPath(ScopeType.MODIFIER, "priority").fieldPath())
+                .isEqualTo("priority");
+        assertThat(PolicyOverrideSchema.validateFieldPath(ScopeType.CHAT, "media_rules.document.allowed_extensions")
+                        .fieldPath())
+                .isEqualTo("media_rules.document.allowed_extensions");
+
+        for (String container : java.util.List.of(
+                "focus",
+                "burst_settle",
+                "semantic_classifier",
+                "semantic_classifier.dwell_boosts",
+                "semantic_classifier.patience_values")) {
+            assertThatThrownBy(() -> PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, container))
+                    .isInstanceOf(PolicyValidationException.class)
+                    .hasMessageContaining("container object");
+        }
+
+        for (String container : java.util.List.of(
+                "pickup_curve",
+                "media_rules",
+                "media_rules.video",
+                "media_rules.sticker",
+                "media_rules.document")) {
+            assertThatThrownBy(() -> PolicyOverrideSchema.validateFieldPath(ScopeType.CHAT, container))
+                    .isInstanceOf(PolicyValidationException.class)
+                    .hasMessageContaining("container object");
+        }
+
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateFieldPath(ScopeType.CHAT, "priority"))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("Unsupported field_path");
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, "unknown_key"))
+                .isInstanceOf(PolicyValidationException.class);
+    }
+
+    @Test
+    void enforcesStrictJsonTypesAndNormalizesLeafValues() {
+        FieldSpec boolSpec = PolicyOverrideSchema.validateFieldPath(ScopeType.CHAT, "honcho_sync");
+        assertThat(PolicyOverrideSchema.validateAndNormalizeValue(boolSpec, JSON_MAPPER.booleanNode(true), JSON_MAPPER)
+                        .asBoolean())
+                .isTrue();
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateAndNormalizeValue(
+                        boolSpec, StringNode.valueOf("true"), JSON_MAPPER))
+                .isInstanceOf(PolicyValidationException.class);
+
+        FieldSpec intSpec = PolicyOverrideSchema.validateFieldPath(ScopeType.CHAT, "style_sample_turns");
+        assertThat(PolicyOverrideSchema.validateAndNormalizeValue(intSpec, IntNode.valueOf(10), JSON_MAPPER).asInt())
+                .isEqualTo(10);
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateAndNormalizeValue(
+                        intSpec, DoubleNode.valueOf(10.5), JSON_MAPPER))
+                .isInstanceOf(PolicyValidationException.class);
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateAndNormalizeValue(
+                        intSpec, LongNode.valueOf(Long.MAX_VALUE), JSON_MAPPER))
+                .isInstanceOf(PolicyValidationException.class);
+
+        FieldSpec windowsSpec = PolicyOverrideSchema.validateFieldPath(
+                ScopeType.CHAT, "pickup_curve.availability_windows");
+        ArrayNode windowsIn = JSON_MAPPER.createArrayNode().add("14:00-18:00").add("09:00-12:00");
+        JsonNode windowsOut = PolicyOverrideSchema.validateAndNormalizeValue(windowsSpec, windowsIn, JSON_MAPPER);
+        assertThat(windowsOut.isArray()).isTrue();
+        assertThat(windowsOut.get(0).asString()).isEqualTo("09:00-12:00");
+        assertThat(windowsOut.get(1).asString()).isEqualTo("14:00-18:00");
+
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateAndNormalizeValue(
+                        windowsSpec, JSON_MAPPER.createArrayNode(), JSON_MAPPER))
+                .isInstanceOf(PolicyValidationException.class);
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateAndNormalizeValue(
+                        windowsSpec, NullNode.getInstance(), JSON_MAPPER))
+                .isInstanceOf(PolicyValidationException.class);
+
+        FieldSpec blankableModel = PolicyOverrideSchema.validateFieldPath(
+                ScopeType.DEFAULTS, "semantic_classifier.model");
+        assertThat(PolicyOverrideSchema.validateAndNormalizeValue(
+                        blankableModel, StringNode.valueOf(""), JSON_MAPPER).asString())
+                .isEmpty();
+
+        assertThat(PolicyOverrideSchema.MCP_WRITABLE_CHAT_FIELDS).containsExactlyInAnyOrder(
+                "mode",
+                "pickup_curve.availability_windows",
+                "pickup_curve.allow_emergency_quiet_hours_bypass",
+                "instructions");
+    }
+}

@@ -1,0 +1,987 @@
+package com.impatient0.envoy.llm;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.absent;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.impatient0.envoy.policy.CacheTtl;
+import com.impatient0.envoy.policy.ReasoningEffort;
+import java.net.http.HttpClient;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.SerializationFeature;
+import tools.jackson.databind.json.JsonMapper;
+
+class LlmWireAdaptersWireMockTest {
+
+    private static final JsonMapper JSON_MAPPER = JsonMapper.builder()
+            .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+            .build();
+
+    @RegisterExtension
+    static WireMockExtension wireMock = WireMockExtension.newInstance()
+            .options(wireMockConfig().dynamicPort())
+            .build();
+
+    private LlmProperties properties;
+    private LlmRouter router;
+
+    @BeforeEach
+    void setUp() {
+        wireMock.resetAll();
+        properties = new LlmProperties();
+        properties.setDefaultProvider("openrouter");
+        properties.setConnectTimeout(Duration.ofSeconds(5));
+        properties.setRequestTimeout(Duration.ofSeconds(10));
+
+        properties.getProviders().put("openrouter", provider(LlmPreset.OPENROUTER, wireMock.baseUrl() + "/openrouter/v1", "or-secret-key"));
+        properties.getProviders().get("openrouter").setAppTitle("Envoy");
+        properties.getProviders().get("openrouter").setAppReferer("https://envoy.local");
+
+        properties.getProviders().put("aitunnel", provider(LlmPreset.AITUNNEL, wireMock.baseUrl() + "/aitunnel/v1", "at-secret-key"));
+        properties.getProviders().put("moonshot", provider(LlmPreset.MOONSHOT, wireMock.baseUrl() + "/moonshot/v1", "ms-secret-key"));
+        properties.getProviders().put("google", provider(LlmPreset.GOOGLE, wireMock.baseUrl() + "/google/v1beta/openai", "gg-secret-key"));
+        properties.getProviders().put("anthropic", provider(LlmPreset.ANTHROPIC, wireMock.baseUrl() + "/anthropic", "an-secret-key"));
+
+        LlmProperties.ModelRouteConfig kimiRoute = new LlmProperties.ModelRouteConfig();
+        kimiRoute.setProvider("openrouter");
+        kimiRoute.setOpenrouterProvider(new OpenRouterProviderRouting(
+                List.of("wafer", "relace"), List.of(), List.of(), true, null, null, null));
+        properties.getModelRoutes().put("moonshotai/kimi-k3.1-pro", kimiRoute);
+
+        HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+        router = new LlmRouter(
+                properties,
+                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
+                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+    }
+
+    @Test
+    void openRouterSendsSessionIdCacheControlProviderPinningAndParsesToolCalls() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-or-1",
+                                  "model": "moonshotai/kimi-k3.1-pro",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": null,
+                                      "tool_calls": [{
+                                        "id": "call_1",
+                                        "type": "function",
+                                        "function": {
+                                          "name": "send_message",
+                                          "arguments": "{\\"text\\":[\\"hey!\\",\\"all good\\"]}"
+                                        }
+                                      }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                  }],
+                                  "usage": {
+                                    "prompt_tokens": 1200,
+                                    "completion_tokens": 25,
+                                    "cache_creation_input_tokens": 1000,
+                                    "cache_read_input_tokens": 0
+                                  }
+                                }
+                                """)));
+
+        LlmResponse response = router.complete(sampleRequest("moonshotai/kimi-k3.1-pro", CacheTtl.FIVE_MINUTES, ReasoningEffort.LOW));
+
+        assertThat(response.id()).isEqualTo("gen-or-1");
+        assertThat(response.toolCalls()).hasSize(1);
+        assertThat(response.toolCalls().getFirst().name()).isEqualTo("send_message");
+        assertThat(response.toolCalls().getFirst().arguments().get("text")).isEqualTo(List.of("hey!", "all good"));
+        assertThat(response.usage().inputTokens()).isEqualTo(1200);
+        assertThat(response.usage().cacheCreationInputTokens()).isEqualTo(1000);
+        assertThat(response.usage().costUsd()).isNull();
+        assertThat(response.usage().reasoningTokens()).isZero();
+
+        wireMock.verify(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions"))
+                .withHeader("Authorization", equalTo("Bearer or-secret-key"))
+                .withHeader("X-Title", equalTo("Envoy"))
+                .withHeader("HTTP-Referer", equalTo("https://envoy.local"))
+                .withRequestBody(matchingJsonPath("$.session_id", equalTo("tg-chat-42")))
+                .withRequestBody(matchingJsonPath("$.prompt_cache_key", equalTo("tg-chat-42")))
+                .withRequestBody(matchingJsonPath("$.reasoning.effort", equalTo("low")))
+                .withRequestBody(matchingJsonPath("$.provider.order[0]", equalTo("wafer")))
+                .withRequestBody(matchingJsonPath("$.provider.order[1]", equalTo("relace")))
+                .withRequestBody(matchingJsonPath("$.provider.allow_fallbacks", equalTo("true")))
+                .withRequestBody(matchingJsonPath("$.messages[0].content[0].cache_control.ttl", equalTo("5m")))
+                .withRequestBody(matchingJsonPath("$.messages[0].content[1].cache_control.ttl", equalTo("5m")))
+                .withRequestBody(matchingJsonPath("$.messages[1].content[0].cache_control.ttl", equalTo("5m"))));
+
+        // OpenRouter omits top-level reasoning_effort; Block 4 trailing user message remains uncached in typed array form.
+        String rawReq = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
+        JsonNode root = JSON_MAPPER.readTree(rawReq);
+        assertThat(root.has("reasoning_effort")).isFalse();
+        JsonNode block4Content = root.get("messages").get(2).get("content");
+        assertThat(block4Content.isArray()).isTrue();
+        assertThat(block4Content).hasSize(1);
+        assertThat(block4Content.get(0).get("type").asString()).isEqualTo("text");
+        assertThat(block4Content.get(0).has("cache_control")).isFalse();
+    }
+
+    @Test
+    void aiTunnelSendsSessionIdBodyAndHeaderAndParsesCostRub() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/aitunnel/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "at-1",
+                                  "model": "claude-sonnet-5.5",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "tool_calls": [{
+                                        "id": "call_noop",
+                                        "type": "function",
+                                        "function": { "name": "noop", "arguments": "{\\"reason\\":\\"done\\"}" }
+                                      }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                  }],
+                                  "usage": {
+                                    "prompt_tokens": 2500,
+                                    "completion_tokens": 18,
+                                    "cache_creation_input_tokens": 0,
+                                    "cache_read_input_tokens": 2100,
+                                    "cost_rub": 1.42
+                                  }
+                                }
+                                """)));
+
+        LlmResponse response = router.complete(sampleRequest("aitunnel:claude-sonnet-5.5", CacheTtl.ONE_HOUR, ReasoningEffort.MEDIUM));
+
+        assertThat(response.usage().cacheReadInputTokens()).isEqualTo(2100);
+        assertThat(response.usage().costRub()).isEqualTo(1.42);
+        assertThat(response.toolCalls().getFirst().name()).isEqualTo("noop");
+
+        wireMock.verify(postRequestedFor(urlEqualTo("/aitunnel/v1/chat/completions"))
+                .withHeader("Authorization", equalTo("Bearer at-secret-key"))
+                .withHeader("x-session-id", equalTo("tg-chat-42"))
+                .withRequestBody(matchingJsonPath("$.session_id", equalTo("tg-chat-42")))
+                .withRequestBody(matchingJsonPath("$.prompt_cache_key", equalTo("tg-chat-42")))
+                .withRequestBody(matchingJsonPath("$.reasoning_effort", equalTo("medium")))
+                .withRequestBody(matchingJsonPath("$.messages[0].content[0].cache_control.ttl", equalTo("1h"))));
+    }
+
+    @Test
+    void moonshotDirectUsesPromptCacheKeyOmitsCacheControlMapsEffortAndPreservesReasoningContent() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/moonshot/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "ms-1",
+                                  "model": "kimi-k3.1-pro",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "reasoning_content": "checking style profile",
+                                      "tool_calls": [{
+                                        "id": "call_r",
+                                        "type": "function",
+                                        "function": { "name": "send_reaction", "arguments": "{\\"msg_id\\":10,\\"emoji\\":\\"👍\\"}" }
+                                      }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                  }],
+                                  "usage": {
+                                    "prompt_tokens": 900,
+                                    "completion_tokens": 30,
+                                    "prompt_tokens_details": { "cached_tokens": 750 }
+                                  }
+                                }
+                                """)));
+
+        LlmRequest req = new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "moonshot:kimi-k3.1-pro",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.MEDIUM,
+                sampleTools(),
+                List.of(new PromptBlock("Block 1", true), new PromptBlock("Block 2", true)),
+                List.of(
+                        LlmMessage.userText("Initial history").withCacheBreakpoint(true),
+                        new LlmMessage(
+                                LlmMessage.Role.ASSISTANT,
+                                List.of(new LlmContentPart.ToolUsePart("c0", "search_chat_history", Map.of("query", "rent"))),
+                                false,
+                                "prior chain of thought"),
+                        new LlmMessage(
+                                LlmMessage.Role.TOOL_RESULT,
+                                List.of(new LlmContentPart.ToolResultPart("c0", "search_chat_history", "{\"matches\":[]}", false)),
+                                false,
+                                null),
+                        LlmMessage.userText("<turn_state>now</turn_state>")),
+                1024);
+
+        LlmResponse response = router.complete(req);
+
+        assertThat(response.reasoningContent()).isEqualTo("checking style profile");
+        assertThat(response.usage().cacheReadInputTokens()).isEqualTo(750);
+
+        String rawReq = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
+        assertThat(rawReq).doesNotContain("cache_control");
+        assertThat(rawReq).doesNotContain("\"session_id\"");
+        wireMock.verify(postRequestedFor(urlEqualTo("/moonshot/v1/chat/completions"))
+                .withHeader("x-session-id", absent())
+                .withRequestBody(matchingJsonPath("$.prompt_cache_key", equalTo("tg-chat-42")))
+                .withRequestBody(matchingJsonPath("$.reasoning_effort", equalTo("high")))
+                .withRequestBody(matchingJsonPath("$.messages[2].reasoning_content", equalTo("prior chain of thought"))));
+    }
+
+    @Test
+    void googlePresetUsesImplicitCachingWithoutCacheControlOrSessionId() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/google/v1beta/openai/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gem-1",
+                                  "model": "gemini-3.8-flash",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "tool_calls": [{
+                                        "id": "call_g",
+                                        "type": "function",
+                                        "function": { "name": "noop", "arguments": "{}" }
+                                      }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                  }],
+                                  "usage": {
+                                    "prompt_tokens": 4500,
+                                    "completion_tokens": 12,
+                                    "prompt_tokens_details": { "cached_tokens": 4100 }
+                                  }
+                                }
+                                """)));
+
+        LlmResponse response = router.complete(sampleRequest("google:gemini-3.8-flash", CacheTtl.ONE_HOUR, ReasoningEffort.LOW));
+
+        assertThat(response.usage().cacheReadInputTokens()).isEqualTo(4100);
+        String rawReq = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
+        assertThat(rawReq).doesNotContain("cache_control");
+        assertThat(rawReq).doesNotContain("session_id");
+        assertThat(rawReq).doesNotContain("prompt_cache_key");
+        wireMock.verify(postRequestedFor(urlEqualTo("/google/v1beta/openai/chat/completions"))
+                .withHeader("Authorization", equalTo("Bearer gg-secret-key"))
+                .withRequestBody(matchingJsonPath("$.model", equalTo("gemini-3.8-flash")))
+                .withRequestBody(matchingJsonPath("$.reasoning_effort", equalTo("low"))));
+    }
+
+    @Test
+    void anthropicNativeMessagesSetsExplicitCacheBreakpointsAndCoalescesAdjacentUserBlocks() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/anthropic/v1/messages"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "msg_01abc",
+                                  "model": "claude-sonnet-5-5",
+                                  "stop_reason": "tool_use",
+                                  "content": [
+                                    {
+                                      "type": "tool_use",
+                                      "id": "toolu_01",
+                                      "name": "send_message",
+                                      "input": { "text": ["sounds good!"] }
+                                    }
+                                  ],
+                                  "usage": {
+                                    "input_tokens": 180,
+                                    "output_tokens": 42,
+                                    "cache_creation_input_tokens": 0,
+                                    "cache_read_input_tokens": 3400
+                                  }
+                                }
+                                """)));
+
+        LlmResponse response = router.complete(sampleRequest("anthropic:claude-sonnet-5-5", CacheTtl.ONE_HOUR, ReasoningEffort.NONE));
+
+        assertThat(response.id()).isEqualTo("msg_01abc");
+        assertThat(response.toolCalls()).hasSize(1);
+        assertThat(response.toolCalls().getFirst().name()).isEqualTo("send_message");
+        assertThat(response.usage().cacheReadInputTokens()).isEqualTo(3400);
+        assertThat(response.usage().costRub()).isNull();
+        assertThat(response.usage().costUsd()).isNull();
+        assertThat(response.usage().reasoningTokens()).isZero();
+
+        wireMock.verify(postRequestedFor(urlEqualTo("/anthropic/v1/messages"))
+                .withHeader("x-api-key", equalTo("an-secret-key"))
+                .withHeader("anthropic-version", equalTo("2023-06-01"))
+                .withRequestBody(matchingJsonPath("$.system[0].cache_control.ttl", equalTo("1h")))
+                .withRequestBody(matchingJsonPath("$.system[1].cache_control.ttl", equalTo("1h")))
+                .withRequestBody(matchingJsonPath("$.tools[0].input_schema.type", equalTo("object"))));
+
+        // Block 3 user message (cached) + Block 4 user suffix (uncached) coalesce into one Anthropic user turn with 2 blocks.
+        String rawReq = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
+        JsonNode root = JSON_MAPPER.readTree(rawReq);
+        assertThat(root.get("messages")).hasSize(1);
+        JsonNode userBlocks = root.get("messages").get(0).get("content");
+        assertThat(userBlocks).hasSize(2);
+        assertThat(userBlocks.get(0).has("cache_control")).isTrue();
+        assertThat(userBlocks.get(0).get("cache_control").get("ttl").asString()).isEqualTo("1h");
+        assertThat(userBlocks.get(1).has("cache_control")).isFalse();
+    }
+
+    @Test
+    void surfacesHttpErrorWithoutLeakingApiKey() {
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse().withStatus(429).withBody("{\"error\":\"rate limited\"}")));
+
+        assertThatThrownBy(() -> router.complete(sampleRequest("anthropic/claude-sonnet-5.5", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE)))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> {
+                    LlmException llmEx = (LlmException) ex;
+                    assertThat(llmEx.statusCode()).isEqualTo(429);
+                    assertThat(llmEx.retryable()).isTrue();
+                    assertThat(llmEx.getMessage()).doesNotContain("or-secret-key");
+                });
+    }
+
+    @Test
+    void openAiCompatSerializesImageAndAudioPartsInOrderWithCacheControlOnFinalBlock() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-mm-1",
+                                  "model": "google/gemini-3-flash",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": "looks great" },
+                                    "finish_reason": "stop"
+                                  }],
+                                  "usage": { "prompt_tokens": 300, "completion_tokens": 5 }
+                                }
+                                """)));
+
+        LlmMessage cachedMultimodal = new LlmMessage(
+                LlmMessage.Role.USER,
+                List.of(
+                        new LlmContentPart.TextPart("Check this photo and voice note"),
+                        new LlmContentPart.ImagePart("image/jpeg", "AQID"),
+                        new LlmContentPart.AudioPart("ogg", "BAUG")),
+                true,
+                null);
+        LlmMessage uncachedImageOnly = new LlmMessage(
+                LlmMessage.Role.USER,
+                List.of(new LlmContentPart.ImagePart("image/png", "BwgJ")),
+                false,
+                null);
+
+        LlmRequest req = new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "google/gemini-3-flash",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.NONE,
+                List.of(),
+                List.of(new PromptBlock("Block 1", true)),
+                List.of(cachedMultimodal, uncachedImageOnly),
+                512);
+
+        LlmResponse resp = router.complete(req);
+        assertThat(resp.textContent()).isEqualTo("looks great");
+
+        String rawReq = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
+        JsonNode root = JSON_MAPPER.readTree(rawReq);
+        JsonNode msg1Content = root.get("messages").get(1).get("content");
+        assertThat(msg1Content.isArray()).isTrue();
+        assertThat(msg1Content).hasSize(3);
+        assertThat(msg1Content.get(0).get("type").asString()).isEqualTo("text");
+        assertThat(msg1Content.get(0).get("text").asString()).isEqualTo("Check this photo and voice note");
+        assertThat(msg1Content.get(0).has("cache_control")).isFalse();
+
+        assertThat(msg1Content.get(1).get("type").asString()).isEqualTo("image_url");
+        assertThat(msg1Content.get(1).get("image_url").get("url").asString()).isEqualTo("data:image/jpeg;base64,AQID");
+        assertThat(msg1Content.get(1).has("cache_control")).isFalse();
+
+        assertThat(msg1Content.get(2).get("type").asString()).isEqualTo("input_audio");
+        assertThat(msg1Content.get(2).get("input_audio").get("data").asString()).isEqualTo("BAUG");
+        assertThat(msg1Content.get(2).get("input_audio").get("format").asString()).isEqualTo("ogg");
+        assertThat(msg1Content.get(2).get("cache_control").get("type").asString()).isEqualTo("ephemeral");
+        assertThat(msg1Content.get(2).get("cache_control").get("ttl").asString()).isEqualTo("5m");
+
+        JsonNode msg2Content = root.get("messages").get(2).get("content");
+        assertThat(msg2Content.isArray()).isTrue();
+        assertThat(msg2Content).hasSize(1);
+        assertThat(msg2Content.get(0).get("type").asString()).isEqualTo("image_url");
+        assertThat(msg2Content.get(0).get("image_url").get("url").asString()).isEqualTo("data:image/png;base64,BwgJ");
+        assertThat(msg2Content.get(0).has("cache_control")).isFalse();
+    }
+
+    @Test
+    void googlePresetSerializesMultimodalBlocksWithoutCacheControl() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/google/v1beta/openai/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gem-mm",
+                                  "model": "gemini-3-flash",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": "heard" },
+                                    "finish_reason": "stop"
+                                  }],
+                                  "usage": { "prompt_tokens": 120, "completion_tokens": 3 }
+                                }
+                                """)));
+
+        LlmMessage audioTurn = new LlmMessage(
+                LlmMessage.Role.USER,
+                List.of(
+                        new LlmContentPart.TextPart("Transcribe"),
+                        new LlmContentPart.AudioPart("wav", "UklGRg==")),
+                true,
+                null);
+
+        LlmRequest req = new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "google:gemini-3-flash",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.NONE,
+                List.of(),
+                List.of(new PromptBlock("System", true)),
+                List.of(audioTurn),
+                256);
+
+        LlmResponse resp = router.complete(req);
+        assertThat(resp.textContent()).isEqualTo("heard");
+
+        String rawReq = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
+        assertThat(rawReq).doesNotContain("cache_control");
+        JsonNode root = JSON_MAPPER.readTree(rawReq);
+        JsonNode content = root.get("messages").get(1).get("content");
+        assertThat(content.isArray()).isTrue();
+        assertThat(content.get(0).get("type").asString()).isEqualTo("text");
+        assertThat(content.get(1).get("type").asString()).isEqualTo("input_audio");
+        assertThat(content.get(1).get("input_audio").get("format").asString()).isEqualTo("wav");
+    }
+
+    @Test
+    void anthropicSerializesImagePartWithCacheControlAndRejectsAudioPartNonRetryably() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/anthropic/v1/messages"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "msg_img",
+                                  "model": "claude-sonnet-5-5",
+                                  "stop_reason": "end_turn",
+                                  "content": [{ "type": "text", "text": "nice pic" }],
+                                  "usage": { "input_tokens": 200, "output_tokens": 10 }
+                                }
+                                """)));
+
+        LlmMessage imageTurn = new LlmMessage(
+                LlmMessage.Role.USER,
+                List.of(
+                        new LlmContentPart.TextPart("Look at this"),
+                        new LlmContentPart.ImagePart("image/webp", "UklGRg==")),
+                true,
+                null);
+
+        LlmRequest imgReq = new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "anthropic:claude-sonnet-5-5",
+                CacheTtl.ONE_HOUR,
+                ReasoningEffort.NONE,
+                List.of(),
+                List.of(new PromptBlock("Rules", true)),
+                List.of(imageTurn),
+                512);
+
+        LlmResponse resp = router.complete(imgReq);
+        assertThat(resp.textContent()).isEqualTo("nice pic");
+
+        String rawReq = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
+        JsonNode root = JSON_MAPPER.readTree(rawReq);
+        JsonNode blocks = root.get("messages").get(0).get("content");
+        assertThat(blocks).hasSize(2);
+        assertThat(blocks.get(0).get("type").asString()).isEqualTo("text");
+        assertThat(blocks.get(0).has("cache_control")).isFalse();
+        assertThat(blocks.get(1).get("type").asString()).isEqualTo("image");
+        assertThat(blocks.get(1).get("source").get("type").asString()).isEqualTo("base64");
+        assertThat(blocks.get(1).get("source").get("media_type").asString()).isEqualTo("image/webp");
+        assertThat(blocks.get(1).get("source").get("data").asString()).isEqualTo("UklGRg==");
+        assertThat(blocks.get(1).get("cache_control").get("ttl").asString()).isEqualTo("1h");
+
+        wireMock.resetRequests();
+        LlmRequest audioReq = new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "anthropic:claude-sonnet-5-5",
+                CacheTtl.ONE_HOUR,
+                ReasoningEffort.NONE,
+                List.of(),
+                List.of(new PromptBlock("Rules", true)),
+                List.of(new LlmMessage(
+                        LlmMessage.Role.USER,
+                        List.of(new LlmContentPart.AudioPart("mp3", "SUQz")),
+                        false,
+                        null)),
+                512);
+
+        assertThatThrownBy(() -> router.complete(audioReq))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> {
+                    LlmException llmEx = (LlmException) ex;
+                    assertThat(llmEx.retryable()).isFalse();
+                    assertThat(llmEx.provider()).isEqualTo("anthropic");
+                    assertThat(llmEx.getMessage()).contains("AudioPart");
+                });
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/anthropic/v1/messages")));
+    }
+
+    @Test
+    void validatesMultimodalPartsAndResolvesSupportsVisionFlag() {
+        assertThatThrownBy(() -> new LlmContentPart.ImagePart("  ", "AQID"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new LlmContentPart.ImagePart("image/jpeg", ""))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new LlmContentPart.AudioPart(null, "AQID"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new LlmContentPart.AudioPart("ogg", " "))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        LlmContentPart.ImagePart img = new LlmContentPart.ImagePart(" IMAGE/JPEG ", " AQID ");
+        assertThat(img.mimeType()).isEqualTo("image/jpeg");
+        assertThat(img.base64Data()).isEqualTo("AQID");
+
+        LlmContentPart.AudioPart audio = new LlmContentPart.AudioPart(" OGG ", " BAUG ");
+        assertThat(audio.format()).isEqualTo("ogg");
+        assertThat(audio.base64Data()).isEqualTo("BAUG");
+
+        assertThat(router.resolveRoute("moonshotai/kimi-k3.1-pro").supportsVision()).isTrue();
+        assertThat(router.resolveRoute("google:gemini-3-flash").supportsVision()).isTrue();
+
+        LlmProperties.ModelRouteConfig textOnlyRoute = new LlmProperties.ModelRouteConfig();
+        textOnlyRoute.setProvider("openrouter");
+        textOnlyRoute.setTargetModel("deepseek/deepseek-v3");
+        textOnlyRoute.setSupportsVision(false);
+        properties.getModelRoutes().put("deepseek/deepseek-v3", textOnlyRoute);
+
+        ResolvedLlmRoute resolved = router.resolveRoute("deepseek/deepseek-v3");
+        assertThat(resolved.supportsVision()).isFalse();
+
+        ResolvedLlmRoute prefixed = router.resolveRoute("openrouter:deepseek/deepseek-v3");
+        assertThat(prefixed.supportsVision()).isFalse();
+    }
+
+    @Test
+    void openAiClientEnforcesPerRequestTimeoutOverrideAndFallsBackToClientDefaultWhenNull() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withFixedDelay(350)
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-timeout-1",
+                                  "model": "moonshotai/kimi-k3.1-pro",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": "ok" },
+                                    "finish_reason": "stop"
+                                  }]
+                                }
+                                """)));
+
+        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+        OpenAiCompletionsLlmClient longDefaultClient =
+                new OpenAiCompletionsLlmClient(http, JSON_MAPPER, Duration.ofSeconds(5));
+        ResolvedLlmRoute route = router.resolveRoute("moonshotai/kimi-k3.1-pro");
+
+        LlmRequest shortOverride = withRequestTimeout(
+                sampleRequest("moonshotai/kimi-k3.1-pro", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE),
+                Duration.ofMillis(80));
+        assertThatThrownBy(() -> longDefaultClient.complete(shortOverride, route))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> {
+                    LlmException llmEx = (LlmException) ex;
+                    assertThat(llmEx.retryable()).isTrue();
+                    assertThat(llmEx.getCause()).isInstanceOf(HttpTimeoutException.class);
+                });
+
+        OpenAiCompletionsLlmClient shortDefaultClient =
+                new OpenAiCompletionsLlmClient(http, JSON_MAPPER, Duration.ofMillis(80));
+        LlmRequest nullTimeout = sampleRequest("moonshotai/kimi-k3.1-pro", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE);
+        assertThatThrownBy(() -> shortDefaultClient.complete(nullTimeout, route))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> assertThat(ex.getCause()).isInstanceOf(HttpTimeoutException.class));
+
+        LlmRequest longOverride = withRequestTimeout(nullTimeout, Duration.ofSeconds(5));
+        LlmResponse response = shortDefaultClient.complete(longOverride, route);
+        assertThat(response.textContent()).isEqualTo("ok");
+    }
+
+    @Test
+    void anthropicClientEnforcesPerRequestTimeoutOverrideAndFallsBackToClientDefaultWhenNull() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/anthropic/v1/messages"))
+                .willReturn(aResponse()
+                        .withFixedDelay(350)
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "msg-timeout-1",
+                                  "model": "claude-sonnet-5.5",
+                                  "stop_reason": "end_turn",
+                                  "content": [{ "type": "text", "text": "ok" }],
+                                  "usage": { "input_tokens": 10, "output_tokens": 2 }
+                                }
+                                """)));
+
+        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+        AnthropicMessagesLlmClient longDefaultClient =
+                new AnthropicMessagesLlmClient(http, JSON_MAPPER, Duration.ofSeconds(5));
+        ResolvedLlmRoute route = router.resolveRoute("anthropic:claude-sonnet-5.5");
+
+        LlmRequest shortOverride = withRequestTimeout(
+                sampleRequest("anthropic:claude-sonnet-5.5", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE),
+                Duration.ofMillis(80));
+        assertThatThrownBy(() -> longDefaultClient.complete(shortOverride, route))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> {
+                    LlmException llmEx = (LlmException) ex;
+                    assertThat(llmEx.retryable()).isTrue();
+                    assertThat(llmEx.getCause()).isInstanceOf(HttpTimeoutException.class);
+                });
+
+        AnthropicMessagesLlmClient shortDefaultClient =
+                new AnthropicMessagesLlmClient(http, JSON_MAPPER, Duration.ofMillis(80));
+        LlmRequest nullTimeout = sampleRequest("anthropic:claude-sonnet-5.5", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE);
+        assertThatThrownBy(() -> shortDefaultClient.complete(nullTimeout, route))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> assertThat(ex.getCause()).isInstanceOf(HttpTimeoutException.class));
+
+        LlmRequest longOverride = withRequestTimeout(nullTimeout, Duration.ofSeconds(5));
+        LlmResponse response = shortDefaultClient.complete(longOverride, route);
+        assertThat(response.textContent()).isEqualTo("ok");
+    }
+
+    @Test
+    void mapsReasoningEffortPerOpenAiCompatPresetAcrossAllLevels() throws Exception {
+        stubOkChat("/openrouter/v1/chat/completions");
+        stubOkChat("/moonshot/v1/chat/completions");
+        stubOkChat("/google/v1beta/openai/chat/completions");
+        stubOkChat("/aitunnel/v1/chat/completions");
+
+        // OpenRouter: unified `reasoning` object, never top-level `reasoning_effort` or `thinking`.
+        for (ReasoningEffort effort : ReasoningEffort.values()) {
+            wireMock.resetRequests();
+            router.complete(sampleRequest("openrouter:google/gemini-3-flash", CacheTtl.FIVE_MINUTES, effort));
+            JsonNode req = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+            assertThat(req.has("reasoning_effort")).isFalse();
+            assertThat(req.has("thinking")).isFalse();
+            assertThat(req.has("reasoning")).isTrue();
+            if (effort == ReasoningEffort.NONE) {
+                assertThat(req.get("reasoning").get("enabled").asBoolean()).isFalse();
+                assertThat(req.get("reasoning").has("effort")).isFalse();
+            } else {
+                assertThat(req.get("reasoning").get("effort").asString()).isEqualTo(effort.yamlValue());
+                assertThat(req.get("reasoning").has("enabled")).isFalse();
+            }
+        }
+
+        // Moonshot: mutually exclusive `thinking: {type: disabled}` on NONE vs `reasoning_effort` (`low`|`high`) on non-NONE.
+        for (ReasoningEffort effort : ReasoningEffort.values()) {
+            wireMock.resetRequests();
+            router.complete(sampleRequest("moonshot:kimi-k3.1-pro", CacheTtl.FIVE_MINUTES, effort));
+            JsonNode req = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+            assertThat(req.has("reasoning")).isFalse();
+            if (effort == ReasoningEffort.NONE) {
+                assertThat(req.get("thinking").get("type").asString()).isEqualTo("disabled");
+                assertThat(req.has("reasoning_effort")).isFalse();
+            } else {
+                String expected = effort == ReasoningEffort.LOW ? "low" : "high";
+                assertThat(req.get("reasoning_effort").asString()).isEqualTo(expected);
+                assertThat(req.has("thinking")).isFalse();
+            }
+        }
+
+        // Google & AI Tunnel: omit `reasoning_effort` on NONE, pass `low|medium|high` on non-NONE.
+        for (String model : List.of("google:gemini-3.8-flash", "aitunnel:claude-sonnet-5.5")) {
+            for (ReasoningEffort effort : ReasoningEffort.values()) {
+                wireMock.resetRequests();
+                router.complete(sampleRequest(model, CacheTtl.FIVE_MINUTES, effort));
+                JsonNode req = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+                assertThat(req.has("reasoning")).isFalse();
+                assertThat(req.has("thinking")).isFalse();
+                if (effort == ReasoningEffort.NONE) {
+                    assertThat(req.has("reasoning_effort")).isFalse();
+                } else {
+                    assertThat(req.get("reasoning_effort").asString()).isEqualTo(effort.yamlValue());
+                }
+            }
+        }
+    }
+
+    @Test
+    void keepsUserMessagesAsTypedArraysWhenCacheControlEnabledAndStringsWhenDisabled() throws Exception {
+        stubOkChat("/openrouter/v1/chat/completions");
+        stubOkChat("/aitunnel/v1/chat/completions");
+        stubOkChat("/moonshot/v1/chat/completions");
+        stubOkChat("/google/v1beta/openai/chat/completions");
+
+        LlmMessage priorUser = LlmMessage.userText("Turn 1 history");
+        LlmMessage assistantToolCall = new LlmMessage(
+                LlmMessage.Role.ASSISTANT,
+                List.of(new LlmContentPart.ToolUsePart("c1", "noop", Map.of())),
+                false,
+                null);
+        LlmMessage toolResult = new LlmMessage(
+                LlmMessage.Role.TOOL_RESULT,
+                List.of(new LlmContentPart.ToolResultPart("c1", "noop", "{}", false)),
+                false,
+                null);
+        LlmMessage newUser = LlmMessage.userText("Turn 2 delta");
+        LlmMessage block4Suffix = LlmMessage.userText("<turn_state>now</turn_state>");
+
+        // When useCacheControl is true (OPENROUTER, AITUNNEL), moving Breakpoint 3 from priorUser -> newUser
+        // preserves array shape on priorUser (removing only cache_control).
+        for (String model : List.of("openrouter:moonshotai/kimi-k3.1-pro", "aitunnel:claude-sonnet-5.5")) {
+            wireMock.resetRequests();
+            LlmRequest turn1 = new LlmRequest(
+                    42L,
+                    "tg-chat-42",
+                    model,
+                    CacheTtl.FIVE_MINUTES,
+                    ReasoningEffort.NONE,
+                    sampleTools(),
+                    List.of(new PromptBlock("Block 1", true)),
+                    List.of(priorUser.withCacheBreakpoint(true), block4Suffix),
+                    512);
+            router.complete(turn1);
+            JsonNode req1 = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+
+            wireMock.resetRequests();
+            LlmRequest turn2 = new LlmRequest(
+                    42L,
+                    "tg-chat-42",
+                    model,
+                    CacheTtl.FIVE_MINUTES,
+                    ReasoningEffort.NONE,
+                    sampleTools(),
+                    List.of(new PromptBlock("Block 1", true)),
+                    List.of(
+                            priorUser.withCacheBreakpoint(false),
+                            assistantToolCall,
+                            toolResult,
+                            newUser.withCacheBreakpoint(true),
+                            block4Suffix),
+                    512);
+            router.complete(turn2);
+            JsonNode req2 = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+
+            JsonNode turn1UserContent = req1.get("messages").get(1).get("content");
+            JsonNode turn2PriorUserContent = req2.get("messages").get(1).get("content");
+            assertThat(turn1UserContent.isArray()).isTrue();
+            assertThat(turn1UserContent.get(0).has("cache_control")).isTrue();
+            assertThat(turn2PriorUserContent.isArray()).isTrue();
+            assertThat(turn2PriorUserContent).hasSize(1);
+            assertThat(turn2PriorUserContent.get(0).get("type").asString()).isEqualTo("text");
+            assertThat(turn2PriorUserContent.get(0).get("text")).isEqualTo(turn1UserContent.get(0).get("text"));
+            assertThat(turn2PriorUserContent.get(0).has("cache_control")).isFalse();
+
+            JsonNode turn2NewUserContent = req2.get("messages").get(4).get("content");
+            assertThat(turn2NewUserContent.isArray()).isTrue();
+            assertThat(turn2NewUserContent.get(0).get("cache_control").get("ttl").asString()).isEqualTo("5m");
+
+            JsonNode turn2Block4Content = req2.get("messages").get(5).get("content");
+            assertThat(turn2Block4Content.isArray()).isTrue();
+            assertThat(turn2Block4Content.get(0).has("cache_control")).isFalse();
+        }
+
+        // When useCacheControl is false (MOONSHOT, GOOGLE), non-multimodal USER messages serialize as plain strings.
+        for (String model : List.of("moonshot:kimi-k3.1-pro", "google:gemini-3.8-flash")) {
+            wireMock.resetRequests();
+            LlmMessage multiTextUser = new LlmMessage(
+                    LlmMessage.Role.USER,
+                    List.of(new LlmContentPart.TextPart("part A"), new LlmContentPart.TextPart("part B")),
+                    false,
+                    null);
+            LlmRequest req = new LlmRequest(
+                    42L,
+                    "tg-chat-42",
+                    model,
+                    CacheTtl.FIVE_MINUTES,
+                    ReasoningEffort.NONE,
+                    sampleTools(),
+                    List.of(new PromptBlock("Block 1", true)),
+                    List.of(priorUser.withCacheBreakpoint(true), multiTextUser, block4Suffix),
+                    512);
+            router.complete(req);
+            JsonNode body = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+            assertThat(body.get("messages").get(1).get("content").isString()).isTrue();
+            assertThat(body.get("messages").get(1).get("content").asString()).isEqualTo("Turn 1 history");
+            assertThat(body.get("messages").get(2).get("content").isString()).isTrue();
+            assertThat(body.get("messages").get(2).get("content").asString()).isEqualTo("part A\n\npart B");
+            assertThat(body.get("messages").get(3).get("content").isString()).isTrue();
+        }
+    }
+
+    @Test
+    void extractsOpenRouterCostUsdAndReasoningTokensWithNullSafeDefaults() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-cost-1",
+                                  "model": "moonshotai/kimi-k3.1-pro",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": "done" },
+                                    "finish_reason": "stop"
+                                  }],
+                                  "usage": {
+                                    "prompt_tokens": 1500,
+                                    "completion_tokens": 60,
+                                    "cache_creation_input_tokens": 300,
+                                    "cache_read_input_tokens": 1200,
+                                    "cost": 0.00425,
+                                    "completion_tokens_details": {
+                                      "reasoning_tokens": 27
+                                    }
+                                  }
+                                }
+                                """)));
+
+        LlmResponse withCostAndReasoning = router.complete(
+                sampleRequest("openrouter:moonshotai/kimi-k3.1-pro", CacheTtl.FIVE_MINUTES, ReasoningEffort.LOW));
+        assertThat(withCostAndReasoning.usage().costUsd()).isEqualTo(0.00425);
+        assertThat(withCostAndReasoning.usage().costRub()).isNull();
+        assertThat(withCostAndReasoning.usage().reasoningTokens()).isEqualTo(27);
+
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-cost-2",
+                                  "model": "moonshotai/kimi-k3.1-pro",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": "done" },
+                                    "finish_reason": "stop"
+                                  }],
+                                  "usage": {
+                                    "prompt_tokens": 500,
+                                    "completion_tokens": 10
+                                  }
+                                }
+                                """)));
+
+        LlmResponse withoutCostOrDetails = router.complete(
+                sampleRequest("openrouter:moonshotai/kimi-k3.1-pro", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE));
+        assertThat(withoutCostOrDetails.usage().costUsd()).isNull();
+        assertThat(withoutCostOrDetails.usage().reasoningTokens()).isZero();
+    }
+
+    private static void stubOkChat(String path) {
+        wireMock.stubFor(post(urlEqualTo(path))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "ok-1",
+                                  "model": "test-model",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": "ok" },
+                                    "finish_reason": "stop"
+                                  }],
+                                  "usage": { "prompt_tokens": 10, "completion_tokens": 2 }
+                                }
+                                """)));
+    }
+
+    private static LlmRequest withRequestTimeout(LlmRequest base, Duration timeout) {
+        return new LlmRequest(
+                base.chatId(),
+                base.stickySessionId(),
+                base.model(),
+                base.cacheTtl(),
+                base.reasoningEffort(),
+                base.tools(),
+                base.systemBlocks(),
+                base.messages(),
+                base.maxTokens(),
+                timeout);
+    }
+
+    private static LlmProperties.ProviderConfig provider(LlmPreset preset, String baseUrl, String apiKey) {
+        LlmProperties.ProviderConfig cfg = new LlmProperties.ProviderConfig();
+        cfg.setPreset(preset);
+        cfg.setBaseUrl(baseUrl);
+        cfg.setApiKey(apiKey);
+        cfg.setMaxTokens(1024);
+        return cfg;
+    }
+
+    private static LlmRequest sampleRequest(String model, CacheTtl ttl, ReasoningEffort effort) {
+        return new LlmRequest(
+                42L,
+                "tg-chat-42",
+                model,
+                ttl,
+                effort,
+                sampleTools(),
+                List.of(
+                        new PromptBlock("Block 1 static runtime rules", true),
+                        new PromptBlock("Block 2 frozen style profile", true)),
+                List.of(
+                        LlmMessage.userText("<conversation_history>\n[#1] peer: yo\n</conversation_history>").withCacheBreakpoint(true),
+                        LlmMessage.userText("<turn_state>\ncurrent_local_time: Saturday\n</turn_state>")),
+                1024);
+    }
+
+    private static List<LlmToolDefinition> sampleTools() {
+        return List.of(
+                new LlmToolDefinition(
+                        "noop",
+                        "Stay silent",
+                        Map.of("type", "object", "properties", Map.of())),
+                new LlmToolDefinition(
+                        "send_message",
+                        "Send bubbles",
+                        Map.of(
+                                "type", "object",
+                                "properties", Map.of("text", Map.of("type", "array", "items", Map.of("type", "string"))),
+                                "required", List.of("text"))));
+    }
+}

@@ -1,0 +1,134 @@
+package com.impatient0.envoy.admin;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.impatient0.envoy.honcho.HonchoPeerIdResolver;
+import com.impatient0.envoy.mission.ContactControlService;
+import com.impatient0.envoy.policy.PolicyMode;
+import com.impatient0.envoy.policy.PolicyOverrideService;
+import com.impatient0.envoy.state.ContactSettings;
+import com.impatient0.envoy.state.ContactSettingsService;
+import java.util.List;
+import java.util.Objects;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * Contact listing, detail provenance inspection, settings patching, and pause/resume REST endpoints
+ * under {@code /admin/api/contacts} (ADR 0007 §5).
+ */
+@RestController
+@RequestMapping("/admin/api/contacts")
+public class AdminContactsController {
+
+    private static final String ADMIN_ACTOR = "admin";
+
+    private final ContactControlService contactControlService;
+    private final ContactSettingsService contactSettingsService;
+    private final PolicyOverrideService policyOverrideService;
+    private final HonchoPeerIdResolver honchoPeerIdResolver;
+
+    public AdminContactsController(
+            ContactControlService contactControlService,
+            ContactSettingsService contactSettingsService,
+            PolicyOverrideService policyOverrideService,
+            ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider) {
+        this.contactControlService = Objects.requireNonNull(
+                contactControlService, "contactControlService must not be null");
+        this.contactSettingsService = Objects.requireNonNull(
+                contactSettingsService, "contactSettingsService must not be null");
+        this.policyOverrideService = Objects.requireNonNull(
+                policyOverrideService, "policyOverrideService must not be null");
+        this.honchoPeerIdResolver = honchoPeerIdResolverProvider == null
+                ? new HonchoPeerIdResolver()
+                : honchoPeerIdResolverProvider.getIfAvailable(HonchoPeerIdResolver::new);
+    }
+
+    @GetMapping
+    public ContactListResponse listContacts(
+            @RequestParam(value = "tags", required = false) List<String> tags,
+            @RequestParam(value = "mode", required = false) String mode,
+            @RequestParam(value = "paused_only", defaultValue = "false") boolean pausedOnly,
+            @RequestParam(value = "include_unconfigured", defaultValue = "false") boolean includeUnconfigured) {
+        return new ContactListResponse(
+                contactControlService.listContacts(tags, mode, pausedOnly, includeUnconfigured, true));
+    }
+
+    @GetMapping("/{chatId}")
+    public ContactDetailResponse getContact(@PathVariable("chatId") long chatId) {
+        ContactControlService.ContactSummary summary = contactControlService.getContact(chatId);
+        PolicyOverrideService.ResolvedChatProvenance provenance =
+                policyOverrideService.inspectResolvedChat(chatId, summary.tags());
+        return toDetailResponse(chatId, summary, provenance);
+    }
+
+    @PatchMapping("/{chatId}")
+    public ContactDetailResponse patchContact(
+            @PathVariable("chatId") long chatId,
+            @RequestBody(required = false) ContactPatchRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("Request body must not be empty");
+        }
+        PolicyMode parsedModeOverride = request.modeOverride() == null
+                ? null
+                : PolicyMode.fromYaml(request.modeOverride());
+        ContactSettings updated = contactSettingsService.updateSettings(
+                chatId,
+                request.tags(),
+                parsedModeOverride,
+                Boolean.TRUE.equals(request.clearModeOverride()),
+                request.externalPeerId(),
+                Boolean.TRUE.equals(request.clearExternalPeerId()),
+                ADMIN_ACTOR);
+        ContactControlService.ContactSummary summary = contactControlService.getContact(chatId);
+        PolicyOverrideService.ResolvedChatProvenance provenance =
+                policyOverrideService.inspectResolvedChat(chatId, updated.tags());
+        return toDetailResponse(chatId, summary, provenance);
+    }
+
+    @PostMapping("/{chatId}/pause")
+    public ContactControlService.ContactSummary pauseContact(
+            @PathVariable("chatId") long chatId,
+            @RequestBody(required = false) PauseRequest request) {
+        return contactControlService.pauseChat(chatId, request == null ? null : request.reason(), true);
+    }
+
+    @PostMapping("/{chatId}/resume")
+    public ContactControlService.ContactSummary resumeContact(@PathVariable("chatId") long chatId) {
+        return contactControlService.resumeChat(chatId, true);
+    }
+
+    private ContactDetailResponse toDetailResponse(
+            long chatId,
+            ContactControlService.ContactSummary summary,
+            PolicyOverrideService.ResolvedChatProvenance provenance) {
+        // ADR 0003 §4: Resolve effective Honcho peer ID server-side so frontend never hardcodes channel prefixes.
+        String defaultPeerId = honchoPeerIdResolver.resolveContactPeerId(chatId, null);
+        String effectivePeerId = honchoPeerIdResolver.resolveContactPeerId(chatId, summary.externalPeerId());
+        return new ContactDetailResponse(summary, provenance, effectivePeerId, defaultPeerId);
+    }
+
+    public record ContactListResponse(
+            @JsonProperty("contacts") List<ContactControlService.ContactSummary> contacts) {}
+
+    public record ContactDetailResponse(
+            @JsonProperty("contact") ContactControlService.ContactSummary contact,
+            @JsonProperty("provenance") PolicyOverrideService.ResolvedChatProvenance provenance,
+            @JsonProperty("effective_honcho_peer_id") String effectiveHonchoPeerId,
+            @JsonProperty("default_honcho_peer_id") String defaultHonchoPeerId) {}
+
+    public record ContactPatchRequest(
+            @JsonProperty("tags") List<String> tags,
+            @JsonProperty("external_peer_id") String externalPeerId,
+            @JsonProperty("clear_external_peer_id") Boolean clearExternalPeerId,
+            @JsonProperty("mode_override") String modeOverride,
+            @JsonProperty("clear_mode_override") Boolean clearModeOverride) {}
+
+    public record PauseRequest(@JsonProperty("reason") String reason) {}
+}

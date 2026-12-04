@@ -1,0 +1,13 @@
+.git
+.gitignore
+.worktrees
+.env
+.m2
+.rig
+.vscode
+data
+target
+docs
+README.md
+AGENTS.md
+config/owner-profile.md

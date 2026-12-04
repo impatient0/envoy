@@ -1,0 +1,505 @@
+package com.impatient0.envoy.webhook;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.impatient0.envoy.mcp.AbortedDraftSummary;
+import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.policy.PolicyMode;
+import com.impatient0.envoy.policy.PolicyResolver;
+import com.impatient0.envoy.state.ChatSettings;
+import com.impatient0.envoy.state.ChatSettingsRepository;
+import com.impatient0.envoy.state.ContactSettingsService;
+import java.lang.reflect.Proxy;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
+
+class IncomingBurstSettlerTest {
+
+    private static final Instant T0 = Instant.parse("2026-12-01T12:00:00Z");
+
+    @Test
+    void settlesSinglePeerMessageWithinConfiguredBaseWindowAndPreservesFields() {
+        MutableClock clock = new MutableClock(T0);
+        FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
+        RecordingDispatcher dispatcher = new RecordingDispatcher();
+        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+                Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(4), Duration.ofSeconds(20));
+
+        try (IncomingBurstSettler settler = new IncomingBurstSettler(
+                dispatcher, () -> cfg, clock, () -> 0.5, scheduler)) {
+            AbortedDraftSummary draft = new AbortedDraftSummary(
+                    "job-1", "aborted_new_message", List.of("a"), List.of("b"));
+            PeerMessageWebhookPayload msg = peerMessage(
+                    101L, 10L, "hey", false, null, draft, true, 1_795_975_100L, "tok-1");
+
+            assertThat(settler.submitPeerMessage(msg)).isTrue();
+            assertThat(dispatcher.bursts).isEmpty();
+
+            // 0.5 in [2s, 4s] -> 3s delay
+            clock.advance(Duration.ofSeconds(2));
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).isEmpty();
+
+            clock.advance(Duration.ofSeconds(1));
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).hasSize(1);
+
+            IncomingBurstWebhookPayload settled = dispatcher.bursts.getFirst();
+            assertThat(settled.event()).isEqualTo("peer_message");
+            assertThat(settled.chatId()).isEqualTo(101L);
+            assertThat(settled.daemonInChat()).isTrue();
+            assertThat(settled.lastDaemonInChatAt()).isEqualTo(1_795_975_100L);
+            assertThat(settled.abortedDraft()).isEqualTo(draft);
+            assertThat(settled.burstMessages()).extracting(WebhookBurstMessage::msgId).containsExactly(10L);
+        }
+    }
+
+    @Test
+    void resetsBaseWindowOnSubsequentMessagesCappedAtMaxWaitAndPreservesLatestNonNullAbortedDraft() {
+        MutableClock clock = new MutableClock(T0);
+        FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
+        RecordingDispatcher dispatcher = new RecordingDispatcher();
+        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+                Duration.ofSeconds(3), Duration.ofSeconds(3), Duration.ofSeconds(4), Duration.ofSeconds(5));
+
+        try (IncomingBurstSettler settler = new IncomingBurstSettler(
+                dispatcher, () -> cfg, clock, () -> 0.0, scheduler)) {
+            AbortedDraftSummary draft = new AbortedDraftSummary(
+                    "job-2", "aborted_new_message", List.of("yo"), List.of("wait"));
+            settler.submitPeerMessage(peerMessage(
+                    202L, 1L, "first", false, null, draft, false, null, "tok-a"));
+
+            clock.advance(Duration.ofSeconds(2));
+            // Resets base window (+3s -> T0+5s), and null abortedDraft must not overwrite earlier draft.
+            settler.submitPeerMessage(peerMessage(
+                    202L, 2L, "second", false, null, null, true, 1_795_975_200L, "tok-b"));
+
+            clock.advance(Duration.ofSeconds(2)); // T0+4s
+            settler.submitPeerMessage(peerMessage(
+                    202L, 3L, "third", false, null, null, true, 1_795_975_201L, "tok-c"));
+
+            // Base delay from T0+4s would be T0+7s, but maxWait=5s caps at T0+5s.
+            clock.advance(Duration.ofSeconds(1)); // T0+5s
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).hasSize(1);
+
+            IncomingBurstWebhookPayload settled = dispatcher.bursts.getFirst();
+            assertThat(settled.burstMessages())
+                    .extracting(WebhookBurstMessage::msgId)
+                    .containsExactly(1L, 2L, 3L);
+            assertThat(settled.abortedDraft()).isEqualTo(draft);
+            assertThat(settled.daemonInChat()).isTrue();
+            assertThat(settled.lastDaemonInChatAt()).isEqualTo(1_795_975_201L);
+        }
+    }
+
+    @Test
+    void collapsesInBufferEditsAndDeduplicatesWithoutDuplicatingBubbles() {
+        MutableClock clock = new MutableClock(T0);
+        FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
+        RecordingDispatcher dispatcher = new RecordingDispatcher();
+        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+                Duration.ofSeconds(2), Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(20));
+
+        try (IncomingBurstSettler settler = new IncomingBurstSettler(
+                dispatcher, () -> cfg, clock, () -> 0.0, scheduler)) {
+            // Older message arriving first as an edit, edited twice before settle.
+            settler.submitPeerMessage(peerMessage(
+                    303L, 5L, "old v2", true, "old v1", null, false, null, "tok-1"));
+            // New message arriving in buffer, duplicated once, then edited in place.
+            settler.submitPeerMessage(peerMessage(
+                    303L, 10L, "helo", false, null, null, false, null, "tok-2"));
+            settler.submitPeerMessage(peerMessage(
+                    303L, 10L, "helo", false, null, null, false, null, "tok-3"));
+            settler.submitPeerMessage(peerMessage(
+                    303L, 5L, "old v3", true, "old v2", null, false, null, "tok-4"));
+            settler.submitPeerMessage(peerMessage(
+                    303L, 10L, "hello!", true, "helo", null, false, null, "tok-5"));
+            settler.submitPeerMessage(peerMessage(
+                    303L, 11L, "btw", false, null, null, false, null, "tok-6"));
+
+            clock.advance(Duration.ofSeconds(2));
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).hasSize(1);
+
+            List<WebhookBurstMessage> msgs = dispatcher.bursts.getFirst().burstMessages();
+            assertThat(msgs).hasSize(3);
+            assertThat(msgs.get(0).msgId()).isEqualTo(5L);
+            assertThat(msgs.get(0).text()).isEqualTo("old v3");
+            assertThat(msgs.get(0).edited()).isTrue();
+            assertThat(msgs.get(0).previousText()).isEqualTo("old v1");
+
+            assertThat(msgs.get(1).msgId()).isEqualTo(10L);
+            assertThat(msgs.get(1).text()).isEqualTo("hello!");
+            assertThat(msgs.get(1).edited()).isFalse();
+            assertThat(msgs.get(1).previousText()).isNull();
+
+            assertThat(msgs.get(2).msgId()).isEqualTo(11L);
+            assertThat(msgs.get(2).text()).isEqualTo("btw");
+        }
+    }
+
+    @Test
+    void extendsBurstOnPeerTypingCappedAtMaxWaitAndSettlesPromptlyOnTypingCancel() {
+        MutableClock clock = new MutableClock(T0);
+        FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
+        RecordingDispatcher dispatcher = new RecordingDispatcher();
+        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+                Duration.ofSeconds(2), Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(7));
+
+        try (IncomingBurstSettler settler = new IncomingBurstSettler(
+                dispatcher, () -> cfg, clock, () -> 0.0, scheduler)) {
+            // Peer typing with no active buffer records expiry without creating or dispatching a burst.
+            assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 404L, true, 6.0)))
+                    .isTrue();
+            assertThat(settler.typingExpiresAt(404L)).isEqualTo(T0.plusSeconds(6));
+            clock.advance(Duration.ofSeconds(10));
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).isEmpty();
+
+            // First message starts base settle at +2s.
+            Instant burstStart = clock.instant();
+            settler.submitPeerMessage(peerMessage(
+                    404L, 1L, "part 1", false, null, null, false, null, "tok-1"));
+            assertThat(settler.typingExpiresAt(404L)).isNull();
+
+            // Peer starts typing at +1s -> extends settle to +5s (1s + 4s typingExtend).
+            clock.advance(Duration.ofSeconds(1));
+            settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 404L, true, 6.0));
+
+            clock.advance(Duration.ofSeconds(2)); // burstStart + 3s (past base 2s)
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).isEmpty();
+
+            // Refresh typing at +4s -> +8s capped by maxWait=7s (burstStart + 7s).
+            clock.advance(Duration.ofSeconds(1)); // burstStart + 4s
+            settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 404L, true, 6.0));
+            assertThat(settler.typingExpiresAt(404L)).isEqualTo(burstStart.plusSeconds(10));
+
+            // Peer cancels typing at +4.5s (past baseTargetAt=+2s) -> clears typing and settles promptly.
+            clock.advance(Duration.ofMillis(500));
+            settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 404L, false, 0.0));
+            assertThat(settler.typingExpiresAt(404L)).isNull();
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).hasSize(1);
+        }
+    }
+
+    @Test
+    void enforcesMaxWaitCapEvenUnderContinuousTyping() {
+        MutableClock clock = new MutableClock(T0);
+        FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
+        RecordingDispatcher dispatcher = new RecordingDispatcher();
+        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+                Duration.ofSeconds(2), Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(6));
+
+        try (IncomingBurstSettler settler = new IncomingBurstSettler(
+                dispatcher, () -> cfg, clock, () -> 0.0, scheduler)) {
+            settler.submitPeerMessage(peerMessage(
+                    505L, 1L, "hello", false, null, null, false, null, "tok-1"));
+            clock.advance(Duration.ofSeconds(1));
+            settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 505L, true, 6.0));
+            clock.advance(Duration.ofSeconds(3)); // T0+4s
+            settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 505L, true, 6.0));
+
+            clock.advance(Duration.ofSeconds(1)); // T0+5s
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).isEmpty();
+
+            clock.advance(Duration.ofSeconds(1)); // T0+6s == maxWait
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).hasSize(1);
+        }
+    }
+
+    @Test
+    void cancelsUnsettledBufferTypingStateAndForwardsHumanTakeover() {
+        MutableClock clock = new MutableClock(T0);
+        FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
+        RecordingDispatcher dispatcher = new RecordingDispatcher();
+        WebhookProperties.BurstSettleConfig cfg = WebhookProperties.BurstSettleConfig.defaults();
+
+        try (IncomingBurstSettler settler = new IncomingBurstSettler(
+                dispatcher, () -> cfg, clock, () -> 0.0, scheduler)) {
+            settler.submitPeerMessage(peerMessage(
+                    606L, 1L, "cancelled msg", false, null, null, false, null, "tok-606"));
+            settler.submitPeerMessage(peerMessage(
+                    707L, 1L, "other chat", false, null, null, false, null, "tok-707"));
+            settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 606L, true, 6.0));
+
+            HumanTakeoverWebhookPayload takeover = new HumanTakeoverWebhookPayload(
+                    "human_takeover", 606L, "outgoing_message", T0.getEpochSecond());
+            assertThat(settler.submitHumanTakeover(takeover)).isTrue();
+            assertThat(settler.typingExpiresAt(606L)).isNull();
+            assertThat(dispatcher.takeovers).containsExactly(takeover);
+
+            clock.advance(Duration.ofSeconds(25));
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).hasSize(1);
+            assertThat(dispatcher.bursts.getFirst().chatId()).isEqualTo(707L);
+        }
+    }
+
+    @Test
+    void rejectsEventsAndCancelsTimersAfterCloseAndValidatesBurstSettleConfig() {
+        MutableClock clock = new MutableClock(T0);
+        FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
+        RecordingDispatcher dispatcher = new RecordingDispatcher();
+        AtomicReference<WebhookProperties.BurstSettleConfig> cfgRef =
+                new AtomicReference<>(WebhookProperties.BurstSettleConfig.defaults());
+
+        IncomingBurstSettler settler = new IncomingBurstSettler(
+                dispatcher, cfgRef::get, clock, () -> 0.0, scheduler);
+        assertThat(settler.submitPeerMessage(peerMessage(
+                808L, 1L, "before close", false, null, null, false, null, "tok-808"))).isTrue();
+        settler.close();
+
+        assertThat(settler.submitPeerMessage(peerMessage(
+                808L, 2L, "after close", false, null, null, false, null, "tok-808"))).isFalse();
+        assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 808L, true, 6.0)))
+                .isFalse();
+        assertThat(settler.submitHumanTakeover(new HumanTakeoverWebhookPayload(
+                "human_takeover", 808L, "outgoing_message", T0.getEpochSecond()))).isFalse();
+
+        clock.advance(Duration.ofSeconds(30));
+        scheduler.runDue();
+        assertThat(dispatcher.bursts).isEmpty();
+
+        assertThatThrownBy(() -> new WebhookProperties.BurstSettleConfig(
+                Duration.ofSeconds(-1), Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(20)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new WebhookProperties.BurstSettleConfig(
+                Duration.ofSeconds(5), Duration.ofSeconds(4), Duration.ofSeconds(4), Duration.ofSeconds(20)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new WebhookProperties.BurstSettleConfig(
+                Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(4), Duration.ofSeconds(3)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void shortCircuitsPeerEventsBeforeBufferingWhenPausedIgnoredOrObserveOnlyWhileForwardingTakeover() {
+        MutableClock clock = new MutableClock(T0);
+        FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
+        RecordingDispatcher dispatcher = new RecordingDispatcher();
+        WebhookProperties.BurstSettleConfig cfg = WebhookProperties.BurstSettleConfig.defaults();
+
+        ContactSettingsService settingsService = inMemoryContactSettings(clock);
+        settingsService.updateSettings(1001L, List.of("friend"), null, true, null, true);
+        settingsService.pauseChat(1001L, "manual_pause");
+        settingsService.updateSettings(1002L, List.of(), null, true, null, true); // IGNORE
+        settingsService.updateSettings(1003L, List.of("observe"), null, true, null, true); // OBSERVE_ONLY
+        settingsService.updateSettings(1004L, List.of("friend"), null, true, null, true); // active
+
+        try (IncomingBurstSettler settler = new IncomingBurstSettler(
+                dispatcher, () -> cfg, clock, () -> 0.0, scheduler, settingsService)) {
+            assertThat(settler.submitPeerMessage(peerMessage(
+                    1001L, 1L, "paused", false, null, null, false, null, null))).isTrue();
+            assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 1001L, true, 6.0)))
+                    .isTrue();
+            assertThat(settler.typingExpiresAt(1001L)).isNull();
+
+            assertThat(settler.submitPeerMessage(peerMessage(
+                    1002L, 1L, "ignored", false, null, null, false, null, null))).isTrue();
+            assertThat(settler.submitPeerMessage(peerMessage(
+                    1003L, 1L, "observe", false, null, null, false, null, null))).isTrue();
+
+            // human_takeover MUST still forward even when chat is paused so ScheduledWakeService can reconcile unpause.
+            HumanTakeoverWebhookPayload takeover = new HumanTakeoverWebhookPayload(
+                    "human_takeover", 1001L, "outgoing_message", T0.getEpochSecond());
+            assertThat(settler.submitHumanTakeover(takeover)).isTrue();
+            assertThat(dispatcher.takeovers).containsExactly(takeover);
+
+            // Active chat buffers and supports explicit cancelPendingBurst (used on stealth escalation).
+            assertThat(settler.submitPeerMessage(peerMessage(
+                    1004L, 1L, "will cancel", false, null, null, false, null, null))).isTrue();
+            settler.cancelPendingBurst(1004L);
+
+            clock.advance(Duration.ofSeconds(30));
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).isEmpty();
+        }
+    }
+
+    private static ContactSettingsService inMemoryContactSettings(Clock clock) {
+        Map<Long, ChatSettings> store = new ConcurrentHashMap<>();
+        ChatSettingsRepository repo = (ChatSettingsRepository) Proxy.newProxyInstance(
+                ChatSettingsRepository.class.getClassLoader(),
+                new Class<?>[] {ChatSettingsRepository.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "findByChatId" -> Optional.ofNullable(store.get((Long) args[0]));
+                    case "findAll" -> List.copyOf(store.values());
+                    case "upsert" -> {
+                        ChatSettings s = (ChatSettings) args[0];
+                        store.put(s.chatId(), s);
+                        yield null;
+                    }
+                    case "upsertConfiguration" -> {
+                        long cid = (Long) args[0];
+                        Instant now = (Instant) args[3];
+                        store.compute(cid, (k, cur) -> new ChatSettings(
+                                cid,
+                                (String) args[1],
+                                (String) args[2],
+                                cur != null && cur.autonomyPaused(),
+                                cur == null ? null : cur.autonomyPausedReason(),
+                                cur == null ? null : cur.pausedAt(),
+                                cur == null ? now : cur.createdAt(),
+                                now));
+                        yield null;
+                    }
+                    case "pauseChat" -> {
+                        long cid = (Long) args[0];
+                        Instant pausedAt = (Instant) args[2];
+                        Instant now = (Instant) args[3];
+                        store.compute(cid, (k, cur) -> new ChatSettings(
+                                cid,
+                                cur == null ? "[]" : cur.tagsJson(),
+                                cur == null ? null : cur.externalPeerId(),
+                                true,
+                                (String) args[1],
+                                pausedAt,
+                                cur == null ? now : cur.createdAt(),
+                                now));
+                        yield null;
+                    }
+                    case "clearPauseLatch" -> {
+                        long cid = (Long) args[0];
+                        Instant now = (Instant) args[1];
+                        ChatSettings cur = store.get(cid);
+                        if (cur != null && cur.autonomyPaused()) {
+                            store.put(cid, new ChatSettings(
+                                    cid, cur.tagsJson(), cur.externalPeerId(),
+                                    false, null, null, cur.createdAt(), now));
+                            yield 1;
+                        }
+                        yield 0;
+                    }
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+        PolicyResolver resolver = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")));
+        return new ContactSettingsService(repo, resolver, JsonMapper.builder().build(), clock);
+    }
+
+    private static PeerMessageWebhookPayload peerMessage(
+            long chatId,
+            long msgId,
+            String text,
+            boolean edited,
+            String previousText,
+            AbortedDraftSummary abortedDraft,
+            boolean daemonInChat,
+            Long lastDaemonInChatAt,
+            String ignoredToken) {
+        return new PeerMessageWebhookPayload(
+                "peer_message",
+                chatId,
+                "Peer " + chatId,
+                "peer" + chatId,
+                1,
+                daemonInChat,
+                lastDaemonInChatAt,
+                new WebhookBurstMessage(
+                        msgId, text, null, null, null, "2026-12-01T12:00:00Z", edited, previousText),
+                abortedDraft);
+    }
+
+    private static final class RecordingDispatcher implements IncomingBurstDispatcher {
+        final List<IncomingBurstWebhookPayload> bursts = new ArrayList<>();
+        final List<HumanTakeoverWebhookPayload> takeovers = new ArrayList<>();
+
+        @Override
+        public boolean submitIncomingBurst(IncomingBurstWebhookPayload payload) {
+            bursts.add(payload);
+            return true;
+        }
+
+        @Override
+        public void onHumanTakeover(HumanTakeoverWebhookPayload payload) {
+            takeovers.add(payload);
+        }
+    }
+
+    private static final class FakeSettleScheduler implements IncomingBurstSettler.SettleScheduler {
+        private final Clock clock;
+        private final List<ScheduledItem> items = new ArrayList<>();
+
+        FakeSettleScheduler(Clock clock) {
+            this.clock = clock;
+        }
+
+        @Override
+        public IncomingBurstSettler.Cancellable schedule(Duration delay, Runnable task) {
+            ScheduledItem item = new ScheduledItem(clock.instant().plus(delay), task);
+            items.add(item);
+            return () -> item.cancelled = true;
+        }
+
+        void runDue() {
+            while (true) {
+                Instant now = clock.instant();
+                ScheduledItem next = items.stream()
+                        .filter(i -> !i.cancelled && !i.executed && !i.fireAt.isAfter(now))
+                        .min(Comparator.comparing(i -> i.fireAt))
+                        .orElse(null);
+                if (next == null) {
+                    return;
+                }
+                next.executed = true;
+                next.task.run();
+            }
+        }
+
+        private static final class ScheduledItem {
+            final Instant fireAt;
+            final Runnable task;
+            boolean cancelled;
+            boolean executed;
+
+            ScheduledItem(Instant fireAt, Runnable task) {
+                this.fireAt = fireAt;
+                this.task = task;
+            }
+        }
+    }
+
+    private static final class MutableClock extends Clock {
+        private Instant current;
+
+        MutableClock(Instant initial) {
+            this.current = initial;
+        }
+
+        void advance(Duration delta) {
+            current = current.plus(delta);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return current;
+        }
+    }
+}

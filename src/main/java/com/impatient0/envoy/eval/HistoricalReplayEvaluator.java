@@ -1,0 +1,1176 @@
+package com.impatient0.envoy.eval;
+
+import com.impatient0.envoy.eval.ReplayMessagesDbReader.ContactHistory;
+import com.impatient0.envoy.eval.ReplayMessagesDbReader.ReplayDataset;
+import com.impatient0.envoy.eval.ReplayReport.LatencyQuantiles;
+import com.impatient0.envoy.eval.ReplayReport.PeerMessageSummary;
+import com.impatient0.envoy.eval.ReplayReport.TokenSummary;
+import com.impatient0.envoy.eval.ReplayReport.TurnResult;
+import com.impatient0.envoy.eval.ReplayReport.WindowSummary;
+import com.impatient0.envoy.llm.LlmContentPart;
+import com.impatient0.envoy.llm.LlmMessage;
+import com.impatient0.envoy.llm.LlmRequest;
+import com.impatient0.envoy.llm.LlmResponse;
+import com.impatient0.envoy.llm.LlmRouter;
+import com.impatient0.envoy.llm.LlmToolCall;
+import com.impatient0.envoy.llm.LlmToolDefinition;
+import com.impatient0.envoy.llm.LlmUsage;
+import com.impatient0.envoy.llm.PromptBlock;
+import com.impatient0.envoy.mcp.MessageRecord;
+import com.impatient0.envoy.mcp.ReadChatResponse;
+import com.impatient0.envoy.mcp.SearchChatHistoryResponse;
+import com.impatient0.envoy.mcp.SearchMatch;
+import com.impatient0.envoy.mcp.StyleProfile;
+import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
+import com.impatient0.envoy.policy.PolicyCatalog;
+import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.policy.PolicyMode;
+import com.impatient0.envoy.policy.PolicyResolver;
+import com.impatient0.envoy.policy.ReasoningEffort;
+import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.policy.ToolpackShaper;
+import com.impatient0.envoy.runner.CacheSession;
+import com.impatient0.envoy.runner.DialogToolCatalog;
+import com.impatient0.envoy.runner.PromptAssembler;
+import com.impatient0.envoy.runner.PromptResourceLoader;
+import com.impatient0.envoy.runner.RunnerProperties;
+import com.impatient0.envoy.runner.TokenEstimator;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Random;
+import java.util.Set;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Teacher-forced append-only historical replay evaluator (ADR 0003 §1–§2).
+ * Reuses production {@link PolicyResolver}, {@link ToolpackShaper}, {@link DialogToolCatalog},
+ * {@link PromptAssembler}, {@link PromptResourceLoader}, {@link TokenEstimator}, and {@link LlmRouter}
+ * with zero live MTProto/network writes and zero future message leakage.
+ */
+public final class HistoricalReplayEvaluator {
+
+    private static final int DEFAULT_READ_CHAT_LIMIT = 50;
+    private static final int MAX_READ_CHAT_LIMIT = 250;
+    private static final int DEFAULT_SEARCH_LIMIT = 20;
+    private static final int MAX_SEARCH_LIMIT = 100;
+
+    private final PolicyCatalog policyCatalog;
+    private final PolicyResolver policyResolver;
+    private final ToolpackShaper toolpackShaper;
+    private final DialogToolCatalog toolCatalog;
+    private final PromptAssembler promptAssembler;
+    private final PromptResourceLoader promptResources;
+    private final LlmRouter llmRouter;
+    private final RunnerProperties runnerProperties;
+    private final JsonMapper jsonMapper;
+
+    public HistoricalReplayEvaluator(
+            PolicyCatalog policyCatalog,
+            DialogToolCatalog toolCatalog,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            LlmRouter llmRouter,
+            RunnerProperties runnerProperties,
+            JsonMapper jsonMapper) {
+        this.policyCatalog = Objects.requireNonNull(policyCatalog, "policyCatalog must not be null");
+        this.policyResolver = new PolicyResolver(policyCatalog);
+        this.toolpackShaper = new ToolpackShaper(policyCatalog);
+        this.toolCatalog = Objects.requireNonNull(toolCatalog, "toolCatalog must not be null");
+        this.promptAssembler = Objects.requireNonNull(promptAssembler, "promptAssembler must not be null");
+        this.promptResources = Objects.requireNonNull(promptResources, "promptResources must not be null");
+        this.llmRouter = llmRouter;
+        this.runnerProperties = Objects.requireNonNull(runnerProperties, "runnerProperties must not be null");
+        this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
+    }
+
+    public ReplayReport evaluate(ReplayDataset dataset, EvalConfig config) throws InterruptedException {
+        Objects.requireNonNull(dataset, "dataset must not be null");
+        Objects.requireNonNull(config, "config must not be null");
+        if (!config.dryRunPrompts() && llmRouter == null) {
+            throw new IllegalStateException("LlmRouter is required when --dry-run-prompts is false");
+        }
+
+        Map<Long, PolicyMode> legacyModes = new LinkedHashMap<>();
+        for (ContactHistory contact : dataset.contacts()) {
+            if (contact.modeOverride() != null) {
+                legacyModes.put(contact.chatId(), contact.modeOverride());
+            }
+        }
+        PolicyCatalog effectiveCatalog = CompositePolicyCatalogProvider.composeOffline(
+                policyCatalog, null, dataset.policyOverrides(), legacyModes, new PolicyLoader(), jsonMapper);
+        PolicyResolver effectiveResolver = new PolicyResolver(effectiveCatalog);
+        ToolpackShaper effectiveShaper = new ToolpackShaper(effectiveCatalog);
+
+        List<EvaluatedContact> activeContacts = new ArrayList<>();
+        for (ContactHistory contact : dataset.contacts()) {
+            ResolvedPolicy resolved = effectiveResolver.resolve(contact.chatId(), contact.tags());
+            if (resolved.mode() != PolicyMode.AUTONOMOUS && resolved.mode() != PolicyMode.SHADOW_DRAFT) {
+                continue;
+            }
+            ResolvedPolicy effective = applyOverrides(
+                    resolved, config.modelOverride(), config.reasoningEffortOverride());
+            activeContacts.add(new EvaluatedContact(contact, effective));
+        }
+
+        List<CandidateWindow> candidates = new ArrayList<>();
+        long sessionGapSec = (long) config.sessionGapMin() * 60L;
+        for (EvaluatedContact ec : activeContacts) {
+            candidates.addAll(extractCandidateWindows(ec, sessionGapSec, config.turnsPerWindow()));
+        }
+
+        candidates.sort(Comparator.comparingLong((CandidateWindow w) -> w.contact().contact().chatId())
+                .thenComparingLong(w -> w.turns().getFirst().peerBurst().getFirst().msgId()));
+
+        List<CandidateWindow> sampled = new ArrayList<>(candidates);
+        Collections.shuffle(sampled, new Random(config.seed()));
+        if (sampled.size() > config.windows()) {
+            sampled = new ArrayList<>(sampled.subList(0, config.windows()));
+        }
+        sampled.sort(Comparator.comparingLong((CandidateWindow w) -> w.contact().contact().chatId())
+                .thenComparingLong(w -> w.turns().getFirst().peerBurst().getFirst().msgId()));
+
+        List<WindowSummary> windowSummaries = new ArrayList<>(sampled.size());
+        List<TurnResult> allTurnResults = new ArrayList<>();
+
+        for (int windowIdx = 0; windowIdx < sampled.size(); windowIdx++) {
+            WindowExecutionOutcome outcome = evaluateWindow(
+                    sampled.get(windowIdx), windowIdx, config, effectiveShaper);
+            windowSummaries.add(outcome.summary());
+            allTurnResults.addAll(outcome.turns());
+        }
+
+        TokenSummary tokenSummary = TokenSummary.fromTurns(allTurnResults);
+        LatencyQuantiles latencyQuantiles = LatencyQuantiles.fromTurns(allTurnResults, config.dryRunPrompts());
+        StyleTellAnalyzer.StyleComparison styleComparison = StyleTellAnalyzer.analyze(allTurnResults);
+
+        return new ReplayReport(
+                config.dbPathLabel(),
+                config.envoyDbPathLabel(),
+                config.styleProfilePathLabel(),
+                config.policiesPathLabel(),
+                config.timezone().getId(),
+                config.seed(),
+                config.dryRunPrompts(),
+                config.modelOverride(),
+                config.reasoningEffortOverride() == null ? null : config.reasoningEffortOverride().yamlValue(),
+                config.sessionGapMin(),
+                config.windows(),
+                config.turnsPerWindow(),
+                dataset.contacts().size(),
+                activeContacts.size(),
+                windowSummaries.size(),
+                allTurnResults.size(),
+                tokenSummary,
+                latencyQuantiles,
+                styleComparison,
+                windowSummaries,
+                allTurnResults);
+    }
+
+    private WindowExecutionOutcome evaluateWindow(
+            CandidateWindow window, int windowIndex, EvalConfig config, ToolpackShaper effectiveShaper)
+            throws InterruptedException {
+        ContactHistory contact = window.contact().contact();
+        ResolvedPolicy policy = window.contact().policy();
+        ZoneId zoneId = config.timezone();
+
+        StyleProfile styleProfile = config.styleProfileSource().forChat(contact.chatId());
+        String block1 = promptAssembler.buildBlock1(promptResources.runtimeRules(), promptResources.ownerProfile());
+        String block2 = promptAssembler.buildBlock2(
+                contact.chatId(),
+                contact.displayName(),
+                contact.username(),
+                policy,
+                styleProfile,
+                null,
+                List.of());
+
+        List<String> shapedToolNames = effectiveShaper.shapeTools(policy, false, false, false, false);
+        List<LlmToolDefinition> toolDefs = toolCatalog.resolve(shapedToolNames);
+        List<PromptBlock> systemBlocks = List.of(
+                new PromptBlock(block1, true),
+                new PromptBlock(block2, true));
+
+        List<PairedTurn> turns = window.turns();
+        PairedTurn firstTurn = turns.getFirst();
+        MessageRecord firstPeerMsg = firstTurn.peerBurst().getFirst();
+        MessageRecord firstTurnMaxPeerMsg = firstTurn.peerBurst().getLast();
+
+        List<MessageRecord> allMessages = contact.messages();
+        int maxInitialCap = Math.max(runnerProperties.getMaxInitialHistoryMessages(), firstTurn.peerBurst().size());
+        int upToFirstTurnEndIdx = findMessageIndex(allMessages, firstTurnMaxPeerMsg.msgId()) + 1;
+        int startCapIdx = Math.max(0, upToFirstTurnEndIdx - maxInitialCap);
+        List<MessageRecord> candidateInitial = new ArrayList<>(allMessages.subList(startCapIdx, upToFirstTurnEndIdx));
+
+        int maxStartIndex = Math.max(0, candidateInitial.size() - 1);
+        for (int i = 0; i < candidateInitial.size(); i++) {
+            if (candidateInitial.get(i).msgId() == firstPeerMsg.msgId()) {
+                maxStartIndex = i;
+                break;
+            }
+        }
+
+        // ADR 0003 §1: trim older prior context to initial_history_budget_tokens while preserving Turn 0's peer burst.
+        Map<Long, CacheSession.MessageSnapshot> snapshots = new LinkedHashMap<>();
+        List<MessageRecord> keptMessages = candidateInitial;
+        String initialHistoryText = promptAssembler.renderHistoryChunk(
+                candidateInitial,
+                snapshots,
+                null,
+                zoneId,
+                true,
+                contact.mediaArtifacts(),
+                Set.of());
+
+        int budget = policy.initialHistoryBudgetTokens();
+        if (TokenEstimator.estimateTokens(initialHistoryText) > budget && maxStartIndex > 0) {
+            int low = 1;
+            int high = maxStartIndex;
+            int bestIdx = maxStartIndex;
+            String bestText = null;
+            Map<Long, CacheSession.MessageSnapshot> bestSnapshots = null;
+            while (low <= high) {
+                int mid = (low + high) >>> 1;
+                List<MessageRecord> slice = candidateInitial.subList(mid, candidateInitial.size());
+                Map<Long, CacheSession.MessageSnapshot> sliceSnaps = new LinkedHashMap<>();
+                String sliceText = promptAssembler.renderHistoryChunk(
+                        slice,
+                        sliceSnaps,
+                        null,
+                        zoneId,
+                        true,
+                        contact.mediaArtifacts(),
+                        Set.of());
+                if (TokenEstimator.estimateTokens(sliceText) <= budget) {
+                    bestIdx = mid;
+                    bestText = sliceText;
+                    bestSnapshots = sliceSnaps;
+                    high = mid - 1;
+                } else {
+                    low = mid + 1;
+                }
+            }
+            keptMessages = candidateInitial.subList(bestIdx, candidateInitial.size());
+            if (bestText == null) {
+                bestSnapshots = new LinkedHashMap<>();
+                bestText = promptAssembler.renderHistoryChunk(
+                        keptMessages,
+                        bestSnapshots,
+                        null,
+                        zoneId,
+                        true,
+                        contact.mediaArtifacts(),
+                        Set.of());
+            }
+            initialHistoryText = bestText;
+            snapshots = bestSnapshots;
+        }
+
+        List<LlmMessage> initialHistory = new ArrayList<>();
+        if (!initialHistoryText.isEmpty()) {
+            initialHistory.add(LlmMessage.userText(initialHistoryText));
+        }
+
+        long initialLastMsgId = firstTurnMaxPeerMsg.msgId();
+        Long initialLastTs = firstTurnMaxPeerMsg.timestamp();
+        Long windowStartMsgId = keptMessages.isEmpty() ? null : keptMessages.getFirst().msgId();
+        String stickySessionId = "tg-eval-" + contact.chatId() + "-w" + windowIndex;
+
+        CacheSession session = new CacheSession(
+                contact.chatId(),
+                stickySessionId,
+                stickySessionId,
+                CacheSession.SessionFingerprint.of(policy, List.of()),
+                styleProfile,
+                block1,
+                block2,
+                windowStartMsgId,
+                initialLastMsgId,
+                initialLastTs,
+                snapshots,
+                initialHistory,
+                Instant.ofEpochSecond(firstTurnMaxPeerMsg.timestamp()));
+
+        int block1Tokens = TokenEstimator.estimateTokens(block1);
+        int block2Tokens = TokenEstimator.estimateTokens(block2);
+        int initialBlock3Tokens = TokenEstimator.estimateTokens(initialHistoryText);
+
+        List<TurnResult> turnResults = new ArrayList<>(turns.size());
+        int maxRounds = Math.max(1, runnerProperties.getMaxToolRounds());
+
+        for (int turnIdx = 0; turnIdx < turns.size(); turnIdx++) {
+            PairedTurn turn = turns.get(turnIdx);
+            long currentMaxPeerMsgId = turn.peerBurst().getLast().msgId();
+            Instant turnTime = Instant.ofEpochSecond(turn.peerBurst().getLast().timestamp());
+            String block4Suffix = promptAssembler.buildBlock4VolatileSuffix(
+                    turnTime, zoneId, turn.peerBurst().size(), null, List.of());
+
+            List<LlmMessage> stableBlock3 = session.appendOnlyHistory();
+            int estimatedPromptTokens = block1Tokens
+                    + block2Tokens
+                    + estimateMessagesTokens(stableBlock3)
+                    + TokenEstimator.estimateTokens(block4Suffix);
+
+            TurnResult result;
+            if (config.dryRunPrompts()) {
+                result = buildTurnResult(
+                        contact.chatId(),
+                        windowIndex,
+                        turnIdx,
+                        turn,
+                        "dry_run",
+                        List.of(),
+                        null,
+                        null,
+                        0,
+                        LlmUsage.ZERO,
+                        0L,
+                        estimatedPromptTokens);
+            } else {
+                result = executeLiveTurn(
+                        contact,
+                        policy,
+                        session,
+                        systemBlocks,
+                        toolDefs,
+                        stableBlock3,
+                        block4Suffix,
+                        windowIndex,
+                        turnIdx,
+                        turn,
+                        currentMaxPeerMsgId,
+                        maxRounds,
+                        estimatedPromptTokens);
+            }
+            turnResults.add(result);
+
+            if (turnIdx + 1 < turns.size()) {
+                advanceTeacherForcedBlock3(
+                        contact,
+                        session,
+                        turn,
+                        turns.get(turnIdx + 1),
+                        turnIdx,
+                        zoneId);
+            }
+        }
+
+        WindowSummary summary = new WindowSummary(
+                contact.chatId(),
+                contact.displayName(),
+                windowIndex,
+                policy.primaryTag(),
+                policy.model(),
+                policy.reasoningEffort().yamlValue(),
+                styleProfile != null,
+                shapedToolNames,
+                block1Tokens,
+                block2Tokens,
+                initialBlock3Tokens,
+                keptMessages.size(),
+                firstTurn.peerBurst().getFirst().timestamp(),
+                turns.getLast().ownerMessages().getLast().timestamp());
+
+        return new WindowExecutionOutcome(summary, turnResults);
+    }
+
+    private TurnResult executeLiveTurn(
+            ContactHistory contact,
+            ResolvedPolicy policy,
+            CacheSession session,
+            List<PromptBlock> systemBlocks,
+            List<LlmToolDefinition> toolDefs,
+            List<LlmMessage> initialBlock3,
+            String block4Suffix,
+            int windowIndex,
+            int turnIndex,
+            PairedTurn turn,
+            long currentMaxPeerMsgId,
+            int maxRounds,
+            int estimatedPromptTokens)
+            throws InterruptedException {
+        List<LlmMessage> workingHistory = new ArrayList<>(initialBlock3);
+        LlmUsage totalUsage = LlmUsage.ZERO;
+        long totalLatencyMs = 0L;
+        int toolRounds = 0;
+
+        String terminalAction = "noop";
+        List<String> envoyBubbles = List.of();
+        Long envoyReplyToMsgId = null;
+        String envoyReactionEmoji = null;
+
+        for (int round = 0; round < maxRounds; round++) {
+            List<LlmMessage> requestMessages = assembleRequestMessages(workingHistory, block4Suffix);
+            LlmRequest request = new LlmRequest(
+                    contact.chatId(),
+                    session.stickySessionId(),
+                    policy.model(),
+                    policy.cacheTtl(),
+                    policy.reasoningEffort(),
+                    toolDefs,
+                    systemBlocks,
+                    requestMessages,
+                    null);
+
+            LlmResponse response = llmRouter.complete(request);
+            totalUsage = totalUsage.plus(response.usage());
+            totalLatencyMs += response.latencyMs();
+            toolRounds++;
+
+            if (!response.hasToolCalls()) {
+                terminalAction = "noop";
+                break;
+            }
+
+            List<LlmContentPart> assistantParts = new ArrayList<>();
+            if (response.textContent() != null && !response.textContent().isBlank()) {
+                assistantParts.add(new LlmContentPart.TextPart(response.textContent()));
+            }
+            for (LlmToolCall call : response.toolCalls()) {
+                assistantParts.add(new LlmContentPart.ToolUsePart(call.id(), call.name(), call.arguments()));
+            }
+            LlmMessage assistantMsg = new LlmMessage(
+                    LlmMessage.Role.ASSISTANT, assistantParts, false, response.reasoningContent());
+
+            List<LlmContentPart> toolResults = new ArrayList<>();
+            boolean turnFinished = false;
+
+            for (LlmToolCall call : response.toolCalls()) {
+                ToolEvalOutcome outcome = executeInMemoryTool(call, contact, currentMaxPeerMsgId);
+                toolResults.add(new LlmContentPart.ToolResultPart(
+                        call.id(), call.name(), outcome.resultJson(), outcome.isError()));
+                if (outcome.terminal()) {
+                    terminalAction = outcome.terminalAction();
+                    envoyBubbles = outcome.bubbles();
+                    envoyReplyToMsgId = outcome.replyToMsgId();
+                    envoyReactionEmoji = outcome.reactionEmoji();
+                    turnFinished = true;
+                }
+            }
+
+            LlmMessage toolResultMsg = new LlmMessage(LlmMessage.Role.TOOL_RESULT, toolResults, false, null);
+            workingHistory.add(assistantMsg);
+            workingHistory.add(toolResultMsg);
+
+            if (turnFinished) {
+                break;
+            }
+        }
+
+        return buildTurnResult(
+                contact.chatId(),
+                windowIndex,
+                turnIndex,
+                turn,
+                terminalAction,
+                envoyBubbles,
+                envoyReplyToMsgId,
+                envoyReactionEmoji,
+                toolRounds,
+                totalUsage,
+                totalLatencyMs,
+                estimatedPromptTokens);
+    }
+
+    /**
+     * Advances Block 3 strictly append-only via teacher forcing (ADR 0003 §2):
+     * appends a canonical synthetic {@code ASSISTANT} {@code send_message} + {@code TOOL_RESULT}
+     * {@code {"status":"queued"}} pair for any text bubbles in the actual historical owner turn
+     * (or {@code noop} when the owner turn was media-only), followed by the next turn's
+     * {@code <new_messages>} {@code USER} chunk (which includes any media-only owner messages so
+     * models never see synthetic {@code send_message(["[media: photo]"])} tool calls).
+     */
+    private void advanceTeacherForcedBlock3(
+            ContactHistory contact,
+            CacheSession session,
+            PairedTurn completedTurn,
+            PairedTurn nextTurn,
+            int turnIndex,
+            ZoneId zoneId) {
+        List<MessageRecord> textOwnerMessages = new ArrayList<>();
+        List<String> teacherBubbles = new ArrayList<>();
+        Set<Long> syntheticSentIds = new LinkedHashSet<>();
+        for (MessageRecord ownerMsg : completedTurn.ownerMessages()) {
+            if (ownerMsg.text() != null && !ownerMsg.text().isBlank()) {
+                textOwnerMessages.add(ownerMsg);
+                teacherBubbles.add(ownerMsg.text());
+                syntheticSentIds.add(ownerMsg.msgId());
+            }
+        }
+
+        String toolCallId = "hist_turn_" + turnIndex + "_" + completedTurn.ownerMessages().getFirst().msgId();
+        if (!teacherBubbles.isEmpty()) {
+            Long replyToMsgId = extractFirstReplyToMsgId(textOwnerMessages);
+            Map<String, Object> sendArgs = new LinkedHashMap<>();
+            sendArgs.put("text", teacherBubbles);
+            if (replyToMsgId != null) {
+                sendArgs.put("reply_to_msg_id", replyToMsgId);
+            }
+
+            LlmMessage syntheticAssistant = new LlmMessage(
+                    LlmMessage.Role.ASSISTANT,
+                    List.of(new LlmContentPart.ToolUsePart(toolCallId, "send_message", sendArgs)),
+                    false,
+                    null);
+            LlmMessage syntheticToolResult = new LlmMessage(
+                    LlmMessage.Role.TOOL_RESULT,
+                    List.of(new LlmContentPart.ToolResultPart(toolCallId, "send_message", "{\"status\":\"queued\"}", false)),
+                    false,
+                    null);
+
+            session.appendHistoryMessage(syntheticAssistant);
+            session.appendHistoryMessage(syntheticToolResult);
+
+            for (MessageRecord ownerMsg : textOwnerMessages) {
+                session.seenSnapshots().put(ownerMsg.msgId(), CacheSession.MessageSnapshot.from(ownerMsg));
+                session.advanceWatermark(ownerMsg.msgId(), ownerMsg.timestamp());
+            }
+        } else {
+            LlmMessage syntheticAssistant = new LlmMessage(
+                    LlmMessage.Role.ASSISTANT,
+                    List.of(new LlmContentPart.ToolUsePart(toolCallId, "noop", Map.of())),
+                    false,
+                    null);
+            LlmMessage syntheticToolResult = new LlmMessage(
+                    LlmMessage.Role.TOOL_RESULT,
+                    List.of(new LlmContentPart.ToolResultPart(toolCallId, "noop", "{\"status\":\"ok\"}", false)),
+                    false,
+                    null);
+
+            session.appendHistoryMessage(syntheticAssistant);
+            session.appendHistoryMessage(syntheticToolResult);
+        }
+
+        long firstOwnerMsgId = completedTurn.ownerMessages().getFirst().msgId();
+        long upToNextPeerMsgId = nextTurn.peerBurst().getLast().msgId();
+        List<MessageRecord> nextMessages = contact.messages().stream()
+                .filter(m -> m.msgId() >= firstOwnerMsgId
+                        && m.msgId() <= upToNextPeerMsgId
+                        && !syntheticSentIds.contains(m.msgId()))
+                .toList();
+        if (nextMessages.isEmpty()) {
+            nextMessages = nextTurn.peerBurst();
+        }
+
+        String nextChunk = promptAssembler.renderHistoryChunk(
+                nextMessages,
+                session.seenSnapshots(),
+                session.lastTimestampSec(),
+                zoneId,
+                false,
+                contact.mediaArtifacts(),
+                Set.of());
+        if (!nextChunk.isEmpty()) {
+            session.appendHistoryMessage(LlmMessage.userText(nextChunk));
+        }
+        for (MessageRecord m : nextMessages) {
+            session.advanceWatermark(m.msgId(), m.timestamp());
+        }
+    }
+
+    /**
+     * Marks the trailing stable Block 3 entry with {@code cacheBreakpoint = true} (Breakpoint 3) and appends
+     * Block 4 as an uncached trailing user entry (identical to {@code DialogTurnRunner.assembleRequestMessages}).
+     */
+    static List<LlmMessage> assembleRequestMessages(List<LlmMessage> block3History, String block4Suffix) {
+        List<LlmMessage> result = new ArrayList<>(block3History.size() + 1);
+        for (int i = 0; i < block3History.size(); i++) {
+            boolean isBreakpoint = (i == block3History.size() - 1);
+            result.add(block3History.get(i).withCacheBreakpoint(isBreakpoint));
+        }
+        result.add(LlmMessage.userText(block4Suffix));
+        return result;
+    }
+
+    private ToolEvalOutcome executeInMemoryTool(
+            LlmToolCall call, ContactHistory contact, long maxAllowedMsgId) {
+        Map<String, Object> args = call.arguments();
+        return switch (call.name()) {
+            case "read_chat" -> {
+                ReadChatResponse resp = executeReadChatInMemory(
+                        contact,
+                        maxAllowedMsgId,
+                        asInteger(args.get("limit")),
+                        asLong(args.get("before_msg_id")),
+                        asLong(args.get("around_msg_id")),
+                        asLong(args.get("after_msg_id")));
+                yield ToolEvalOutcome.nonTerminal(toJson(resp));
+            }
+            case "search_chat_history" -> {
+                String query = asString(args.get("query"));
+                if (query == null || query.isBlank()) {
+                    yield ToolEvalOutcome.error("{\"error\":\"query is required\"}");
+                }
+                SearchChatHistoryResponse resp = executeSearchInMemory(
+                        contact, maxAllowedMsgId, query, asInteger(args.get("limit")));
+                yield ToolEvalOutcome.nonTerminal(toJson(resp));
+            }
+            case "send_message" -> {
+                List<String> bubbles = extractBubbles(args.get("text"));
+                if (bubbles.isEmpty()) {
+                    yield ToolEvalOutcome.error("{\"error\":\"text must contain at least one non-blank bubble\"}");
+                }
+                Long replyTo = asLong(args.get("reply_to_msg_id"));
+                yield ToolEvalOutcome.terminal(
+                        "send_message",
+                        bubbles,
+                        replyTo,
+                        null,
+                        toJson(Map.of("status", "queued", "job_id", "eval-send")));
+            }
+            case "send_reaction" -> {
+                Long msgId = asLong(args.get("msg_id"));
+                if (msgId == null) {
+                    yield ToolEvalOutcome.error("{\"error\":\"msg_id is required\"}");
+                }
+                String emoji = asString(args.get("emoji"));
+                yield ToolEvalOutcome.terminal(
+                        "send_reaction",
+                        List.of(),
+                        null,
+                        emoji,
+                        toJson(Map.of("status", "queued", "job_id", "eval-react")));
+            }
+            case "edit_message" -> {
+                Long msgId = asLong(args.get("msg_id"));
+                String text = asString(args.get("text"));
+                if (msgId == null || text == null || text.isBlank()) {
+                    yield ToolEvalOutcome.error("{\"error\":\"msg_id and text are required\"}");
+                }
+                yield ToolEvalOutcome.terminal(
+                        "edit_message",
+                        List.of(text),
+                        null,
+                        null,
+                        toJson(Map.of("status", "queued", "job_id", "eval-edit")));
+            }
+            case "delete_message" -> {
+                Long msgId = asLong(args.get("msg_id"));
+                if (msgId == null) {
+                    yield ToolEvalOutcome.error("{\"error\":\"msg_id is required\"}");
+                }
+                yield ToolEvalOutcome.terminal(
+                        "delete_message",
+                        List.of(),
+                        null,
+                        null,
+                        toJson(Map.of("status", "queued", "job_id", "eval-delete")));
+            }
+            case "mark_as_read" -> {
+                Long upTo = asLong(args.get("up_to_msg_id"));
+                if (upTo == null) {
+                    yield ToolEvalOutcome.error("{\"error\":\"up_to_msg_id is required\"}");
+                }
+                yield ToolEvalOutcome.terminal(
+                        "mark_as_read",
+                        List.of(),
+                        null,
+                        null,
+                        toJson(Map.of("status", "queued", "job_id", "eval-read")));
+            }
+            case "save_shadow_draft" -> {
+                List<String> bubbles = extractBubbles(args.get("bubbles"));
+                if (bubbles.isEmpty()) {
+                    yield ToolEvalOutcome.error("{\"error\":\"bubbles must contain at least one non-blank string\"}");
+                }
+                yield ToolEvalOutcome.terminal(
+                        "save_shadow_draft",
+                        bubbles,
+                        null,
+                        null,
+                        toJson(Map.of("draft_id", "eval-draft", "status", "pending")));
+            }
+            case "escalate_to_owner" -> {
+                String reason = asString(args.get("reason"));
+                if (reason == null || reason.isBlank()) {
+                    reason = "unspecified";
+                }
+                List<String> stallBubbles = extractBubbles(args.get("soft_stall_bubbles"));
+                yield ToolEvalOutcome.terminal(
+                        "escalate_to_owner",
+                        stallBubbles,
+                        null,
+                        null,
+                        toJson(Map.of("status", "escalated", "reason", reason)));
+            }
+            case "noop" -> ToolEvalOutcome.terminal(
+                    "noop",
+                    List.of(),
+                    null,
+                    null,
+                    toJson(Map.of("status", "noop", "reason", Objects.requireNonNullElse(asString(args.get("reason")), ""))));
+            default -> ToolEvalOutcome.error(
+                    toJson(Map.of("error", "Tool '" + call.name() + "' is unavailable in offline replay mode")));
+        };
+    }
+
+    /**
+     * Serves {@code read_chat} strictly from the in-memory snapshot clamped to {@code msg_id <= maxAllowedMsgId}
+     * to guarantee zero future message leakage (ADR 0003 §2).
+     */
+    static ReadChatResponse executeReadChatInMemory(
+            ContactHistory contact,
+            long maxAllowedMsgId,
+            Integer limit,
+            Long beforeMsgId,
+            Long aroundMsgId,
+            Long afterMsgId) {
+        int effectiveLimit = limit == null ? DEFAULT_READ_CHAT_LIMIT : Math.clamp(limit, 1, MAX_READ_CHAT_LIMIT);
+        List<MessageRecord> visible = contact.messages().stream()
+                .filter(m -> m.msgId() <= maxAllowedMsgId)
+                .toList();
+
+        List<MessageRecord> slice;
+        boolean hasMore;
+
+        if (aroundMsgId != null) {
+            if (visible.isEmpty()) {
+                slice = List.of();
+                hasMore = false;
+            } else {
+                int anchorIdx = 0;
+                for (int i = 0; i < visible.size(); i++) {
+                    if (visible.get(i).msgId() <= aroundMsgId) {
+                        anchorIdx = i;
+                    } else {
+                        break;
+                    }
+                }
+                int half = effectiveLimit / 2;
+                int start = Math.max(0, anchorIdx - half);
+                int end = Math.min(visible.size(), start + effectiveLimit);
+                start = Math.max(0, end - effectiveLimit);
+                slice = visible.subList(start, end);
+                hasMore = start > 0 || end < visible.size();
+            }
+        } else if (afterMsgId != null) {
+            List<MessageRecord> after = visible.stream()
+                    .filter(m -> m.msgId() > afterMsgId)
+                    .toList();
+            int end = Math.min(effectiveLimit, after.size());
+            slice = after.subList(0, end);
+            hasMore = after.size() > effectiveLimit;
+        } else if (beforeMsgId != null) {
+            List<MessageRecord> before = visible.stream()
+                    .filter(m -> m.msgId() < beforeMsgId)
+                    .toList();
+            int start = Math.max(0, before.size() - effectiveLimit);
+            slice = before.subList(start, before.size());
+            hasMore = start > 0;
+        } else {
+            int start = Math.max(0, visible.size() - effectiveLimit);
+            slice = visible.subList(start, visible.size());
+            hasMore = start > 0;
+        }
+
+        Long nextBefore = slice.isEmpty() ? null : slice.getFirst().msgId();
+        Long nextAfter = slice.isEmpty() ? null : slice.getLast().msgId();
+        Long lastHumanAt = visible.stream()
+                .filter(ReplayMessagesDbReader::isAuthenticOwnerReply)
+                .map(MessageRecord::timestamp)
+                .max(Long::compareTo)
+                .orElse(null);
+
+        return new ReadChatResponse(
+                contact.chatId(),
+                contact.displayName(),
+                contact.username(),
+                null,
+                null,
+                false,
+                0,
+                false,
+                lastHumanAt,
+                null,
+                null,
+                slice,
+                hasMore,
+                nextBefore,
+                nextAfter,
+                false,
+                null);
+    }
+
+    /**
+     * Serves {@code search_chat_history} strictly from the in-memory snapshot clamped to
+     * {@code msg_id <= maxAllowedMsgId} to guarantee zero future message leakage (ADR 0003 §2).
+     */
+    static SearchChatHistoryResponse executeSearchInMemory(
+            ContactHistory contact,
+            long maxAllowedMsgId,
+            String query,
+            Integer limit) {
+        int effectiveLimit = limit == null ? DEFAULT_SEARCH_LIMIT : Math.clamp(limit, 1, MAX_SEARCH_LIMIT);
+        String needle = query.strip().toLowerCase(Locale.ROOT);
+        List<MessageRecord> visible = contact.messages().stream()
+                .filter(m -> m.msgId() <= maxAllowedMsgId)
+                .toList();
+
+        List<SearchMatch> matches = new ArrayList<>();
+        for (int i = visible.size() - 1; i >= 0 && matches.size() < effectiveLimit; i--) {
+            MessageRecord m = visible.get(i);
+            if (m.text() != null && m.text().toLowerCase(Locale.ROOT).contains(needle)) {
+                matches.add(new SearchMatch(
+                        m.msgId(),
+                        m.timestamp(),
+                        m.origin(),
+                        m.isOutgoing(),
+                        m.text(),
+                        buildSnippet(m.text(), needle)));
+            }
+        }
+        return new SearchChatHistoryResponse(contact.chatId(), query, matches);
+    }
+
+    private static String buildSnippet(String text, String needleLower) {
+        if (text.length() <= 140) {
+            return text;
+        }
+        int idx = text.toLowerCase(Locale.ROOT).indexOf(needleLower);
+        if (idx < 0) {
+            return text.substring(0, 140) + "...";
+        }
+        int start = Math.max(0, idx - 40);
+        int end = Math.min(text.length(), idx + needleLower.length() + 80);
+        return (start > 0 ? "..." : "") + text.substring(start, end) + (end < text.length() ? "..." : "");
+    }
+
+    static List<CandidateWindow> extractCandidateWindows(
+            EvaluatedContact contact, long sessionGapSec, int turnsPerWindow) {
+        List<MessageRecord> messages = contact.contact().messages();
+        if (messages.isEmpty()) {
+            return List.of();
+        }
+
+        List<List<MessageRecord>> sessions = new ArrayList<>();
+        List<MessageRecord> currentSession = new ArrayList<>();
+        MessageRecord prev = null;
+        for (MessageRecord msg : messages) {
+            if (prev != null && (msg.timestamp() - prev.timestamp()) >= sessionGapSec) {
+                sessions.add(currentSession);
+                currentSession = new ArrayList<>();
+            }
+            currentSession.add(msg);
+            prev = msg;
+        }
+        if (!currentSession.isEmpty()) {
+            sessions.add(currentSession);
+        }
+
+        List<CandidateWindow> windows = new ArrayList<>();
+        for (List<MessageRecord> sessionMsgs : sessions) {
+            List<PairedTurn> sessionTurns = pairSessionTurns(sessionMsgs);
+            if (sessionTurns.size() < turnsPerWindow) {
+                continue;
+            }
+            for (int start = 0; start + turnsPerWindow <= sessionTurns.size(); start += turnsPerWindow) {
+                windows.add(new CandidateWindow(
+                        contact,
+                        List.copyOf(sessionTurns.subList(start, start + turnsPerWindow))));
+            }
+        }
+        return windows;
+    }
+
+    private static List<PairedTurn> pairSessionTurns(List<MessageRecord> sessionMsgs) {
+        List<PairedTurn> turns = new ArrayList<>();
+        List<MessageRecord> pendingPeerBurst = new ArrayList<>();
+
+        int i = 0;
+        while (i < sessionMsgs.size()) {
+            MessageRecord msg = sessionMsgs.get(i);
+            if (!msg.isOutgoing()) {
+                pendingPeerBurst.add(msg);
+                i++;
+            } else if (ReplayMessagesDbReader.isAuthenticOwnerReply(msg)) {
+                List<MessageRecord> ownerGroup = new ArrayList<>();
+                while (i < sessionMsgs.size() && ReplayMessagesDbReader.isAuthenticOwnerReply(sessionMsgs.get(i))) {
+                    ownerGroup.add(sessionMsgs.get(i));
+                    i++;
+                }
+                if (!pendingPeerBurst.isEmpty()) {
+                    turns.add(new PairedTurn(List.copyOf(pendingPeerBurst), List.copyOf(ownerGroup)));
+                    pendingPeerBurst.clear();
+                }
+            } else {
+                // Outgoing daemon reply interrupts pairing between prior peer burst and later human replies.
+                pendingPeerBurst.clear();
+                i++;
+            }
+        }
+        return turns;
+    }
+
+    private static int findMessageIndex(List<MessageRecord> messages, long targetMsgId) {
+        for (int i = 0; i < messages.size(); i++) {
+            if (messages.get(i).msgId() == targetMsgId) {
+                return i;
+            }
+        }
+        return messages.size() - 1;
+    }
+
+    private static ResolvedPolicy applyOverrides(
+            ResolvedPolicy base, String modelOverride, ReasoningEffort effortOverride) {
+        if ((modelOverride == null || modelOverride.isBlank()) && effortOverride == null) {
+            return base;
+        }
+        String effectiveModel = (modelOverride == null || modelOverride.isBlank())
+                ? base.model()
+                : modelOverride.strip();
+        ReasoningEffort effectiveEffort = effortOverride == null ? base.reasoningEffort() : effortOverride;
+        return new ResolvedPolicy(
+                base.chatId(),
+                base.primaryTag(),
+                base.appliedModifiers(),
+                base.chatOverrideApplied(),
+                base.mode(),
+                base.honchoSync(),
+                base.allowedHonchoScopes(),
+                base.toolpack(),
+                effectiveModel,
+                effectiveEffort,
+                base.cacheTtl(),
+                base.sessionIdleTtl(),
+                base.coldStartVoiceNotes(),
+                base.instructions(),
+                base.pickupCurve(),
+                base.mediaRules(),
+                base.earlyReadBeforeLlm(),
+                base.styleSampleTurns(),
+                base.sttModel(),
+                base.sttExtractTone(),
+                base.visionSummaryModel(),
+                base.initialHistoryBudgetTokens(),
+                base.dynamicContextBudgetTokens(),
+                base.typingPatience());
+    }
+
+    private static TurnResult buildTurnResult(
+            long chatId,
+            int windowIndex,
+            int turnIndex,
+            PairedTurn turn,
+            String terminalAction,
+            List<String> envoyBubbles,
+            Long envoyReplyToMsgId,
+            String envoyReactionEmoji,
+            int toolRounds,
+            LlmUsage usage,
+            long latencyMs,
+            int estimatedPromptTokens) {
+        List<PeerMessageSummary> peerSummaries = turn.peerBurst().stream()
+                .map(m -> new PeerMessageSummary(m.msgId(), m.timestamp(), m.text(), m.mediaType()))
+                .toList();
+        List<String> historicalBubbles = turn.ownerMessages().stream()
+                .map(MessageRecord::text)
+                .filter(t -> t != null && !t.isBlank())
+                .toList();
+        Long historicalReplyTo = extractFirstReplyToMsgId(turn.ownerMessages());
+        return new TurnResult(
+                chatId,
+                windowIndex,
+                turnIndex,
+                peerSummaries,
+                historicalBubbles,
+                historicalReplyTo,
+                terminalAction,
+                envoyBubbles,
+                envoyReplyToMsgId,
+                envoyReactionEmoji,
+                toolRounds,
+                usage.inputTokens(),
+                usage.outputTokens(),
+                usage.reasoningTokens(),
+                usage.cacheCreationInputTokens(),
+                usage.cacheReadInputTokens(),
+                usage.costUsd(),
+                usage.costRub(),
+                latencyMs,
+                estimatedPromptTokens);
+    }
+
+    private static Long extractFirstReplyToMsgId(List<MessageRecord> ownerMessages) {
+        for (MessageRecord m : ownerMessages) {
+            if (m.replyToMsgId() != null) {
+                return m.replyToMsgId();
+            }
+        }
+        return null;
+    }
+
+    private static int estimateMessagesTokens(List<LlmMessage> messages) {
+        int sum = 0;
+        for (LlmMessage msg : messages) {
+            sum += 4;
+            for (LlmContentPart part : msg.parts()) {
+                sum += switch (part) {
+                    case LlmContentPart.TextPart tp -> TokenEstimator.estimateTokens(tp.text());
+                    case LlmContentPart.ImagePart ignored -> 1200;
+                    case LlmContentPart.AudioPart ap -> Math.clamp(ap.base64Data().length() / 256L, 256, 8192);
+                    case LlmContentPart.ToolUsePart tu ->
+                            TokenEstimator.estimateTokens(tu.name()) + TokenEstimator.estimateTokens(tu.input().toString());
+                    case LlmContentPart.ToolResultPart tr -> TokenEstimator.estimateTokens(tr.content());
+                };
+            }
+        }
+        return sum;
+    }
+
+    private String toJson(Object value) {
+        try {
+            return jsonMapper.writeValueAsString(value);
+        } catch (JacksonException ex) {
+            return "{}";
+        }
+    }
+
+    private static List<String> extractBubbles(Object raw) {
+        if (raw == null) {
+            return List.of();
+        }
+        if (raw instanceof String s) {
+            return s.isBlank() ? List.of() : List.of(s);
+        }
+        if (raw instanceof Collection<?> col) {
+            List<String> result = new ArrayList<>();
+            for (Object item : col) {
+                if (item != null) {
+                    String str = item.toString();
+                    if (!str.isBlank()) {
+                        result.add(str);
+                    }
+                }
+            }
+            return List.copyOf(result);
+        }
+        return List.of();
+    }
+
+    private static String asString(Object value) {
+        return value == null ? null : value.toString();
+    }
+
+    private static Integer asInteger(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Number n) {
+            return n.intValue();
+        }
+        try {
+            return Integer.parseInt(value.toString().trim());
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private static Long asLong(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Number n) {
+            return n.longValue();
+        }
+        try {
+            return Long.parseLong(value.toString().trim());
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    public record StyleProfileSource(StyleProfile globalProfile, Map<Long, StyleProfile> byChatId) {
+        public StyleProfileSource {
+            byChatId = byChatId == null ? Map.of() : Map.copyOf(byChatId);
+        }
+
+        public static StyleProfileSource empty() {
+            return new StyleProfileSource(null, Map.of());
+        }
+
+        public static StyleProfileSource single(StyleProfile profile) {
+            return new StyleProfileSource(profile, Map.of());
+        }
+
+        public static StyleProfileSource perChat(Map<Long, StyleProfile> byChatId) {
+            return new StyleProfileSource(null, byChatId);
+        }
+
+        public StyleProfile forChat(long chatId) {
+            StyleProfile perChat = byChatId.get(chatId);
+            return perChat != null ? perChat : globalProfile;
+        }
+    }
+
+    public record EvalConfig(
+            ZoneId timezone,
+            int windows,
+            int turnsPerWindow,
+            int sessionGapMin,
+            long seed,
+            String modelOverride,
+            ReasoningEffort reasoningEffortOverride,
+            boolean dryRunPrompts,
+            StyleProfileSource styleProfileSource,
+            String dbPathLabel,
+            String envoyDbPathLabel,
+            String styleProfilePathLabel,
+            String policiesPathLabel) {
+
+        public EvalConfig {
+            Objects.requireNonNull(timezone, "timezone must not be null");
+            if (windows <= 0) {
+                throw new IllegalArgumentException("windows must be positive");
+            }
+            if (turnsPerWindow <= 0) {
+                throw new IllegalArgumentException("turnsPerWindow must be positive");
+            }
+            if (sessionGapMin <= 0) {
+                throw new IllegalArgumentException("sessionGapMin must be positive");
+            }
+            styleProfileSource = styleProfileSource == null ? StyleProfileSource.empty() : styleProfileSource;
+        }
+    }
+
+    record EvaluatedContact(ContactHistory contact, ResolvedPolicy policy) {}
+
+    record PairedTurn(List<MessageRecord> peerBurst, List<MessageRecord> ownerMessages) {}
+
+    record CandidateWindow(EvaluatedContact contact, List<PairedTurn> turns) {}
+
+    private record WindowExecutionOutcome(WindowSummary summary, List<TurnResult> turns) {}
+
+    private record ToolEvalOutcome(
+            boolean terminal,
+            boolean isError,
+            String terminalAction,
+            List<String> bubbles,
+            Long replyToMsgId,
+            String reactionEmoji,
+            String resultJson) {
+
+        static ToolEvalOutcome nonTerminal(String json) {
+            return new ToolEvalOutcome(false, false, null, List.of(), null, null, json);
+        }
+
+        static ToolEvalOutcome terminal(
+                String action, List<String> bubbles, Long replyToMsgId, String reactionEmoji, String json) {
+            return new ToolEvalOutcome(true, false, action, bubbles, replyToMsgId, reactionEmoji, json);
+        }
+
+        static ToolEvalOutcome error(String json) {
+            return new ToolEvalOutcome(false, true, null, List.of(), null, null, json);
+        }
+    }
+}

@@ -1,0 +1,107 @@
+package com.impatient0.envoy.admin;
+
+import jakarta.servlet.http.HttpServletRequest;
+import java.time.Duration;
+import java.util.Locale;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
+import org.springframework.boot.context.properties.bind.DefaultValue;
+
+/**
+ * Configuration properties for Envoy's authenticated Admin REST API and embedded Dashboard GUI
+ * under {@code envoy.admin.*} (ADR 0007 §5–§6). Redacts {@code token} in {@link #toString()}.
+ */
+@ConfigurationProperties(prefix = "envoy.admin")
+public record EnvoyAdminProperties(
+        String token,
+        boolean uiEnabled,
+        CookieSecureMode cookieSecure,
+        Duration sessionTtl) {
+
+    public static final Duration DEFAULT_SESSION_TTL = Duration.ofHours(24);
+
+    @ConstructorBinding
+    public EnvoyAdminProperties(
+            String token,
+            @DefaultValue("true") boolean uiEnabled,
+            @DefaultValue("auto") CookieSecureMode cookieSecure,
+            @DefaultValue("24h") Duration sessionTtl) {
+        this.token = token == null ? "" : token.strip();
+        this.uiEnabled = uiEnabled;
+        this.cookieSecure = cookieSecure == null ? CookieSecureMode.AUTO : cookieSecure;
+        this.sessionTtl = sessionTtl == null ? DEFAULT_SESSION_TTL : sessionTtl;
+        if (this.sessionTtl.isZero() || this.sessionTtl.isNegative()) {
+            throw new IllegalArgumentException("envoy.admin.session-ttl must be positive");
+        }
+    }
+
+    public EnvoyAdminProperties(String token) {
+        this(token, true, CookieSecureMode.AUTO, DEFAULT_SESSION_TTL);
+    }
+
+    public boolean hasToken() {
+        return token != null && !token.isBlank();
+    }
+
+    /**
+     * Resolves whether the {@code Secure} attribute should be set on {@code envoy_admin_session}
+     * cookies for the given request (ADR 0007 §5).
+     */
+    public boolean resolveCookieSecure(HttpServletRequest request) {
+        return switch (cookieSecure) {
+            case TRUE -> true;
+            case FALSE -> false;
+            case AUTO -> request != null && (request.isSecure() || isForwardedHttps(request));
+        };
+    }
+
+    private static boolean isForwardedHttps(HttpServletRequest request) {
+        String forwardedProto = request.getHeader("X-Forwarded-Proto");
+        if (forwardedProto == null || forwardedProto.isBlank()) {
+            return false;
+        }
+        int comma = forwardedProto.indexOf(',');
+        String first = (comma >= 0 ? forwardedProto.substring(0, comma) : forwardedProto).strip();
+        return "https".equalsIgnoreCase(first);
+    }
+
+    @Override
+    public String toString() {
+        return "EnvoyAdminProperties["
+                + "token=" + (hasToken() ? "[REDACTED]" : "<unset>")
+                + ", uiEnabled=" + uiEnabled
+                + ", cookieSecure=" + cookieSecure.wireValue()
+                + ", sessionTtl=" + sessionTtl
+                + "]";
+    }
+
+    public enum CookieSecureMode {
+        AUTO("auto"),
+        TRUE("true"),
+        FALSE("false");
+
+        private final String wireValue;
+
+        CookieSecureMode(String wireValue) {
+            this.wireValue = wireValue;
+        }
+
+        public String wireValue() {
+            return wireValue;
+        }
+
+        public static CookieSecureMode fromString(String raw) {
+            if (raw == null || raw.isBlank()) {
+                return AUTO;
+            }
+            String normalized = raw.strip().toLowerCase(Locale.ROOT);
+            for (CookieSecureMode mode : values()) {
+                if (mode.wireValue.equals(normalized)) {
+                    return mode;
+                }
+            }
+            throw new IllegalArgumentException(
+                    "Invalid envoy.admin.cookie-secure '" + raw + "' (expected auto, true, or false)");
+        }
+    }
+}

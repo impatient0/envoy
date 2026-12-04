@@ -1,0 +1,981 @@
+package com.impatient0.envoy.scheduler;
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.impatient0.envoy.mcp.AbortedDraftSummary;
+import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
+import com.impatient0.envoy.observability.EnvoyMetrics;
+import com.impatient0.envoy.policy.PolicyChangeListener;
+import com.impatient0.envoy.policy.PolicyMode;
+import com.impatient0.envoy.policy.PolicyOverrideSchema;
+import com.impatient0.envoy.policy.PolicyResolver;
+import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.runner.CacheSessionStore;
+import com.impatient0.envoy.runner.DialogActorCoordinator;
+import com.impatient0.envoy.runner.DialogTurnTrigger;
+import com.impatient0.envoy.state.ContactSettings;
+import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.ScheduledWake;
+import com.impatient0.envoy.state.ScheduledWakeRepository;
+import com.impatient0.envoy.webhook.HumanTakeoverWebhookPayload;
+import com.impatient0.envoy.webhook.IncomingBurstDispatcher;
+import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
+import com.impatient0.envoy.webhook.WebhookBurstMessage;
+import jakarta.annotation.PreDestroy;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Persistent macro-availability scheduler and due-wake dispatcher (ADR 0004 §3).
+ * Routes inbound webhook bursts into active-conversation immediate execution or persisted
+ * {@code scheduled_wakes} rows, coalesces follow-up bursts, accelerates wakes asynchronously
+ * via {@link LlmUrgencyClassifier}, and triggers immediate/sub-poll-interval fast-path wakeups
+ * outside the per-chat lock while {@link SchedulerConfiguration.ScheduledWakePoller} remains the
+ * durable safety net.
+ */
+public class ScheduledWakeService implements IncomingBurstDispatcher, AutoCloseable {
+
+    public static final String REASON_INCOMING_BURST = "incoming_burst";
+
+    private static final Set<String> AVAILABILITY_FIELD_PATHS = Set.of(
+            "availability_windows",
+            "allow_emergency_quiet_hours_bypass",
+            "availability_jitter",
+            "pickup_curve.availability_windows",
+            "pickup_curve.allow_emergency_quiet_hours_bypass");
+
+    private static final Logger log = LoggerFactory.getLogger(ScheduledWakeService.class);
+
+    private final SchedulerProperties properties;
+    private final PolicyResolver policyResolver;
+    private final CacheSessionStore sessionStore;
+    private final ScheduledWakeRepository wakeRepository;
+    private final DialogActorCoordinator coordinator;
+    private final FocusPacingEngine focusPacingEngine;
+    private final MacroAvailabilityPlanner availabilityPlanner;
+    private final LlmUrgencyClassifier urgencyClassifier;
+    private final TgCadenceMcpProperties mcpProperties;
+    private final JsonMapper jsonMapper;
+    private final Clock clock;
+    private final WakeupScheduler wakeupScheduler;
+    private final ContactSettingsService contactSettingsService;
+    private final EnvoyMetrics metrics;
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final ConcurrentHashMap<Long, Object> chatLocks = new ConcurrentHashMap<>();
+
+    public ScheduledWakeService(
+            SchedulerProperties properties,
+            PolicyResolver policyResolver,
+            CacheSessionStore sessionStore,
+            ScheduledWakeRepository wakeRepository,
+            DialogActorCoordinator coordinator,
+            FocusPacingEngine focusPacingEngine,
+            MacroAvailabilityPlanner availabilityPlanner,
+            LlmUrgencyClassifier urgencyClassifier,
+            TgCadenceMcpProperties mcpProperties,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        this(
+                properties,
+                policyResolver,
+                sessionStore,
+                wakeRepository,
+                coordinator,
+                focusPacingEngine,
+                availabilityPlanner,
+                urgencyClassifier,
+                mcpProperties,
+                jsonMapper,
+                clock,
+                new DefaultWakeupScheduler(),
+                null,
+                EnvoyMetrics.noop());
+    }
+
+    public ScheduledWakeService(
+            SchedulerProperties properties,
+            PolicyResolver policyResolver,
+            CacheSessionStore sessionStore,
+            ScheduledWakeRepository wakeRepository,
+            DialogActorCoordinator coordinator,
+            FocusPacingEngine focusPacingEngine,
+            MacroAvailabilityPlanner availabilityPlanner,
+            LlmUrgencyClassifier urgencyClassifier,
+            TgCadenceMcpProperties mcpProperties,
+            JsonMapper jsonMapper,
+            Clock clock,
+            ContactSettingsService contactSettingsService) {
+        this(
+                properties,
+                policyResolver,
+                sessionStore,
+                wakeRepository,
+                coordinator,
+                focusPacingEngine,
+                availabilityPlanner,
+                urgencyClassifier,
+                mcpProperties,
+                jsonMapper,
+                clock,
+                new DefaultWakeupScheduler(),
+                contactSettingsService,
+                EnvoyMetrics.noop());
+    }
+
+    public ScheduledWakeService(
+            SchedulerProperties properties,
+            PolicyResolver policyResolver,
+            CacheSessionStore sessionStore,
+            ScheduledWakeRepository wakeRepository,
+            DialogActorCoordinator coordinator,
+            FocusPacingEngine focusPacingEngine,
+            MacroAvailabilityPlanner availabilityPlanner,
+            LlmUrgencyClassifier urgencyClassifier,
+            TgCadenceMcpProperties mcpProperties,
+            JsonMapper jsonMapper,
+            Clock clock,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics metrics) {
+        this(
+                properties,
+                policyResolver,
+                sessionStore,
+                wakeRepository,
+                coordinator,
+                focusPacingEngine,
+                availabilityPlanner,
+                urgencyClassifier,
+                mcpProperties,
+                jsonMapper,
+                clock,
+                new DefaultWakeupScheduler(),
+                contactSettingsService,
+                metrics);
+    }
+
+    public ScheduledWakeService(
+            SchedulerProperties properties,
+            PolicyResolver policyResolver,
+            CacheSessionStore sessionStore,
+            ScheduledWakeRepository wakeRepository,
+            DialogActorCoordinator coordinator,
+            FocusPacingEngine focusPacingEngine,
+            MacroAvailabilityPlanner availabilityPlanner,
+            LlmUrgencyClassifier urgencyClassifier,
+            TgCadenceMcpProperties mcpProperties,
+            JsonMapper jsonMapper,
+            Clock clock,
+            WakeupScheduler wakeupScheduler) {
+        this(
+                properties,
+                policyResolver,
+                sessionStore,
+                wakeRepository,
+                coordinator,
+                focusPacingEngine,
+                availabilityPlanner,
+                urgencyClassifier,
+                mcpProperties,
+                jsonMapper,
+                clock,
+                wakeupScheduler,
+                null,
+                EnvoyMetrics.noop());
+    }
+
+    public ScheduledWakeService(
+            SchedulerProperties properties,
+            PolicyResolver policyResolver,
+            CacheSessionStore sessionStore,
+            ScheduledWakeRepository wakeRepository,
+            DialogActorCoordinator coordinator,
+            FocusPacingEngine focusPacingEngine,
+            MacroAvailabilityPlanner availabilityPlanner,
+            LlmUrgencyClassifier urgencyClassifier,
+            TgCadenceMcpProperties mcpProperties,
+            JsonMapper jsonMapper,
+            Clock clock,
+            WakeupScheduler wakeupScheduler,
+            ContactSettingsService contactSettingsService) {
+        this(
+                properties,
+                policyResolver,
+                sessionStore,
+                wakeRepository,
+                coordinator,
+                focusPacingEngine,
+                availabilityPlanner,
+                urgencyClassifier,
+                mcpProperties,
+                jsonMapper,
+                clock,
+                wakeupScheduler,
+                contactSettingsService,
+                EnvoyMetrics.noop());
+    }
+
+    public ScheduledWakeService(
+            SchedulerProperties properties,
+            PolicyResolver policyResolver,
+            CacheSessionStore sessionStore,
+            ScheduledWakeRepository wakeRepository,
+            DialogActorCoordinator coordinator,
+            FocusPacingEngine focusPacingEngine,
+            MacroAvailabilityPlanner availabilityPlanner,
+            LlmUrgencyClassifier urgencyClassifier,
+            TgCadenceMcpProperties mcpProperties,
+            JsonMapper jsonMapper,
+            Clock clock,
+            WakeupScheduler wakeupScheduler,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics metrics) {
+        this.properties = Objects.requireNonNull(properties, "properties must not be null");
+        this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
+        this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore must not be null");
+        this.wakeRepository = Objects.requireNonNull(wakeRepository, "wakeRepository must not be null");
+        this.coordinator = Objects.requireNonNull(coordinator, "coordinator must not be null");
+        this.focusPacingEngine = Objects.requireNonNull(focusPacingEngine, "focusPacingEngine must not be null");
+        this.availabilityPlanner = Objects.requireNonNull(availabilityPlanner, "availabilityPlanner must not be null");
+        this.urgencyClassifier = Objects.requireNonNull(urgencyClassifier, "urgencyClassifier must not be null");
+        this.mcpProperties = Objects.requireNonNull(mcpProperties, "mcpProperties must not be null");
+        this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
+        this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.wakeupScheduler = Objects.requireNonNull(wakeupScheduler, "wakeupScheduler must not be null");
+        this.contactSettingsService = contactSettingsService;
+        this.metrics = metrics == null ? EnvoyMetrics.noop() : metrics;
+    }
+
+    @Override
+    public boolean submitIncomingBurst(IncomingBurstWebhookPayload payload) {
+        Objects.requireNonNull(payload, "payload must not be null");
+        if (!properties.isEnabled()) {
+            return coordinator.submit(payload);
+        }
+
+        long chatId = payload.chatId();
+        ContactSettings settings = contactSettingsService != null
+                ? contactSettingsService.getOrDefault(chatId)
+                : ContactSettings.defaultFor(chatId);
+        if (settings.autonomyPaused()) {
+            log.debug("Ignoring incoming_burst for chat_id={}: autonomy_paused=true", chatId);
+            return true;
+        }
+        ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
+        if (policy.mode() == PolicyMode.IGNORE || policy.mode() == PolicyMode.OBSERVE_ONLY) {
+            log.debug("Ignoring incoming_burst for chat_id={} under mode={}", chatId, policy.mode());
+            return true;
+        }
+
+        long wakeId;
+        Instant persistedWakeAt;
+        Instant persistedNow;
+        List<WebhookBurstMessage> messagesToClassify;
+        boolean skipUrgencyClassification;
+        Object lock = lockFor(chatId);
+        synchronized (lock) {
+            Instant now = clock.instant();
+            // ADR 0005 §2: Continuous probabilistic focus replaces binary active_window and BurstPressureTracker.
+            double focusBefore = focusPacingEngine.currentFocus(chatId, now);
+            double focus = focusPacingEngine.recordPeerMessages(
+                    chatId,
+                    payload.burstMessages().size(),
+                    payload.daemonInChat(),
+                    payload.lastDaemonInChatAt(),
+                    now);
+
+            boolean immediateInChat = payload.daemonInChat();
+            boolean immediateZeroDelay = policy.pickupCurve().minDelay().isZero()
+                    && policy.pickupCurve().maxDelay().isZero()
+                    && availabilityPlanner.isInsideAvailability(policy, chatId, now);
+
+            if (immediateInChat || immediateZeroDelay) {
+                int cancelled = wakeRepository.cancelPendingByChatIdAndReason(chatId, REASON_INCOMING_BURST, now);
+                metrics.recordWakeLifecycle("cancelled", cancelled);
+                log.info(
+                        "Immediate incoming_burst bypass chat_id={} daemon_in_chat={} zero_delay={} focus_before={} focus_after={}",
+                        chatId,
+                        immediateInChat,
+                        immediateZeroDelay,
+                        formatFocus(focusBefore),
+                        formatFocus(focus));
+                return coordinator.submit(payload);
+            }
+
+            List<ScheduledWake> existingPending =
+                    wakeRepository.findPendingByChatIdAndReason(chatId, REASON_INCOMING_BURST);
+            if (existingPending.isEmpty()) {
+                Duration pickupDelay = focusPacingEngine.samplePickupDelay(policy, focus, false);
+                Duration safeDelay = (pickupDelay == null || pickupDelay.isNegative()) ? Duration.ZERO : pickupDelay;
+                Instant rawWakeAt = now.plus(safeDelay);
+                Instant candidateWakeAt = availabilityPlanner.clampToAvailability(policy, chatId, rawWakeAt);
+                DelayedBurstWakePayload wakePayload = new DelayedBurstWakePayload(
+                        defaultDialogMcpUrl(),
+                        payload.burstMessages(),
+                        payload.abortedDraft());
+                wakeId = wakeRepository.insert(new ScheduledWake(
+                        null,
+                        chatId,
+                        REASON_INCOMING_BURST,
+                        candidateWakeAt,
+                        rawWakeAt,
+                        "pending",
+                        WakeUrgency.NORMAL.dbValue(),
+                        null,
+                        null,
+                        serializeDelayedPayload(wakePayload),
+                        now,
+                        now));
+                persistedWakeAt = candidateWakeAt;
+                messagesToClassify = payload.burstMessages();
+                skipUrgencyClassification = false;
+                metrics.recordWakeLifecycle("scheduled");
+                log.info(
+                        "Scheduled incoming_burst wake chat_id={} wake_id={} focus_before={} focus_after={} delay_sec={} wake_at={} urgency={}",
+                        chatId,
+                        wakeId,
+                        formatFocus(focusBefore),
+                        formatFocus(focus),
+                        formatDelaySec(now, candidateWakeAt),
+                        candidateWakeAt,
+                        WakeUrgency.NORMAL.dbValue());
+            } else {
+                ScheduledWake existing = existingPending.getFirst();
+                DelayedBurstWakePayload prev = deserializeDelayedPayload(existing.payloadJson());
+                List<WebhookBurstMessage> mergedMessages = mergeBurstMessages(
+                        prev.burstMessages(), payload.burstMessages());
+                DelayedBurstWakePayload mergedPayload = new DelayedBurstWakePayload(
+                        defaultDialogMcpUrl(),
+                        mergedMessages,
+                        payload.abortedDraft() != null ? payload.abortedDraft() : prev.abortedDraft());
+                // ADR 0005 §2, ADR 0007 §3: Proportionally accelerate remaining delay against raw_wake_at
+                // so pending-wake re-clamping preserves exact unclamped targets across availability edits.
+                Instant existingRawWakeAt = existing.rawWakeAt() != null ? existing.rawWakeAt() : existing.wakeAt();
+                Duration remaining = Duration.between(now, existingRawWakeAt);
+                Duration acceleratedDelay = focusPacingEngine.acceleratePendingDelay(
+                        policy, remaining, focusBefore, focus, false);
+                Instant candidateRawWakeAt = now.plus(acceleratedDelay);
+                Instant nextRawWakeAt = candidateRawWakeAt.isBefore(existingRawWakeAt)
+                        ? candidateRawWakeAt
+                        : existingRawWakeAt;
+                Instant candidateWakeAt = availabilityPlanner.clampToAvailability(policy, chatId, nextRawWakeAt);
+                Instant effectiveWakeAt = candidateWakeAt.isBefore(existing.wakeAt())
+                        ? candidateWakeAt
+                        : existing.wakeAt();
+                wakeRepository.coalesceWake(
+                        existing.id(),
+                        effectiveWakeAt,
+                        nextRawWakeAt,
+                        existing.urgency(),
+                        null,
+                        null,
+                        serializeDelayedPayload(mergedPayload),
+                        now);
+                wakeId = existing.id();
+                persistedWakeAt = effectiveWakeAt;
+                messagesToClassify = mergedMessages;
+                // ADR 0005 §2: Skip duplicate classifier LLM calls once the pending wake is already EMERGENCY.
+                skipUrgencyClassification = WakeUrgency.fromDbValue(existing.urgency()) == WakeUrgency.EMERGENCY;
+                metrics.recordWakeLifecycle("coalesced");
+                log.info(
+                        "Coalesced incoming_burst wake chat_id={} wake_id={} focus_before={} focus_after={} delay_sec={} wake_at={} urgency={}",
+                        chatId,
+                        wakeId,
+                        formatFocus(focusBefore),
+                        formatFocus(focus),
+                        formatDelaySec(now, effectiveWakeAt),
+                        effectiveWakeAt,
+                        existing.urgency());
+            }
+            persistedNow = now;
+        }
+
+        scheduleWakeupIfSoon(persistedWakeAt, persistedNow);
+
+        if (!skipUrgencyClassification && urgencyClassifier.isAvailable() && !messagesToClassify.isEmpty()) {
+            List<WebhookBurstMessage> snapshot = List.copyOf(messagesToClassify);
+            Thread.ofVirtual()
+                    .name("envoy-urgency-classify-" + chatId + "-" + wakeId)
+                    .start(() -> classifyAndAccelerate(wakeId, chatId, policy, snapshot));
+        }
+        return true;
+    }
+
+    @Override
+    public void onHumanTakeover(HumanTakeoverWebhookPayload payload) {
+        Objects.requireNonNull(payload, "payload must not be null");
+        long chatId = payload.chatId();
+        // ADR 0005 §1, §2; ADR 0006 §4: Cancel pending incoming_burst wakes, zero focus,
+        // and clear Envoy's pause latch strictly on manual outgoing_message (never read_receipt).
+        synchronized (lockFor(chatId)) {
+            int cancelled = wakeRepository.cancelPendingByChatIdAndReason(
+                    chatId, REASON_INCOMING_BURST, clock.instant());
+            metrics.recordWakeLifecycle("cancelled", cancelled);
+            focusPacingEngine.resetOnTakeover(chatId);
+            if (contactSettingsService != null
+                    && payload.triggerReason() != null
+                    && "outgoing_message".equalsIgnoreCase(payload.triggerReason().strip())) {
+                contactSettingsService.resumeChat(chatId);
+            }
+        }
+    }
+
+    /**
+     * Schedules a proactive wake (used by M3.2b missions and standing directives).
+     */
+    public long scheduleProactiveWake(
+            long chatId,
+            String reason,
+            Instant wakeAt,
+            String urgency,
+            String cachedDialogToken,
+            Instant tokenExpiresAt,
+            String payloadJson) {
+        return scheduleProactiveWake(
+                chatId,
+                reason,
+                wakeAt,
+                wakeAt,
+                urgency,
+                cachedDialogToken,
+                tokenExpiresAt,
+                payloadJson);
+    }
+
+    /**
+     * Schedules a proactive wake persisting both materialized {@code wake_at} and unclamped
+     * {@code raw_wake_at} so availability edits re-clamp accurately (ADR 0007 §3).
+     */
+    public long scheduleProactiveWake(
+            long chatId,
+            String reason,
+            Instant wakeAt,
+            Instant rawWakeAt,
+            String urgency,
+            String cachedDialogToken,
+            Instant tokenExpiresAt,
+            String payloadJson) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chatId must be positive");
+        }
+        if (reason == null || reason.isBlank() || REASON_INCOMING_BURST.equals(reason.strip())) {
+            throw new IllegalArgumentException("Proactive wake reason must be non-blank and not '" + REASON_INCOMING_BURST + "'");
+        }
+        Objects.requireNonNull(wakeAt, "wakeAt must not be null");
+        Instant effectiveRawWakeAt = rawWakeAt != null ? rawWakeAt : wakeAt;
+        WakeUrgency normalizedUrgency = WakeUrgency.fromDbValue(urgency);
+
+        long wakeId;
+        Instant now;
+        synchronized (lockFor(chatId)) {
+            now = clock.instant();
+            wakeId = wakeRepository.insert(new ScheduledWake(
+                    null,
+                    chatId,
+                    reason.strip(),
+                    wakeAt,
+                    effectiveRawWakeAt,
+                    "pending",
+                    normalizedUrgency.dbValue(),
+                    cachedDialogToken,
+                    tokenExpiresAt,
+                    payloadJson,
+                    now,
+                    now));
+            metrics.recordWakeLifecycle("scheduled");
+            log.info(
+                    "Scheduled proactive wake chat_id={} wake_id={} reason={} delay_sec={} wake_at={} urgency={}",
+                    chatId,
+                    wakeId,
+                    reason.strip(),
+                    formatDelaySec(now, wakeAt),
+                    wakeAt,
+                    normalizedUrgency.dbValue());
+        }
+        scheduleWakeupIfSoon(wakeAt, now);
+        return wakeId;
+    }
+
+    /**
+     * Re-clamps all pending wakes for {@code chatId} against current availability policy using the
+     * immutable {@code raw_wake_at} target (ADR 0007 §3).
+     */
+    public int reclampPendingWakes(long chatId) {
+        if (chatId <= 0 || closed.get()) {
+            return 0;
+        }
+        // Ensure any file mtime reload finishes before acquiring per-chat lock.
+        policyResolver.catalogProvider().current();
+
+        List<Instant> wakeupsToSchedule = new ArrayList<>();
+        Instant now;
+        int updatedCount = 0;
+        synchronized (lockFor(chatId)) {
+            now = clock.instant();
+            List<ScheduledWake> pending = wakeRepository.findPendingByChatId(chatId);
+            if (pending.isEmpty()) {
+                return 0;
+            }
+            ContactSettings settings = contactSettingsService != null
+                    ? contactSettingsService.getOrDefault(chatId)
+                    : ContactSettings.defaultFor(chatId);
+            ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
+
+            for (ScheduledWake wake : pending) {
+                Instant rawWakeAt = wake.rawWakeAt() != null ? wake.rawWakeAt() : wake.wakeAt();
+                Instant baseInstant = rawWakeAt.isAfter(now) ? rawWakeAt : now;
+                WakeUrgency urgency = WakeUrgency.fromDbValue(wake.urgency());
+                Instant effectiveWakeAt = (urgency == WakeUrgency.EMERGENCY
+                        && policy.allowEmergencyQuietHoursBypass())
+                        ? baseInstant
+                        : availabilityPlanner.clampToAvailability(policy, chatId, baseInstant);
+                if (!effectiveWakeAt.equals(wake.wakeAt())) {
+                    if (wakeRepository.updatePendingWakeAt(wake.id(), effectiveWakeAt, now) > 0) {
+                        updatedCount++;
+                        wakeupsToSchedule.add(effectiveWakeAt);
+                        log.info(
+                                "Re-clamped pending wake chat_id={} wake_id={} raw_wake_at={} old_wake_at={} new_wake_at={}",
+                                chatId,
+                                wake.id(),
+                                rawWakeAt,
+                                wake.wakeAt(),
+                                effectiveWakeAt);
+                    }
+                }
+            }
+        }
+        for (Instant wakeAt : wakeupsToSchedule) {
+            scheduleWakeupIfSoon(wakeAt, now);
+        }
+        return updatedCount;
+    }
+
+    /**
+     * Re-clamps all pending wakes across all chats (used when global defaults, profiles, modifiers,
+     * or {@code config/policies.yaml} change; ADR 0007 §3).
+     */
+    public int reclampAllPendingWakes() {
+        if (closed.get()) {
+            return 0;
+        }
+        List<ScheduledWake> allPending = wakeRepository.findAllPending();
+        if (allPending.isEmpty()) {
+            return 0;
+        }
+        Set<Long> chatIds = new LinkedHashSet<>();
+        for (ScheduledWake wake : allPending) {
+            chatIds.add(wake.chatId());
+        }
+        int totalUpdated = 0;
+        for (long chatId : chatIds) {
+            totalUpdated += reclampPendingWakes(chatId);
+        }
+        return totalUpdated;
+    }
+
+    public void onPolicyChanged(PolicyChangeListener.PolicyChangeEvent event) {
+        if (event == null || closed.get()) {
+            return;
+        }
+        if (event.kind() == PolicyChangeListener.PolicyChangeEvent.Kind.CATALOG_RELOADED) {
+            reclampAllPendingWakes();
+            return;
+        }
+        if (!affectsWakeAvailability(event.changedFieldPaths())) {
+            return;
+        }
+        if (event.scopeType() == PolicyOverrideSchema.ScopeType.CHAT) {
+            Long targetChatId = event.chatId();
+            if (targetChatId == null && event.scopeKey() != null) {
+                try {
+                    targetChatId = Long.parseLong(event.scopeKey());
+                } catch (NumberFormatException ignored) {
+                    targetChatId = null;
+                }
+            }
+            if (targetChatId != null && targetChatId > 0) {
+                reclampPendingWakes(targetChatId);
+                return;
+            }
+        }
+        reclampAllPendingWakes();
+    }
+
+    private static boolean affectsWakeAvailability(Set<String> changedFieldPaths) {
+        if (changedFieldPaths == null || changedFieldPaths.isEmpty()) {
+            return true;
+        }
+        for (String path : changedFieldPaths) {
+            if (AVAILABILITY_FIELD_PATHS.contains(path)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public int cancelPendingProactiveWakes(long chatId) {
+        synchronized (lockFor(chatId)) {
+            int cancelled = wakeRepository.cancelPendingProactiveByChatId(chatId, clock.instant());
+            metrics.recordWakeLifecycle("cancelled", cancelled);
+            return cancelled;
+        }
+    }
+
+    public int cancelPendingByReason(long chatId, String reason) {
+        if (reason == null || reason.isBlank()) {
+            return 0;
+        }
+        synchronized (lockFor(chatId)) {
+            int cancelled = wakeRepository.cancelPendingByChatIdAndReason(chatId, reason.strip(), clock.instant());
+            metrics.recordWakeLifecycle("cancelled", cancelled);
+            return cancelled;
+        }
+    }
+
+    public int cancelAllPendingWakes(long chatId) {
+        synchronized (lockFor(chatId)) {
+            int cancelled = wakeRepository.cancelAllPendingByChatId(chatId, clock.instant());
+            metrics.recordWakeLifecycle("cancelled", cancelled);
+            return cancelled;
+        }
+    }
+
+    /**
+     * Polls {@code scheduled_wakes} for due pending rows, atomically claims each row as {@code dispatched},
+     * and enqueues the corresponding {@link DialogTurnTrigger} on {@link DialogActorCoordinator}.
+     *
+     * @return number of wakes claimed and submitted during this tick.
+     */
+    public int pollDueWakes() {
+        // Refresh catalog snapshot outside per-chat locks so direct policies.yaml mtime edits
+        // recompose and re-clamp pending wakes before due-row scanning (ADR 0007 §3).
+        policyResolver.catalogProvider().current();
+        List<ScheduledWake> dueWakes = wakeRepository.findDuePending(clock.instant());
+        if (dueWakes.isEmpty()) {
+            return 0;
+        }
+
+        int dispatchedCount = 0;
+        for (ScheduledWake wake : dueWakes) {
+            DialogTurnTrigger trigger;
+            Instant reclampedWakeAt = null;
+            Instant reclampNow = null;
+            synchronized (lockFor(wake.chatId())) {
+                ScheduledWake current = wakeRepository.findById(wake.id()).orElse(null);
+                if (current == null || !"pending".equals(current.status())) {
+                    continue;
+                }
+                Instant claimTime = clock.instant();
+                if (current.wakeAt().isAfter(claimTime)) {
+                    continue;
+                }
+                // Dispatch-time availability guard: direct policies.yaml mtime edits tightening
+                // quiet hours re-clamp non-emergency-bypass wakes instead of firing during quiet hours (ADR 0007 §3).
+                ContactSettings settings = contactSettingsService != null
+                        ? contactSettingsService.getOrDefault(current.chatId())
+                        : ContactSettings.defaultFor(current.chatId());
+                ResolvedPolicy policy = policyResolver.resolve(current.chatId(), settings.tags());
+                WakeUrgency urgency = WakeUrgency.fromDbValue(current.urgency());
+                boolean emergencyBypass = urgency == WakeUrgency.EMERGENCY
+                        && policy.allowEmergencyQuietHoursBypass();
+                if (!emergencyBypass && !availabilityPlanner.isInsideAvailability(policy, current.chatId(), claimTime)) {
+                    Instant rawWakeAt = current.rawWakeAt() != null ? current.rawWakeAt() : current.wakeAt();
+                    Instant baseInstant = rawWakeAt.isAfter(claimTime) ? rawWakeAt : claimTime;
+                    Instant reclamped = availabilityPlanner.clampToAvailability(policy, current.chatId(), baseInstant);
+                    if (reclamped.isAfter(claimTime)) {
+                        wakeRepository.updatePendingWakeAt(current.id(), reclamped, claimTime);
+                        reclampedWakeAt = reclamped;
+                        reclampNow = claimTime;
+                        log.info(
+                                "Re-clamped due wake outside availability at dispatch time chat_id={} wake_id={} old_wake_at={} new_wake_at={}",
+                                current.chatId(),
+                                current.id(),
+                                current.wakeAt(),
+                                reclamped);
+                    }
+                }
+                if (reclampedWakeAt != null) {
+                    // Skip claiming/dispatching; fast-path timer will schedule outside lock if soon.
+                    trigger = null;
+                } else {
+                    if (wakeRepository.claimPending(current.id(), claimTime) == 0) {
+                        continue;
+                    }
+                    final long claimedWakeId = current.id();
+                    java.util.function.Consumer<DialogTurnTrigger.WakeTerminalStatus> completionCallback = status -> {
+                        wakeRepository.updateStatus(claimedWakeId, status.dbValue(), clock.instant());
+                        if (status == DialogTurnTrigger.WakeTerminalStatus.CANCELLED) {
+                            metrics.recordWakeLifecycle("cancelled");
+                        }
+                    };
+                    if (REASON_INCOMING_BURST.equals(current.reason())) {
+                        DelayedBurstWakePayload delayed = deserializeDelayedPayload(current.payloadJson());
+                        trigger = new DialogTurnTrigger.DelayedBurstTrigger(
+                                current.id(),
+                                current.chatId(),
+                                delayed.dialogMcpUrl(),
+                                current.cachedDialogToken(),
+                                current.tokenExpiresAt(),
+                                delayed.burstMessages(),
+                                delayed.abortedDraft(),
+                                completionCallback);
+                    } else {
+                        trigger = new DialogTurnTrigger.ProactiveWakeTrigger(
+                                current.id(),
+                                current.chatId(),
+                                current.reason(),
+                                current.payloadJson(),
+                                defaultDialogMcpUrl(),
+                                current.cachedDialogToken(),
+                                current.tokenExpiresAt(),
+                                completionCallback);
+                    }
+                }
+            }
+
+            if (reclampedWakeAt != null) {
+                scheduleWakeupIfSoon(reclampedWakeAt, reclampNow);
+                continue;
+            }
+
+            if (coordinator.submit(trigger)) {
+                metrics.recordWakeLifecycle("dispatched");
+                dispatchedCount++;
+            } else {
+                wakeRepository.resetDispatchedToPending(wake.id(), clock.instant());
+            }
+        }
+        return dispatchedCount;
+    }
+
+    void classifyAndAccelerate(
+            long wakeId,
+            long chatId,
+            ResolvedPolicy policy,
+            List<WebhookBurstMessage> messages) {
+        WakeUrgency classified = urgencyClassifier.classify(chatId, messages);
+        if (classified == WakeUrgency.NORMAL) {
+            return;
+        }
+
+        Instant effectiveWakeAt;
+        Instant acceleratedAt;
+        synchronized (lockFor(chatId)) {
+            ScheduledWake current = wakeRepository.findById(wakeId).orElse(null);
+            if (current == null || !"pending".equals(current.status())) {
+                return;
+            }
+            Instant now = clock.instant();
+            Instant existingRawWakeAt = current.rawWakeAt() != null ? current.rawWakeAt() : current.wakeAt();
+            Instant acceleratedRaw = availabilityPlanner.sampleAcceleratedRawWake(policy, now, classified);
+            Instant nextRawWakeAt = acceleratedRaw.isBefore(existingRawWakeAt)
+                    ? acceleratedRaw
+                    : existingRawWakeAt;
+            WakeUrgency mergedUrgency = WakeUrgency.max(WakeUrgency.fromDbValue(current.urgency()), classified);
+            Instant candidateWakeAt = (mergedUrgency == WakeUrgency.EMERGENCY
+                    && policy.allowEmergencyQuietHoursBypass())
+                    ? nextRawWakeAt
+                    : availabilityPlanner.clampToAvailability(policy, chatId, nextRawWakeAt);
+            effectiveWakeAt = candidateWakeAt.isBefore(current.wakeAt()) ? candidateWakeAt : current.wakeAt();
+            acceleratedAt = now;
+            wakeRepository.coalesceWake(
+                    wakeId,
+                    effectiveWakeAt,
+                    nextRawWakeAt,
+                    mergedUrgency.dbValue(),
+                    null,
+                    null,
+                    null,
+                    now);
+            metrics.recordWakeLifecycle("accelerated");
+            log.info(
+                    "Accelerated pending wake wake_id={} chat_id={} urgency={} wake_at={}",
+                    wakeId,
+                    chatId,
+                    mergedUrgency.dbValue(),
+                    effectiveWakeAt);
+        }
+        scheduleWakeupIfSoon(effectiveWakeAt, acceleratedAt);
+    }
+
+    private static String formatFocus(double focus) {
+        return String.format(Locale.ROOT, "%.3f", focus);
+    }
+
+    private static String formatDelaySec(Instant now, Instant wakeAt) {
+        double delaySec = Math.max(0L, Duration.between(now, wakeAt).toMillis()) / 1000.0;
+        return String.format(Locale.ROOT, "%.2f", delaySec);
+    }
+
+    @PreDestroy
+    @Override
+    public void close() {
+        if (closed.compareAndSet(false, true)) {
+            wakeupScheduler.close();
+        }
+    }
+
+    private void scheduleWakeupIfSoon(Instant wakeAt, Instant now) {
+        if (closed.get() || wakeAt == null || now == null) {
+            return;
+        }
+        // ADR 0004 §3: bypass the 5s ScheduledWakePoller wait for immediate (wake_at <= now)
+        // and sub-poll-interval wakes (0 < wake_at - now < pollInterval) outside the per-chat lock.
+        if (!wakeAt.isAfter(now)) {
+            wakeupScheduler.kickNow(this::runPollDueWakesSafely);
+            return;
+        }
+        Duration delay = Duration.between(now, wakeAt);
+        if (delay.compareTo(properties.getPollInterval()) < 0) {
+            wakeupScheduler.scheduleOnce(wakeAt, delay, this::runPollDueWakesSafely);
+        }
+    }
+
+    private void runPollDueWakesSafely() {
+        if (closed.get()) {
+            return;
+        }
+        try {
+            pollDueWakes();
+        } catch (RuntimeException ex) {
+            log.warn("Fast-path due-wake poll failed; ScheduledWakePoller will retry", ex);
+        }
+    }
+
+    private Object lockFor(long chatId) {
+        return chatLocks.computeIfAbsent(chatId, id -> new Object());
+    }
+
+    private String defaultDialogMcpUrl() {
+        String base = mcpProperties.baseUrl();
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        return base + "/mcp/dialog";
+    }
+
+    private String serializeDelayedPayload(DelayedBurstWakePayload payload) {
+        try {
+            return jsonMapper.writeValueAsString(payload);
+        } catch (JacksonException ex) {
+            throw new IllegalStateException("Failed to serialize DelayedBurstWakePayload", ex);
+        }
+    }
+
+    private DelayedBurstWakePayload deserializeDelayedPayload(String json) {
+        if (json == null || json.isBlank()) {
+            return new DelayedBurstWakePayload(defaultDialogMcpUrl(), List.of(), null);
+        }
+        try {
+            DelayedBurstWakePayload parsed = jsonMapper.readValue(json, DelayedBurstWakePayload.class);
+            return parsed == null
+                    ? new DelayedBurstWakePayload(defaultDialogMcpUrl(), List.of(), null)
+                    : parsed;
+        } catch (JacksonException ex) {
+            log.warn("Failed to deserialize scheduled_wakes payload_json; proceeding with empty burst metadata", ex);
+            return new DelayedBurstWakePayload(defaultDialogMcpUrl(), List.of(), null);
+        }
+    }
+
+    private static List<WebhookBurstMessage> mergeBurstMessages(
+            List<WebhookBurstMessage> existing, List<WebhookBurstMessage> incoming) {
+        Map<Long, WebhookBurstMessage> byMsgId = new LinkedHashMap<>();
+        List<WebhookBurstMessage> merged = new ArrayList<>();
+        if (existing != null) {
+            for (WebhookBurstMessage msg : existing) {
+                if (msg != null) {
+                    byMsgId.put(msg.msgId(), msg);
+                }
+            }
+        }
+        if (incoming != null) {
+            for (WebhookBurstMessage msg : incoming) {
+                if (msg != null) {
+                    byMsgId.put(msg.msgId(), msg);
+                }
+            }
+        }
+        merged.addAll(byMsgId.values());
+        return List.copyOf(merged);
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record DelayedBurstWakePayload(
+            @JsonProperty("dialog_mcp_url") String dialogMcpUrl,
+            @JsonProperty("burst_messages") List<WebhookBurstMessage> burstMessages,
+            @JsonProperty("aborted_draft") AbortedDraftSummary abortedDraft) {
+
+        DelayedBurstWakePayload {
+            burstMessages = burstMessages == null ? List.of() : List.copyOf(burstMessages);
+        }
+    }
+
+    /**
+     * Injectable fast-path wakeup seam for immediate virtual-thread kicks and sub-poll-interval one-shot timers.
+     */
+    public interface WakeupScheduler extends AutoCloseable {
+
+        void kickNow(Runnable task);
+
+        void scheduleOnce(Instant wakeAt, Duration delay, Runnable task);
+
+        @Override
+        default void close() {}
+    }
+
+    private static final class DefaultWakeupScheduler implements WakeupScheduler {
+
+        private final AtomicBoolean closed = new AtomicBoolean(false);
+        private final ScheduledExecutorService timerExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "envoy-wake-timer");
+            thread.setDaemon(true);
+            return thread;
+        });
+
+        @Override
+        public void kickNow(Runnable task) {
+            if (closed.get()) {
+                return;
+            }
+            Thread.ofVirtual().name("envoy-wake-kick").start(task);
+        }
+
+        @Override
+        public void scheduleOnce(Instant wakeAt, Duration delay, Runnable task) {
+            if (closed.get()) {
+                return;
+            }
+            long delayNanos = Math.max(0L, delay.toNanos());
+            try {
+                timerExecutor.schedule(() -> kickNow(task), delayNanos, TimeUnit.NANOSECONDS);
+            } catch (RejectedExecutionException ignored) {
+                // Shutdown already in progress; persisted row remains protected by ScheduledWakePoller on restart.
+            }
+        }
+
+        @Override
+        public void close() {
+            if (closed.compareAndSet(false, true)) {
+                timerExecutor.shutdownNow();
+            }
+        }
+    }
+}

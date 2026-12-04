@@ -1,0 +1,12 @@
+.worktrees/
+.m2/
+data/
+target/
+.idea/
+*.iml
+.env
+config/owner-profile.md
+empirical/
+frontend/node_modules/
+frontend/dist/
+src/main/resources/static/admin/
