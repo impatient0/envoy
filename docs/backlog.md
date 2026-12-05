@@ -10,13 +10,7 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **Prompt Inspector Hover Origin-Trace UI** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0007 §7](adr/0007-policy-overrides-admin-api-and-dashboard.md#7-read-only-last-assembled-4-block-prompt-inspector-per-contact)):
-  - **Scope:**
-    Freeze parallel turn-time provenance metadata (`sources`, header `field_origins`, and contiguous Block 1–2 `spans` including per-tier YAML vs. SQLite `instructions` attribution) on `CacheSession` / `LastPromptSnapshot` without altering LLM wire bytes, and render 1-color-per-source cross-block hover highlighting with centered Option A floating top-edge riders, click-to-pin, and a `Hover only` / `Always show` toggle (no full legend) in `PromptInspectorTab.tsx`.
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/policy/PolicyOverrideService.java`](../src/main/java/com/impatient0/envoy/policy/PolicyOverrideService.java), [`src/main/java/com/impatient0/envoy/runner/PromptAssembler.java`](../src/main/java/com/impatient0/envoy/runner/PromptAssembler.java), [`src/main/java/com/impatient0/envoy/runner/CacheSession.java`](../src/main/java/com/impatient0/envoy/runner/CacheSession.java), [`src/main/java/com/impatient0/envoy/runner/LastPromptSnapshotStore.java`](../src/main/java/com/impatient0/envoy/runner/LastPromptSnapshotStore.java), [`src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java`](../src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), [`frontend/src/features/contacts/PromptInspectorTab.tsx`](../frontend/src/features/contacts/PromptInspectorTab.tsx).
-  - **Verification:**
-    `./mvnw test && npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
+*(None — 4-block Prompt Inspector and Hover Origin-Trace UI completed and merged to `main`.)*
 
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
@@ -26,19 +20,24 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
 
+*(None — `get_pacing_history` landed in `tg-cadence`, unblocking the 3-Tier GUI Pacing Curve Fitting & Auto-Fit Workbench below.)*
+
+## Needs a decision
+<!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
+
 - **3-Tier GUI Pacing Curve Fitting & Auto-Fit Workbench** ([`docs/roadmap.md`](roadmap.md#operator-ux--policy-management), [ADR 0005](adr/0005-focus-pacing-and-cross-repo-delay-boundary.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
-  - **Unblocking condition:**
-    Slice E4 (3-Tier Behavioral Control Dashboard GUI) and the Cadence Protocol `v1.4` `get_pacing_history` wire specification have landed on `main`;
-    remains gated on implementing `get_pacing_history` in `tg-cadence`.
+  - **Open decision (unblocked — ready for `/ground`):**
+    Slice E4 (3-Tier Behavioral Control Dashboard GUI), Cadence Protocol `v1.4` (`get_pacing_history`), and the `tg-cadence` implementation have all landed;
+    run `/ground` to lock in:
+    - Envoy's `/mcp/ro` client wiring for `get_pacing_history` (`TG_CADENCE_CONTROL_TOKEN` / read-only MCP transport) and the admin simulation + Auto-fit REST endpoint schema.
+    - 3-tier Dashboard placement (Global Defaults, Primary Profile, and Contact detail views), interactive curve controls, and single-seed timeline trace UX.
+    - Auto-fit optimization bounds, multi-seed pooling count, and concrete statistical insufficiency thresholds (minimum chats per profile and minimum reply pairs per chat).
   - **Scope:**
     - Back the GUI with an Envoy admin simulation endpoint running `OfflinePacingSimulator` (pooled multi-seed ECDF for smooth slider response plus single-seed `SimulationTrace` for timeline inspection) showing historical vs. simulated curves across all three tiers:
       global (random sampling across recent chats so tuning never fits stale year-old owner behavior), per-profile (sampling across recent chats tagged with that profile), and per-chat (historical data for that specific chat).
     - Add a preview-only **Auto-fit** action minimizing log-space Kolmogorov–Smirnov distance between simulated and historical reply-latency ECDFs before saving overrides.
     - Enforce statistical guardrails surfacing clear insufficiency warnings when sample size is too small to fit reliably (for example, *"not enough chats tagged with this profile"* or *"not enough messages in chat history"*).
     - Fetch privacy-safe chat timing history via Cadence Protocol `v1.4` `/mcp/ro` `get_pacing_history` (`msg_id`, `is_outgoing`, `origin`, `timestamp`, `char_len`, `ends_with_question` without plaintext bodies) filtered by `chat_ids` resolved from Envoy's `chat_settings` rather than mounting `messages.db` directly in Envoy ([ADR 0002](adr/0002-java25-stack-and-system-topology.md), [ADR 0006](adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md)).
-
-## Needs a decision
-<!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
 
 - **Owner Control Protocol `v2` `/mcp` Tool-Surface Consolidation (`16 -> ~11-12` tools)** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`docs/roadmap.md`](roadmap.md#owner-control-plane-decoupling)):
   - **Open decision:**
