@@ -103,7 +103,7 @@ function TextBlockCard({
         {block.text.trim().length === 0 ? (
           <div className="text-xs italic text-[var(--ink-muted)]">(Empty)</div>
         ) : (
-          <pre className="p-3 rounded-[var(--radius-ctrl)] bg-[var(--surface-subtle)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--ink-primary)] whitespace-pre-wrap break-words max-h-96 overflow-y-auto leading-relaxed">
+          <pre className="p-3 rounded-[var(--radius-ctrl)] bg-[var(--surface-subtle)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--ink-primary)] whitespace-pre-wrap break-words leading-relaxed">
             {block.text}
           </pre>
         )}
@@ -163,7 +163,7 @@ function SanitizedPartView({ part }: { part: PromptSanitizedPart }) {
         </Badge>
         {part.is_error ? <Badge tone="danger">error</Badge> : null}
       </div>
-      <pre className="p-2 rounded-[var(--radius-ctrl)] bg-[var(--surface-card)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--ink-secondary)] whitespace-pre-wrap break-words max-h-48 overflow-y-auto">
+      <pre className="p-2 rounded-[var(--radius-ctrl)] bg-[var(--surface-card)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--ink-secondary)] whitespace-pre-wrap break-words">
         {part.text ?? ''}
       </pre>
     </div>
@@ -434,7 +434,7 @@ export function PromptInspectorTab({ chatId }: { chatId: number }) {
           ) : snap.block3.messages.length === 0 ? (
             <div className="text-xs italic text-[var(--ink-muted)]">(No Block 3 history messages)</div>
           ) : (
-            <div className="space-y-2.5 max-h-[32rem] overflow-y-auto pr-1">
+            <div className="space-y-2.5">
               {snap.block3.messages.map((msg, idx) => (
                 <div
                   key={idx}
