@@ -11,6 +11,7 @@ import com.impatient0.envoy.media.MediaProperties;
 import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.MediaPolicyEvaluator;
+import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
@@ -149,6 +150,7 @@ public class RunnerConfiguration {
             ObjectProvider<ContactSettingsService> contactSettingsServiceProvider,
             ObjectProvider<EnvoyMetrics> envoyMetricsProvider,
             ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
+            ObjectProvider<PolicyOverrideService> policyOverrideServiceProvider,
             @Value("${envoy.scheduler.token-refresh-margin:60s}") Duration tokenRefreshMargin,
             @Value("${envoy.scheduler.token-ttl-sec:900}") int tokenTtlSec,
             JsonMapper jsonMapper,
@@ -205,6 +207,7 @@ public class RunnerConfiguration {
                 contactSettingsServiceProvider.getIfAvailable(),
                 envoyMetricsProvider.getIfAvailable(EnvoyMetrics::noop),
                 promptSnapshotStoreProvider.getIfAvailable(),
+                policyOverrideServiceProvider.getIfAvailable(),
                 jsonMapper,
                 clock);
     }

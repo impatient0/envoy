@@ -367,3 +367,161 @@
     transition: opacity 120ms ease;
   }
 }
+
+/* ==========================================================================
+   Prompt Inspector — 1-Color-Per-Source Hover Origin-Trace Bubbles (ADR 0007 §7)
+   ========================================================================== */
+:root {
+  --origin-c0: #2563EB;
+  --origin-c1: #D97706;
+  --origin-c2: #0D9488;
+  --origin-c3: #7C3AED;
+  --origin-c4: #DC2626;
+  --origin-c5: #059669;
+  --origin-c6: #DB2777;
+  --origin-c7: #4F46E5;
+  --origin-c8: #0284C7;
+  --origin-c9: #64748B;
+}
+
+[data-theme="dark"] {
+  --origin-c0: #7DA8FF;
+  --origin-c1: #FBBF24;
+  --origin-c2: #2DD4BF;
+  --origin-c3: #C084FC;
+  --origin-c4: #F87171;
+  --origin-c5: #4ADE80;
+  --origin-c6: #F472B6;
+  --origin-c7: #A5B4FC;
+  --origin-c8: #38BDF8;
+  --origin-c9: #94A3B8;
+}
+
+.envoy-origin-span {
+  position: relative;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  padding: 5px 10px;
+  margin: 2px -6px;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
+  cursor: pointer;
+}
+
+.envoy-origin-rider {
+  position: absolute;
+  top: -10px;
+  right: 10px;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 140ms ease, transform 140ms ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--origin-color) 62%, transparent);
+  background: var(--surface-card);
+  color: var(--origin-color);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  z-index: 15;
+}
+
+.envoy-origin-span[data-active="true"],
+[data-origin-show-all="true"] .envoy-origin-span {
+  border-color: color-mix(in srgb, var(--origin-color) 60%, transparent);
+  background-color: color-mix(in srgb, var(--origin-color) 11%, transparent);
+}
+
+.envoy-origin-span[data-pinned="true"] {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--origin-color) 55%, transparent);
+}
+
+.envoy-origin-span[data-active="true"] .envoy-origin-rider,
+[data-origin-show-all="true"] .envoy-origin-span .envoy-origin-rider {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+[data-origin-show-all="true"] .envoy-origin-span + .envoy-origin-span {
+  margin-top: 12px;
+}
+
+.envoy-origin-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  transition: padding-top 140ms ease, row-gap 140ms ease;
+}
+
+[data-origin-show-all="true"] .envoy-origin-pill-row {
+  padding-top: 10px;
+  row-gap: 22px;
+}
+
+.envoy-origin-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
+}
+
+.envoy-origin-pill-rider {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%) translateY(2px);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 140ms ease, transform 140ms ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--origin-color) 62%, transparent);
+  background: var(--surface-card);
+  color: var(--origin-color);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  z-index: 20;
+}
+
+.envoy-origin-pill[data-active="true"],
+[data-origin-show-all="true"] .envoy-origin-pill {
+  border-color: color-mix(in srgb, var(--origin-color) 62%, transparent);
+  background: color-mix(in srgb, var(--origin-color) 11%, transparent);
+}
+
+.envoy-origin-pill[data-pinned="true"] {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--origin-color) 55%, transparent);
+}
+
+.envoy-origin-pill[data-active="true"] .envoy-origin-pill-rider,
+[data-origin-show-all="true"] .envoy-origin-pill .envoy-origin-pill-rider {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+[data-origin-show-all="true"][data-origin-has-active="true"] .envoy-origin-span:not([data-active="true"]),
+[data-origin-show-all="true"][data-origin-has-active="true"] .envoy-origin-pill:not([data-active="true"]) {
+  opacity: 0.45;
+}

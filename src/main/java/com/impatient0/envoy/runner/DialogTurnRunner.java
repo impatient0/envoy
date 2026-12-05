@@ -31,6 +31,7 @@ import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.EarlyReadMode;
 import com.impatient0.envoy.policy.MediaPolicyEvaluator;
 import com.impatient0.envoy.policy.PolicyMode;
+import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.policy.ToolpackShaper;
@@ -112,6 +113,7 @@ public final class DialogTurnRunner implements TurnHandler {
     private final ContactSettingsService contactSettingsService;
     private final EnvoyMetrics metrics;
     private final LastPromptSnapshotStore promptSnapshotStore;
+    private final PolicyOverrideService policyOverrideService;
     private final ConcurrentHashMap<Long, Instant> lastVisibleActionByChat = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, CachedDialogEndpoint> cachedEndpointsByChat = new ConcurrentHashMap<>();
     private final JsonMapper jsonMapper;
@@ -627,6 +629,78 @@ public final class DialogTurnRunner implements TurnHandler {
             LastPromptSnapshotStore promptSnapshotStore,
             JsonMapper jsonMapper,
             Clock clock) {
+        this(
+                policyResolver,
+                toolpackShaper,
+                toolCatalog,
+                dialogClientOpener,
+                llmRouter,
+                promptAssembler,
+                promptResources,
+                sessionStore,
+                memoryProvider,
+                escalationHandler,
+                shadowDraftNotifier,
+                directiveRepository,
+                surfacedAbortRepository,
+                shadowDraftRepository,
+                turnTelemetryRepository,
+                runnerProperties,
+                jailedDocumentStore,
+                webSearchClient,
+                tokenMinter,
+                tgCadenceReadOnly,
+                defaultDialogMcpBaseUrl,
+                tokenRefreshMargin,
+                tokenTtlSec,
+                directiveOutcomeRecorder,
+                inboundMediaPipeline,
+                mediaArtifactRepository,
+                focusPacingEngine,
+                turnPacingClassifier,
+                contactSettingsService,
+                metrics,
+                promptSnapshotStore,
+                null,
+                jsonMapper,
+                clock);
+    }
+
+    public DialogTurnRunner(
+            PolicyResolver policyResolver,
+            ToolpackShaper toolpackShaper,
+            DialogToolCatalog toolCatalog,
+            DialogClientOpener dialogClientOpener,
+            LlmRouter llmRouter,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            CacheSessionStore sessionStore,
+            ContactMemoryProvider memoryProvider,
+            EscalationHandler escalationHandler,
+            ShadowDraftNotifier shadowDraftNotifier,
+            DirectiveRepository directiveRepository,
+            SurfacedAbortRepository surfacedAbortRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            RunnerProperties runnerProperties,
+            JailedDocumentStore jailedDocumentStore,
+            WebSearchClient webSearchClient,
+            DialogTokenMinter tokenMinter,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            String defaultDialogMcpBaseUrl,
+            Duration tokenRefreshMargin,
+            int tokenTtlSec,
+            DirectiveOutcomeRecorder directiveOutcomeRecorder,
+            InboundMediaPipeline inboundMediaPipeline,
+            MediaArtifactRepository mediaArtifactRepository,
+            FocusPacingEngine focusPacingEngine,
+            TurnPacingClassifier turnPacingClassifier,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics metrics,
+            LastPromptSnapshotStore promptSnapshotStore,
+            PolicyOverrideService policyOverrideService,
+            JsonMapper jsonMapper,
+            Clock clock) {
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
         this.toolpackShaper = Objects.requireNonNull(toolpackShaper, "toolpackShaper must not be null");
         this.toolCatalog = Objects.requireNonNull(toolCatalog, "toolCatalog must not be null");
@@ -666,6 +740,7 @@ public final class DialogTurnRunner implements TurnHandler {
         this.contactSettingsService = contactSettingsService;
         this.metrics = metrics == null ? EnvoyMetrics.noop() : metrics;
         this.promptSnapshotStore = promptSnapshotStore;
+        this.policyOverrideService = policyOverrideService;
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.directiveOutcomeRecorder = directiveOutcomeRecorder != null
@@ -1695,18 +1770,41 @@ public final class DialogTurnRunner implements TurnHandler {
             Map<Long, MediaArtifact> mediaArtifacts,
             Set<Long> activeVisualMsgIds,
             List<LlmContentPart.ImagePart> activeImages) {
-        String block1 = promptAssembler.buildBlock1(promptResources.runtimeRules(), promptResources.ownerProfile());
+        PromptAssembler.AssembledBlock assembledBlock1 =
+                promptAssembler.buildBlock1WithSpans(promptResources.runtimeRules(), promptResources.ownerProfile());
+        String block1 = assembledBlock1.text();
         ContactMemorySnapshot memorySnapshot = memoryProvider
                 .loadOnWake(chatId, externalPeerId, policy)
                 .orElse(null);
-        String block2 = promptAssembler.buildBlock2(
+        PolicyOverrideService.PromptPolicyOrigins policyOrigins = resolvePolicyOriginsForWake(chatId, policy);
+        PromptAssembler.AssembledBlock assembledBlock2 = promptAssembler.buildBlock2WithSpans(
                 chatId,
                 displayName,
                 username,
                 policy,
                 styleProfile,
                 memorySnapshot,
-                activeDirectives);
+                activeDirectives,
+                policyOrigins);
+        String block2 = assembledBlock2.text();
+
+        Map<String, LastPromptSnapshotStore.OriginSource> mergedSources = new LinkedHashMap<>();
+        Map<String, String> headerFieldOrigins = new LinkedHashMap<>();
+        for (String headerField : List.of("model", "mode", "cache_ttl", "reasoning_effort", "toolpack")) {
+            PolicyOverrideService.PolicyOrigin fieldOrigin = policyOrigins.fieldOrigins().get(headerField);
+            if (fieldOrigin != null) {
+                LastPromptSnapshotStore.OriginSource src = new LastPromptSnapshotStore.OriginSource(
+                        fieldOrigin.sourceId(), fieldOrigin.label(), fieldOrigin.kind());
+                mergedSources.put(src.sourceId(), src);
+                headerFieldOrigins.put(headerField, src.sourceId());
+            }
+        }
+        for (LastPromptSnapshotStore.OriginSource src : assembledBlock1.sources()) {
+            mergedSources.putIfAbsent(src.sourceId(), src);
+        }
+        for (LastPromptSnapshotStore.OriginSource src : assembledBlock2.sources()) {
+            mergedSources.putIfAbsent(src.sourceId(), src);
+        }
 
         long lastMsgId = 0L;
         Long lastTs = null;
@@ -1827,13 +1925,29 @@ public final class DialogTurnRunner implements TurnHandler {
                 fingerprint,
                 styleProfile,
                 block1,
+                assembledBlock1.spans(),
                 block2,
+                assembledBlock2.spans(),
+                List.copyOf(mergedSources.values()),
+                headerFieldOrigins,
                 windowStartMsgId,
                 lastMsgId,
                 lastTs,
                 snapshots,
                 initialMessages,
                 now);
+    }
+
+    private PolicyOverrideService.PromptPolicyOrigins resolvePolicyOriginsForWake(long chatId, ResolvedPolicy policy) {
+        if (policyOverrideService == null) {
+            return PolicyOverrideService.PromptPolicyOrigins.fromBaseline(policy);
+        }
+        List<String> effectiveTags = new ArrayList<>();
+        if (policy.primaryTag() != null && !"untagged".equals(policy.primaryTag())) {
+            effectiveTags.add(policy.primaryTag());
+        }
+        effectiveTags.addAll(policy.appliedModifiers());
+        return policyOverrideService.resolvePromptPolicyOrigins(chatId, effectiveTags);
     }
 
     private void reconcileWarmSession(
@@ -2048,7 +2162,7 @@ public final class DialogTurnRunner implements TurnHandler {
         }
         Instant completedAt = clock.instant();
         if (promptSnapshotStore != null && lastRoundBlock3History != null && toolRounds > 0) {
-            // ADR 0007 §7: Record bounded in-memory final-round 4-block snapshot (base64 stripped) for Dashboard inspection.
+            // ADR 0007 §7: Record bounded in-memory final-round 4-block snapshot (base64 stripped) with frozen turn-time origins.
             promptSnapshotStore.put(LastPromptSnapshotStore.capture(
                     context.chatId(),
                     completedAt,
@@ -2056,9 +2170,13 @@ public final class DialogTurnRunner implements TurnHandler {
                     policy,
                     toolDefs,
                     session.block1Text(),
+                    session.block1Spans(),
                     session.block2Text(),
+                    session.block2Spans(),
                     lastRoundBlock3History,
                     block4Suffix,
+                    session.originSources(),
+                    session.fieldOrigins(),
                     toolRounds,
                     terminalAction,
                     totalUsage,

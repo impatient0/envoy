@@ -170,10 +170,22 @@ export interface PromptUsageSummary {
   cost_usd?: number | null;
 }
 
+export interface PromptOriginSource {
+  source_id: string;
+  label: string;
+  kind: 'static' | 'yaml' | 'db' | 'runtime' | string;
+}
+
+export interface PromptTextSpan {
+  text: string;
+  source_id?: string | null;
+}
+
 export interface PromptTextBlock {
   text: string;
   estimated_tokens: number;
   cached: boolean;
+  spans?: PromptTextSpan[] | null;
 }
 
 export interface PromptSanitizedPart {
@@ -219,6 +231,8 @@ export interface LastPromptSnapshot {
   block3: PromptHistoryBlock;
   block4: PromptTextBlock;
   total_estimated_tokens: number;
+  sources?: PromptOriginSource[] | null;
+  field_origins?: Record<string, string> | null;
 }
 
 export interface ContactPromptResponse {
