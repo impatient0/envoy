@@ -1294,4 +1294,143 @@ describe('ContactDetailPage Prompt Inspector', () => {
     expect(screen.queryByText('SECRET_PEER_CHAT_LINE')).not.toBeInTheDocument();
     expect(screen.getByText('Recent chat excerpt — click to reveal')).toBeInTheDocument();
   });
+
+  it('highlights cross-block origin spans and header pills on hover, click-to-pin, Escape, and Always show toggle', async () => {
+    const user = userEvent.setup();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/admin/api/auth/session') {
+        return jsonResponse({ authenticated: true, auth_method: 'cookie' });
+      }
+      if (url === '/admin/api/status') {
+        return jsonResponse(MOCK_STATUS);
+      }
+      if (url === '/admin/api/policies') {
+        return jsonResponse(MOCK_POLICIES);
+      }
+      if (url === '/admin/api/contacts/1001') {
+        return jsonResponse(sampleContactDetail);
+      }
+      if (url === '/admin/api/contacts/1001/prompt') {
+        return jsonResponse({
+          chat_id: 1001,
+          available: true,
+          snapshot: {
+            chat_id: 1001,
+            assembled_at: '2026-12-05T20:00:00Z',
+            session_key: 'sess-1001',
+            policy_profile: 'friend',
+            mode: 'autonomous',
+            model: 'moonshotai/kimi-k3.1-pro',
+            cache_ttl: '5m',
+            reasoning_effort: 'medium',
+            tool_names: ['read_chat', 'send_message'],
+            tool_rounds: 1,
+            terminal_action: 'send_message',
+            usage: {
+              input_tokens: 100,
+              output_tokens: 20,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 900,
+              reasoning_tokens: 0,
+              cost_usd: 0.0012,
+            },
+            sources: [
+              {
+                source_id: 'system:dm-runtime-rules',
+                label: 'runtime · dm-runtime-rules.md',
+                tier: 'system',
+                storage: 'classpath',
+              },
+              {
+                source_id: 'policy:profile:friend:yaml',
+                label: 'profile: friend · YAML',
+                tier: 'profile',
+                storage: 'yaml',
+              },
+              {
+                source_id: 'policy:chat:1001:db:mcp',
+                label: 'chat: 1001 · DB (mcp)',
+                tier: 'chat',
+                storage: 'db',
+                updated_by: 'mcp',
+              },
+            ],
+            field_origins: {
+              model: 'policy:profile:friend:yaml',
+              mode: 'policy:profile:friend:yaml',
+              reasoning_effort: 'policy:profile:friend:yaml',
+              cache_ttl: 'policy:profile:friend:yaml',
+              toolpack: 'policy:profile:friend:yaml',
+            },
+            block1: {
+              text: 'Runtime rules line',
+              estimated_tokens: 50,
+              cached: true,
+              spans: [{ text: 'Runtime rules line', source_id: 'system:dm-runtime-rules' }],
+            },
+            block2: {
+              text: '## Policy Instructions\n- Keep replies casual.\n- Prefer ramen on Friday.',
+              estimated_tokens: 80,
+              cached: true,
+              spans: [
+                { text: '## Policy Instructions', source_id: null },
+                { text: '- Keep replies casual.', source_id: 'policy:profile:friend:yaml' },
+                { text: '- Prefer ramen on Friday.', source_id: 'policy:chat:1001:db:mcp' },
+              ],
+            },
+            block3: {
+              message_count: 1,
+              estimated_tokens: 20,
+              cached: true,
+              has_binary_media_placeholders: false,
+              messages: [{ role: 'user', parts: [{ type: 'text', text: 'hi' }] }],
+            },
+            block4: { text: '<turn_state>unread=1</turn_state>', estimated_tokens: 15, cached: false },
+            total_estimated_tokens: 165,
+          },
+        });
+      }
+      return jsonResponse({ error: `Unhandled ${url}` }, 404);
+    });
+
+    const { container } = renderApp(['/contacts/1001']);
+    expect(await screen.findByText('Identity, Tags & Mode Override')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'Prompt Inspector' }));
+
+    expect(await screen.findByText('- Keep replies casual.')).toBeInTheDocument();
+
+    // Default display mode is Hover origins (data-origin-show-all="false")
+    const rootWrapper = container.querySelector('[data-origin-show-all]');
+    expect(rootWrapper).toHaveAttribute('data-origin-show-all', 'false');
+
+    // Hovering the `model` header pill activates all matching `policy:profile:friend:yaml` pills AND Block 2 span
+    const friendElements = Array.from(
+      container.querySelectorAll('[data-origin-source="policy:profile:friend:yaml"]'),
+    );
+    const chatElement = container.querySelector('[data-origin-source="policy:chat:1001:db:mcp"]');
+    expect(friendElements.length).toBeGreaterThanOrEqual(6); // 5 header pills + 1 Block 2 span
+    expect(chatElement).not.toBeNull();
+
+    await user.hover(friendElements[0]);
+    for (const el of friendElements) {
+      expect(el).toHaveAttribute('data-active', 'true');
+    }
+    expect(chatElement).toHaveAttribute('data-active', 'false');
+
+    // Clicking pins the source; unhovering keeps it active; Escape clears the pin
+    await user.click(friendElements[0]);
+    await user.unhover(friendElements[0]);
+    expect(friendElements[0]).toHaveAttribute('data-pinned', 'true');
+    expect(friendElements[0]).toHaveAttribute('data-active', 'true');
+
+    await user.keyboard('{Escape}');
+    expect(friendElements[0]).toHaveAttribute('data-pinned', 'false');
+    expect(friendElements[0]).toHaveAttribute('data-active', 'false');
+
+    // Switching to Always show sets data-origin-show-all="true"
+    await user.click(screen.getByRole('tab', { name: 'Always show' }));
+    expect(rootWrapper).toHaveAttribute('data-origin-show-all', 'true');
+  });
 });

@@ -503,6 +503,187 @@ public class PolicyOverrideService {
         return buildScopeProvenance(snapshot, scopeType, canonicalKey);
     }
 
+    public PromptPolicyOrigins resolvePromptPolicyOrigins(long chatId, Collection<String> contactTags) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        ComposedSnapshot snapshot = catalogProvider.currentSnapshot();
+        List<String> normalizedTags = normalizeTagsList(contactTags);
+        ResolvedPolicy effective = new PolicyResolver(snapshot.composedCatalog()).resolve(chatId, normalizedTags);
+        return buildPromptPolicyOrigins(snapshot, chatId, effective);
+    }
+
+    private PromptPolicyOrigins buildPromptPolicyOrigins(
+            ComposedSnapshot snapshot, long chatId, ResolvedPolicy effective) {
+        String chatKey = Long.toString(chatId);
+        Map<OverrideKey, ActiveOverride> active = snapshot.activeOverrides();
+        PolicyCatalog composedCatalog = snapshot.composedCatalog();
+
+        Map<String, PolicyOrigin> fieldOrigins = new LinkedHashMap<>();
+        for (String fieldPath : List.of(
+                "model", "mode", "cache_ttl", "reasoning_effort", "toolpack", "cold_start_voice_notes")) {
+            fieldOrigins.put(
+                    fieldPath,
+                    resolveSingleFieldOrigin(snapshot, chatKey, fieldPath, effective, active));
+        }
+
+        // ADR 0007 §7: Trace additive instructions per contributing tier (profile -> modifiers -> chat)
+        // mirroring PolicyResolver's deduplication order so adjacent lines from the same source group together.
+        List<InstructionOriginGroup> instructionGroups = new ArrayList<>();
+        Set<String> seenInstructions = new LinkedHashSet<>();
+
+        PolicyCatalog.PrimaryProfile primary = composedCatalog.primaryProfiles().get(effective.primaryTag());
+        if (primary != null && !primary.instructions().isEmpty()) {
+            List<String> added = collectUnseen(primary.instructions(), seenInstructions);
+            if (!added.isEmpty()) {
+                ActiveOverride priSqlite = active.get(
+                        new OverrideKey(ScopeType.PRIMARY_PROFILE, primary.name(), "instructions"));
+                instructionGroups.add(new InstructionOriginGroup(
+                        toOrigin(ScopeType.PRIMARY_PROFILE, primary.name(), priSqlite), added));
+            }
+        }
+
+        for (String modName : effective.appliedModifiers()) {
+            PolicyCatalog.ModifierOverlay modifier = composedCatalog.modifiers().get(modName);
+            if (modifier != null && modifier.patch().instructions() != null && !modifier.patch().instructions().isEmpty()) {
+                List<String> added = collectUnseen(modifier.patch().instructions(), seenInstructions);
+                if (!added.isEmpty()) {
+                    ActiveOverride modSqlite = active.get(new OverrideKey(ScopeType.MODIFIER, modName, "instructions"));
+                    instructionGroups.add(new InstructionOriginGroup(
+                            toOrigin(ScopeType.MODIFIER, modName, modSqlite), added));
+                }
+            }
+        }
+
+        PolicyCatalog.PolicyPatch chatPatch = composedCatalog.chatOverrides().get(chatId);
+        if (chatPatch != null && chatPatch.instructions() != null && !chatPatch.instructions().isEmpty()) {
+            List<String> added = collectUnseen(chatPatch.instructions(), seenInstructions);
+            if (!added.isEmpty()) {
+                ActiveOverride chatSqlite = active.get(new OverrideKey(ScopeType.CHAT, chatKey, "instructions"));
+                instructionGroups.add(new InstructionOriginGroup(
+                        toOrigin(ScopeType.CHAT, chatKey, chatSqlite), added));
+            }
+        }
+
+        return new PromptPolicyOrigins(
+                Collections.unmodifiableMap(fieldOrigins),
+                List.copyOf(instructionGroups));
+    }
+
+    private PolicyOrigin resolveSingleFieldOrigin(
+            ComposedSnapshot snapshot,
+            String chatKey,
+            String fieldPath,
+            ResolvedPolicy effective,
+            Map<OverrideKey, ActiveOverride> active) {
+        ActiveOverride chatSqlite = active.get(new OverrideKey(ScopeType.CHAT, chatKey, fieldPath));
+        if (chatSqlite != null) {
+            return toOrigin(ScopeType.CHAT, chatKey, chatSqlite);
+        }
+        if (PolicyOverrideSchema.readNestedLeaf(snapshot.baselineTree(), ScopeType.CHAT, chatKey, fieldPath) != null) {
+            return toOrigin(ScopeType.CHAT, chatKey, null);
+        }
+
+        List<String> mods = effective.appliedModifiers();
+        for (int i = mods.size() - 1; i >= 0; i--) {
+            String modName = mods.get(i);
+            ActiveOverride modSqlite = active.get(new OverrideKey(ScopeType.MODIFIER, modName, fieldPath));
+            if (modSqlite != null) {
+                return toOrigin(ScopeType.MODIFIER, modName, modSqlite);
+            }
+            if (PolicyOverrideSchema.readNestedLeaf(
+                    snapshot.baselineTree(), ScopeType.MODIFIER, modName, fieldPath) != null) {
+                return toOrigin(ScopeType.MODIFIER, modName, null);
+            }
+        }
+
+        String primaryName = effective.primaryTag();
+        ActiveOverride priSqlite = active.get(new OverrideKey(ScopeType.PRIMARY_PROFILE, primaryName, fieldPath));
+        if (priSqlite != null) {
+            return toOrigin(ScopeType.PRIMARY_PROFILE, primaryName, priSqlite);
+        }
+        return toOrigin(ScopeType.PRIMARY_PROFILE, primaryName, null);
+    }
+
+    private static PolicyOrigin toOrigin(ScopeType scopeType, String scopeKey, ActiveOverride active) {
+        if (active != null) {
+            return new PolicyOrigin(scopeType, scopeKey, true, active.row().updatedBy());
+        }
+        return new PolicyOrigin(scopeType, scopeKey, false, null);
+    }
+
+    private static List<String> collectUnseen(List<String> lines, Set<String> seen) {
+        List<String> added = new ArrayList<>();
+        for (String line : lines) {
+            if (line != null && seen.add(line)) {
+                added.add(line);
+            }
+        }
+        return List.copyOf(added);
+    }
+
+    public record PolicyOrigin(
+            ScopeType scopeType,
+            String scopeKey,
+            boolean sqliteOverride,
+            String updatedBy) {
+
+        public String sourceId() {
+            String storage = sqliteOverride
+                    ? ("db:" + (updatedBy == null || updatedBy.isBlank() ? "admin" : updatedBy.trim()))
+                    : "yaml";
+            return "policy:" + scopeType.dbValue() + ":" + scopeKey + ":" + storage;
+        }
+
+        public String label() {
+            String tierPrefix = switch (scopeType) {
+                case DEFAULTS -> "defaults";
+                case PRIMARY_PROFILE -> "profile: " + scopeKey;
+                case MODIFIER -> "modifier: " + scopeKey;
+                case CHAT -> "chat: " + scopeKey;
+            };
+            String storage = sqliteOverride
+                    ? ("DB (" + (updatedBy == null || updatedBy.isBlank() ? "admin" : updatedBy.trim()) + ")")
+                    : "YAML";
+            return tierPrefix + " · " + storage;
+        }
+
+        public String kind() {
+            return sqliteOverride ? "db" : "yaml";
+        }
+    }
+
+    public record InstructionOriginGroup(PolicyOrigin origin, List<String> lines) {
+        public InstructionOriginGroup {
+            Objects.requireNonNull(origin, "origin must not be null");
+            lines = lines == null ? List.of() : List.copyOf(lines);
+        }
+    }
+
+    public record PromptPolicyOrigins(
+            Map<String, PolicyOrigin> fieldOrigins,
+            List<InstructionOriginGroup> instructionGroups) {
+
+        public PromptPolicyOrigins {
+            fieldOrigins = fieldOrigins == null ? Map.of() : Map.copyOf(fieldOrigins);
+            instructionGroups = instructionGroups == null ? List.of() : List.copyOf(instructionGroups);
+        }
+
+        public static PromptPolicyOrigins fromBaseline(ResolvedPolicy policy) {
+            Objects.requireNonNull(policy, "policy must not be null");
+            PolicyOrigin primaryYaml = new PolicyOrigin(ScopeType.PRIMARY_PROFILE, policy.primaryTag(), false, null);
+            Map<String, PolicyOrigin> fields = new LinkedHashMap<>();
+            for (String fieldPath : List.of(
+                    "model", "mode", "cache_ttl", "reasoning_effort", "toolpack", "cold_start_voice_notes")) {
+                fields.put(fieldPath, primaryYaml);
+            }
+            List<InstructionOriginGroup> groups = policy.instructions().isEmpty()
+                    ? List.of()
+                    : List.of(new InstructionOriginGroup(primaryYaml, policy.instructions()));
+            return new PromptPolicyOrigins(Collections.unmodifiableMap(fields), groups);
+        }
+    }
+
     public ResolvedChatProvenance inspectResolvedChat(long chatId, Collection<String> contactTags) {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");

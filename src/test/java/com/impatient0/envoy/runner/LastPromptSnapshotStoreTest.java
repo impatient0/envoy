@@ -7,18 +7,33 @@ import com.impatient0.envoy.llm.LlmContentPart;
 import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.llm.LlmToolDefinition;
 import com.impatient0.envoy.llm.LlmUsage;
+import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyCatalog;
+import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.policy.PolicyOverrideSchema.ScopeType;
+import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.LastPromptSnapshot;
+import com.impatient0.envoy.state.PolicyOverrideRepository;
+import com.impatient0.envoy.state.StateConfiguration;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import org.flywaydb.core.Flyway;
+import org.jdbi.v3.core.Jdbi;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.StringNode;
 
 class LastPromptSnapshotStoreTest {
 
@@ -134,6 +149,73 @@ class LastPromptSnapshotStoreTest {
                         + snapshot.block2().estimatedTokens()
                         + snapshot.block3().estimatedTokens()
                         + snapshot.block4().estimatedTokens());
+    }
+
+    @Test
+    void tracesPerTierYamlAndSqlitePolicyOriginsAndEmitsByteIdenticalBlockSpans(@TempDir Path tempDir) {
+        HikariConfig hc = new HikariConfig();
+        hc.setJdbcUrl("jdbc:sqlite:" + tempDir.resolve("origin-test.db"));
+        hc.setDriverClassName("org.sqlite.JDBC");
+        hc.setMaximumPoolSize(2);
+        try (HikariDataSource ds = new HikariDataSource(hc)) {
+            Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate();
+            StateConfiguration stateConfig = new StateConfiguration();
+            Jdbi jdbi = stateConfig.jdbi(ds);
+            PolicyOverrideRepository overrideRepo = stateConfig.policyOverrideRepository(jdbi);
+            PolicyLoader loader = new PolicyLoader();
+            PolicyCatalog baseline = loader.load(Path.of("config/policies.yaml"));
+            Clock fixedClock = Clock.fixed(NOW, ZoneOffset.UTC);
+            CompositePolicyCatalogProvider provider = new CompositePolicyCatalogProvider(
+                    PolicyCatalogProvider.staticCatalog(baseline), overrideRepo, loader, JSON_MAPPER, fixedClock);
+            PolicyOverrideService overrideService = new PolicyOverrideService(
+                    provider, overrideRepo, loader, jdbi, JSON_MAPPER, fixedClock);
+
+            // Override friend.cache_ttl via admin (not set on vip), vip.instructions via admin, and chat 100042 instructions via mcp.
+            overrideService.patchScope(
+                    ScopeType.PRIMARY_PROFILE, "friend", Map.of("cache_ttl", StringNode.valueOf("1h")), "admin");
+            ArrayNode vipInst = JSON_MAPPER.createArrayNode().add("Prioritize VIP replies.");
+            overrideService.patchScope(ScopeType.MODIFIER, "vip", Map.of("instructions", vipInst), "admin");
+            ArrayNode chatInst = JSON_MAPPER.createArrayNode()
+                    .add("Keep messages playful.")
+                    .add("Prefer ramen on Friday.");
+            overrideService.patchScope(ScopeType.CHAT, "100042", Map.of("instructions", chatInst), "mcp");
+
+            ResolvedPolicy resolved = new PolicyResolver(provider).resolve(100042L, List.of("friend", "vip"));
+            PolicyOverrideService.PromptPolicyOrigins origins =
+                    overrideService.resolvePromptPolicyOrigins(100042L, List.of("friend", "vip"));
+
+            assertThat(origins.fieldOrigins().get("model").label()).isEqualTo("profile: friend · YAML");
+            assertThat(origins.fieldOrigins().get("cache_ttl").label())
+                    .isEqualTo("profile: friend · DB (admin)");
+            assertThat(origins.fieldOrigins().get("reasoning_effort").label())
+                    .isEqualTo("modifier: vip · YAML");
+            assertThat(origins.instructionGroups()).hasSize(3);
+            assertThat(origins.instructionGroups().get(0).origin().label()).isEqualTo("profile: friend · YAML");
+            assertThat(origins.instructionGroups().get(1).origin().label()).isEqualTo("modifier: vip · DB (admin)");
+            assertThat(origins.instructionGroups().get(2).origin().label()).isEqualTo("chat: 100042 · DB (mcp)");
+            assertThat(origins.instructionGroups().get(2).lines())
+                    .containsExactly("Keep messages playful.", "Prefer ramen on Friday.");
+
+            PromptAssembler assembler = new PromptAssembler();
+            String plainBlock1 = assembler.buildBlock1("Runtime rules", "Owner bio");
+            PromptAssembler.AssembledBlock spannedBlock1 = assembler.buildBlock1WithSpans("Runtime rules", "Owner bio");
+            assertThat(spannedBlock1.text()).isEqualTo(plainBlock1);
+            assertThat(spannedBlock1.spans()).hasSize(2);
+
+            String plainBlock2 = assembler.buildBlock2(100042L, "Alex", "alex_k", resolved, null, null, List.of());
+            PromptAssembler.AssembledBlock spannedBlock2 = assembler.buildBlock2WithSpans(
+                    100042L, "Alex", "alex_k", resolved, null, null, List.of(), origins);
+            assertThat(spannedBlock2.text()).isEqualTo(plainBlock2);
+            assertThat(spannedBlock2.spans())
+                    .anySatisfy(s -> {
+                        assertThat(s.sourceId()).isEqualTo("policy:chat:100042:db:mcp");
+                        assertThat(s.text()).contains("Keep messages playful.").contains("Prefer ramen on Friday.");
+                    })
+                    .anySatisfy(s -> {
+                        assertThat(s.sourceId()).isEqualTo("policy:modifier:vip:db:admin");
+                        assertThat(s.text()).contains("Prioritize VIP replies.");
+                    });
+        }
     }
 
     private static ResolvedPolicy sampleFriendPolicy(long chatId) {

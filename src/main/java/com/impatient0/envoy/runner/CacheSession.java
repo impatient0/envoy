@@ -25,7 +25,11 @@ public final class CacheSession {
     private final SessionFingerprint fingerprint;
     private final StyleProfile frozenStyleProfile;
     private final String block1Text;
+    private final List<LastPromptSnapshotStore.TextSpan> block1Spans;
     private final String block2Text;
+    private final List<LastPromptSnapshotStore.TextSpan> block2Spans;
+    private final List<LastPromptSnapshotStore.OriginSource> originSources;
+    private final Map<String, String> fieldOrigins;
     private final Long windowStartMsgId;
     private long lastReconciledMsgId;
     private Long lastTimestampSec;
@@ -50,13 +54,55 @@ public final class CacheSession {
             Map<Long, MessageSnapshot> seenSnapshots,
             List<LlmMessage> initialHistory,
             Instant createdAt) {
+        this(
+                chatId,
+                sessionKey,
+                stickySessionId,
+                fingerprint,
+                frozenStyleProfile,
+                block1Text,
+                List.of(),
+                block2Text,
+                List.of(),
+                List.of(),
+                Map.of(),
+                windowStartMsgId,
+                lastReconciledMsgId,
+                lastTimestampSec,
+                seenSnapshots,
+                initialHistory,
+                createdAt);
+    }
+
+    public CacheSession(
+            long chatId,
+            String sessionKey,
+            String stickySessionId,
+            SessionFingerprint fingerprint,
+            StyleProfile frozenStyleProfile,
+            String block1Text,
+            List<LastPromptSnapshotStore.TextSpan> block1Spans,
+            String block2Text,
+            List<LastPromptSnapshotStore.TextSpan> block2Spans,
+            List<LastPromptSnapshotStore.OriginSource> originSources,
+            Map<String, String> fieldOrigins,
+            Long windowStartMsgId,
+            long lastReconciledMsgId,
+            Long lastTimestampSec,
+            Map<Long, MessageSnapshot> seenSnapshots,
+            List<LlmMessage> initialHistory,
+            Instant createdAt) {
         this.chatId = chatId;
         this.sessionKey = Objects.requireNonNull(sessionKey, "sessionKey must not be null");
         this.stickySessionId = Objects.requireNonNull(stickySessionId, "stickySessionId must not be null");
         this.fingerprint = Objects.requireNonNull(fingerprint, "fingerprint must not be null");
         this.frozenStyleProfile = frozenStyleProfile;
         this.block1Text = Objects.requireNonNull(block1Text, "block1Text must not be null");
+        this.block1Spans = block1Spans == null ? List.of() : List.copyOf(block1Spans);
         this.block2Text = Objects.requireNonNull(block2Text, "block2Text must not be null");
+        this.block2Spans = block2Spans == null ? List.of() : List.copyOf(block2Spans);
+        this.originSources = originSources == null ? List.of() : List.copyOf(originSources);
+        this.fieldOrigins = fieldOrigins == null ? Map.of() : Map.copyOf(fieldOrigins);
         this.windowStartMsgId = windowStartMsgId;
         this.lastReconciledMsgId = lastReconciledMsgId;
         this.lastTimestampSec = lastTimestampSec;
@@ -93,8 +139,24 @@ public final class CacheSession {
         return block1Text;
     }
 
+    public List<LastPromptSnapshotStore.TextSpan> block1Spans() {
+        return block1Spans;
+    }
+
     public String block2Text() {
         return block2Text;
+    }
+
+    public List<LastPromptSnapshotStore.TextSpan> block2Spans() {
+        return block2Spans;
+    }
+
+    public List<LastPromptSnapshotStore.OriginSource> originSources() {
+        return originSources;
+    }
+
+    public Map<String, String> fieldOrigins() {
+        return fieldOrigins;
     }
 
     public Long windowStartMsgId() {

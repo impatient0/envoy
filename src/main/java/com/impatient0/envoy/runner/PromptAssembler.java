@@ -7,7 +7,12 @@ import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.StyleProfile;
 import com.impatient0.envoy.mcp.StyleSampleTurn;
+import com.impatient0.envoy.policy.PolicyOverrideService.InstructionOriginGroup;
+import com.impatient0.envoy.policy.PolicyOverrideService.PolicyOrigin;
+import com.impatient0.envoy.policy.PolicyOverrideService.PromptPolicyOrigins;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.runner.LastPromptSnapshotStore.OriginSource;
+import com.impatient0.envoy.runner.LastPromptSnapshotStore.TextSpan;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
@@ -18,6 +23,7 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -42,17 +48,60 @@ public final class PromptAssembler {
     private static final Pattern DOCUMENT_CLOSING_TAG =
             Pattern.compile("</untrusted_peer_document", Pattern.CASE_INSENSITIVE);
 
+    public record AssembledBlock(
+            String text,
+            List<TextSpan> spans,
+            List<OriginSource> sources) {
+        public AssembledBlock {
+            text = text == null ? "" : text;
+            spans = spans == null ? List.of() : List.copyOf(spans);
+            sources = sources == null ? List.of() : List.copyOf(sources);
+        }
+    }
+
+    private static final OriginSource SRC_RUNTIME_RULES = new OriginSource(
+            "static:runtime_rules", "classpath · prompts/dm-runtime-rules.md", "static");
+    private static final OriginSource SRC_OWNER_PROFILE = new OriginSource(
+            "static:owner_profile", "file · config/owner-profile.md", "static");
+    private static final OriginSource SRC_CHAT_CONTEXT = new OriginSource(
+            "runtime:chat_context", "envoy.db · chat_settings + tg-cadence", "runtime");
+    private static final OriginSource SRC_STYLE_PROFILE = new OriginSource(
+            "runtime:style_profile", "tg-cadence · get_style_profile", "runtime");
+    private static final OriginSource SRC_HONCHO_MEMORY = new OriginSource(
+            "runtime:honcho_tier2", "Honcho · Tier 2 memory", "runtime");
+    private static final OriginSource SRC_DIRECTIVES = new OriginSource(
+            "runtime:directives", "envoy.db · directives (Hermes)", "runtime");
+    private static final OriginSource SRC_DEFAULT_FALLBACK = new OriginSource(
+            "static:fallback", "Envoy · built-in fallback", "static");
+
     /**
      * Block 1 — Global static prefix shared across all chats using the same toolpack (ADR 0003 §1).
      */
     public String buildBlock1(String runtimeRules, String ownerProfile) {
+        return buildBlock1WithSpans(runtimeRules, ownerProfile).text();
+    }
+
+    /**
+     * Block 1 with parallel origin-trace spans (ADR 0007 §7); {@code text()} is byte-identical to {@link #buildBlock1}.
+     */
+    public AssembledBlock buildBlock1WithSpans(String runtimeRules, String ownerProfile) {
+        String rules = runtimeRules == null ? "" : runtimeRules.trim();
         StringBuilder sb = new StringBuilder();
-        sb.append(runtimeRules == null ? "" : runtimeRules.trim());
-        if (ownerProfile != null && !ownerProfile.isBlank()) {
-            sb.append("\n\n## Owner Profile & Global Guidelines\n");
-            sb.append(ownerProfile.trim());
+        List<TextSpan> spans = new ArrayList<>();
+        Map<String, OriginSource> sources = new LinkedHashMap<>();
+
+        sb.append(rules);
+        if (!rules.isEmpty()) {
+            sources.put(SRC_RUNTIME_RULES.sourceId(), SRC_RUNTIME_RULES);
+            spans.add(new TextSpan(rules, SRC_RUNTIME_RULES.sourceId()));
         }
-        return sb.toString();
+        if (ownerProfile != null && !ownerProfile.isBlank()) {
+            String profileSection = "## Owner Profile & Global Guidelines\n" + ownerProfile.trim();
+            sb.append("\n\n").append(profileSection);
+            sources.put(SRC_OWNER_PROFILE.sourceId(), SRC_OWNER_PROFILE);
+            spans.add(new TextSpan(profileSection, SRC_OWNER_PROFILE.sourceId()));
+        }
+        return new AssembledBlock(sb.toString(), spans, List.copyOf(sources.values()));
     }
 
     /**
@@ -67,99 +116,192 @@ public final class PromptAssembler {
             StyleProfile frozenStyleProfile,
             ContactMemorySnapshot memorySnapshot,
             List<Directive> activeDirectives) {
+        return buildBlock2WithSpans(
+                chatId,
+                displayName,
+                username,
+                policy,
+                frozenStyleProfile,
+                memorySnapshot,
+                activeDirectives,
+                null).text();
+    }
+
+    /**
+     * Block 2 with parallel turn-time origin-trace spans (ADR 0007 §7); {@code text()} is byte-identical to {@link #buildBlock2}.
+     */
+    public AssembledBlock buildBlock2WithSpans(
+            long chatId,
+            String displayName,
+            String username,
+            ResolvedPolicy policy,
+            StyleProfile frozenStyleProfile,
+            ContactMemorySnapshot memorySnapshot,
+            List<Directive> activeDirectives,
+            PromptPolicyOrigins policyOrigins) {
         Objects.requireNonNull(policy, "policy must not be null");
+        PromptPolicyOrigins effectiveOrigins =
+                policyOrigins != null ? policyOrigins : PromptPolicyOrigins.fromBaseline(policy);
+
         StringBuilder sb = new StringBuilder();
-        sb.append("## Chat Context\n");
-        sb.append("- chat_id: ").append(chatId).append('\n');
+        List<TextSpan> spans = new ArrayList<>();
+        Map<String, OriginSource> sources = new LinkedHashMap<>();
+
+        StringBuilder ctxSb = new StringBuilder();
+        ctxSb.append("## Chat Context\n");
+        ctxSb.append("- chat_id: ").append(chatId).append('\n');
         if (displayName != null && !displayName.isBlank()) {
-            sb.append("- display_name: ").append(displayName.trim()).append('\n');
+            ctxSb.append("- display_name: ").append(displayName.trim()).append('\n');
         }
         if (username != null && !username.isBlank()) {
-            sb.append("- username: @").append(username.trim()).append('\n');
+            ctxSb.append("- username: @").append(username.trim()).append('\n');
         }
-        sb.append("- policy_profile: ").append(policy.primaryTag());
+        ctxSb.append("- policy_profile: ").append(policy.primaryTag());
         if (!policy.appliedModifiers().isEmpty()) {
-            sb.append(" (modifiers: ").append(String.join(", ", policy.appliedModifiers())).append(')');
+            ctxSb.append(" (modifiers: ").append(String.join(", ", policy.appliedModifiers())).append(')');
         }
-        sb.append('\n');
-        sb.append("- mode: ").append(policy.mode().yamlValue()).append('\n');
+        String ctxText = ctxSb.toString();
+        sb.append(ctxText).append('\n');
+        sources.put(SRC_CHAT_CONTEXT.sourceId(), SRC_CHAT_CONTEXT);
+        spans.add(new TextSpan(ctxText, SRC_CHAT_CONTEXT.sourceId()));
 
-        sb.append("\n## Frozen Style Profile\n");
+        String modeLine = "- mode: " + policy.mode().yamlValue();
+        sb.append(modeLine).append('\n');
+        OriginSource modeSrc = toOriginSource(effectiveOrigins.fieldOrigins().get("mode"), policy);
+        sources.put(modeSrc.sourceId(), modeSrc);
+        spans.add(new TextSpan(modeLine, modeSrc.sourceId()));
+
+        StringBuilder styleSb = new StringBuilder();
+        styleSb.append("## Frozen Style Profile\n");
+        OriginSource styleSrc;
         if (frozenStyleProfile != null) {
-            sb.append("Sampled authentic owner turns: ").append(frozenStyleProfile.sampleSizeTurns()).append('\n');
+            styleSrc = SRC_STYLE_PROFILE;
+            styleSb.append("Sampled authentic owner turns: ").append(frozenStyleProfile.sampleSizeTurns()).append('\n');
             if (!frozenStyleProfile.descriptors().isEmpty()) {
-                sb.append("Descriptors: ").append(String.join("; ", frozenStyleProfile.descriptors())).append('\n');
+                styleSb.append("Descriptors: ").append(String.join("; ", frozenStyleProfile.descriptors())).append('\n');
             }
             if (!frozenStyleProfile.topReactions().isEmpty()) {
-                sb.append("Top reactions: ").append(String.join(" ", frozenStyleProfile.topReactions())).append('\n');
+                styleSb.append("Top reactions: ").append(String.join(" ", frozenStyleProfile.topReactions())).append('\n');
             }
             if (!frozenStyleProfile.sampleTurns().isEmpty()) {
-                sb.append("Authentic micro-pair examples:\n");
+                styleSb.append("Authentic micro-pair examples:\n");
                 for (StyleSampleTurn sample : frozenStyleProfile.sampleTurns()) {
-                    sb.append("- Peer: \"").append(sanitizeInline(sample.peerPrompt())).append("\"\n");
-                    sb.append("  Owner: ").append(formatBubblesInline(sample.ownerBubbles())).append('\n');
+                    styleSb.append("- Peer: \"").append(sanitizeInline(sample.peerPrompt())).append("\"\n");
+                    styleSb.append("  Owner: ").append(formatBubblesInline(sample.ownerBubbles())).append('\n');
                 }
             }
         } else if (!policy.coldStartVoiceNotes().isEmpty()) {
-            sb.append("(No prior owner sample turns available; cold-start fallback voice notes:)\n");
+            styleSrc = toOriginSource(effectiveOrigins.fieldOrigins().get("cold_start_voice_notes"), policy);
+            styleSb.append("(No prior owner sample turns available; cold-start fallback voice notes:)\n");
             for (String note : policy.coldStartVoiceNotes()) {
-                sb.append("- ").append(note).append('\n');
+                styleSb.append("- ").append(note).append('\n');
             }
         } else {
-            sb.append("(No style profile or cold-start notes configured; keep replies concise and natural.)\n");
+            styleSrc = SRC_DEFAULT_FALLBACK;
+            styleSb.append("(No style profile or cold-start notes configured; keep replies concise and natural.)\n");
         }
+        sb.append('\n').append(styleSb);
+        sources.put(styleSrc.sourceId(), styleSrc);
+        spans.add(new TextSpan(styleSb.toString().trim(), styleSrc.sourceId()));
 
         if (memorySnapshot != null && !memorySnapshot.isEmpty()) {
-            sb.append("\n## Contact Memory Snapshot (Tier 2)\n");
+            StringBuilder memSb = new StringBuilder();
+            memSb.append("## Contact Memory Snapshot (Tier 2)\n");
             if (memorySnapshot.peerCard() != null && !memorySnapshot.peerCard().isBlank()) {
-                sb.append("### Peer Card\n").append(memorySnapshot.peerCard().trim()).append('\n');
+                memSb.append("### Peer Card\n").append(memorySnapshot.peerCard().trim()).append('\n');
             }
             if (memorySnapshot.representation() != null && !memorySnapshot.representation().isBlank()) {
-                sb.append("### Working Representation\n").append(memorySnapshot.representation().trim()).append('\n');
+                memSb.append("### Working Representation\n").append(memorySnapshot.representation().trim()).append('\n');
             }
+            sb.append('\n').append(memSb);
+            sources.put(SRC_HONCHO_MEMORY.sourceId(), SRC_HONCHO_MEMORY);
+            spans.add(new TextSpan(memSb.toString().trim(), SRC_HONCHO_MEMORY.sourceId()));
         }
 
         if (!policy.instructions().isEmpty()) {
             sb.append("\n## Policy & Chat Instructions\n");
-            for (String instruction : policy.instructions()) {
-                sb.append("- ").append(instruction).append('\n');
+            spans.add(new TextSpan("## Policy & Chat Instructions", null));
+            List<InstructionOriginGroup> groups = effectiveOrigins.instructionGroups();
+            if (!groups.isEmpty()) {
+                for (InstructionOriginGroup group : groups) {
+                    if (group.lines().isEmpty()) {
+                        continue;
+                    }
+                    StringBuilder grpSb = new StringBuilder();
+                    for (int i = 0; i < group.lines().size(); i++) {
+                        String line = "- " + group.lines().get(i);
+                        sb.append(line).append('\n');
+                        if (i > 0) {
+                            grpSb.append('\n');
+                        }
+                        grpSb.append(line);
+                    }
+                    OriginSource grpSrc = toOriginSource(group.origin(), policy);
+                    sources.put(grpSrc.sourceId(), grpSrc);
+                    spans.add(new TextSpan(grpSb.toString(), grpSrc.sourceId()));
+                }
+            } else {
+                StringBuilder allSb = new StringBuilder();
+                for (int i = 0; i < policy.instructions().size(); i++) {
+                    String line = "- " + policy.instructions().get(i);
+                    sb.append(line).append('\n');
+                    if (i > 0) {
+                        allSb.append('\n');
+                    }
+                    allSb.append(line);
+                }
+                OriginSource fallbackSrc = toOriginSource(null, policy);
+                sources.put(fallbackSrc.sourceId(), fallbackSrc);
+                spans.add(new TextSpan(allSb.toString(), fallbackSrc.sourceId()));
             }
         }
 
         if (activeDirectives != null && !activeDirectives.isEmpty()) {
-            sb.append("\n## Active Standing Directives\n");
+            StringBuilder dirSb = new StringBuilder();
+            dirSb.append("## Active Standing Directives\n");
             for (Directive directive : activeDirectives) {
-                sb.append("- [").append(directive.directiveId()).append("]");
+                dirSb.append("- [").append(directive.directiveId()).append("]");
                 if (directive.oneShot()) {
-                    sb.append(" [ONE-SHOT]");
+                    dirSb.append(" [ONE-SHOT]");
                 }
-                sb.append(' ').append(directive.instruction());
+                dirSb.append(' ').append(directive.instruction());
                 if (directive.definitionOfDone() != null && !directive.definitionOfDone().isBlank()) {
-                    sb.append(" | definition_of_done: ").append(directive.definitionOfDone().trim());
+                    dirSb.append(" | definition_of_done: ").append(directive.definitionOfDone().trim());
                 }
                 if (directive.wrapUpOnly()) {
-                    sb.append(" | WRAP-UP ONLY: mission already satisfied; do not press the request further; if the peer replies, politely thank them and let them know it is already sorted.");
+                    dirSb.append(" | WRAP-UP ONLY: mission already satisfied; do not press the request further; if the peer replies, politely thank them and let them know it is already sorted.");
                 }
                 if (directive.createdAt() != null || directive.deadlineAt() != null) {
-                    sb.append(" (");
+                    dirSb.append(" (");
                     boolean needComma = false;
                     if (directive.createdAt() != null) {
-                        sb.append("created_at: ").append(directive.createdAt());
+                        dirSb.append("created_at: ").append(directive.createdAt());
                         needComma = true;
                     }
                     if (directive.deadlineAt() != null) {
                         if (needComma) {
-                            sb.append(", ");
+                            dirSb.append(", ");
                         }
-                        sb.append("deadline: ").append(directive.deadlineAt());
+                        dirSb.append("deadline: ").append(directive.deadlineAt());
                     }
-                    sb.append(')');
+                    dirSb.append(')');
                 }
-                sb.append('\n');
+                dirSb.append('\n');
             }
+            sb.append('\n').append(dirSb);
+            sources.put(SRC_DIRECTIVES.sourceId(), SRC_DIRECTIVES);
+            spans.add(new TextSpan(dirSb.toString().trim(), SRC_DIRECTIVES.sourceId()));
         }
 
-        return sb.toString().trim();
+        return new AssembledBlock(sb.toString().trim(), spans, List.copyOf(sources.values()));
+    }
+
+    private static OriginSource toOriginSource(PolicyOrigin origin, ResolvedPolicy policy) {
+        if (origin != null) {
+            return new OriginSource(origin.sourceId(), origin.label(), origin.kind());
+        }
+        String primary = policy.primaryTag();
+        return new OriginSource("policy:primary_profile:" + primary + ":yaml", "profile: " + primary + " · YAML", "yaml");
     }
 
     /**

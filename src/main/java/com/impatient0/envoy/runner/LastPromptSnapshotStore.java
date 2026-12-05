@@ -87,6 +87,47 @@ public final class LastPromptSnapshotStore {
             String terminalAction,
             LlmUsage usage,
             JsonMapper jsonMapper) {
+        return capture(
+                chatId,
+                assembledAt,
+                sessionKey,
+                policy,
+                toolDefs,
+                block1Text,
+                List.of(),
+                block2Text,
+                List.of(),
+                block3History,
+                block4Suffix,
+                List.of(),
+                Map.of(),
+                toolRounds,
+                terminalAction,
+                usage,
+                jsonMapper);
+    }
+
+    /**
+     * Captures a sanitized final-round snapshot with parallel turn-time origin-trace metadata (ADR 0007 §7).
+     */
+    public static LastPromptSnapshot capture(
+            long chatId,
+            Instant assembledAt,
+            String sessionKey,
+            ResolvedPolicy policy,
+            List<LlmToolDefinition> toolDefs,
+            String block1Text,
+            List<TextSpan> block1Spans,
+            String block2Text,
+            List<TextSpan> block2Spans,
+            List<LlmMessage> block3History,
+            String block4Suffix,
+            List<OriginSource> originSources,
+            Map<String, String> fieldOrigins,
+            int toolRounds,
+            String terminalAction,
+            LlmUsage usage,
+            JsonMapper jsonMapper) {
         Objects.requireNonNull(assembledAt, "assembledAt must not be null");
         Objects.requireNonNull(policy, "policy must not be null");
 
@@ -164,6 +205,11 @@ public final class LastPromptSnapshotStore {
                 safeUsage.reasoningTokens(),
                 safeUsage.costUsd());
 
+        List<TextSpan> safeBlock1Spans = (block1Spans == null || block1Spans.isEmpty()) ? null : List.copyOf(block1Spans);
+        List<TextSpan> safeBlock2Spans = (block2Spans == null || block2Spans.isEmpty()) ? null : List.copyOf(block2Spans);
+        List<OriginSource> safeSources = (originSources == null || originSources.isEmpty()) ? null : List.copyOf(originSources);
+        Map<String, String> safeFieldOrigins = (fieldOrigins == null || fieldOrigins.isEmpty()) ? null : Map.copyOf(fieldOrigins);
+
         return new LastPromptSnapshot(
                 chatId,
                 assembledAt,
@@ -177,16 +223,18 @@ public final class LastPromptSnapshotStore {
                 Math.max(1, toolRounds),
                 terminalAction == null ? "noop" : terminalAction,
                 usageSummary,
-                new TextBlock(safeBlock1, block1Tokens, true),
-                new TextBlock(safeBlock2, block2Tokens, true),
+                new TextBlock(safeBlock1, block1Tokens, true, safeBlock1Spans),
+                new TextBlock(safeBlock2, block2Tokens, true, safeBlock2Spans),
                 new HistoryBlock(
                         List.copyOf(sanitizedMessages),
                         sanitizedMessages.size(),
                         block3Tokens,
                         true,
                         hasBinaryPlaceholders),
-                new TextBlock(safeBlock4, block4Tokens, false),
-                block1Tokens + block2Tokens + block3Tokens + block4Tokens);
+                new TextBlock(safeBlock4, block4Tokens, false, null),
+                block1Tokens + block2Tokens + block3Tokens + block4Tokens,
+                safeSources,
+                safeFieldOrigins);
     }
 
     static long approxDecodedBytes(String base64) {
@@ -235,12 +283,26 @@ public final class LastPromptSnapshotStore {
             @JsonProperty("block2") TextBlock block2,
             @JsonProperty("block3") HistoryBlock block3,
             @JsonProperty("block4") TextBlock block4,
-            @JsonProperty("total_estimated_tokens") int totalEstimatedTokens) {
+            @JsonProperty("total_estimated_tokens") int totalEstimatedTokens,
+            @JsonProperty("sources") List<OriginSource> sources,
+            @JsonProperty("field_origins") Map<String, String> fieldOrigins) {
 
         public LastPromptSnapshot {
             toolNames = toolNames == null ? List.of() : List.copyOf(toolNames);
+            sources = sources == null ? null : List.copyOf(sources);
+            fieldOrigins = fieldOrigins == null ? null : Map.copyOf(fieldOrigins);
         }
     }
+
+    public record OriginSource(
+            @JsonProperty("source_id") String sourceId,
+            @JsonProperty("label") String label,
+            @JsonProperty("kind") String kind) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record TextSpan(
+            @JsonProperty("text") String text,
+            @JsonProperty("source_id") String sourceId) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record UsageSummary(
@@ -251,10 +313,17 @@ public final class LastPromptSnapshotStore {
             @JsonProperty("reasoning_tokens") int reasoningTokens,
             @JsonProperty("cost_usd") Double costUsd) {}
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record TextBlock(
             @JsonProperty("text") String text,
             @JsonProperty("estimated_tokens") int estimatedTokens,
-            @JsonProperty("cached") boolean cached) {}
+            @JsonProperty("cached") boolean cached,
+            @JsonProperty("spans") List<TextSpan> spans) {
+
+        public TextBlock(String text, int estimatedTokens, boolean cached) {
+            this(text, estimatedTokens, cached, null);
+        }
+    }
 
     public record HistoryBlock(
             @JsonProperty("messages") List<SanitizedMessage> messages,

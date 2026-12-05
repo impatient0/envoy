@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Check, Copy, Eye, EyeOff, FileAudio, Image as ImageIcon, RefreshCw, Wrench } from 'lucide-react';
 import { adminApi, AdminApiError } from '../../api/client';
 import { formatBytesHelper, formatShortTimestamp } from '../../api/policySections';
 import type {
   ContactPromptResponse,
   PromptHistoryBlock,
+  PromptOriginSource,
   PromptSanitizedPart,
   PromptTextBlock,
 } from '../../api/types';
@@ -16,8 +17,37 @@ import {
   CardBody,
   CardHeader,
   EmptyState,
+  SegmentedTabs,
   SubtlePanel,
 } from '../../ui/primitives';
+
+const ORIGIN_COLOR_VARS = [
+  'var(--origin-c0)',
+  'var(--origin-c1)',
+  'var(--origin-c2)',
+  'var(--origin-c3)',
+  'var(--origin-c4)',
+  'var(--origin-c5)',
+  'var(--origin-c6)',
+  'var(--origin-c7)',
+  'var(--origin-c8)',
+  'var(--origin-c9)',
+] as const;
+
+interface OriginTraceContext {
+  sourceById: Map<string, PromptOriginSource>;
+  colorById: Map<string, string>;
+  activeSourceId: string | null;
+  pinnedSourceId: string | null;
+  onEnter: (sourceId: string) => void;
+  onLeave: (sourceId: string) => void;
+  onTogglePin: (sourceId: string) => void;
+}
+
+function originColorStyle(color: string | undefined): CSSProperties | undefined {
+  if (!color) return undefined;
+  return { '--origin-color': color } as CSSProperties;
+}
 
 function formatBlock3Plaintext(block3: PromptHistoryBlock): string {
   return block3.messages
@@ -76,12 +106,16 @@ function TextBlockCard({
   title,
   description,
   block,
+  originTrace,
 }: {
   blockNumber: number;
   title: string;
   description: string;
   block: PromptTextBlock;
+  originTrace?: OriginTraceContext;
 }) {
+  const spans = block.spans && block.spans.length > 0 ? block.spans : null;
+
   return (
     <Card>
       <CardHeader
@@ -102,6 +136,50 @@ function TextBlockCard({
       <CardBody>
         {block.text.trim().length === 0 ? (
           <div className="text-xs italic text-[var(--ink-muted)]">(Empty)</div>
+        ) : spans && originTrace ? (
+          <div className="p-3.5 rounded-[var(--radius-ctrl)] bg-[var(--surface-subtle)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--ink-primary)] leading-relaxed space-y-1">
+            {spans.map((span, idx) => {
+              const sourceId = span.source_id ?? null;
+              const source = sourceId ? originTrace.sourceById.get(sourceId) : undefined;
+              if (!sourceId || !source) {
+                return (
+                  <div
+                    key={idx}
+                    className="px-1.5 pt-2 text-[var(--ink-muted)] font-semibold whitespace-pre-wrap break-words"
+                  >
+                    {span.text}
+                  </div>
+                );
+              }
+              const isActive = originTrace.activeSourceId === sourceId;
+              const isPinned = originTrace.pinnedSourceId === sourceId;
+              return (
+                <div
+                  key={idx}
+                  tabIndex={0}
+                  data-origin-source={sourceId}
+                  data-active={isActive ? 'true' : 'false'}
+                  data-pinned={isPinned ? 'true' : 'false'}
+                  style={originColorStyle(originTrace.colorById.get(sourceId))}
+                  className="envoy-origin-span"
+                  onMouseEnter={() => originTrace.onEnter(sourceId)}
+                  onMouseLeave={() => originTrace.onLeave(sourceId)}
+                  onFocus={() => originTrace.onEnter(sourceId)}
+                  onBlur={() => originTrace.onLeave(sourceId)}
+                  onClick={() => originTrace.onTogglePin(sourceId)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      originTrace.onTogglePin(sourceId);
+                    }
+                  }}
+                >
+                  <span className="envoy-origin-rider">{source.label}</span>
+                  <div className="whitespace-pre-wrap break-words">{span.text}</div>
+                </div>
+              );
+            })}
+          </div>
         ) : (
           <pre className="p-3 rounded-[var(--radius-ctrl)] bg-[var(--surface-subtle)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--ink-primary)] whitespace-pre-wrap break-words leading-relaxed">
             {block.text}
@@ -177,6 +255,10 @@ export function PromptInspectorTab({ chatId }: { chatId: number }) {
   const [error, setError] = useState<string | null>(null);
   // ADR 0007 §7: Mask Block 3 raw chat excerpt inline behind a click-to-reveal placeholder.
   const [block3Revealed, setBlock3Revealed] = useState(false);
+  // ADR 0007 §7: Hover-only vs. Always-show origin-trace bubbles with cross-block highlighting.
+  const [originDisplayMode, setOriginDisplayMode] = useState<'hover' | 'always'>('hover');
+  const [hoveredSourceId, setHoveredSourceId] = useState<string | null>(null);
+  const [pinnedSourceId, setPinnedSourceId] = useState<string | null>(null);
 
   const loadPrompt = useCallback(
     async (isRefresh = false) => {
@@ -201,8 +283,42 @@ export function PromptInspectorTab({ chatId }: { chatId: number }) {
 
   useEffect(() => {
     setBlock3Revealed(false);
+    setHoveredSourceId(null);
+    setPinnedSourceId(null);
     void loadPrompt(false);
   }, [loadPrompt]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPinnedSourceId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const snap = data?.available ? data.snapshot ?? null : null;
+
+  const originTrace = useMemo<OriginTraceContext>(() => {
+    const sourceById = new Map<string, PromptOriginSource>();
+    const colorById = new Map<string, string>();
+    const sources = snap?.sources ?? [];
+    sources.forEach((src, idx) => {
+      sourceById.set(src.source_id, src);
+      colorById.set(src.source_id, ORIGIN_COLOR_VARS[idx % ORIGIN_COLOR_VARS.length]);
+    });
+    const activeSourceId = hoveredSourceId ?? pinnedSourceId;
+    return {
+      sourceById,
+      colorById,
+      activeSourceId,
+      pinnedSourceId,
+      onEnter: (id) => setHoveredSourceId(id),
+      onLeave: (id) => setHoveredSourceId((prev) => (prev === id ? null : prev)),
+      onTogglePin: (id) => setPinnedSourceId((prev) => (prev === id ? null : id)),
+    };
+  }, [snap?.sources, hoveredSourceId, pinnedSourceId]);
 
   if (loading) {
     return (
@@ -227,7 +343,7 @@ export function PromptInspectorTab({ chatId }: { chatId: number }) {
     );
   }
 
-  if (!data?.available || !data.snapshot) {
+  if (!snap) {
     return (
       <EmptyState
         title="No prompt snapshot captured yet"
@@ -247,7 +363,6 @@ export function PromptInspectorTab({ chatId }: { chatId: number }) {
     );
   }
 
-  const snap = data.snapshot;
   const totalPromptTokens =
     snap.usage.input_tokens +
     snap.usage.cache_creation_input_tokens +
@@ -257,45 +372,105 @@ export function PromptInspectorTab({ chatId }: { chatId: number }) {
       ? Math.round((snap.usage.cache_read_input_tokens / totalPromptTokens) * 100)
       : null;
 
+  const hasOrigins = (snap.sources?.length ?? 0) > 0;
+  const fieldOrigins = snap.field_origins ?? {};
+  const headerPills: { key: string; label: string; value: string; fieldPath: string }[] = [
+    { key: 'model', label: 'model', value: snap.model, fieldPath: 'model' },
+    { key: 'mode', label: 'mode', value: snap.mode, fieldPath: 'mode' },
+    { key: 'reasoning', label: 'reasoning', value: snap.reasoning_effort, fieldPath: 'reasoning_effort' },
+    { key: 'cache', label: 'cache_ttl', value: snap.cache_ttl, fieldPath: 'cache_ttl' },
+    {
+      key: 'toolpack',
+      label: 'tools',
+      value: `${snap.tool_names.length} exposed`,
+      fieldPath: 'toolpack',
+    },
+  ];
+
   return (
-    <div className="space-y-4">
+    <div
+      className="space-y-4"
+      data-origin-show-all={originDisplayMode === 'always' ? 'true' : 'false'}
+      data-origin-has-active={originTrace.activeSourceId ? 'true' : 'false'}
+    >
       {/* Metadata & Usage Summary */}
       <Card>
         <CardHeader
           title="Last Live-Assembled Prompt Snapshot"
           description="Read-only in-memory capture of the final LLM round from the most recent turn (never persisted to SQLite)."
           actions={
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={refreshing}
-              icon={<RefreshCw className="w-3.5 h-3.5" />}
-              onClick={() => void loadPrompt(true)}
-            >
-              Refresh
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {hasOrigins ? (
+                <SegmentedTabs
+                  options={[
+                    { id: 'hover', label: 'Hover origins' },
+                    { id: 'always', label: 'Always show' },
+                  ]}
+                  value={originDisplayMode}
+                  onChange={(v) => setOriginDisplayMode(v as 'hover' | 'always')}
+                  ariaLabel="Origin trace display mode"
+                />
+              ) : null}
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={refreshing}
+                icon={<RefreshCw className="w-3.5 h-3.5" />}
+                onClick={() => void loadPrompt(true)}
+              >
+                Refresh
+              </Button>
+            </div>
           }
         />
         <CardBody className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <Badge tone="accent" mono>
-              {snap.model}
-            </Badge>
-            <Badge tone="neutral">{snap.policy_profile}</Badge>
-            <Badge tone="neutral">{snap.mode}</Badge>
-            <Badge tone="neutral" mono>
-              cache {snap.cache_ttl}
-            </Badge>
-            <Badge tone="neutral" mono>
-              reasoning {snap.reasoning_effort}
-            </Badge>
-            <Badge tone="ok" mono>
-              {snap.terminal_action}
-            </Badge>
-            <Badge tone="neutral" mono>
-              {snap.tool_rounds} round{snap.tool_rounds === 1 ? '' : 's'}
-            </Badge>
-            <span className="text-[11px] text-[var(--ink-muted)] ml-auto font-mono">
+          {/* Option A header pills with floating centered top-edge riders (zero width shift) */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="envoy-origin-pill-row">
+              {headerPills.map((pill) => {
+                const sourceId = fieldOrigins[pill.fieldPath];
+                const source = sourceId ? originTrace.sourceById.get(sourceId) : undefined;
+                const isActive = Boolean(sourceId && originTrace.activeSourceId === sourceId);
+                const isPinned = Boolean(sourceId && originTrace.pinnedSourceId === sourceId);
+                if (!sourceId || !source) {
+                  return (
+                    <Badge key={pill.key} tone="neutral" mono>
+                      {pill.label}: {pill.value}
+                    </Badge>
+                  );
+                }
+                return (
+                  <button
+                    key={pill.key}
+                    type="button"
+                    data-origin-source={sourceId}
+                    data-active={isActive ? 'true' : 'false'}
+                    data-pinned={isPinned ? 'true' : 'false'}
+                    style={originColorStyle(originTrace.colorById.get(sourceId))}
+                    className="envoy-origin-pill"
+                    onMouseEnter={() => originTrace.onEnter(sourceId)}
+                    onMouseLeave={() => originTrace.onLeave(sourceId)}
+                    onFocus={() => originTrace.onEnter(sourceId)}
+                    onBlur={() => originTrace.onLeave(sourceId)}
+                    onClick={() => originTrace.onTogglePin(sourceId)}
+                  >
+                    <span className="envoy-origin-pill-rider">{source.label}</span>
+                    <span className="text-[var(--ink-muted)]">{pill.label}:</span>
+                    <span className="font-mono font-medium text-[var(--ink-primary)]">
+                      {pill.value}
+                    </span>
+                  </button>
+                );
+              })}
+              <Badge tone="ok" mono>
+                {snap.terminal_action}
+              </Badge>
+              <Badge tone="neutral" mono>
+                {snap.tool_rounds} round{snap.tool_rounds === 1 ? '' : 's'}
+              </Badge>
+            </div>
+
+            <span className="text-[11px] text-[var(--ink-muted)] font-mono">
               Captured {formatShortTimestamp(snap.assembled_at)}
               {snap.session_key ? ` · ${snap.session_key}` : ''}
             </span>
@@ -368,6 +543,7 @@ export function PromptInspectorTab({ chatId }: { chatId: number }) {
         title="Global Static Prefix"
         description="Runtime rules (dm-runtime-rules.md) plus optional owner profile shared across all chats."
         block={snap.block1}
+        originTrace={hasOrigins ? originTrace : undefined}
       />
 
       {/* Block 2 */}
@@ -376,6 +552,7 @@ export function PromptInspectorTab({ chatId }: { chatId: number }) {
         title="Session-Pinned Contact Context"
         description="Frozen on session wake-up: chat metadata, StyleProfile, Tier 2 Honcho memory snapshot, instructions, and active directives."
         block={snap.block2}
+        originTrace={hasOrigins ? originTrace : undefined}
       />
 
       {/* Block 3 — Uniform Card with Inline Click-to-Reveal Mask */}
