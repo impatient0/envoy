@@ -22,14 +22,14 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 
 - **3-Tier GUI Pacing Curve Fitting & Auto-Fit Workbench** ([`docs/roadmap.md`](roadmap.md#operator-ux--policy-management), [ADR 0005](adr/0005-focus-pacing-and-cross-repo-delay-boundary.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
   - **Unblocking condition:**
-    Slice E4 (3-Tier Behavioral Control Dashboard GUI) has landed on `main`;
-    remains gated on the companion `tg-cadence` `/mcp/ro` pacing-history helper.
+    Slice E4 (3-Tier Behavioral Control Dashboard GUI) and the Cadence Protocol `v1.4` `get_pacing_history` wire specification have landed on `main`;
+    remains gated on implementing `get_pacing_history` in `tg-cadence`.
   - **Scope:**
     - Back the GUI with an Envoy admin simulation endpoint running `OfflinePacingSimulator` (pooled multi-seed ECDF for smooth slider response plus single-seed `SimulationTrace` for timeline inspection) showing historical vs. simulated curves across all three tiers:
       global (random sampling across recent chats so tuning never fits stale year-old owner behavior), per-profile (sampling across recent chats tagged with that profile), and per-chat (historical data for that specific chat).
     - Add a preview-only **Auto-fit** action minimizing log-space Kolmogorov–Smirnov distance between simulated and historical reply-latency ECDFs before saving overrides.
     - Enforce statistical guardrails surfacing clear insufficiency warnings when sample size is too small to fit reliably (for example, *"not enough chats tagged with this profile"* or *"not enough messages in chat history"*).
-    - Fetch privacy-safe chat timing history via a lightweight `/mcp/ro` connector helper (`msg_id`, `is_outgoing`, `origin`, `timestamp`, `char_len` without plaintext bodies) filtered by `chat_ids` resolved from Envoy's `chat_settings` rather than mounting `messages.db` directly in Envoy ([ADR 0002](adr/0002-java25-stack-and-system-topology.md), [ADR 0006](adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md)).
+    - Fetch privacy-safe chat timing history via Cadence Protocol `v1.4` `/mcp/ro` `get_pacing_history` (`msg_id`, `is_outgoing`, `origin`, `timestamp`, `char_len`, `ends_with_question` without plaintext bodies) filtered by `chat_ids` resolved from Envoy's `chat_settings` rather than mounting `messages.db` directly in Envoy ([ADR 0002](adr/0002-java25-stack-and-system-topology.md), [ADR 0006](adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md)).
 
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
