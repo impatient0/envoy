@@ -139,6 +139,23 @@ Envoy exposes a dedicated operator REST API under `/admin/api/**` backed directl
 - **Stage 3 Pacing Curve Fitting Workbench boundary:**
   The interactive Pacing Curve Fitting & Auto-Fit Workbench remains a separate follow-up wave gated on Stage 2 and the companion `tg-cadence` `/mcp/ro` pacing-history helper ([`docs/backlog.md`](../backlog.md)).
 
+### 7. Read-Only Last-Assembled 4-Block Prompt Inspector per Contact
+
+To let operators inspect the exact 4-block prompt Envoy sent to the LLM for a contact without triggering live prompt assembly, MCP reads, or LLM calls from the Dashboard:
+
+- **Bounded in-memory snapshot store (`LastPromptSnapshotStore`):**
+  Retains at most one snapshot per `chat_id` in a thread-safe bounded LRU map (default max `200` most recently active chats), cleared on container restart and never persisted to `data/envoy.db` (preserving [ADR 0002](0002-java25-stack-and-system-topology.md)'s zero-mirror-tables invariant).
+  Snapshots survive `CacheSession` idle eviction so operators can still inspect a contact's latest completed turn after the session cools down.
+- **Final-round capture & binary media stripping:**
+  `DialogTurnRunner.executeTurnLoop` records a snapshot for the final LLM round of each completed turn (whose append-only Block 3 already includes prior tool-call/result rounds from that turn), storing Block 1 (shared reference), Block 2, sanitized Block 3 messages, Block 4 volatile suffix, exposed tool names, model/cache/reasoning metadata, `tool_rounds`, `terminal_action`, and aggregate `LlmUsage`.
+  Binary `ImagePart` and `AudioPart` payloads in Block 3 are replaced at capture time with lightweight metadata placeholders (MIME type and approximate byte size) so raw base64 never resides in the snapshot store or crosses `/admin/api/**`.
+- **Read-only Admin API (`GET /admin/api/contacts/{chatId}/prompt`):**
+  Guarded by `EnvoyAdminAuthFilter` (`ENVOY_ADMIN_TOKEN`), returning `{ "available": false, "chat_id": ... }` (`200 OK`) when no turn has run for that contact since startup, or `{ "available": true, "snapshot": { ... } }` with per-block estimated token counts and cacheability metadata.
+- **Contact Detail page-level tabs & uniform 4-block masking:**
+  `ContactDetailPage` adopts a page-level underline tab bar (`Policy & Identity` | `Prompt Inspector`, cleanly extensible for future per-contact tabs such as `Pacing`) visually distinct from `PolicyScopeEditor`'s inner `SegmentedTabs`.
+  All four blocks render uniformly without collapsing a single block asymmetrically;
+  Block 3's raw chat messages are masked inline behind a click-to-reveal placeholder (`Recent chat excerpt — click to reveal`) to prevent accidental shoulder-surfing while keeping layout height and visual rhythm consistent.
+
 ## Rejected Alternatives
 
 - **Scoped JSON-patch blob rows `(scope_type, scope_key, patch_json)`:**
@@ -157,6 +174,8 @@ Envoy exposes a dedicated operator REST API under `/admin/api/**` backed directl
   Rejected because TypeScript + Vite provides stronger maintainability for complex 3-tier forms and the future Stage 3 pacing curve workbench, while `ENVOY_ADMIN_UI_ENABLED=false` makes the GUI optional without doubling the GHCR image matrix.
 - **Full-file raw Effective YAML round-trip editing in the Dashboard GUI:**
   Rejected in favor of a read-only Effective YAML preview and download modal (`GET /admin/api/policies/export`) because `config/policies.yaml` owns non-overridable structural definitions (`toolpacks`, creating/deleting profiles and modifiers) while `policy_overrides` stores sparse leaf rows with per-field `updated_by` provenance (`mcp` vs. `admin`) and quarantine state.
+- **Persisting 4-block prompt snapshots in SQLite `envoy.db` or storing redundant per-round copies:**
+  Rejected because persisting rendered Block 3 chat transcripts in `envoy.db` violates [ADR 0002](0002-java25-stack-and-system-topology.md)'s no-mirror-tables boundary and adds PII retention overhead, while capturing only the final append-only round per turn in a bounded in-memory LRU (`max = 200` chats, base64 stripped) already captures all tool calls/results from earlier rounds with bounded heap overhead.
 
 ## Consequences
 

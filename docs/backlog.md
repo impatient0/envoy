@@ -10,7 +10,13 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-*(None — Dashboard UI polish Wave 1 completed and merged to `main`.)*
+- **Dashboard Last-Assembled 4-Block Prompt Inspector per Contact** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0007 §7](adr/0007-policy-overrides-admin-api-and-dashboard.md#7-read-only-last-assembled-4-block-prompt-inspector-per-contact)):
+  - **Scope:**
+    Add a bounded in-memory `LastPromptSnapshotStore` (`max = 200` chats, zero SQLite persistence, binary `ImagePart`/`AudioPart` stripped to metadata placeholders), record the final LLM round of each turn in `DialogTurnRunner.executeTurnLoop`, expose read-only `GET /admin/api/contacts/{chatId}/prompt` on `AdminContactsController`, add page-level underline tabs (`Policy & Identity` | `Prompt Inspector`) to `ContactDetailPage.tsx`, and render all 4 blocks uniformly with an inline click-to-reveal mask for Block 3's chat excerpt.
+  - **Core files:**
+    [`src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java`](../src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java), [`src/main/java/com/impatient0/envoy/runner/RunnerConfiguration.java`](../src/main/java/com/impatient0/envoy/runner/RunnerConfiguration.java), [`src/main/java/com/impatient0/envoy/admin/AdminContactsController.java`](../src/main/java/com/impatient0/envoy/admin/AdminContactsController.java), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/features/contacts/ContactDetailPage.tsx`](../frontend/src/features/contacts/ContactDetailPage.tsx).
+  - **Verification:**
+    `./mvnw test && npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
 
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
@@ -51,10 +57,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
   - **Open decision:**
     `PromptResourceLoader` currently loads `config/owner-profile.md` once at startup from read-only `/app/config` into prompt-cache Block 1;
     decide whether Dashboard edits should live as a SQLite override layered over `config/owner-profile.md` (preserving `/app/config:ro`) and whether saving should immediately evict active `CacheSession`s or take effect on each chat's next cold wake.
-- **Dashboard Last-Assembled 4-Block Prompt Inspector per Contact** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`src/main/java/com/impatient0/envoy/runner/CacheSessionStore.java`](../src/main/java/com/impatient0/envoy/runner/CacheSessionStore.java)):
-  - **Open decision:**
-    Decide retention and privacy bounds for read-only inspection of the last live-assembled Blocks 1–4 per contact (without triggering prompt assembly from the UI):
-    keep strictly an in-memory last-assembled snapshot per `chat_id` (cleared on restart, zero transcript persistence in `envoy.db`) vs. persisting bounded snapshots in SQLite with a TTL or optional Block 3 redaction.
 - **`"immediate"` proactive outreach vs. `allow_emergency_quiet_hours_bypass` quiet-hours clamping** ([`src/main/java/com/impatient0/envoy/mission/MissionService.java`](../src/main/java/com/impatient0/envoy/mission/MissionService.java), [`src/main/java/com/impatient0/envoy/scheduler/ScheduledWakeService.java`](../src/main/java/com/impatient0/envoy/scheduler/ScheduledWakeService.java), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
   - **Open decision:**
     `MissionService.scheduleOutreachWake` schedules `urgency = "immediate"` proactive wakes unclamped with `WakeUrgency.EMERGENCY`, whereas `ScheduledWakeService.reclampPendingWakes` and `pollDueWakes()`'s dispatch-time availability guard check `urgency == EMERGENCY && policy.allowEmergencyQuietHoursBypass()`, which re-clamps `"immediate"` wakes for contacts whose `allow_emergency_quiet_hours_bypass` is `false` (for example, `colleague` or `client`) during quiet hours;
