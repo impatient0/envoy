@@ -101,6 +101,7 @@ class DialogTurnRunnerIntegrationTest {
     private TurnTelemetryRepository telemetryRepo;
     private MutableClock clock;
     private CacheSessionStore sessionStore;
+    private LastPromptSnapshotStore promptSnapshotStore;
     private FakeDialogClient fakeDialog;
     private List<ShadowDraft> notifiedDrafts;
     private ContactSettingsService contactSettingsService;
@@ -148,6 +149,7 @@ class DialogTurnRunnerIntegrationTest {
 
         clock = new MutableClock(Instant.parse("2026-11-28T10:00:00Z"));
         sessionStore = new CacheSessionStore();
+        promptSnapshotStore = new LastPromptSnapshotStore();
         fakeDialog = new FakeDialogClient();
         notifiedDrafts = new ArrayList<>();
         stubbedStyles = new java.util.LinkedHashMap<>();
@@ -221,6 +223,8 @@ class DialogTurnRunnerIntegrationTest {
                 null,
                 null,
                 contactSettingsService,
+                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
+                promptSnapshotStore,
                 JSON_MAPPER,
                 clock);
     }
@@ -285,6 +289,15 @@ class DialogTurnRunnerIntegrationTest {
         assertThat(fakeDialog.sentBubbles).containsExactly(List.of("yep!", "around 7 works?"));
         assertThat(fakeDialog.lastReadAfterMsgId).isNull();
         assertThat(surfacedAbortRepo.existsByJobId("job-abort-1")).isTrue();
+        var turn1Snap = promptSnapshotStore.findByChatId(chatId).orElseThrow();
+        assertThat(turn1Snap.policyProfile()).isEqualTo("friend");
+        assertThat(turn1Snap.terminalAction()).isEqualTo("send_message");
+        assertThat(turn1Snap.toolRounds()).isEqualTo(1);
+        assertThat(turn1Snap.toolNames()).contains("send_message", "read_chat");
+        assertThat(turn1Snap.block2().text()).contains("casual lowercase").contains("dir-1");
+        assertThat(turn1Snap.block3().messageCount()).isPositive();
+        assertThat(turn1Snap.block4().text()).contains("job-abort-1");
+        assertThat(turn1Snap.block4().cached()).isFalse();
 
         // Turn 2 (2 minutes later, within 5m friend idle TTL): manual owner reply + new peer message + same aborted draft.
         clock.advance(Duration.ofMinutes(2));
@@ -523,6 +536,8 @@ class DialogTurnRunnerIntegrationTest {
                 null,
                 null,
                 contactSettingsService,
+                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
+                promptSnapshotStore,
                 JSON_MAPPER,
                 clock);
 
@@ -678,6 +693,8 @@ class DialogTurnRunnerIntegrationTest {
                 null,
                 null,
                 contactSettingsService,
+                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
+                promptSnapshotStore,
                 JSON_MAPPER,
                 clock);
 
@@ -765,6 +782,8 @@ class DialogTurnRunnerIntegrationTest {
                 null,
                 null,
                 contactSettingsService,
+                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
+                promptSnapshotStore,
                 JSON_MAPPER,
                 clock);
 
@@ -865,6 +884,8 @@ class DialogTurnRunnerIntegrationTest {
                 null,
                 null,
                 contactSettingsService,
+                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
+                promptSnapshotStore,
                 JSON_MAPPER,
                 clock);
 
@@ -994,6 +1015,8 @@ class DialogTurnRunnerIntegrationTest {
                 null,
                 null,
                 contactSettingsService,
+                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
+                promptSnapshotStore,
                 JSON_MAPPER,
                 clock);
 
@@ -1152,6 +1175,8 @@ class DialogTurnRunnerIntegrationTest {
                 null,
                 null,
                 contactSettingsService,
+                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
+                promptSnapshotStore,
                 JSON_MAPPER,
                 clock);
 

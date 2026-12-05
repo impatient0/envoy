@@ -70,6 +70,11 @@ public class RunnerConfiguration {
     }
 
     @Bean
+    public LastPromptSnapshotStore lastPromptSnapshotStore() {
+        return new LastPromptSnapshotStore();
+    }
+
+    @Bean
     @ConditionalOnMissingBean(ContactMemoryProvider.class)
     @ConditionalOnProperty(prefix = "envoy.honcho", name = "enabled", havingValue = "false", matchIfMissing = true)
     public ContactMemoryProvider defaultContactMemoryProvider() {
@@ -143,6 +148,7 @@ public class RunnerConfiguration {
             ObjectProvider<TurnPacingClassifier> turnPacingClassifierProvider,
             ObjectProvider<ContactSettingsService> contactSettingsServiceProvider,
             ObjectProvider<EnvoyMetrics> envoyMetricsProvider,
+            ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
             @Value("${envoy.scheduler.token-refresh-margin:60s}") Duration tokenRefreshMargin,
             @Value("${envoy.scheduler.token-ttl-sec:900}") int tokenTtlSec,
             JsonMapper jsonMapper,
@@ -198,6 +204,7 @@ public class RunnerConfiguration {
                 turnPacingClassifierProvider.getIfAvailable(),
                 contactSettingsServiceProvider.getIfAvailable(),
                 envoyMetricsProvider.getIfAvailable(EnvoyMetrics::noop),
+                promptSnapshotStoreProvider.getIfAvailable(),
                 jsonMapper,
                 clock);
     }

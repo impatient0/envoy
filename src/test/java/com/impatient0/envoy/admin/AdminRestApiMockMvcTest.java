@@ -20,17 +20,25 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.impatient0.envoy.llm.LlmContentPart;
+import com.impatient0.envoy.llm.LlmMessage;
+import com.impatient0.envoy.llm.LlmToolDefinition;
+import com.impatient0.envoy.llm.LlmUsage;
 import com.impatient0.envoy.mission.ContactControlService;
 import com.impatient0.envoy.mission.EnvoyStatusService;
 import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
+import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideSchema.ScopeType;
 import com.impatient0.envoy.policy.PolicyOverrideService;
+import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.PolicyValidationException;
+import com.impatient0.envoy.runner.LastPromptSnapshotStore;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
+import java.nio.file.Path;
 import jakarta.servlet.http.Cookie;
 import java.time.Clock;
 import java.time.Instant;
@@ -96,6 +104,9 @@ class AdminRestApiMockMvcTest {
     @Autowired
     private PolicyCatalogProvider policyCatalogProvider;
 
+    @Autowired
+    private LastPromptSnapshotStore lastPromptSnapshotStore;
+
     @TestConfiguration
     static class MockServicesConfig {
 
@@ -148,6 +159,11 @@ class AdminRestApiMockMvcTest {
         @Bean
         PolicyCatalogProvider policyCatalogProvider() {
             return mock(PolicyCatalogProvider.class);
+        }
+
+        @Bean
+        LastPromptSnapshotStore lastPromptSnapshotStore() {
+            return new LastPromptSnapshotStore();
         }
     }
 
@@ -426,6 +442,70 @@ class AdminRestApiMockMvcTest {
                 .andExpect(header().string(
                         HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"policies-effective.yaml\""))
                 .andExpect(content().string("defaults:\n  typing_patience: 0.5\n"));
+    }
+
+    @Test
+    void servesReadOnlyLastAssembledPromptSnapshotWithoutTriggeringAssembly() throws Exception {
+        // Unauthenticated -> 401
+        mockMvc.perform(get("/admin/api/contacts/1001/prompt"))
+                .andExpect(status().isUnauthorized());
+
+        // Non-positive chat_id -> 400
+        mockMvc.perform(get("/admin/api/contacts/0/prompt")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("chat_id must be a positive integer"));
+
+        // No snapshot yet -> available=false without touching ContactControlService
+        mockMvc.perform(get("/admin/api/contacts/1001/prompt")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_id").value(1001))
+                .andExpect(jsonPath("$.available").value(false))
+                .andExpect(jsonPath("$.snapshot").doesNotExist());
+
+        // Populate bounded in-memory snapshot and verify all 4 blocks & sanitized media placeholder
+        PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
+        var policy = new PolicyResolver(catalog).resolve(1001L, List.of("friend"));
+        lastPromptSnapshotStore.put(LastPromptSnapshotStore.capture(
+                1001L,
+                START,
+                "sess-1001",
+                policy,
+                List.of(new LlmToolDefinition("send_message", "Send", Map.of())),
+                "Block 1 rules",
+                "Block 2 profile",
+                List.of(new LlmMessage(
+                        LlmMessage.Role.USER,
+                        List.of(
+                                new LlmContentPart.TextPart("<conversation_history>hi</conversation_history>"),
+                                new LlmContentPart.ImagePart("image/png", "AAAA")),
+                        true,
+                        null)),
+                "<turn_state>now</turn_state>",
+                1,
+                "send_message",
+                new LlmUsage(500, 60, 100, 400, null, 0.0015, 0),
+                null));
+
+        mockMvc.perform(get("/admin/api/contacts/1001/prompt")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_id").value(1001))
+                .andExpect(jsonPath("$.available").value(true))
+                .andExpect(jsonPath("$.snapshot.session_key").value("sess-1001"))
+                .andExpect(jsonPath("$.snapshot.policy_profile").value("friend"))
+                .andExpect(jsonPath("$.snapshot.terminal_action").value("send_message"))
+                .andExpect(jsonPath("$.snapshot.tool_names[0]").value("send_message"))
+                .andExpect(jsonPath("$.snapshot.block1.text").value("Block 1 rules"))
+                .andExpect(jsonPath("$.snapshot.block1.cached").value(true))
+                .andExpect(jsonPath("$.snapshot.block2.text").value("Block 2 profile"))
+                .andExpect(jsonPath("$.snapshot.block3.message_count").value(1))
+                .andExpect(jsonPath("$.snapshot.block3.has_binary_media_placeholders").value(true))
+                .andExpect(jsonPath("$.snapshot.block3.messages[0].parts[1].type").value("image"))
+                .andExpect(jsonPath("$.snapshot.block3.messages[0].parts[1].mime_type").value("image/png"))
+                .andExpect(jsonPath("$.snapshot.block4.text").value("<turn_state>now</turn_state>"))
+                .andExpect(jsonPath("$.snapshot.block4.cached").value(false));
     }
 
     private static String extractCookieValue(String setCookieHeader) {

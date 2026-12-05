@@ -111,6 +111,7 @@ public final class DialogTurnRunner implements TurnHandler {
     private final TurnPacingClassifier turnPacingClassifier;
     private final ContactSettingsService contactSettingsService;
     private final EnvoyMetrics metrics;
+    private final LastPromptSnapshotStore promptSnapshotStore;
     private final ConcurrentHashMap<Long, Instant> lastVisibleActionByChat = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, CachedDialogEndpoint> cachedEndpointsByChat = new ConcurrentHashMap<>();
     private final JsonMapper jsonMapper;
@@ -556,6 +557,76 @@ public final class DialogTurnRunner implements TurnHandler {
             EnvoyMetrics metrics,
             JsonMapper jsonMapper,
             Clock clock) {
+        this(
+                policyResolver,
+                toolpackShaper,
+                toolCatalog,
+                dialogClientOpener,
+                llmRouter,
+                promptAssembler,
+                promptResources,
+                sessionStore,
+                memoryProvider,
+                escalationHandler,
+                shadowDraftNotifier,
+                directiveRepository,
+                surfacedAbortRepository,
+                shadowDraftRepository,
+                turnTelemetryRepository,
+                runnerProperties,
+                jailedDocumentStore,
+                webSearchClient,
+                tokenMinter,
+                tgCadenceReadOnly,
+                defaultDialogMcpBaseUrl,
+                tokenRefreshMargin,
+                tokenTtlSec,
+                directiveOutcomeRecorder,
+                inboundMediaPipeline,
+                mediaArtifactRepository,
+                focusPacingEngine,
+                turnPacingClassifier,
+                contactSettingsService,
+                metrics,
+                null,
+                jsonMapper,
+                clock);
+    }
+
+    public DialogTurnRunner(
+            PolicyResolver policyResolver,
+            ToolpackShaper toolpackShaper,
+            DialogToolCatalog toolCatalog,
+            DialogClientOpener dialogClientOpener,
+            LlmRouter llmRouter,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            CacheSessionStore sessionStore,
+            ContactMemoryProvider memoryProvider,
+            EscalationHandler escalationHandler,
+            ShadowDraftNotifier shadowDraftNotifier,
+            DirectiveRepository directiveRepository,
+            SurfacedAbortRepository surfacedAbortRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            RunnerProperties runnerProperties,
+            JailedDocumentStore jailedDocumentStore,
+            WebSearchClient webSearchClient,
+            DialogTokenMinter tokenMinter,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            String defaultDialogMcpBaseUrl,
+            Duration tokenRefreshMargin,
+            int tokenTtlSec,
+            DirectiveOutcomeRecorder directiveOutcomeRecorder,
+            InboundMediaPipeline inboundMediaPipeline,
+            MediaArtifactRepository mediaArtifactRepository,
+            FocusPacingEngine focusPacingEngine,
+            TurnPacingClassifier turnPacingClassifier,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics metrics,
+            LastPromptSnapshotStore promptSnapshotStore,
+            JsonMapper jsonMapper,
+            Clock clock) {
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
         this.toolpackShaper = Objects.requireNonNull(toolpackShaper, "toolpackShaper must not be null");
         this.toolCatalog = Objects.requireNonNull(toolCatalog, "toolCatalog must not be null");
@@ -594,6 +665,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 : TurnPacingClassifier.deterministicOnly(this.policyResolver.catalogProvider());
         this.contactSettingsService = contactSettingsService;
         this.metrics = metrics == null ? EnvoyMetrics.noop() : metrics;
+        this.promptSnapshotStore = promptSnapshotStore;
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.directiveOutcomeRecorder = directiveOutcomeRecorder != null
@@ -1840,10 +1912,12 @@ public final class DialogTurnRunner implements TurnHandler {
 
         Instant remainingEarlyTypingStartedAt = earlyTypingStartedAt;
         Double remainingEarlyTypingDelaySec = earlyTypingDelaySec;
+        List<LlmMessage> lastRoundBlock3History = null;
         for (int round = 0; round < maxRounds; round++) {
             if (context.isCancelled()) {
                 return;
             }
+            lastRoundBlock3History = List.copyOf(workingHistory);
             List<LlmMessage> requestMessages = assembleRequestMessages(workingHistory, block4Suffix);
             LlmRequest request = new LlmRequest(
                     context.chatId(),
@@ -1973,6 +2047,23 @@ public final class DialogTurnRunner implements TurnHandler {
             session.appendHistoryMessage(deltaMsg);
         }
         Instant completedAt = clock.instant();
+        if (promptSnapshotStore != null && lastRoundBlock3History != null && toolRounds > 0) {
+            // ADR 0007 §7: Record bounded in-memory final-round 4-block snapshot (base64 stripped) for Dashboard inspection.
+            promptSnapshotStore.put(LastPromptSnapshotStore.capture(
+                    context.chatId(),
+                    completedAt,
+                    session.sessionKey(),
+                    policy,
+                    toolDefs,
+                    session.block1Text(),
+                    session.block2Text(),
+                    lastRoundBlock3History,
+                    block4Suffix,
+                    toolRounds,
+                    terminalAction,
+                    totalUsage,
+                    jsonMapper));
+        }
         session.recordTurnCompleted(completedAt, lastRoundInputTokens);
         double focusAfter = focusPacingEngine.currentFocus(context.chatId(), completedAt);
 

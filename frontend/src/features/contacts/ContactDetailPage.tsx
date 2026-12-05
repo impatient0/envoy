@@ -19,6 +19,9 @@ import {
   type SelectOption,
 } from '../../ui/primitives';
 import { PolicyScopeEditor } from '../policies/PolicyScopeEditor';
+import { PromptInspectorTab } from './PromptInspectorTab';
+
+type ContactTab = 'policy' | 'prompt';
 
 export function ContactDetailPage({
   policies,
@@ -45,6 +48,7 @@ export function ContactDetailPage({
   const [pauseOpen, setPauseOpen] = useState(false);
   const [pauseReason, setPauseReason] = useState('');
   const [pauseBusy, setPauseBusy] = useState(false);
+  const [activeTab, setActiveTab] = useState<ContactTab>('policy');
 
   const loadDetail = useCallback(async () => {
     if (!Number.isFinite(chatId) || chatId <= 0) {
@@ -68,6 +72,7 @@ export function ContactDetailPage({
   }, [chatId]);
 
   useEffect(() => {
+    setActiveTab('policy');
     void loadDetail();
   }, [loadDetail]);
 
@@ -278,6 +283,45 @@ export function ContactDetailPage({
         </Banner>
       ) : null}
 
+      {/* Page-level underline tab bar (ADR 0007 §7; distinct from inner PolicyScopeEditor pills) */}
+      <div
+        role="tablist"
+        aria-label="Contact detail views"
+        className="flex items-center gap-6 border-b border-[var(--border-subtle)]"
+      >
+        {(
+          [
+            { id: 'policy', label: 'Policy & Identity' },
+            { id: 'prompt', label: 'Prompt Inspector' },
+          ] as const
+        ).map((tab) => {
+          const selected = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => setActiveTab(tab.id)}
+              className={[
+                'pb-2.5 text-xs font-semibold transition-colors border-b-2 -mb-px cursor-pointer',
+                selected
+                  ? 'border-[var(--accent)] text-[var(--ink-primary)]'
+                  : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
+              ].join(' ')}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === 'prompt' ? (
+        <div role="tabpanel" aria-label="Prompt Inspector">
+          <PromptInspectorTab chatId={contact.chat_id} />
+        </div>
+      ) : (
+        <div role="tabpanel" aria-label="Policy & Identity" className="space-y-5">
       {/* Identity & Assignment Card */}
       <Card>
         <CardHeader
@@ -420,6 +464,8 @@ export function ContactDetailPage({
           }}
         />
       ) : null}
+        </div>
+      )}
 
       <Modal
         open={pauseOpen}
