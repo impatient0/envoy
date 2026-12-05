@@ -153,8 +153,13 @@ To let operators inspect the exact 4-block prompt Envoy sent to the LLM for a co
   Guarded by `EnvoyAdminAuthFilter` (`ENVOY_ADMIN_TOKEN`), returning `{ "available": false, "chat_id": ... }` (`200 OK`) when no turn has run for that contact since startup, or `{ "available": true, "snapshot": { ... } }` with per-block estimated token counts and cacheability metadata.
 - **Contact Detail page-level tabs & uniform 4-block masking:**
   `ContactDetailPage` adopts a page-level underline tab bar (`Policy & Identity` | `Prompt Inspector`, cleanly extensible for future per-contact tabs such as `Pacing`) visually distinct from `PolicyScopeEditor`'s inner `SegmentedTabs`.
-  All four blocks render uniformly without collapsing a single block asymmetrically;
+  All four blocks render uniformly at full height (no internal scrollbars) without collapsing a single block asymmetrically;
   Block 3's raw chat messages are masked inline behind a click-to-reveal placeholder (`Recent chat excerpt — click to reveal`) to prevent accidental shoulder-surfing while keeping layout height and visual rhythm consistent.
+- **Turn-time origin-trace provenance & hover-to-highlight bubbles:**
+  `LastPromptSnapshot` captures parallel provenance metadata frozen at session wake / turn capture time (zero changes to LLM wire bytes):
+  deduplicated `sources` (`source_id`, `label`, `kind`), resolved `field_origins` for header policy pills (`model`, `mode`, `cache_ttl`, `reasoning_effort`, `toolpack`), and contiguous `spans` for Blocks 1 and 2 (attributing classpath rules, `config/owner-profile.md`, `chat_settings`, `tg-cadence` `StyleProfile` vs. fallback `cold_start_voice_notes`, Honcho Tier 2 memory, `directives`, and per-tier YAML vs. SQLite `policy_overrides` lines in `## Policy & Chat Instructions`).
+  In `PromptInspectorTab`, each unique `source_id` receives a dedicated color (with no separate legend chrome);
+  hovering or clicking any header pill or prompt line highlights **every matching pill and span across all blocks** using zero-reflow floating top-edge rider labels (`Option A`), with a `Hover only` / `Always show` toggle.
 
 ## Rejected Alternatives
 

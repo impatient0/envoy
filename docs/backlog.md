@@ -10,7 +10,13 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-*(None — Dashboard Last-Assembled 4-Block Prompt Inspector completed and merged to `main`.)*
+- **Prompt Inspector Hover Origin-Trace UI** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0007 §7](adr/0007-policy-overrides-admin-api-and-dashboard.md#7-read-only-last-assembled-4-block-prompt-inspector-per-contact)):
+  - **Scope:**
+    Freeze parallel turn-time provenance metadata (`sources`, header `field_origins`, and contiguous Block 1–2 `spans` including per-tier YAML vs. SQLite `instructions` attribution) on `CacheSession` / `LastPromptSnapshot` without altering LLM wire bytes, and render 1-color-per-source cross-block hover highlighting with centered Option A floating top-edge riders, click-to-pin, and a `Hover only` / `Always show` toggle (no full legend) in `PromptInspectorTab.tsx`.
+  - **Core files:**
+    [`src/main/java/com/impatient0/envoy/policy/PolicyOverrideService.java`](../src/main/java/com/impatient0/envoy/policy/PolicyOverrideService.java), [`src/main/java/com/impatient0/envoy/runner/PromptAssembler.java`](../src/main/java/com/impatient0/envoy/runner/PromptAssembler.java), [`src/main/java/com/impatient0/envoy/runner/CacheSession.java`](../src/main/java/com/impatient0/envoy/runner/CacheSession.java), [`src/main/java/com/impatient0/envoy/runner/LastPromptSnapshotStore.java`](../src/main/java/com/impatient0/envoy/runner/LastPromptSnapshotStore.java), [`src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java`](../src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), [`frontend/src/features/contacts/PromptInspectorTab.tsx`](../frontend/src/features/contacts/PromptInspectorTab.tsx).
+  - **Verification:**
+    `./mvnw test && npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
 
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
@@ -34,10 +40,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
 
-- **Prompt Inspector Hover Origin-Trace UI** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0007 §7](adr/0007-policy-overrides-admin-api-and-dashboard.md#7-read-only-last-assembled-4-block-prompt-inspector-per-contact), [`src/main/java/com/impatient0/envoy/runner/LastPromptSnapshotStore.java`](../src/main/java/com/impatient0/envoy/runner/LastPromptSnapshotStore.java), [`frontend/src/features/contacts/PromptInspectorTab.tsx`](../frontend/src/features/contacts/PromptInspectorTab.tsx)):
-  - **Open decision:**
-    Freeze parallel turn-time provenance metadata (header policy fields, Block 1–2 section sources, and per-line `instructions` tier + YAML vs. SQLite origin) on `LastPromptSnapshot` without altering LLM wire bytes, and render contiguous origin spans in `PromptInspectorTab.tsx` as hover-to-highlight colored bubbles with corner origin labels plus an `"Always show origins"` toggle;
-    finalize visual bubble styling, corner-label placement, color palette mapping, and header-pill hover details from the interactive mockup before dispatch.
 - **Owner Control Protocol `v2` `/mcp` Tool-Surface Consolidation (`16 -> ~11-12` tools)** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`docs/roadmap.md`](roadmap.md#owner-control-plane-decoupling)):
   - **Open decision:**
     Slice E4 (3-Tier Behavioral Control Dashboard) has landed on `main`;
