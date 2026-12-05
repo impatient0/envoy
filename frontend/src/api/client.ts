@@ -3,6 +3,7 @@ import type {
   ContactDetailResponse,
   ContactListResponse,
   ContactPatchRequest,
+  ContactPromptResponse,
   ContactSummary,
   JsonValue,
   PoliciesOverviewResponse,
@@ -172,6 +173,10 @@ export const adminApi = {
 
   getContact(chatId: number): Promise<ContactDetailResponse> {
     return requestJson<ContactDetailResponse>(`/admin/api/contacts/${chatId}`);
+  },
+
+  getContactPrompt(chatId: number): Promise<ContactPromptResponse> {
+    return requestJson<ContactPromptResponse>(`/admin/api/contacts/${chatId}/prompt`);
   },
 
   patchContact(chatId: number, patch: ContactPatchRequest): Promise<ContactDetailResponse> {

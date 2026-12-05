@@ -1,0 +1,313 @@
+package com.impatient0.envoy.runner;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.impatient0.envoy.llm.LlmContentPart;
+import com.impatient0.envoy.llm.LlmMessage;
+import com.impatient0.envoy.llm.LlmToolDefinition;
+import com.impatient0.envoy.llm.LlmUsage;
+import com.impatient0.envoy.policy.ResolvedPolicy;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Thread-safe bounded in-memory LRU store holding the last live-assembled 4-block prompt snapshot
+ * per {@code chat_id} for read-only Dashboard inspection (ADR 0003 §1, ADR 0007 §7).
+ *
+ * <p>Snapshots are never persisted to {@code data/envoy.db}, survive {@link CacheSession} idle
+ * eviction, and strip raw base64 media payloads at capture time into lightweight metadata
+ * placeholders so binary blobs never accumulate in heap or cross {@code /admin/api/**}.
+ */
+public final class LastPromptSnapshotStore {
+
+    public static final int DEFAULT_MAX_ENTRIES = 200;
+
+    private final int maxEntries;
+    private final LinkedHashMap<Long, LastPromptSnapshot> snapshots;
+
+    public LastPromptSnapshotStore() {
+        this(DEFAULT_MAX_ENTRIES);
+    }
+
+    public LastPromptSnapshotStore(int maxEntries) {
+        if (maxEntries <= 0) {
+            throw new IllegalArgumentException("maxEntries must be positive");
+        }
+        this.maxEntries = maxEntries;
+        this.snapshots = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<Long, LastPromptSnapshot> eldest) {
+                return size() > LastPromptSnapshotStore.this.maxEntries;
+            }
+        };
+    }
+
+    public synchronized void put(LastPromptSnapshot snapshot) {
+        Objects.requireNonNull(snapshot, "snapshot must not be null");
+        snapshots.put(snapshot.chatId(), snapshot);
+    }
+
+    public synchronized Optional<LastPromptSnapshot> findByChatId(long chatId) {
+        if (chatId <= 0) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(snapshots.get(chatId));
+    }
+
+    public synchronized int size() {
+        return snapshots.size();
+    }
+
+    public int maxEntries() {
+        return maxEntries;
+    }
+
+    /**
+     * Captures a sanitized final-round snapshot from a completed {@link DialogTurnRunner} turn.
+     */
+    public static LastPromptSnapshot capture(
+            long chatId,
+            Instant assembledAt,
+            String sessionKey,
+            ResolvedPolicy policy,
+            List<LlmToolDefinition> toolDefs,
+            String block1Text,
+            String block2Text,
+            List<LlmMessage> block3History,
+            String block4Suffix,
+            int toolRounds,
+            String terminalAction,
+            LlmUsage usage,
+            JsonMapper jsonMapper) {
+        Objects.requireNonNull(assembledAt, "assembledAt must not be null");
+        Objects.requireNonNull(policy, "policy must not be null");
+
+        String safeBlock1 = block1Text == null ? "" : block1Text;
+        String safeBlock2 = block2Text == null ? "" : block2Text;
+        String safeBlock4 = block4Suffix == null ? "" : block4Suffix;
+        int block1Tokens = TokenEstimator.estimateTokens(safeBlock1);
+        int block2Tokens = TokenEstimator.estimateTokens(safeBlock2);
+        int block4Tokens = TokenEstimator.estimateTokens(safeBlock4);
+
+        List<SanitizedMessage> sanitizedMessages = new ArrayList<>();
+        int block3Tokens = 0;
+        boolean hasBinaryPlaceholders = false;
+        if (block3History != null) {
+            for (LlmMessage msg : block3History) {
+                if (msg == null) {
+                    continue;
+                }
+                List<SanitizedPart> sanitizedParts = new ArrayList<>(msg.parts().size());
+                block3Tokens += 4;
+                for (LlmContentPart part : msg.parts()) {
+                    switch (part) {
+                        case LlmContentPart.TextPart tp -> {
+                            sanitizedParts.add(SanitizedPart.text(tp.text()));
+                            block3Tokens += TokenEstimator.estimateTokens(tp.text());
+                        }
+                        case LlmContentPart.ImagePart ip -> {
+                            hasBinaryPlaceholders = true;
+                            long approxBytes = approxDecodedBytes(ip.base64Data());
+                            sanitizedParts.add(SanitizedPart.image(ip.mimeType(), approxBytes));
+                            block3Tokens += 1200;
+                        }
+                        case LlmContentPart.AudioPart ap -> {
+                            hasBinaryPlaceholders = true;
+                            long approxBytes = approxDecodedBytes(ap.base64Data());
+                            sanitizedParts.add(SanitizedPart.audio("audio/" + ap.format(), approxBytes));
+                            block3Tokens += (int) Math.clamp(ap.base64Data().length() / 256L, 256, 8192);
+                        }
+                        case LlmContentPart.ToolUsePart tu -> {
+                            String argsJson = serializeArgs(tu.input(), jsonMapper);
+                            sanitizedParts.add(SanitizedPart.toolUse(tu.id(), tu.name(), argsJson));
+                            block3Tokens += TokenEstimator.estimateTokens(tu.name())
+                                    + TokenEstimator.estimateTokens(argsJson);
+                        }
+                        case LlmContentPart.ToolResultPart tr -> {
+                            sanitizedParts.add(SanitizedPart.toolResult(
+                                    tr.toolUseId(), tr.toolName(), tr.content(), tr.isError()));
+                            block3Tokens += TokenEstimator.estimateTokens(tr.content());
+                        }
+                    }
+                }
+                String reasoning = (msg.reasoningContent() == null || msg.reasoningContent().isBlank())
+                        ? null
+                        : msg.reasoningContent();
+                sanitizedMessages.add(new SanitizedMessage(
+                        msg.role().name().toLowerCase(Locale.ROOT),
+                        List.copyOf(sanitizedParts),
+                        reasoning));
+            }
+        }
+
+        List<String> toolNames = toolDefs == null
+                ? List.of()
+                : toolDefs.stream()
+                        .filter(Objects::nonNull)
+                        .map(LlmToolDefinition::name)
+                        .toList();
+
+        LlmUsage safeUsage = usage == null ? LlmUsage.ZERO : usage;
+        UsageSummary usageSummary = new UsageSummary(
+                safeUsage.inputTokens(),
+                safeUsage.outputTokens(),
+                safeUsage.cacheCreationInputTokens(),
+                safeUsage.cacheReadInputTokens(),
+                safeUsage.reasoningTokens(),
+                safeUsage.costUsd());
+
+        return new LastPromptSnapshot(
+                chatId,
+                assembledAt,
+                sessionKey,
+                policy.primaryTag(),
+                policy.mode().yamlValue(),
+                policy.model(),
+                policy.cacheTtl().yamlValue(),
+                policy.reasoningEffort().yamlValue(),
+                toolNames,
+                Math.max(1, toolRounds),
+                terminalAction == null ? "noop" : terminalAction,
+                usageSummary,
+                new TextBlock(safeBlock1, block1Tokens, true),
+                new TextBlock(safeBlock2, block2Tokens, true),
+                new HistoryBlock(
+                        List.copyOf(sanitizedMessages),
+                        sanitizedMessages.size(),
+                        block3Tokens,
+                        true,
+                        hasBinaryPlaceholders),
+                new TextBlock(safeBlock4, block4Tokens, false),
+                block1Tokens + block2Tokens + block3Tokens + block4Tokens);
+    }
+
+    static long approxDecodedBytes(String base64) {
+        if (base64 == null || base64.isEmpty()) {
+            return 0L;
+        }
+        int len = base64.length();
+        int padding = 0;
+        if (len >= 2 && base64.charAt(len - 1) == '=' && base64.charAt(len - 2) == '=') {
+            padding = 2;
+        } else if (base64.charAt(len - 1) == '=') {
+            padding = 1;
+        }
+        return Math.max(0L, ((long) len * 3L) / 4L - padding);
+    }
+
+    private static String serializeArgs(Map<String, Object> input, JsonMapper jsonMapper) {
+        if (input == null || input.isEmpty()) {
+            return "{}";
+        }
+        if (jsonMapper != null) {
+            try {
+                return jsonMapper.writeValueAsString(input);
+            } catch (JacksonException ignored) {
+                // Fall back to Map.toString() if serialization fails.
+            }
+        }
+        return input.toString();
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record LastPromptSnapshot(
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("assembled_at") Instant assembledAt,
+            @JsonProperty("session_key") String sessionKey,
+            @JsonProperty("policy_profile") String policyProfile,
+            @JsonProperty("mode") String mode,
+            @JsonProperty("model") String model,
+            @JsonProperty("cache_ttl") String cacheTtl,
+            @JsonProperty("reasoning_effort") String reasoningEffort,
+            @JsonProperty("tool_names") List<String> toolNames,
+            @JsonProperty("tool_rounds") int toolRounds,
+            @JsonProperty("terminal_action") String terminalAction,
+            @JsonProperty("usage") UsageSummary usage,
+            @JsonProperty("block1") TextBlock block1,
+            @JsonProperty("block2") TextBlock block2,
+            @JsonProperty("block3") HistoryBlock block3,
+            @JsonProperty("block4") TextBlock block4,
+            @JsonProperty("total_estimated_tokens") int totalEstimatedTokens) {
+
+        public LastPromptSnapshot {
+            toolNames = toolNames == null ? List.of() : List.copyOf(toolNames);
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record UsageSummary(
+            @JsonProperty("input_tokens") int inputTokens,
+            @JsonProperty("output_tokens") int outputTokens,
+            @JsonProperty("cache_creation_input_tokens") int cacheCreationInputTokens,
+            @JsonProperty("cache_read_input_tokens") int cacheReadInputTokens,
+            @JsonProperty("reasoning_tokens") int reasoningTokens,
+            @JsonProperty("cost_usd") Double costUsd) {}
+
+    public record TextBlock(
+            @JsonProperty("text") String text,
+            @JsonProperty("estimated_tokens") int estimatedTokens,
+            @JsonProperty("cached") boolean cached) {}
+
+    public record HistoryBlock(
+            @JsonProperty("messages") List<SanitizedMessage> messages,
+            @JsonProperty("message_count") int messageCount,
+            @JsonProperty("estimated_tokens") int estimatedTokens,
+            @JsonProperty("cached") boolean cached,
+            @JsonProperty("has_binary_media_placeholders") boolean hasBinaryMediaPlaceholders) {
+
+        public HistoryBlock {
+            messages = messages == null ? List.of() : List.copyOf(messages);
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record SanitizedMessage(
+            @JsonProperty("role") String role,
+            @JsonProperty("parts") List<SanitizedPart> parts,
+            @JsonProperty("reasoning_content") String reasoningContent) {
+
+        public SanitizedMessage {
+            parts = parts == null ? List.of() : List.copyOf(parts);
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record SanitizedPart(
+            @JsonProperty("type") String type,
+            @JsonProperty("text") String text,
+            @JsonProperty("mime_type") String mimeType,
+            @JsonProperty("approx_bytes") Long approxBytes,
+            @JsonProperty("tool_name") String toolName,
+            @JsonProperty("tool_use_id") String toolUseId,
+            @JsonProperty("arguments_json") String argumentsJson,
+            @JsonProperty("is_error") Boolean isError) {
+
+        static SanitizedPart text(String text) {
+            return new SanitizedPart("text", text, null, null, null, null, null, null);
+        }
+
+        static SanitizedPart image(String mimeType, long approxBytes) {
+            return new SanitizedPart("image", null, mimeType, approxBytes, null, null, null, null);
+        }
+
+        static SanitizedPart audio(String mimeType, long approxBytes) {
+            return new SanitizedPart("audio", null, mimeType, approxBytes, null, null, null, null);
+        }
+
+        static SanitizedPart toolUse(String toolUseId, String toolName, String argumentsJson) {
+            return new SanitizedPart("tool_use", null, null, null, toolName, toolUseId, argumentsJson, null);
+        }
+
+        static SanitizedPart toolResult(String toolUseId, String toolName, String content, boolean isError) {
+            return new SanitizedPart("tool_result", content, null, null, toolName, toolUseId, null, isError);
+        }
+    }
+}

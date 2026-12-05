@@ -1141,3 +1141,157 @@ describe('DurationInput', () => {
     }
   });
 });
+
+describe('ContactDetailPage Prompt Inspector', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const sampleContactDetail = {
+    contact: {
+      chat_id: 1001,
+      configured: true,
+      tags: ['friend'],
+      policy_profile: 'friend',
+      policy_mode: 'autonomous',
+      autonomy_paused: false,
+      display_name: 'Alice',
+      username: 'alice_tg',
+      availability_windows: ['10:00-23:30'],
+      allow_emergency_quiet_hours_bypass: true,
+    },
+    provenance: {
+      chat_id: 1001,
+      tags: ['friend'],
+      primary_profile: 'friend',
+      applied_modifiers: [],
+      fields: [
+        {
+          field_path: 'mode',
+          effective_value: 'autonomous',
+          baseline_value: 'autonomous',
+          source_tier: 'profile',
+          overridden: false,
+          quarantined: false,
+        },
+      ],
+    },
+    effective_honcho_peer_id: 'tg_1001',
+    default_honcho_peer_id: 'tg_1001',
+  };
+
+  it('switches to Prompt Inspector tab, handles empty state, and masks Block 3 behind click-to-reveal', async () => {
+    const user = userEvent.setup();
+    let promptAvailable = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/admin/api/auth/session') {
+        return jsonResponse({ authenticated: true, auth_method: 'cookie' });
+      }
+      if (url === '/admin/api/status') {
+        return jsonResponse(MOCK_STATUS);
+      }
+      if (url === '/admin/api/policies') {
+        return jsonResponse(MOCK_POLICIES);
+      }
+      if (url === '/admin/api/contacts/1001') {
+        return jsonResponse(sampleContactDetail);
+      }
+      if (url === '/admin/api/contacts/1001/prompt') {
+        if (!promptAvailable) {
+          return jsonResponse({ chat_id: 1001, available: false });
+        }
+        return jsonResponse({
+          chat_id: 1001,
+          available: true,
+          snapshot: {
+            chat_id: 1001,
+            assembled_at: '2026-12-05T20:00:00Z',
+            session_key: 'sess-1001',
+            policy_profile: 'friend',
+            mode: 'autonomous',
+            model: 'moonshotai/kimi-k3.1-pro',
+            cache_ttl: '5m',
+            reasoning_effort: 'low',
+            tool_names: ['read_chat', 'send_message'],
+            tool_rounds: 2,
+            terminal_action: 'send_message',
+            usage: {
+              input_tokens: 300,
+              output_tokens: 45,
+              cache_creation_input_tokens: 200,
+              cache_read_input_tokens: 1500,
+              reasoning_tokens: 12,
+              cost_usd: 0.0025,
+            },
+            block1: { text: 'Block 1 global runtime rules', estimated_tokens: 120, cached: true },
+            block2: { text: 'Block 2 frozen style profile', estimated_tokens: 240, cached: true },
+            block3: {
+              message_count: 2,
+              estimated_tokens: 310,
+              cached: true,
+              has_binary_media_placeholders: true,
+              messages: [
+                {
+                  role: 'user',
+                  parts: [
+                    { type: 'text', text: 'SECRET_PEER_CHAT_LINE' },
+                    { type: 'image', mime_type: 'image/jpeg', approx_bytes: 2048 },
+                  ],
+                },
+                {
+                  role: 'assistant',
+                  reasoning_content: 'Thinking about dinner.',
+                  parts: [
+                    {
+                      type: 'tool_use',
+                      tool_use_id: 'call_1',
+                      tool_name: 'send_message',
+                      arguments_json: '{"text":"sure!"}',
+                    },
+                  ],
+                },
+              ],
+            },
+            block4: { text: '<turn_state>unread=1</turn_state>', estimated_tokens: 45, cached: false },
+            total_estimated_tokens: 715,
+          },
+        });
+      }
+      return jsonResponse({ error: `Unhandled ${url}` }, 404);
+    });
+
+    renderApp(['/contacts/1001']);
+
+    // Default tab is Policy & Identity
+    expect(await screen.findByText('Identity, Tags & Mode Override')).toBeInTheDocument();
+    const promptTab = screen.getByRole('tab', { name: 'Prompt Inspector' });
+    expect(promptTab).toHaveAttribute('aria-selected', 'false');
+
+    // Switch to Prompt Inspector -> empty state when no turn has run yet
+    await user.click(promptTab);
+    expect(await screen.findByText('No prompt snapshot captured yet')).toBeInTheDocument();
+
+    // Turn completes -> Refresh loads all 4 blocks with Block 3 masked inline
+    promptAvailable = true;
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    expect(await screen.findByText('Block 1 global runtime rules')).toBeInTheDocument();
+    expect(screen.getByText('Block 2 frozen style profile')).toBeInTheDocument();
+    expect(screen.getByText('<turn_state>unread=1</turn_state>')).toBeInTheDocument();
+    expect(screen.getByText('Recent chat excerpt — click to reveal')).toBeInTheDocument();
+    expect(screen.queryByText('SECRET_PEER_CHAT_LINE')).not.toBeInTheDocument();
+
+    // Clicking the inline placeholder reveals Block 3 chat messages, media placeholder, and reasoning
+    await user.click(screen.getByRole('button', { name: /Recent chat excerpt — click to reveal/i }));
+    expect(screen.getByText('SECRET_PEER_CHAT_LINE')).toBeInTheDocument();
+    expect(screen.getByText(/image\/jpeg · 2\.0 KiB/i)).toBeInTheDocument();
+    expect(screen.getByText('Thinking about dinner.')).toBeInTheDocument();
+
+    // Clicking Hide re-masks Block 3 cleanly
+    await user.click(screen.getByRole('button', { name: 'Hide' }));
+    expect(screen.queryByText('SECRET_PEER_CHAT_LINE')).not.toBeInTheDocument();
+    expect(screen.getByText('Recent chat excerpt — click to reveal')).toBeInTheDocument();
+  });
+});

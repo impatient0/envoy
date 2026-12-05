@@ -160,3 +160,69 @@ export interface ContactPatchRequest {
   mode_override?: string;
   clear_mode_override?: boolean;
 }
+
+export interface PromptUsageSummary {
+  input_tokens: number;
+  output_tokens: number;
+  cache_creation_input_tokens: number;
+  cache_read_input_tokens: number;
+  reasoning_tokens: number;
+  cost_usd?: number | null;
+}
+
+export interface PromptTextBlock {
+  text: string;
+  estimated_tokens: number;
+  cached: boolean;
+}
+
+export interface PromptSanitizedPart {
+  type: 'text' | 'image' | 'audio' | 'tool_use' | 'tool_result';
+  text?: string | null;
+  mime_type?: string | null;
+  approx_bytes?: number | null;
+  tool_name?: string | null;
+  tool_use_id?: string | null;
+  arguments_json?: string | null;
+  is_error?: boolean | null;
+}
+
+export interface PromptSanitizedMessage {
+  role: 'user' | 'assistant' | 'tool_result' | string;
+  parts: PromptSanitizedPart[];
+  reasoning_content?: string | null;
+}
+
+export interface PromptHistoryBlock {
+  messages: PromptSanitizedMessage[];
+  message_count: number;
+  estimated_tokens: number;
+  cached: boolean;
+  has_binary_media_placeholders: boolean;
+}
+
+export interface LastPromptSnapshot {
+  chat_id: number;
+  assembled_at: string;
+  session_key?: string | null;
+  policy_profile: string;
+  mode: string;
+  model: string;
+  cache_ttl: string;
+  reasoning_effort: string;
+  tool_names: string[];
+  tool_rounds: number;
+  terminal_action: string;
+  usage: PromptUsageSummary;
+  block1: PromptTextBlock;
+  block2: PromptTextBlock;
+  block3: PromptHistoryBlock;
+  block4: PromptTextBlock;
+  total_estimated_tokens: number;
+}
+
+export interface ContactPromptResponse {
+  chat_id: number;
+  available: boolean;
+  snapshot?: LastPromptSnapshot | null;
+}

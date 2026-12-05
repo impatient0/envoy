@@ -1,14 +1,18 @@
 package com.impatient0.envoy.admin;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.honcho.HonchoPeerIdResolver;
 import com.impatient0.envoy.mission.ContactControlService;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideService;
+import com.impatient0.envoy.runner.LastPromptSnapshotStore;
+import com.impatient0.envoy.runner.LastPromptSnapshotStore.LastPromptSnapshot;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -33,12 +37,14 @@ public class AdminContactsController {
     private final ContactSettingsService contactSettingsService;
     private final PolicyOverrideService policyOverrideService;
     private final HonchoPeerIdResolver honchoPeerIdResolver;
+    private final LastPromptSnapshotStore promptSnapshotStore;
 
     public AdminContactsController(
             ContactControlService contactControlService,
             ContactSettingsService contactSettingsService,
             PolicyOverrideService policyOverrideService,
-            ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider) {
+            ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider,
+            ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider) {
         this.contactControlService = Objects.requireNonNull(
                 contactControlService, "contactControlService must not be null");
         this.contactSettingsService = Objects.requireNonNull(
@@ -48,6 +54,9 @@ public class AdminContactsController {
         this.honchoPeerIdResolver = honchoPeerIdResolverProvider == null
                 ? new HonchoPeerIdResolver()
                 : honchoPeerIdResolverProvider.getIfAvailable(HonchoPeerIdResolver::new);
+        this.promptSnapshotStore = promptSnapshotStoreProvider == null
+                ? null
+                : promptSnapshotStoreProvider.getIfAvailable();
     }
 
     @GetMapping
@@ -66,6 +75,22 @@ public class AdminContactsController {
         PolicyOverrideService.ResolvedChatProvenance provenance =
                 policyOverrideService.inspectResolvedChat(chatId, summary.tags());
         return toDetailResponse(chatId, summary, provenance);
+    }
+
+    /**
+     * Read-only inspection of the last live-assembled 4-block prompt for {@code chatId} (ADR 0007 §7).
+     * Never triggers prompt assembly, MCP reads, or LLM calls.
+     */
+    @GetMapping("/{chatId}/prompt")
+    public ContactPromptResponse getContactPrompt(@PathVariable("chatId") long chatId) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        Optional<LastPromptSnapshot> snapshot = promptSnapshotStore == null
+                ? Optional.empty()
+                : promptSnapshotStore.findByChatId(chatId);
+        return snapshot.map(s -> new ContactPromptResponse(chatId, true, s))
+                .orElseGet(() -> new ContactPromptResponse(chatId, false, null));
     }
 
     @PatchMapping("/{chatId}")
@@ -131,4 +156,10 @@ public class AdminContactsController {
             @JsonProperty("clear_mode_override") Boolean clearModeOverride) {}
 
     public record PauseRequest(@JsonProperty("reason") String reason) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ContactPromptResponse(
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("available") boolean available,
+            @JsonProperty("snapshot") LastPromptSnapshot snapshot) {}
 }
