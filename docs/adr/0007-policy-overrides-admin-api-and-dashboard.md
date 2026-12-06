@@ -6,7 +6,7 @@ description: Defines the sparse leaf-path SQLite policy_overrides overlay (Compo
 
 ## Status
 
-Accepted (extends [ADR 0004](0004-policy-engine-media-pacing-and-missions.md), refines [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md) wake clamping, and supersedes the `chat_settings.mode_override` column and 3-argument `PolicyResolver.resolve` seam of [ADR 0006](0006-envoy-owned-contact-settings-and-cadence-v1-2.md)).
+Accepted (extends [ADR 0004](0004-policy-engine-media-pacing-and-missions.md), refines [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md) wake clamping, supersedes the `chat_settings.mode_override` column and 3-argument `PolicyResolver.resolve` seam of [ADR 0006](0006-envoy-owned-contact-settings-and-cadence-v1-2.md), and is extended by `/admin/api/pacing/**` and the 3-Tier Dashboard Pacing Workbench in [ADR 0008](0008-pacing-workbench-and-three-tier-focus.md)).
 
 ## Context
 
@@ -136,8 +136,8 @@ Envoy exposes a dedicated operator REST API under `/admin/api/**` backed directl
   frontend build and tests run independently via `npm --prefix frontend run build && npm --prefix frontend test`.
 - **Runtime UI toggle (`ENVOY_ADMIN_UI_ENABLED`, default `true`):**
   Setting `ENVOY_ADMIN_UI_ENABLED=false` (`envoy.admin.ui-enabled: false`) disables serving `/admin` SPA routes (`404`) while keeping `/admin/api/**` available whenever `ENVOY_ADMIN_TOKEN` is configured, avoiding a duplicated headless container image/tag matrix.
-- **Stage 3 Pacing Curve Fitting Workbench boundary:**
-  The interactive Pacing Curve Fitting & Auto-Fit Workbench remains a separate follow-up wave gated on Stage 2 and the companion `tg-cadence` `/mcp/ro` pacing-history helper ([`docs/backlog.md`](../backlog.md)).
+- **Stage 3 Pacing Curve Fitting Workbench ([ADR 0008](0008-pacing-workbench-and-three-tier-focus.md)):**
+  Interactive 3-tier pacing simulation, session-cleaned `/mcp/ro` `get_pacing_history` ingestion, human-concept macro sliders, preview-only Auto-Fit (`/admin/api/pacing/**`), and zero-dependency SVG visualizations are specified in [ADR 0008](0008-pacing-workbench-and-three-tier-focus.md).
 
 ### 7. Read-Only Last-Assembled 4-Block Prompt Inspector per Contact
 
@@ -152,7 +152,7 @@ To let operators inspect the exact 4-block prompt Envoy sent to the LLM for a co
 - **Read-only Admin API (`GET /admin/api/contacts/{chatId}/prompt`):**
   Guarded by `EnvoyAdminAuthFilter` (`ENVOY_ADMIN_TOKEN`), returning `{ "available": false, "chat_id": ... }` (`200 OK`) when no turn has run for that contact since startup, or `{ "available": true, "snapshot": { ... } }` with per-block estimated token counts and cacheability metadata.
 - **Contact Detail page-level tabs & uniform 4-block masking:**
-  `ContactDetailPage` adopts a page-level underline tab bar (`Policy & Identity` | `Prompt Inspector`, cleanly extensible for future per-contact tabs such as `Pacing`) visually distinct from `PolicyScopeEditor`'s inner `SegmentedTabs`.
+  `ContactDetailPage` adopts a page-level underline tab bar (`UnderlineTabs`: `Policy & Identity` | `Prompt Inspector` | `Pacing Workbench`, extended across Global Defaults and Primary Profiles in [ADR 0008](0008-pacing-workbench-and-three-tier-focus.md)) visually distinct from `PolicyScopeEditor`'s inner `SegmentedTabs`.
   All four blocks render uniformly at full height (no internal scrollbars) without collapsing a single block asymmetrically;
   Block 3's raw chat messages are masked inline behind a click-to-reveal placeholder (`Recent chat excerpt — click to reveal`) to prevent accidental shoulder-surfing while keeping layout height and visual rhythm consistent.
 - **Turn-time origin-trace provenance & hover-to-highlight bubbles:**

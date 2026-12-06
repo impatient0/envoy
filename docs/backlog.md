@@ -4,13 +4,13 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 
 # Backlog
 
-<!-- last-doc-audit: 2026-12-03 commit=ce19065 -->
+<!-- last-doc-audit: 2026-12-06 commit=e5c50c3 -->
 <!-- Authoring rule: Check docs/adr/ for prior rejections and verify against live code (using a read-only utility research subagent if outside current session context) before inserting any item directly into its actionability tier below. -->
 
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-*(None — 3-Tier GUI Pacing Curve Fitting & Auto-Fit Workbench Waves 1–3 (`P1a`, `P1b`, `P2`, `P3`) completed and merged to `main`.)*
+*(None currently.)*
 
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
@@ -26,7 +26,7 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
 
-*(None — Waves 1–2 (`P1a`, `P1b`, `P2`) completed and merged to `main`, promoting Wave 3 (`P3`) to `Do next`.)*
+*(None currently.)*
 
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->

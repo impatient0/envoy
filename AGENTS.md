@@ -133,7 +133,7 @@ Every Markdown file in a rigged repository follows two mechanical invariants enf
 - [`docs/owner-control-protocol.md`](docs/owner-control-protocol.md) — Owner Control Protocol Specification (`v1`) — Canonical Owner Control Protocol v1 wire specification between Envoy and owner control-plane consumers.
 - [`docs/replay-eval.md`](docs/replay-eval.md) — Offline Historical Replay Evaluation Guide — Guide for running Envoy's standalone offline historical replay evaluator (ReplayEvalCli) to benchmark models, reasoning levels, and prompt changes.
 - [`docs/roadmap.md`](docs/roadmap.md) — Roadmap — Directional post-MVP roadmap and multi-slice epics for Envoy.
-- [`docs/adr/README.md`](docs/adr/README.md) — Architecture Decision Records (`docs/adr/`) — Architecture Decision Records governing Envoy's Java 25 runtime stack, three-tier memory and prompt caching, Honcho isolation, policy engine, media pipeline, probabilistic focus pacing, Envoy-owned contact settings, sparse SQLite policy overrides, 3-tier admin dashboard, and bidirectional Hermes orchestration.
+- [`docs/adr/README.md`](docs/adr/README.md) — Architecture Decision Records (`docs/adr/`) — Architecture Decision Records governing Envoy's Java 25 runtime stack, three-tier memory and prompt caching, Honcho isolation, policy engine, media pipeline, probabilistic focus pacing, Envoy-owned contact settings, sparse SQLite policy overrides, 3-tier admin dashboard and pacing workbench, and bidirectional Hermes orchestration.
 <!-- AGENT-RIG:DOCS:END -->
 
 # Project Context
@@ -160,7 +160,7 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
   [`docs/adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md`](docs/adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md).
 - Sparse leaf-path SQLite `policy_overrides` overlay (`CompositePolicyCatalogProvider`), unified per-chat `mode`, `raw_wake_at` pending-wake re-clamping, Owner Control Protocol `v1.3` selective `/mcp` overrides, authenticated `/admin/api/**` (`ENVOY_ADMIN_TOKEN` + signed `HttpOnly` cookie), and React + TypeScript + Vite Dashboard GUI:
   [`docs/adr/0007-policy-overrides-admin-api-and-dashboard.md`](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md).
-- 3-tier behavioral `focus.*` inheritance (7 relationship-dependent fields), privacy-safe `/mcp/ro` `get_pacing_history` client with session-level daemon exclusion, human-concept macro wrapper & preview-only Auto-Fit behind `/admin/api/pacing/**`, and 3-tier Dashboard Pacing Workbench UI:
+- 3-tier behavioral `focus.*` inheritance (7 relationship-dependent fields), privacy-safe Cadence Protocol `v1.4` `/mcp/ro` `get_pacing_history` client with session-level daemon exclusion, human-concept macro wrapper & preview-only Auto-Fit behind `/admin/api/pacing/**`, and 3-tier Dashboard Pacing Workbench UI:
   [`docs/adr/0008-pacing-workbench-and-three-tier-focus.md`](docs/adr/0008-pacing-workbench-and-three-tier-focus.md).
 
 ## Domain & Java 25 Engineering Invariants
@@ -195,5 +195,14 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
 
 ## Test & Verification Gate
 
-- Verification gate: `./mvnw test && rig check-docs && rig reflow-docs --check` (plus `npm --prefix frontend test && npm --prefix frontend run build` when touching `frontend/` or `/admin/api/**` contracts; using a pre-warmed gitignored `.m2/` directory inside the workspace root so linked `.worktrees/<slug>` branches verify offline inside restricted sandboxes; `TgCadenceCrossSdkLoopbackTest` runs live Java↔Python loopback interop automatically when sibling `../tg-cadence` is present and skips gracefully via JUnit `Assumptions` otherwise; opt-in `@Tag("live")` tests are excluded by default via `<excludedGroups>live</excludedGroups>` and run via `-Dgroups=live -DexcludedGroups=none`).
-- Configuration file naming: Prefer `.yaml` over `.yml` for project configuration files (e.g., `application.yaml`, `config/policies.yaml`).
+- **Full verification gate** (required when touching shared `/admin/api/**` wire contracts or DTOs, `Dockerfile`, `.github/workflows/publish-ghcr.yaml`, or cross-stack backend + frontend slices):
+  `./mvnw test && npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
+- **Path-scoped subsystem gates:**
+  - **Backend (`src/`, `config/policies.yaml`, `pom.xml`, without `/admin/api/**` contract changes or `frontend/` edits):**
+    `./mvnw test` (plus `rig check-docs && rig reflow-docs --check` when Markdown docs change; uses a pre-warmed gitignored `.m2/` directory inside the workspace root so linked `.worktrees/<slug>` branches verify offline inside restricted sandboxes; `TgCadenceCrossSdkLoopbackTest` runs live Java↔Python loopback interop automatically when sibling `../tg-cadence` is present and skips gracefully via JUnit `Assumptions` otherwise; opt-in `@Tag("live")` tests are excluded by default via `<excludedGroups>live</excludedGroups>` and run via `-Dgroups=live -DexcludedGroups=none`).
+  - **Frontend (`frontend/`, `scripts/preview-dashboard.sh`, without backend edits):**
+    `npm --prefix frontend test && npm --prefix frontend run build` (plus `rig check-docs && rig reflow-docs --check` when Markdown docs change).
+  - **Documentation (`docs/`, [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`skills/envoy/SKILL.md`](skills/envoy/SKILL.md)):**
+    `rig check-docs && rig reflow-docs --check`.
+- **Configuration file naming:**
+  Prefer `.yaml` over `.yml` for project configuration files (e.g., `application.yaml`, `config/policies.yaml`).

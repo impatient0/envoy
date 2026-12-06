@@ -6,7 +6,7 @@ description: Moves behavioral burst settling and presence timing from tg-cadence
 
 ## Status
 
-Accepted (supersedes the split `tg-cadence` debounce + Envoy binary `active_window` / `BurstPressureTracker` pacing sections of [ADR 0004](0004-policy-engine-media-pacing-and-missions.md); tokenless `peer_message` webhooks, Envoy-owned `typing_patience` / pause latches, `cancel_outbound_jobs`, and simulator `--envoy-db` decoupling refined in [ADR 0006](0006-envoy-owned-contact-settings-and-cadence-v1-2.md)).
+Accepted (supersedes the split `tg-cadence` debounce + Envoy binary `active_window` / `BurstPressureTracker` pacing sections of [ADR 0004](0004-policy-engine-media-pacing-and-missions.md); tokenless `peer_message` webhooks, Envoy-owned `typing_patience` / pause latches, `cancel_outbound_jobs`, and simulator `--envoy-db` decoupling refined in [ADR 0006](0006-envoy-owned-contact-settings-and-cadence-v1-2.md); 3-tier behavioral `focus.*` inheritance and session-cleaned `/mcp/ro` `get_pacing_history` calibration extended in [ADR 0008](0008-pacing-workbench-and-three-tier-focus.md)).
 
 ## Context
 

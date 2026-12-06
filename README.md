@@ -17,7 +17,7 @@ Telegram MTProto <──> tg-cadence (transport & micro-cadence)
                        Hermes Agent <──> Owner Telegram Bot
 ```
 
-Canonical port bindings, HTTP/MCP surfaces, and V2 HMAC signing contracts are specified in [ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md#3-end-to-end-system-topology--bidirectional-control-plane), [ADR 0007](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md), the Cadence Protocol specification ([`docs/cadence-protocol.md`](docs/cadence-protocol.md), `v1.3`, with `tg-cadence` as the reference connector), and the Owner Control Protocol specification ([`docs/owner-control-protocol.md`](docs/owner-control-protocol.md), `v1.3`, with Hermes Agent as the reference consumer).
+Canonical port bindings, HTTP/MCP surfaces, and V2 HMAC signing contracts are specified in [ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md#3-end-to-end-system-topology--bidirectional-control-plane), [ADR 0007](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md), [ADR 0008](docs/adr/0008-pacing-workbench-and-three-tier-focus.md), the Cadence Protocol specification ([`docs/cadence-protocol.md`](docs/cadence-protocol.md), `v1.4`, with `tg-cadence` as the reference connector), and the Owner Control Protocol specification ([`docs/owner-control-protocol.md`](docs/owner-control-protocol.md), `v1.3`, with Hermes Agent as the reference consumer).
 
 1. **`tg-cadence` (Transport & Micro-Cadence Layer):**
    Mirrors DMs without implicit read receipts, emits raw replay-protected V2-signed webhooks, enforces static transport fuses (`DENYLISTED_CHAT_IDS`, `ALLOWED_CHAT_IDS`, `READ_ONLY_MODE`), `human_takeover` aborts, and OTP-denylist guards, and paces typing, read acks, reactions, self-edits, and single-focus chat switching.
@@ -35,7 +35,7 @@ Canonical port bindings, HTTP/MCP surfaces, and V2 HMAC signing contracts are sp
 - **3-Peer Honcho Memory & Tag-Gated Scope Firewall:**
   Mirrors opted-in dialogs (`origin = 'peer'`, `'human'`, and `'daemon'`) into Honcho via idempotent `/mcp/ro` watermarks while logging `origin = 'daemon'` turns under a dedicated `envoy_peer` (`observe_me = false`) so AI replies never poison the owner's biographical `peer_card`, and gates `recall_memory` strictly by contact-tag Honcho Scopes ([ADR 0003](docs/adr/0003-memory-prompt-caching-and-honcho-isolation.md)).
 - **3-Tier YAML + Sparse SQLite Policy Engine & Embedded Control Dashboard:**
-  Pre-seeded with `friend`, `colleague`, `client`, and fail-closed `untagged` Primary Profiles plus composable Modifier Overlays (including `shadow`, resolved deterministically by `priority`), layered at runtime with sparse leaf-path SQLite `policy_overrides` (`CompositePolicyCatalogProvider`) and Envoy-owned `chat_settings` in `data/envoy.db`—controlling 3-tier access `mode` (`ignore`, `observe_only`, `shadow_draft`, `autonomous`), 3-tier `typing_patience`, model/TTL/effort routing, Honcho scopes, jailed toolpacks, focus pacing, and media rules via `/admin` (React + TypeScript + Vite SPA over `/admin/api/**`) or bounded per-chat `/mcp` tools without code changes ([ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0006](docs/adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md), [ADR 0007](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md)).
+  Pre-seeded with `friend`, `colleague`, `client`, and fail-closed `untagged` Primary Profiles plus composable Modifier Overlays (including `shadow`, resolved deterministically by `priority`), layered at runtime with sparse leaf-path SQLite `policy_overrides` (`CompositePolicyCatalogProvider`) and Envoy-owned `chat_settings` in `data/envoy.db`—controlling 3-tier access `mode` (`ignore`, `observe_only`, `shadow_draft`, `autonomous`), 3-tier `typing_patience`, model/TTL/effort routing, Honcho scopes, jailed toolpacks, 3-tier behavioral `focus.*` pacing (with an interactive Pacing Curve Fitting & Auto-Fit Workbench), and media rules via `/admin` (React + TypeScript + Vite SPA over `/admin/api/**`) or bounded per-chat `/mcp` tools without code changes ([ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0006](docs/adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md), [ADR 0007](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md), [ADR 0008](docs/adr/0008-pacing-workbench-and-three-tier-focus.md)).
 - **Cache-Safe Multimodal Media Pipeline:**
   Pre-evaluates `(media_type, tags, duration_sec, size_bytes, mime_type)` before fetching bytes from `tg-cadence` `/media/dialog/{msg_id}`:
   runs cached STT for voice and `video_note` audio, feeds native vision on active turns without mid-session prefix mutation, extracts short-video `ffmpeg` keyframes, attaches `?thumb_only=true` previews on oversized video escalations, and parses safe documents inside untrusted-peer delimiters ([ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md)).
@@ -76,6 +76,7 @@ envoy/
 │   │   │   ├── state/                   # Flyway + Jdbi repositories over data/envoy.db (WAL)
 │   │   │   ├── media/                   # Media download, STT, ffmpeg keyframes, vision summaries, PDF/POI/jailed docs & Tavily
 │   │   │   ├── observability/           # Low-cardinality Micrometer meters & Bearer-guarded /actuator/metrics filter
+│   │   │   ├── pacing/                  # Session-cleaned pacing ECDF math, macro mapping, Auto-Fit & workbench service
 │   │   │   ├── scheduler/               # Persistent scheduled_wakes, probabilistic focus pacing & semantic classifiers
 │   │   │   ├── simulator/               # Pure-Java offline pacing simulator & messages.db trace reader
 │   │   │   ├── eval/                    # Standalone teacher-forced offline historical replay evaluator (ReplayEvalCli)
@@ -89,9 +90,9 @@ envoy/
 │   └── test/java/com/impatient0/envoy/  # JUnit 5, AssertJ, WireMock & loopback suites
 ├── data/                                # Git-ignored runtime state: envoy.db (SQLite WAL)
 └── docs/
-    ├── adr/                             # Architecture Decision Records (0001–0007)
+    ├── adr/                             # Architecture Decision Records (0001–0008)
     ├── backlog.md                       # Actionability-tiered slice-level engineering backlog
-    ├── cadence-protocol.md              # Canonical Cadence Protocol v1.3 wire specification
+    ├── cadence-protocol.md              # Canonical Cadence Protocol v1.4 wire specification
     ├── deployment.md                    # Deployment-tool-agnostic production deployment guide
     ├── owner-control-protocol.md        # Canonical Owner Control Protocol v1.3 wire specification
     ├── replay-eval.md                   # Offline historical replay evaluation guide (ReplayEvalCli)
@@ -116,8 +117,8 @@ Envoy splits configuration across a declarative baseline, sparse runtime overrid
 ## Documentation & Roadmap
 
 - [`AGENTS.md`](AGENTS.md) — Universal `agent-rig` engineering rules, Java 25 stack caveats, domain invariants, and verification gates.
-- [`docs/adr/README.md`](docs/adr/README.md) — Architecture Decision Records covering the Java 25 stack, 4-block prompt caching, Honcho 3-peer/Scope isolation, policy engine, media pipeline, probabilistic focus pacing, Envoy-owned contact settings, sparse SQLite policy overrides & 3-tier Dashboard GUI, and Hermes missions.
-- [`docs/cadence-protocol.md`](docs/cadence-protocol.md) — Canonical Cadence Protocol `v1.3` wire specification between Envoy and messenger transport connectors.
+- [`docs/adr/README.md`](docs/adr/README.md) — Architecture Decision Records covering the Java 25 stack, 4-block prompt caching, Honcho 3-peer/Scope isolation, policy engine, media pipeline, probabilistic focus pacing, Envoy-owned contact settings, sparse SQLite policy overrides, 3-tier Dashboard GUI & Pacing Workbench, and Hermes missions.
+- [`docs/cadence-protocol.md`](docs/cadence-protocol.md) — Canonical Cadence Protocol `v1.4` wire specification between Envoy and messenger transport connectors.
 - [`docs/owner-control-protocol.md`](docs/owner-control-protocol.md) — Canonical Owner Control Protocol `v1.3` wire specification between Envoy and owner control-plane consumers.
 - [`docs/deployment.md`](docs/deployment.md) — Deployment-tool-agnostic production guide covering companion services, configuration reference, secret pairing, connector and owner control-plane wiring, storage, and backups.
 - [`docs/replay-eval.md`](docs/replay-eval.md) — Guide for running `ReplayEvalCli` offline historical replay benchmarks across models, reasoning levels, and prompt revisions.
