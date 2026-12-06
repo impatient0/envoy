@@ -150,7 +150,8 @@ class DraftResolutionAndStatusTest {
         assertThat(draftRepo.findById("draft-stored").orElseThrow().status()).isEqualTo("approved");
 
         assertThatThrownBy(() -> draftService.approveDraft("draft-stored", null))
-                .isInstanceOf(IllegalStateException.class);
+                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(DraftResolutionService.DraftAlreadyResolvedException.class);
 
         DraftResolutionService.ApproveDraftResult res2 =
                 draftService.approveDraft("draft-edited", List.of("updated bubble!"));
@@ -160,6 +161,16 @@ class DraftResolutionAndStatusTest {
         DraftResolutionService.DiscardDraftResult discarded = draftService.discardDraft("draft-discard");
         assertThat(discarded.status()).isEqualTo("discarded");
         assertThat(draftRepo.findById("draft-discard").orElseThrow().status()).isEqualTo("discarded");
+
+        assertThatThrownBy(() -> draftService.discardDraft("draft-discard"))
+                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(DraftResolutionService.DraftAlreadyResolvedException.class);
+        assertThatThrownBy(() -> draftService.approveDraft("missing-draft", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(DraftResolutionService.DraftNotFoundException.class);
+        assertThatThrownBy(() -> draftService.discardDraft("missing-draft"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(DraftResolutionService.DraftNotFoundException.class);
     }
 
     @Test
