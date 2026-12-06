@@ -26,9 +26,7 @@ import {
   CardHeader,
   Modal,
   SegmentedTabs,
-  Select,
   SubtlePanel,
-  type SelectOption,
 } from '../../ui/primitives';
 import { EcdfChart } from './EcdfChart';
 import {
@@ -63,14 +61,9 @@ const LOOKBACK_TABS: { id: LookbackOption; label: string }[] = [
   { id: 'all', label: 'All' },
 ];
 
-const EARLY_READ_OPTIONS: SelectOption[] = [
-  { value: 'never', label: 'never' },
-  { value: 'in_chat_only', label: 'in_chat_only' },
-  { value: 'always_after_media_gate', label: 'always_after_media_gate' },
-];
-
 const MAX_COLD_MIN_SEC = 1800; // 30m
 const MAX_COLD_MAX_SEC = 21600; // 6h
+const DRAG_THROTTLE_MS = 120;
 
 function formatLeafValue(val: JsonValue | undefined): string {
   if (val === undefined || val === null) return '—';
@@ -125,11 +118,11 @@ export function PacingWorkbench({
   const [fitFocusOnContact, setFitFocusOnContact] = useState<boolean>(false);
 
   const [simResult, setSimResult] = useState<PacingSimulateResponse | null>(null);
+  const [savedBaselineEcdf, setSavedBaselineEcdf] = useState<PacingEcdfPoint[] | null>(null);
   const [simLoading, setSimLoading] = useState<boolean>(false);
   const [simError, setSimError] = useState<string | null>(null);
 
   const [autoFitResult, setAutoFitResult] = useState<PacingAutoFitResponse | null>(null);
-  const [beforeAutoFitEcdf, setBeforeAutoFitEcdf] = useState<PacingEcdfPoint[] | null>(null);
   const [autoFitBusy, setAutoFitBusy] = useState<boolean>(false);
 
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
@@ -143,19 +136,28 @@ export function PacingWorkbench({
 
   const requestSeqRef = useRef(0);
   const macrosInitializedRef = useRef(false);
+  const inFlightRef = useRef(false);
+  const lastFireAtRef = useRef(0);
+  const pendingQueuedOverridesRef = useRef<Record<string, JsonValue> | null>(null);
+  const throttleTimerRef = useRef<number | null>(null);
 
   // Reset local state cleanly when scope changes
   useEffect(() => {
     macrosInitializedRef.current = false;
     setCandidateOverrides({});
+    setSavedBaselineEcdf(null);
     setAutoFitResult(null);
-    setBeforeAutoFitEcdf(null);
     setSaveError(null);
     setSaveSuccess(null);
     setTraceChatId(null);
     setColdMinSec(parseDurationToSec(savedByPath.get('pickup_curve.min_delay'), 30));
     setColdMaxSec(parseDurationToSec(savedByPath.get('pickup_curve.max_delay'), 1200));
   }, [scopeType, scopeKey, savedByPath]);
+
+  // Clear saved baseline whenever lookback or seed changes so it recaptures cleanly
+  useEffect(() => {
+    setSavedBaselineEcdf(null);
+  }, [lookback, seed]);
 
   const lookbackDaysParam = lookback === 'all' ? null : Number(lookback);
 
@@ -168,6 +170,8 @@ export function PacingWorkbench({
       nextTraceChatId?: number | null;
     }) => {
       const seq = ++requestSeqRef.current;
+      inFlightRef.current = true;
+      lastFireAtRef.current = performance.now();
       setSimLoading(true);
       setSimError(null);
       try {
@@ -184,6 +188,9 @@ export function PacingWorkbench({
         });
         if (seq !== requestSeqRef.current) return;
         setSimResult(res);
+        if (Object.keys(opts.overrides).length === 0) {
+          setSavedBaselineEcdf(res.ecdf.simulated);
+        }
         if (!macrosInitializedRef.current) {
           macrosInitializedRef.current = true;
           setEngagement(Math.round(res.current_macros.engagement));
@@ -201,28 +208,68 @@ export function PacingWorkbench({
         setSimError(err instanceof AdminApiError ? err.message : 'Failed to run pacing simulation');
       } finally {
         if (seq === requestSeqRef.current) {
+          inFlightRef.current = false;
           setSimLoading(false);
+          const queued = pendingQueuedOverridesRef.current;
+          if (queued !== null) {
+            pendingQueuedOverridesRef.current = null;
+            void runSimulation({ overrides: queued });
+          }
         }
       }
     },
     [scopeType, scopeKey, lookbackDaysParam, seed, showTimeline, traceChatId],
   );
 
-  // Debounced simulation on candidate override / lookback / seed / timeline toggle changes
+  // Single-flight leading + trailing throttle: updates ECDF smoothly *while* dragging
+  // without queueing concurrent backend requests, plus a trailing flush on release.
   useEffect(() => {
-    const hasDraft = Object.keys(candidateOverrides).length > 0;
-    const delayMs = hasDraft ? 160 : 0;
-    const timer = window.setTimeout(() => {
+    if (throttleTimerRef.current !== null) {
+      window.clearTimeout(throttleTimerRef.current);
+      throttleTimerRef.current = null;
+    }
+
+    const isInitialClean = Object.keys(candidateOverrides).length === 0;
+    if (isInitialClean) {
+      pendingQueuedOverridesRef.current = null;
       void runSimulation({ overrides: candidateOverrides });
-    }, delayMs);
-    return () => window.clearTimeout(timer);
+      return;
+    }
+
+    const elapsed = performance.now() - lastFireAtRef.current;
+    if (!inFlightRef.current && elapsed >= DRAG_THROTTLE_MS) {
+      pendingQueuedOverridesRef.current = null;
+      void runSimulation({ overrides: candidateOverrides });
+      return;
+    }
+
+    if (inFlightRef.current) {
+      pendingQueuedOverridesRef.current = candidateOverrides;
+      return;
+    }
+
+    const waitMs = Math.max(10, DRAG_THROTTLE_MS - elapsed);
+    throttleTimerRef.current = window.setTimeout(() => {
+      throttleTimerRef.current = null;
+      if (inFlightRef.current) {
+        pendingQueuedOverridesRef.current = candidateOverrides;
+      } else {
+        void runSimulation({ overrides: candidateOverrides });
+      }
+    }, waitMs);
+
+    return () => {
+      if (throttleTimerRef.current !== null) {
+        window.clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+    };
   }, [candidateOverrides, runSimulation]);
 
   const handleEngagementChange = (nextVal: number) => {
     setEngagement(nextVal);
     setCustomRawMix(false);
     setAutoFitResult(null);
-    setBeforeAutoFitEcdf(null);
     setSaveSuccess(null);
     const mapped = engagementToOverrides(nextVal, maxHoldSec);
     setCandidateOverrides((prev) => ({ ...prev, ...mapped }));
@@ -232,7 +279,6 @@ export function PacingWorkbench({
     setEagerness(nextVal);
     setCustomRawMix(false);
     setAutoFitResult(null);
-    setBeforeAutoFitEcdf(null);
     setSaveSuccess(null);
     const mapped = eagernessToOverrides(nextVal);
     setCandidateOverrides((prev) => ({ ...prev, ...mapped }));
@@ -243,7 +289,6 @@ export function PacingWorkbench({
     setColdMinSec(nextSec);
     setColdMaxSec(safeMax);
     setAutoFitResult(null);
-    setBeforeAutoFitEcdf(null);
     setSaveSuccess(null);
     setCandidateOverrides((prev) => ({
       ...prev,
@@ -257,7 +302,6 @@ export function PacingWorkbench({
     setColdMinSec(safeMin);
     setColdMaxSec(nextSec);
     setAutoFitResult(null);
-    setBeforeAutoFitEcdf(null);
     setSaveSuccess(null);
     setCandidateOverrides((prev) => ({
       ...prev,
@@ -281,7 +325,6 @@ export function PacingWorkbench({
         fit_focus: isContact ? fitFocusOnContact : undefined,
       });
       setAutoFitResult(res);
-      setBeforeAutoFitEcdf(res.ecdf_before.simulated);
       setEngagement(Math.round(res.proposed_macros.engagement));
       setEagerness(Math.round(res.proposed_macros.eagerness));
       setCustomRawMix(res.proposed_macros.custom_raw_mix);
@@ -303,7 +346,6 @@ export function PacingWorkbench({
     macrosInitializedRef.current = false;
     setCandidateOverrides({});
     setAutoFitResult(null);
-    setBeforeAutoFitEcdf(null);
     setSaveError(null);
     setSaveSuccess(null);
   };
@@ -331,8 +373,8 @@ export function PacingWorkbench({
       await adminApi.patchPolicyScope(scopeType, scopeKey, { fields: fieldsPayload });
       setSaveModalOpen(false);
       setCandidateOverrides({});
+      setSavedBaselineEcdf(null);
       setAutoFitResult(null);
-      setBeforeAutoFitEcdf(null);
       macrosInitializedRef.current = false;
       setSaveSuccess(`Saved ${pendingDiffs.length} pacing override${pendingDiffs.length === 1 ? '' : 's'}.`);
       await onSaved();
@@ -343,11 +385,6 @@ export function PacingWorkbench({
     }
   };
 
-  const effectiveEarlyRead = String(
-    candidateOverrides['early_read_before_llm'] ??
-      savedByPath.get('early_read_before_llm') ??
-      'in_chat_only',
-  );
   const effectivePatience = Number(
     candidateOverrides['typing_patience'] ?? savedByPath.get('typing_patience') ?? 0.65,
   );
@@ -367,7 +404,9 @@ export function PacingWorkbench({
       path,
       saved: savedByPath.get(path),
       current: candidateOverrides[path] ?? savedByPath.get(path),
-      dirty: candidateOverrides[path] !== undefined && JSON.stringify(candidateOverrides[path]) !== JSON.stringify(savedByPath.get(path)),
+      dirty:
+        candidateOverrides[path] !== undefined &&
+        JSON.stringify(candidateOverrides[path]) !== JSON.stringify(savedByPath.get(path)),
     }));
   }, [isGlobal, savedByPath, candidateOverrides]);
 
@@ -386,7 +425,6 @@ export function PacingWorkbench({
             onChange={(next) => {
               setLookback(next);
               setAutoFitResult(null);
-              setBeforeAutoFitEcdf(null);
             }}
             ariaLabel="History lookback window"
           />
@@ -461,25 +499,31 @@ export function PacingWorkbench({
         {/* Controls Column */}
         <Card className="xl:col-span-5">
           <CardHeader
-            title="Human-Concept Controls"
+            title="Pacing Controls"
             description={
               isGlobal
                 ? 'Tunes shared attention & dwell baseline (defaults.focus.*).'
                 : 'Tunes cold pickup range and optional per-scope engagement/eagerness.'
             }
             actions={
-              pendingDiffs.length > 0 ? (
-                <Badge tone="override" mono>
-                  {pendingDiffs.length} unsaved
-                </Badge>
-              ) : null
+              <div className="shrink-0 whitespace-nowrap">
+                {pendingDiffs.length > 0 ? (
+                  <Badge tone="override" mono>
+                    {pendingDiffs.length} unsaved
+                  </Badge>
+                ) : (
+                  <Badge tone="neutral" mono>
+                    Saved
+                  </Badge>
+                )}
+              </div>
             }
           />
           <CardBody className="space-y-4">
             {/* Cold Pickup Range (Profile & Contact) */}
             {!isGlobal ? (
-              <div className="space-y-3 pb-3 border-b border-[var(--border-subtle)]">
-                <div className="flex items-center justify-between">
+              <div className="space-y-3 pb-4 border-b border-[var(--border-subtle)]">
+                <div className="flex items-center justify-between gap-2 h-6">
                   <span className="text-xs font-semibold text-[var(--ink-primary)]">
                     Cold Pickup Range
                   </span>
@@ -528,7 +572,7 @@ export function PacingWorkbench({
 
             {/* Chat Engagement / Stickiness */}
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 h-6">
                 <label
                   htmlFor="pacing-engagement"
                   className="text-xs font-semibold text-[var(--ink-primary)]"
@@ -536,7 +580,14 @@ export function PacingWorkbench({
                   Chat Engagement / Stickiness
                 </label>
                 <div className="flex items-center gap-1.5">
-                  {customRawMix ? <Badge tone="warn">Custom raw mix</Badge> : null}
+                  {customRawMix ? (
+                    <Badge
+                      tone="warn"
+                      title="Some raw focus.* fields were edited individually in Policy; moving Engagement or Eagerness will re-couple them onto the macro curve."
+                    >
+                      Hand-tuned raw mix
+                    </Badge>
+                  ) : null}
                   <span className="text-xs font-mono text-[var(--accent)]">{engagement}%</span>
                 </div>
               </div>
@@ -561,7 +612,7 @@ export function PacingWorkbench({
 
             {/* Warm-Up Eagerness */}
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 h-6">
                 <label
                   htmlFor="pacing-eagerness"
                   className="text-xs font-semibold text-[var(--ink-primary)]"
@@ -589,41 +640,24 @@ export function PacingWorkbench({
               </div>
             </div>
 
-            {/* Manual context controls */}
-            <div className="pt-3 border-t border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {!isGlobal ? (
-                <div className="space-y-1">
-                  <label
-                    htmlFor="pacing-early-read"
-                    className="block text-[11px] font-medium text-[var(--ink-primary)]"
-                  >
-                    Early Read Receipts
-                  </label>
-                  <Select
-                    id="pacing-early-read"
-                    ariaLabel="Early read before LLM"
-                    value={effectiveEarlyRead}
-                    options={EARLY_READ_OPTIONS}
-                    onChange={(next) =>
-                      setCandidateOverrides((prev) => ({ ...prev, early_read_before_llm: next }))
-                    }
-                    className="w-full"
-                  />
-                </div>
-              ) : null}
-
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px]">
+            {/* Typing Patience (full-width convenience slider + clear non-sim note) */}
+            <div className="pt-4 border-t border-[var(--border-subtle)] space-y-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 h-6">
                   <label
                     htmlFor="pacing-typing-patience"
-                    className="font-medium text-[var(--ink-primary)]"
+                    className="text-xs font-semibold text-[var(--ink-primary)]"
                   >
                     Typing Patience
                   </label>
-                  <span className="font-mono text-[var(--ink-muted)]">
+                  <span className="text-xs font-mono text-[var(--accent)]">
                     {Math.round(effectivePatience * 100)}%
                   </span>
                 </div>
+                <p className="text-[11px] text-[var(--ink-muted)]">
+                  Probability of pausing and yielding when the peer starts typing while Envoy is
+                  composing (affects live pacing; not reflected in offline simulation).
+                </p>
                 <input
                   id="pacing-typing-patience"
                   type="range"
@@ -638,10 +672,14 @@ export function PacingWorkbench({
                   }
                   className="w-full accent-[var(--accent)] cursor-pointer"
                 />
+                <div className="flex justify-between text-[10px] text-[var(--ink-muted)]">
+                  <span>Send anyway</span>
+                  <span>Always wait</span>
+                </div>
               </div>
 
               {Array.isArray(availabilityWindows) && availabilityWindows.length > 0 ? (
-                <div className="sm:col-span-2 text-[11px] text-[var(--ink-muted)] flex flex-wrap items-center gap-1.5">
+                <div className="text-[11px] text-[var(--ink-muted)] flex flex-wrap items-center gap-1.5">
                   <span>Active hours:</span>
                   {availabilityWindows.map((w, i) => (
                     <Badge key={i} tone="neutral" mono>
@@ -662,7 +700,7 @@ export function PacingWorkbench({
                     onChange={(e) => setFitFocusOnContact(e.target.checked)}
                     className="accent-[var(--accent)]"
                   />
-                  <span>Also tune Engagement &amp; Eagerness (4D — best with ≥40 replies)</span>
+                  <span>Also tune Engagement &amp; Eagerness (4D — best with ≥ 40 replies)</span>
                 </label>
               ) : null}
 
@@ -675,7 +713,7 @@ export function PacingWorkbench({
                   disabled={!canAutoFit}
                   onClick={() => void handleAutoFit()}
                 >
-                  Auto-Fit Preview
+                  Auto-Fit
                 </Button>
                 <Button
                   variant="ghost"
@@ -765,7 +803,7 @@ export function PacingWorkbench({
             <EcdfChart
               human={simResult?.ecdf.human ?? []}
               simulated={simResult?.ecdf.simulated ?? []}
-              beforeAutoFit={beforeAutoFitEcdf}
+              savedBaseline={pendingDiffs.length > 0 ? savedBaselineEcdf : null}
               humanQuantiles={simResult?.human_quantiles}
               simulatedQuantiles={simResult?.simulated_quantiles}
               ksDistance={simResult?.ks_distance ?? 0}

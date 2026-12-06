@@ -55,8 +55,18 @@ class PacingSufficiencyEvaluatorTest {
                 .isEqualTo(PacingSufficiencyEvaluator.LEVEL_LOW_CONFIDENCE);
         assertThat(evaluator.evaluate(ScopeType.DEFAULTS, 5, 200).level())
                 .isEqualTo(PacingSufficiencyEvaluator.LEVEL_LOW_CONFIDENCE);
-        assertThat(evaluator.evaluate(ScopeType.DEFAULTS, 6, 149).level())
-                .isEqualTo(PacingSufficiencyEvaluator.LEVEL_LOW_CONFIDENCE);
+        SufficiencyReport globalLowChatsOnly = evaluator.evaluate(ScopeType.DEFAULTS, 4, 187);
+        assertThat(globalLowChatsOnly.level()).isEqualTo(PacingSufficiencyEvaluator.LEVEL_LOW_CONFIDENCE);
+        assertThat(globalLowChatsOnly.warningMessage())
+                .contains("4 chats; global recommends ≥ 6 chats")
+                .doesNotContain("187");
+
+        SufficiencyReport globalLowPairsOnly = evaluator.evaluate(ScopeType.DEFAULTS, 6, 149);
+        assertThat(globalLowPairsOnly.level()).isEqualTo(PacingSufficiencyEvaluator.LEVEL_LOW_CONFIDENCE);
+        assertThat(globalLowPairsOnly.warningMessage())
+                .contains("149 clean reply pairs; global recommends ≥ 150 pairs")
+                .doesNotContain("6 chats");
+
         assertThat(evaluator.evaluate(ScopeType.DEFAULTS, 6, 150).level())
                 .isEqualTo(PacingSufficiencyEvaluator.LEVEL_GOOD);
 

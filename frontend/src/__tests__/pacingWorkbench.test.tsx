@@ -321,7 +321,7 @@ describe('PacingWorkbench', () => {
     expect(screen.getByRole('img', { name: /empirical cumulative distribution/i })).toBeInTheDocument();
 
     // Auto-Fit remains clickable even under 'insufficient' warning (warning-only guardrail)
-    const autoFitBtn = screen.getByRole('button', { name: /Auto-Fit Preview/i });
+    const autoFitBtn = screen.getByRole('button', { name: /^Auto-Fit$/i });
     expect(autoFitBtn).not.toBeDisabled();
     fireEvent.click(autoFitBtn);
 

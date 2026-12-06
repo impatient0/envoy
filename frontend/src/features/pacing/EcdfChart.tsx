@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PacingEcdfPoint, PacingQuantileSummary } from '../../api/types';
 import { formatHumanLatency } from './pacingMacros';
 
 export interface EcdfChartProps {
   human: PacingEcdfPoint[];
   simulated: PacingEcdfPoint[];
-  beforeAutoFit?: PacingEcdfPoint[] | null;
+  savedBaseline?: PacingEcdfPoint[] | null;
   humanQuantiles?: PacingQuantileSummary | null;
   simulatedQuantiles?: PacingQuantileSummary | null;
   ksDistance: number;
@@ -21,6 +21,8 @@ const PLOT_H = HEIGHT - PAD.top - PAD.bottom;
 
 const LOG_MIN = Math.log10(1); // 1s
 const LOG_MAX = Math.log10(43200); // 12h
+const ANIM_GRID_STEPS = 96;
+const ANIM_DURATION_MS = 200;
 
 const X_TICKS: { sec: number; label: string }[] = [
   { sec: 1, label: '1s' },
@@ -34,6 +36,11 @@ const X_TICKS: { sec: number; label: string }[] = [
 ];
 
 const Y_TICKS = [0, 0.25, 0.5, 0.75, 1.0];
+
+const ANIM_GRID_SECS: number[] = Array.from({ length: ANIM_GRID_STEPS + 1 }, (_, i) => {
+  const u = i / ANIM_GRID_STEPS;
+  return Math.pow(10, LOG_MIN + u * (LOG_MAX - LOG_MIN));
+});
 
 function xForSec(sec: number): number {
   const clamped = Math.max(1, Math.min(43200, sec));
@@ -49,6 +56,38 @@ function secForX(x: number): number {
 function yForCdf(cdf: number): number {
   const clamped = Math.max(0, Math.min(1, cdf));
   return PAD.top + (1 - clamped) * PLOT_H;
+}
+
+function sampleCdfAt(points: PacingEcdfPoint[], tSec: number): number | null {
+  if (!points || points.length === 0) return null;
+  if (tSec < points[0].t_sec) return 0;
+  let lo = 0;
+  let hi = points.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (points[mid].t_sec <= tSec) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return points[lo].cdf;
+}
+
+function resampleOnGrid(points: PacingEcdfPoint[]): number[] {
+  if (!points || points.length === 0) return [];
+  return ANIM_GRID_SECS.map((sec) => sampleCdfAt(points, sec) ?? 0);
+}
+
+function buildGridPath(gridY: number[]): string {
+  if (gridY.length === 0) return '';
+  const parts: string[] = [];
+  for (let i = 0; i < gridY.length; i++) {
+    const px = xForSec(ANIM_GRID_SECS[i]);
+    const py = yForCdf(gridY[i]);
+    parts.push(`${i === 0 ? 'M' : 'L'} ${px.toFixed(1)} ${py.toFixed(1)}`);
+  }
+  return parts.join(' ');
 }
 
 function buildStepPath(points: PacingEcdfPoint[]): string {
@@ -70,29 +109,22 @@ function buildStepPath(points: PacingEcdfPoint[]): string {
   return parts.join(' ');
 }
 
-function sampleCdfAt(points: PacingEcdfPoint[], tSec: number): number | null {
-  if (!points || points.length === 0) return null;
-  if (tSec < points[0].t_sec) return 0;
-  let lo = 0;
-  let hi = points.length - 1;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (points[mid].t_sec <= tSec) {
-      lo = mid;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  return points[lo].cdf;
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
 }
 
 /**
- * Zero-dependency, APCA theme-token-aware log-scale Reply-Latency ECDF SVG chart (ADR 0008 §4).
+ * Zero-dependency, APCA theme-token-aware log-scale Reply-Latency ECDF SVG chart (ADR 0008 §4)
+ * with smooth rAF curve morphing and a stable Saved Baseline ghost curve.
  */
 export function EcdfChart({
   human,
   simulated,
-  beforeAutoFit,
+  savedBaseline,
   humanQuantiles,
   simulatedQuantiles,
   ksDistance,
@@ -101,11 +133,49 @@ export function EcdfChart({
 }: EcdfChartProps) {
   const [hoverSec, setHoverSec] = useState<number | null>(null);
 
+  const targetSimGrid = useMemo(() => resampleOnGrid(simulated), [simulated]);
+  const [displaySimGrid, setDisplaySimGrid] = useState<number[]>(targetSimGrid);
+  const currentGridRef = useRef<number[]>(targetSimGrid);
+
+  useEffect(() => {
+    const prev = currentGridRef.current;
+    if (
+      targetSimGrid.length === 0 ||
+      prev.length !== targetSimGrid.length ||
+      prefersReducedMotion() ||
+      typeof requestAnimationFrame !== 'function'
+    ) {
+      currentGridRef.current = targetSimGrid;
+      setDisplaySimGrid(targetSimGrid);
+      return;
+    }
+
+    const from = prev.slice();
+    const to = targetSimGrid;
+    const start = performance.now();
+    let rafId = 0;
+
+    const tick = (now: number) => {
+      const elapsed = now - start;
+      const t = Math.min(1, elapsed / ANIM_DURATION_MS);
+      const ease = 1 - Math.pow(1 - t, 3);
+      const next = from.map((y0, idx) => y0 + (to[idx] - y0) * ease);
+      currentGridRef.current = next;
+      setDisplaySimGrid(next);
+      if (t < 1) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [targetSimGrid]);
+
   const humanPath = useMemo(() => buildStepPath(human), [human]);
-  const simPath = useMemo(() => buildStepPath(simulated), [simulated]);
+  const simPath = useMemo(() => buildGridPath(displaySimGrid), [displaySimGrid]);
   const ghostPath = useMemo(
-    () => (beforeAutoFit && beforeAutoFit.length > 0 ? buildStepPath(beforeAutoFit) : ''),
-    [beforeAutoFit],
+    () => (savedBaseline && savedBaseline.length > 0 ? buildStepPath(savedBaseline) : ''),
+    [savedBaseline],
   );
 
   const hoverReadout = useMemo(() => {
@@ -159,7 +229,7 @@ export function EcdfChart({
                 className="inline-block w-3 border-t border-dashed"
                 style={{ borderColor: 'var(--ink-muted)' }}
               />
-              Before Auto-Fit
+              Saved baseline
             </span>
           ) : null}
         </div>
@@ -183,7 +253,7 @@ export function EcdfChart({
             viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
             role="img"
             aria-label="Reply latency empirical cumulative distribution function"
-            className={['w-full h-auto block select-none', loading ? 'opacity-60 transition-opacity' : ''].join(' ')}
+            className="w-full h-auto block select-none"
             onMouseMove={handleMouseMove}
             onMouseLeave={() => setHoverSec(null)}
           >
@@ -277,7 +347,7 @@ export function EcdfChart({
               />
             ) : null}
 
-            {/* Ghost curve (Before Auto-Fit) */}
+            {/* Ghost curve (Saved baseline) */}
             {ghostPath ? (
               <path
                 d={ghostPath}
@@ -300,7 +370,7 @@ export function EcdfChart({
               />
             ) : null}
 
-            {/* Simulated curve */}
+            {/* Simulated curve (smoothly animated) */}
             {simPath ? (
               <path
                 d={simPath}

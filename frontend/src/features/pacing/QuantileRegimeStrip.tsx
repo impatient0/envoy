@@ -34,25 +34,25 @@ export function QuantileRegimeStrip({
       key: 'in_chat',
       label: 'In-chat',
       count: regimeBreakdown.in_chat,
-      color: 'var(--ok-ink)',
+      color: 'var(--origin-c6)',
     },
     {
       key: 'warm',
       label: 'Warm',
       count: regimeBreakdown.warm,
-      color: 'var(--accent)',
+      color: 'var(--origin-c1)',
     },
     {
       key: 'cold',
       label: 'Cold',
       count: regimeBreakdown.cold,
-      color: 'var(--override-ink)',
+      color: 'var(--origin-c9)',
     },
     {
       key: 'quiet_clamped',
       label: 'Quiet hours',
       count: regimeBreakdown.quiet_clamped,
-      color: 'var(--warn-ink)',
+      color: 'var(--origin-c4)',
     },
   ];
 

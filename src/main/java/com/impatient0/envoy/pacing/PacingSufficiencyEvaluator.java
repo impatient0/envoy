@@ -62,7 +62,7 @@ public final class PacingSufficiencyEvaluator {
                     LEVEL_INSUFFICIENT,
                     false,
                     "Insufficient data — auto-fit not recommended ("
-                            + pairs + " clean reply pairs; need >= " + CONTACT_INSUFFICIENT_PAIRS + " minimum)",
+                            + pairs + " clean reply pairs; need ≥ " + CONTACT_INSUFFICIENT_PAIRS + " minimum)",
                     chats,
                     pairs);
         }
@@ -71,7 +71,7 @@ public final class PacingSufficiencyEvaluator {
                     LEVEL_LOW_CONFIDENCE,
                     true,
                     "Low confidence — fit quality may be low ("
-                            + pairs + " clean reply pairs; >= " + CONTACT_GOOD_PAIRS + " recommended)",
+                            + pairs + " clean reply pairs; ≥ " + CONTACT_GOOD_PAIRS + " recommended)",
                     chats,
                     pairs);
         }
@@ -91,8 +91,7 @@ public final class PacingSufficiencyEvaluator {
                     LEVEL_INSUFFICIENT,
                     false,
                     "Insufficient data — auto-fit not recommended ("
-                            + chats + " chats, " + pairs + " clean reply pairs; "
-                            + scopeLabel + " needs >= " + minChats + " chats and >= " + minPairs + " pairs)",
+                            + formatShortfall(scopeLabel, "needs", chats, minChats, pairs, minPairs) + ")",
                     chats,
                     pairs);
         }
@@ -101,12 +100,27 @@ public final class PacingSufficiencyEvaluator {
                     LEVEL_LOW_CONFIDENCE,
                     true,
                     "Low confidence — fit quality may be low ("
-                            + chats + " chats, " + pairs + " clean reply pairs; "
-                            + scopeLabel + " recommends >= " + goodChats + " chats and >= " + goodPairs + " pairs)",
+                            + formatShortfall(scopeLabel, "recommends", chats, goodChats, pairs, goodPairs) + ")",
                     chats,
                     pairs);
         }
         return new SufficiencyReport(LEVEL_GOOD, true, null, chats, pairs);
+    }
+
+    private static String formatShortfall(
+            String scopeLabel, String verb, int chats, int targetChats, int pairs, int targetPairs) {
+        boolean lowChats = chats < targetChats;
+        boolean lowPairs = pairs < targetPairs;
+        String chatLabel = chats == 1 ? "1 chat" : chats + " chats";
+        String pairLabel = pairs == 1 ? "1 clean reply pair" : pairs + " clean reply pairs";
+        if (lowChats && lowPairs) {
+            return chatLabel + ", " + pairLabel + "; " + scopeLabel + " " + verb
+                    + " ≥ " + targetChats + " chats and ≥ " + targetPairs + " pairs";
+        }
+        if (lowChats) {
+            return chatLabel + "; " + scopeLabel + " " + verb + " ≥ " + targetChats + " chats";
+        }
+        return pairLabel + "; " + scopeLabel + " " + verb + " ≥ " + targetPairs + " pairs";
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
