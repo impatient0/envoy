@@ -13,8 +13,17 @@ import {
   CardHeader,
   EmptyState,
   SegmentedTabs,
+  UnderlineTabs,
 } from '../../ui/primitives';
+import { PacingWorkbench } from '../pacing/PacingWorkbench';
 import { PolicyScopeEditor } from './PolicyScopeEditor';
+
+type TierViewTab = 'policy' | 'pacing';
+
+const TIER_VIEW_TABS: readonly { id: TierViewTab; label: string }[] = [
+  { id: 'policy', label: 'Policy' },
+  { id: 'pacing', label: 'Pacing Workbench' },
+];
 
 export function DefaultsPage({
   policies,
@@ -23,18 +32,44 @@ export function DefaultsPage({
   policies: PoliciesOverviewResponse | null;
   onRefresh: () => Promise<void>;
 }) {
+  const [activeTab, setActiveTab] = useState<TierViewTab>('policy');
+
   if (!policies) return null;
   return (
-    <PolicyScopeEditor
-      scopeType="defaults"
-      scopeKey="global"
-      title="Global Defaults"
-      subtitle="Baseline behavioral defaults inherited across all primary profiles unless overridden."
-      fields={policies.defaults.fields}
-      schema={policies.schema.defaults ?? []}
-      toolpacks={policies.toolpacks}
-      onSaved={onRefresh}
-    />
+    <div className="space-y-4">
+      <UnderlineTabs
+        options={TIER_VIEW_TABS}
+        value={activeTab}
+        onChange={setActiveTab}
+        ariaLabel="Global defaults views"
+      />
+      {activeTab === 'pacing' ? (
+        <div role="tabpanel" aria-label="Pacing Workbench">
+          <PacingWorkbench
+            scopeType="defaults"
+            scopeKey="global"
+            title="Global Pacing Workbench"
+            subtitle="Calibrate shared attention decay and dwell defaults across recent chats."
+            fields={policies.defaults.fields}
+            defaultsFields={policies.defaults.fields}
+            onSaved={onRefresh}
+          />
+        </div>
+      ) : (
+        <div role="tabpanel" aria-label="Policy">
+          <PolicyScopeEditor
+            scopeType="defaults"
+            scopeKey="global"
+            title="Global Defaults"
+            subtitle="Baseline behavioral defaults inherited across all primary profiles unless overridden."
+            fields={policies.defaults.fields}
+            schema={policies.schema.defaults ?? []}
+            toolpacks={policies.toolpacks}
+            onSaved={onRefresh}
+          />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -47,6 +82,7 @@ export function ProfilesPage({
 }) {
   const names = policies ? Object.keys(policies.primary_profiles) : [];
   const [selected, setSelected] = useState<string>('');
+  const [activeTab, setActiveTab] = useState<TierViewTab>('policy');
   const activeName = names.includes(selected) ? selected : names[0] ?? '';
 
   if (!policies || !activeName) return null;
@@ -72,20 +108,44 @@ export function ProfilesPage({
         </span>
       </div>
 
-      <PolicyScopeEditor
-        key={`primary_profile:${activeName}`}
-        scopeType="primary_profile"
-        scopeKey={activeName}
-        title={`Profile: ${activeName}`}
-        subtitle={
-          scope.description?.trim() ||
-          'Edits overlay this primary profile in SQLite while preserving YAML baseline inheritance.'
-        }
-        fields={scope.fields}
-        schema={policies.schema.primary_profile ?? []}
-        toolpacks={policies.toolpacks}
-        onSaved={onRefresh}
+      <UnderlineTabs
+        options={TIER_VIEW_TABS}
+        value={activeTab}
+        onChange={setActiveTab}
+        ariaLabel="Primary profile views"
       />
+
+      {activeTab === 'pacing' ? (
+        <div role="tabpanel" aria-label="Pacing Workbench">
+          <PacingWorkbench
+            key={`pacing:primary_profile:${activeName}`}
+            scopeType="primary_profile"
+            scopeKey={activeName}
+            title={`Pacing Workbench: ${activeName}`}
+            subtitle={`Calibrate cold pickup and engagement for contacts tagged with "${activeName}".`}
+            fields={scope.fields}
+            defaultsFields={policies.defaults.fields}
+            onSaved={onRefresh}
+          />
+        </div>
+      ) : (
+        <div role="tabpanel" aria-label="Policy">
+          <PolicyScopeEditor
+            key={`primary_profile:${activeName}`}
+            scopeType="primary_profile"
+            scopeKey={activeName}
+            title={`Profile: ${activeName}`}
+            subtitle={
+              scope.description?.trim() ||
+              'Edits overlay this primary profile in SQLite while preserving YAML baseline inheritance.'
+            }
+            fields={scope.fields}
+            schema={policies.schema.primary_profile ?? []}
+            toolpacks={policies.toolpacks}
+            onSaved={onRefresh}
+          />
+        </div>
+      )}
     </div>
   );
 }

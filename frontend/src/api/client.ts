@@ -6,6 +6,10 @@ import type {
   ContactPromptResponse,
   ContactSummary,
   JsonValue,
+  PacingAutoFitRequest,
+  PacingAutoFitResponse,
+  PacingSimulateRequest,
+  PacingSimulateResponse,
   PoliciesOverviewResponse,
   PolicyReloadResponse,
   ScopeProvenance,
@@ -197,6 +201,20 @@ export const adminApi = {
   resumeContact(chatId: number): Promise<ContactSummary> {
     return requestJson<ContactSummary>(`/admin/api/contacts/${chatId}/resume`, {
       method: 'POST',
+    });
+  },
+
+  simulatePacing(request: PacingSimulateRequest): Promise<PacingSimulateResponse> {
+    return requestJson<PacingSimulateResponse>('/admin/api/pacing/simulate', {
+      method: 'POST',
+      body: request,
+    });
+  },
+
+  autoFitPacing(request: PacingAutoFitRequest): Promise<PacingAutoFitResponse> {
+    return requestJson<PacingAutoFitResponse>('/admin/api/pacing/autofit', {
+      method: 'POST',
+      body: request,
     });
   },
 };

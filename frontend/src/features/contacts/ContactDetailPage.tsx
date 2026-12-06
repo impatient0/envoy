@@ -16,12 +16,20 @@ import {
   Modal,
   Select,
   TextInput,
+  UnderlineTabs,
   type SelectOption,
 } from '../../ui/primitives';
+import { PacingWorkbench } from '../pacing/PacingWorkbench';
 import { PolicyScopeEditor } from '../policies/PolicyScopeEditor';
 import { PromptInspectorTab } from './PromptInspectorTab';
 
-type ContactTab = 'policy' | 'prompt';
+type ContactTab = 'policy' | 'prompt' | 'pacing';
+
+const CONTACT_TABS: readonly { id: ContactTab; label: string }[] = [
+  { id: 'policy', label: 'Policy & Identity' },
+  { id: 'prompt', label: 'Prompt Inspector' },
+  { id: 'pacing', label: 'Pacing Workbench' },
+];
 
 export function ContactDetailPage({
   policies,
@@ -283,42 +291,32 @@ export function ContactDetailPage({
         </Banner>
       ) : null}
 
-      {/* Page-level underline tab bar (ADR 0007 §7; distinct from inner PolicyScopeEditor pills) */}
-      <div
-        role="tablist"
-        aria-label="Contact detail views"
-        className="flex items-center gap-6 border-b border-[var(--border-subtle)]"
-      >
-        {(
-          [
-            { id: 'policy', label: 'Policy & Identity' },
-            { id: 'prompt', label: 'Prompt Inspector' },
-          ] as const
-        ).map((tab) => {
-          const selected = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              onClick={() => setActiveTab(tab.id)}
-              className={[
-                'pb-2.5 text-xs font-semibold transition-colors border-b-2 -mb-px cursor-pointer',
-                selected
-                  ? 'border-[var(--accent)] text-[var(--ink-primary)]'
-                  : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
-              ].join(' ')}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+      {/* Page-level underline tab bar (ADR 0007 §7, ADR 0008 §4) */}
+      <UnderlineTabs
+        options={CONTACT_TABS}
+        value={activeTab}
+        onChange={setActiveTab}
+        ariaLabel="Contact detail views"
+      />
 
       {activeTab === 'prompt' ? (
         <div role="tabpanel" aria-label="Prompt Inspector">
           <PromptInspectorTab chatId={contact.chat_id} />
+        </div>
+      ) : activeTab === 'pacing' ? (
+        <div role="tabpanel" aria-label="Pacing Workbench">
+          <PacingWorkbench
+            key={`pacing:chat:${contact.chat_id}`}
+            scopeType="chat"
+            scopeKey={String(contact.chat_id)}
+            title={`Pacing Workbench: ${contact.display_name || `Chat ${contact.chat_id}`}`}
+            subtitle="Calibrate per-contact cold pickup and optional engagement overrides against this chat's clean human history."
+            fields={provenance.fields}
+            defaultsFields={policies?.defaults.fields}
+            onSaved={async () => {
+              await Promise.all([onPoliciesRefresh(), loadDetail()]);
+            }}
+          />
         </div>
       ) : (
         <div role="tabpanel" aria-label="Policy & Identity" className="space-y-5">
