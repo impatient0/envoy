@@ -1,10 +1,11 @@
 package com.impatient0.envoy.mcp;
 
+import java.util.List;
 import java.util.Optional;
 
 /**
  * Read-only {@code tg-cadence} {@code /mcp/ro} operations used for passive Honcho sync, inbox polling,
- * and cold-start style profile retrieval.
+ * cold-start style profile retrieval, and privacy-safe pacing history calibration.
  */
 public interface TgCadenceReadOnlyOperations {
 
@@ -26,5 +27,17 @@ public interface TgCadenceReadOnlyOperations {
 
     default Optional<StyleProfile> getStyleProfile(long chatId, Integer maxSamples) {
         return getStyleProfile(chatId);
+    }
+
+    default PacingHistoryResponse getPacingHistory() {
+        return getPacingHistory(PacingHistoryQuery.defaults());
+    }
+
+    default PacingHistoryResponse getPacingHistory(PacingHistoryQuery query) {
+        return new PacingHistoryResponse(
+                query != null ? query.since() : null,
+                query != null ? query.until() : null,
+                false,
+                List.of());
     }
 }

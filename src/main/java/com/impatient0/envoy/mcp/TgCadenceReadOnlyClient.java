@@ -97,6 +97,28 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
                         client, jsonMapper, "get_style_profile", args, StyleProfile.class));
     }
 
+    @Override
+    public PacingHistoryResponse getPacingHistory() {
+        return getPacingHistory(PacingHistoryQuery.defaults());
+    }
+
+    @Override
+    public PacingHistoryResponse getPacingHistory(PacingHistoryQuery query) {
+        PacingHistoryQuery effective = query == null ? PacingHistoryQuery.defaults() : query;
+        Map<String, Object> args = new HashMap<>();
+        putIfNonNull(args, "chat_ids", effective.chatIds());
+        putIfNonNull(args, "since", effective.since());
+        putIfNonNull(args, "until", effective.until());
+        putIfNonNull(args, "max_chats", effective.maxChats());
+        putIfNonNull(args, "max_messages_per_chat", effective.maxMessagesPerChat());
+        putIfNonNull(args, "max_total_messages", effective.maxTotalMessages());
+        // ADR 0008 §2 / Cadence Protocol v1.4 §4.2: privacy-safe /mcp/ro timing history without plaintext.
+        return session.executeWithStaleSessionRetry(
+                "get_pacing_history",
+                client -> McpTransportSupport.callTool(
+                        client, jsonMapper, "get_pacing_history", args, PacingHistoryResponse.class));
+    }
+
     private static McpSyncClient openReadOnlyClient(TgCadenceMcpProperties properties, JsonMapper jsonMapper) {
         if (!properties.hasRoToken()) {
             throw new IllegalStateException(
