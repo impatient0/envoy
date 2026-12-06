@@ -51,6 +51,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
@@ -356,37 +357,7 @@ class ScheduledWakeServiceReclampTest {
         long chatId = 8105L;
         contactSettingsService.updateSettings(chatId, List.of("client"), null, true, "client_ext", false);
 
-        MissionService missionService = new MissionService(
-                new StateConfiguration().missionRepository(
-                        new StateConfiguration().jdbi(dataSource)),
-                new StateConfiguration().directiveRepository(
-                        new StateConfiguration().jdbi(dataSource)),
-                new TgCadenceReadOnlyOperations() {
-                    @Override
-                    public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
-                        return new InboxStatusResponse("offline", false, null, List.of(
-                                new InboxDialogSummary(
-                                        chatId, "Client", "client", "offline", null, false, 0,
-                                        false, false, null, null, null, null, null)), null);
-                    }
-
-                    @Override
-                    public ReadChatResponse readChat(
-                            long cid, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
-                        throw new UnsupportedOperationException();
-                    }
-                },
-                policyResolver,
-                availabilityPlanner,
-                wakeService,
-                new HermesWebhookClient(
-                        new HermesWebhookProperties(null, null, null, null, 0, null),
-                        HttpClient.newHttpClient(),
-                        JSON_MAPPER,
-                        clock),
-                contactSettingsService,
-                JSON_MAPPER,
-                clock);
+        MissionService missionService = createMissionService(chatId, "Client", "client");
 
         Instant start = clock.instant(); // 03:30 +03:00
         missionService.dispatchOutreach(new MissionService.DispatchOutreachRequest(
@@ -414,6 +385,166 @@ class ScheduledWakeServiceReclampTest {
         ScheduledWake reclamped = wakeRepo.findById(proactive.id()).orElseThrow();
         assertThat(reclamped.rawWakeAt()).isEqualTo(start.plusSeconds(30));
         assertThat(reclamped.wakeAt()).isEqualTo(start.plusSeconds(30));
+    }
+
+    @Test
+    void immediateProactiveWakeBypassesQuietHoursInReclampAndPollWhileNonEmergencyRespectsQuietHours()
+            throws Exception {
+        // client and colleague both have allow_emergency_quiet_hours_bypass: false.
+        long immediateChatId = 8106L;
+        long urgentChatId = 8107L;
+        contactSettingsService.updateSettings(immediateChatId, List.of("client"), null, true, "client_ext", false);
+        contactSettingsService.updateSettings(urgentChatId, List.of("colleague"), null, true, "col_ext", false);
+
+        Instant start = clock.instant(); // 03:30 +03:00 (quiet hours for both client 09:00-18:00 and colleague 08:30-19:30)
+        MissionService clientMissionService = createMissionService(immediateChatId, "Client", "client");
+        clientMissionService.dispatchOutreach(new MissionService.DispatchOutreachRequest(
+                List.of(new MissionService.OutreachTarget(immediateChatId, null, null)),
+                "Urgent owner outreach",
+                "Client acknowledges",
+                "collect_all",
+                null,
+                "immediate",
+                false,
+                false,
+                null,
+                null));
+
+        MissionService colleagueMissionService = createMissionService(urgentChatId, "Colleague", "colleague");
+        colleagueMissionService.dispatchOutreach(new MissionService.DispatchOutreachRequest(
+                List.of(new MissionService.OutreachTarget(urgentChatId, null, null)),
+                "Urgent work check-in",
+                "Colleague replies",
+                "collect_all",
+                null,
+                "urgent",
+                false,
+                false,
+                null,
+                null));
+
+        ScheduledWake immediateWake = wakeRepo.findPendingByChatId(immediateChatId).getFirst();
+        ScheduledWake urgentWake = wakeRepo.findPendingByChatId(urgentChatId).getFirst();
+        assertThat(immediateWake.urgency()).isEqualTo(WakeUrgency.EMERGENCY.dbValue());
+        assertThat(immediateWake.rawWakeAt()).isEqualTo(start);
+        assertThat(immediateWake.wakeAt()).isEqualTo(start);
+        assertThat(urgentWake.urgency()).isEqualTo(WakeUrgency.URGENT.dbValue());
+        assertThat(urgentWake.wakeAt()).isEqualTo(Instant.parse("2026-11-28T05:30:00Z")); // 08:30 +03:00
+
+        // Direct reclampPendingWakes and policy-override reclamp keep immediate wake unclamped while re-clamping urgent wake.
+        assertThat(wakeService.reclampPendingWakes(immediateChatId)).isZero();
+        overrideService.patchScope(
+                ScopeType.CHAT,
+                Long.toString(immediateChatId),
+                Map.of("pickup_curve.availability_windows", JSON_MAPPER.createArrayNode().add("11:00-18:00")),
+                "mcp");
+        overrideService.patchScope(
+                ScopeType.CHAT,
+                Long.toString(urgentChatId),
+                Map.of("pickup_curve.availability_windows", JSON_MAPPER.createArrayNode().add("11:00-18:00")),
+                "mcp");
+
+        ScheduledWake afterReclampImmediate = wakeRepo.findById(immediateWake.id()).orElseThrow();
+        assertThat(afterReclampImmediate.wakeAt()).isEqualTo(start);
+        ScheduledWake afterReclampUrgent = wakeRepo.findById(urgentWake.id()).orElseThrow();
+        assertThat(afterReclampUrgent.wakeAt()).isEqualTo(Instant.parse("2026-11-28T08:00:00Z")); // 11:00 +03:00
+
+        // pollDueWakes() during quiet hours dispatches the immediate proactive wake immediately without clamping.
+        assertThat(wakeService.pollDueWakes()).isEqualTo(1);
+        DialogTurnContext turn = dispatchedTurns.poll(3, TimeUnit.SECONDS);
+        assertThat(turn).isNotNull();
+        assertThat(turn.chatId()).isEqualTo(immediateChatId);
+        assertThat(turn.trigger()).isInstanceOf(DialogTurnTrigger.ProactiveWakeTrigger.class);
+        assertThat(wakeRepo.findById(urgentWake.id()).orElseThrow().status()).isEqualTo("pending");
+    }
+
+    @Test
+    void incomingBurstEmergencyStillClampsDuringReclampAndPollWhenBypassIsFalse() {
+        // colleague has availability 08:30-19:30 and allow_emergency_quiet_hours_bypass: false.
+        long chatId = 8108L;
+        contactSettingsService.updateSettings(chatId, List.of("colleague"), null, true, null, true);
+
+        randomValue.set(0.5);
+        assertThat(wakeService.submitIncomingBurst(burst(chatId, 30L, "server is down"))).isTrue();
+        ScheduledWake initial = wakeRepo.findPendingByChatId(chatId).getFirst();
+        assertThat(initial.wakeAt()).isEqualTo(Instant.parse("2026-11-28T05:30:00Z")); // 08:30 +03:00
+
+        // Promote incoming_burst to EMERGENCY while bypass=false -> raw_wake_at accelerates, wake_at stays clamped.
+        stubUrgency.set(WakeUrgency.EMERGENCY);
+        ResolvedPolicy colleaguePolicy = policyResolver.resolve(chatId, List.of("colleague"));
+        wakeService.classifyAndAccelerate(initial.id(), chatId, colleaguePolicy, List.of());
+
+        ScheduledWake accelerated = wakeRepo.findById(initial.id()).orElseThrow();
+        assertThat(accelerated.urgency()).isEqualTo(WakeUrgency.EMERGENCY.dbValue());
+        assertThat(accelerated.rawWakeAt()).isEqualTo(clock.instant().plusMillis(2500));
+        assertThat(accelerated.wakeAt()).isEqualTo(Instant.parse("2026-11-28T05:30:00Z"));
+
+        // Tightening availability via override triggers reclampPendingWakes -> incoming_burst EMERGENCY clamps to 10:00 +03:00.
+        overrideService.patchScope(
+                ScopeType.CHAT,
+                Long.toString(chatId),
+                Map.of("pickup_curve.availability_windows", JSON_MAPPER.createArrayNode().add("10:00-19:30")),
+                "mcp");
+        ScheduledWake reclamped = wakeRepo.findById(initial.id()).orElseThrow();
+        assertThat(reclamped.wakeAt()).isEqualTo(Instant.parse("2026-11-28T07:00:00Z")); // 10:00 +03:00
+
+        // Dispatch-time guard in pollDueWakes() also clamps a due incoming_burst EMERGENCY row during quiet hours.
+        long dueChatId = 8109L;
+        contactSettingsService.updateSettings(dueChatId, List.of("colleague"), null, true, null, true);
+        Instant now = clock.instant();
+        long dueWakeId = wakeRepo.insert(new ScheduledWake(
+                null,
+                dueChatId,
+                ScheduledWakeService.REASON_INCOMING_BURST,
+                now,
+                now,
+                "pending",
+                WakeUrgency.EMERGENCY.dbValue(),
+                null,
+                null,
+                "{}",
+                now,
+                now));
+
+        assertThat(wakeService.pollDueWakes()).isZero();
+        assertThat(dispatchedTurns).isEmpty();
+        ScheduledWake guarded = wakeRepo.findById(dueWakeId).orElseThrow();
+        assertThat(guarded.status()).isEqualTo("pending");
+        assertThat(guarded.wakeAt()).isEqualTo(Instant.parse("2026-11-28T05:30:00Z")); // 08:30 +03:00
+    }
+
+    private MissionService createMissionService(long chatId, String displayName, String username) {
+        StateConfiguration stateConfig = new StateConfiguration();
+        Jdbi jdbi = stateConfig.jdbi(dataSource);
+        return new MissionService(
+                stateConfig.missionRepository(jdbi),
+                stateConfig.directiveRepository(jdbi),
+                new TgCadenceReadOnlyOperations() {
+                    @Override
+                    public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                        return new InboxStatusResponse("offline", false, null, List.of(
+                                new InboxDialogSummary(
+                                        chatId, displayName, username, "offline", null, false, 0,
+                                        false, false, null, null, null, null, null)), null);
+                    }
+
+                    @Override
+                    public ReadChatResponse readChat(
+                            long cid, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                        throw new UnsupportedOperationException();
+                    }
+                },
+                policyResolver,
+                availabilityPlanner,
+                wakeService,
+                new HermesWebhookClient(
+                        new HermesWebhookProperties(null, null, null, null, 0, null),
+                        HttpClient.newHttpClient(),
+                        JSON_MAPPER,
+                        clock),
+                contactSettingsService,
+                JSON_MAPPER,
+                clock);
     }
 
     private static IncomingBurstWebhookPayload burst(long chatId, long msgId, String text) {

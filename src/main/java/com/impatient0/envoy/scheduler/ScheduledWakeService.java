@@ -544,8 +544,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                 Instant rawWakeAt = wake.rawWakeAt() != null ? wake.rawWakeAt() : wake.wakeAt();
                 Instant baseInstant = rawWakeAt.isAfter(now) ? rawWakeAt : now;
                 WakeUrgency urgency = WakeUrgency.fromDbValue(wake.urgency());
-                Instant effectiveWakeAt = (urgency == WakeUrgency.EMERGENCY
-                        && policy.allowEmergencyQuietHoursBypass())
+                Instant effectiveWakeAt = shouldBypassQuietHours(wake.reason(), urgency, policy)
                         ? baseInstant
                         : availabilityPlanner.clampToAvailability(policy, chatId, baseInstant);
                 if (!effectiveWakeAt.equals(wake.wakeAt())) {
@@ -689,14 +688,13 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                     continue;
                 }
                 // Dispatch-time availability guard: direct policies.yaml mtime edits tightening
-                // quiet hours re-clamp non-emergency-bypass wakes instead of firing during quiet hours (ADR 0007 §3).
+                // quiet hours re-clamp non-bypass wakes instead of firing during quiet hours (ADR 0007 §3, ADR 0009 §1).
                 ContactSettings settings = contactSettingsService != null
                         ? contactSettingsService.getOrDefault(current.chatId())
                         : ContactSettings.defaultFor(current.chatId());
                 ResolvedPolicy policy = policyResolver.resolve(current.chatId(), settings.tags());
                 WakeUrgency urgency = WakeUrgency.fromDbValue(current.urgency());
-                boolean emergencyBypass = urgency == WakeUrgency.EMERGENCY
-                        && policy.allowEmergencyQuietHoursBypass();
+                boolean emergencyBypass = shouldBypassQuietHours(current.reason(), urgency, policy);
                 if (!emergencyBypass && !availabilityPlanner.isInsideAvailability(policy, current.chatId(), claimTime)) {
                     Instant rawWakeAt = current.rawWakeAt() != null ? current.rawWakeAt() : current.wakeAt();
                     Instant baseInstant = rawWakeAt.isAfter(claimTime) ? rawWakeAt : claimTime;
@@ -791,8 +789,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                     ? acceleratedRaw
                     : existingRawWakeAt;
             WakeUrgency mergedUrgency = WakeUrgency.max(WakeUrgency.fromDbValue(current.urgency()), classified);
-            Instant candidateWakeAt = (mergedUrgency == WakeUrgency.EMERGENCY
-                    && policy.allowEmergencyQuietHoursBypass())
+            Instant candidateWakeAt = shouldBypassQuietHours(current.reason(), mergedUrgency, policy)
                     ? nextRawWakeAt
                     : availabilityPlanner.clampToAvailability(policy, chatId, nextRawWakeAt);
             effectiveWakeAt = candidateWakeAt.isBefore(current.wakeAt()) ? candidateWakeAt : current.wakeAt();
@@ -815,6 +812,19 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                     effectiveWakeAt);
         }
         scheduleWakeupIfSoon(effectiveWakeAt, acceleratedAt);
+    }
+
+    private static boolean shouldBypassQuietHours(
+            String reason, WakeUrgency urgency, ResolvedPolicy policy) {
+        if (urgency != WakeUrgency.EMERGENCY) {
+            return false;
+        }
+        // ADR 0009 §1: allow_emergency_quiet_hours_bypass governs auto-detected incoming_burst
+        // emergencies only; owner-initiated immediate wakes (reason != "incoming_burst") always bypass.
+        if (reason != null && !reason.isBlank() && !REASON_INCOMING_BURST.equals(reason.strip())) {
+            return true;
+        }
+        return policy.allowEmergencyQuietHoursBypass();
     }
 
     private static String formatFocus(double focus) {
