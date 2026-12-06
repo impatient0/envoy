@@ -6,7 +6,7 @@ description: Defines the sparse leaf-path SQLite policy_overrides overlay (Compo
 
 ## Status
 
-Accepted (extends [ADR 0004](0004-policy-engine-media-pacing-and-missions.md), refines [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md) wake clamping, supersedes the `chat_settings.mode_override` column and 3-argument `PolicyResolver.resolve` seam of [ADR 0006](0006-envoy-owned-contact-settings-and-cadence-v1-2.md), and is extended by `/admin/api/pacing/**` and the 3-Tier Dashboard Pacing Workbench in [ADR 0008](0008-pacing-workbench-and-three-tier-focus.md)).
+Accepted (extends [ADR 0004](0004-policy-engine-media-pacing-and-missions.md), refines [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md) clamping, supersedes [ADR 0006](0006-envoy-owned-contact-settings-and-cadence-v1-2.md) `chat_settings.mode_override`, extended by [ADR 0008](0008-pacing-workbench-and-three-tier-focus.md) and [ADR 0009](0009-live-contact-monitor-and-control-plane.md)).
 
 ## Context
 
@@ -79,15 +79,17 @@ Flyway `V6` adds `raw_wake_at TEXT` to `scheduled_wakes` (backfilling existing r
 
 - `raw_wake_at` stores the immutable unclamped pickup/stagger instant (`now + pickupDelay` or `now + staggerDelay`, updated only on burst coalescing or urgency acceleration).
 - `wake_at` stores the materialized effective clamped instant.
-- Whenever `availability_windows`, `allow_emergency_quiet_hours_bypass`, `availability_jitter`, or a chat's `tags` change (or on `reload_policies`), `ScheduledWakeService.reclampPendingWakes(chatId)` (or `reclampAllPendingWakes()` for non-chat overrides) recomputes `wake_at` for each pending wake without mutating `raw_wake_at`:
+- Whenever availability fields or chat `tags` change (or on `reload_policies`), `ScheduledWakeService.reclampPendingWakes(chatId)` (or `reclampAllPendingWakes()`) recomputes `wake_at` without mutating `raw_wake_at` ([ADR 0009 §1](0009-live-contact-monitor-and-control-plane.md) exempts owner-initiated immediate wakes where `reason != "incoming_burst"`):
   ```text
   baseInstant = raw_wake_at.isAfter(now) ? raw_wake_at : now
-  effectiveWakeAt = (urgency == EMERGENCY && policy.allowEmergencyQuietHoursBypass())
+  bypassQuietHours = urgency == EMERGENCY
+      && (policy.allowEmergencyQuietHoursBypass() || reason != "incoming_burst")
+  effectiveWakeAt = bypassQuietHours
       ? baseInstant
       : availabilityPlanner.clampToAvailability(policy, chatId, baseInstant)
   ```
-  It persists the updated `wake_at` and calls `scheduleWakeupIfSoon(effectiveWakeAt, now)` so newly opened windows fire immediately via the fast-path timer, newly tightened windows push forward cleanly, and reverting a tightening snaps back to the exact original `raw_wake_at`.
-- `ScheduledWakeService.pollDueWakes()` additionally checks current availability before dispatching non-emergency-bypass wakes so direct `policies.yaml` `mtime` edits tightening quiet hours re-clamp instead of firing during quiet hours.
+  It persists `wake_at` and calls `scheduleWakeupIfSoon(effectiveWakeAt, now)` so newly opened windows fire immediately, tightened windows shift forward, and reverting restores `raw_wake_at`.
+- `ScheduledWakeService.pollDueWakes()` applies the same `bypassQuietHours` guard before dispatching so direct `policies.yaml` `mtime` edits tightening quiet hours re-clamp non-bypass wakes instead of firing during quiet hours.
 
 ### 4. Selective `/mcp` Policy Overrides & Owner Control Protocol `v1.3`
 
@@ -136,8 +138,8 @@ Envoy exposes a dedicated operator REST API under `/admin/api/**` backed directl
   frontend build and tests run independently via `npm --prefix frontend run build && npm --prefix frontend test`.
 - **Runtime UI toggle (`ENVOY_ADMIN_UI_ENABLED`, default `true`):**
   Setting `ENVOY_ADMIN_UI_ENABLED=false` (`envoy.admin.ui-enabled: false`) disables serving `/admin` SPA routes (`404`) while keeping `/admin/api/**` available whenever `ENVOY_ADMIN_TOKEN` is configured, avoiding a duplicated headless container image/tag matrix.
-- **Stage 3 Pacing Curve Fitting Workbench ([ADR 0008](0008-pacing-workbench-and-three-tier-focus.md)):**
-  Interactive 3-tier pacing simulation, session-cleaned `/mcp/ro` `get_pacing_history` ingestion, human-concept macro sliders, preview-only Auto-Fit (`/admin/api/pacing/**`), and zero-dependency SVG visualizations are specified in [ADR 0008](0008-pacing-workbench-and-three-tier-focus.md).
+- **Extensions:**
+  Stage 3 Pacing Workbench is specified in [ADR 0008](0008-pacing-workbench-and-three-tier-focus.md) and the Live Contact Monitor & Control Plane in [ADR 0009](0009-live-contact-monitor-and-control-plane.md).
 
 ### 7. Read-Only Last-Assembled 4-Block Prompt Inspector per Contact
 

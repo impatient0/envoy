@@ -57,6 +57,8 @@ concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative
 
 ## Operator UX & Policy Management
 
+- **Live Contact Monitor & Control Plane (`v1` + Cadence `v1.5` follow-ups)** ([ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
+  Adds an Envoy-only per-contact `Live Monitor` tab and control plane (`v1`: stealth `/mcp/ro` `read_chat` viewer with local media enrichment, live turn-phase/`noop`/error/scheduled-wake/focus/patience observability, inline Shadow Draft review, recent turn decision log, Force Wake with optional uncached Block 4 steering hint, granular abort and cache-session reset controls, `pauseChat` in-flight turn cancellation, and Envoy-local global live badges on `ContactsPage` and `OverviewPage`), followed post-`v1` by peer/Envoy typing status and clean `origin = "human"` brief manual takeover over Cadence Protocol `v1.5`.
 - **Dashboard Post-Launch Extensions (Owner Profile Editor & Model Picker)** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
   Extends the embedded 3-Tier Behavioral Control Dashboard with editable Owner Profile (`config/owner-profile.md`) management with Block 1 cache-invalidation awareness and a provider-backed search-as-you-type model picker (Read-only 4-Block Prompt Inspector and 3-Tier Pacing Workbench completed).
 - **Full Dashboard CRUD for Structural `policies.yaml` Entities (Profiles, Modifiers, & Toolpacks)** ([ADR 0004](adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):

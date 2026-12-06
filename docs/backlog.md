@@ -10,11 +10,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-*(None currently.)*
-
-## Ready, unblocked
-<!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
-
 - **Ignore symlinked `frontend/node_modules` in linked worktrees** ([`.gitignore`](../.gitignore)):
   - **Core files:**
     [`.gitignore`](../.gitignore).
@@ -22,15 +17,42 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
     Change `.gitignore` line 10 from `frontend/node_modules/` (trailing slash matches directories only) to `frontend/node_modules` so symlinked `frontend/node_modules` inside linked worktrees does not appear as untracked in `git status`.
   - **Verification:**
     `rig check-docs && rig reflow-docs --check`.
+- **Unconditional quiet-hours bypass for owner-initiated `"immediate"` proactive wakes** ([ADR 0009 §1](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0007 §3](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/owner-control-protocol.md`](owner-control-protocol.md)):
+  - **Core files:**
+    [`src/main/java/com/impatient0/envoy/scheduler/ScheduledWakeService.java`](../src/main/java/com/impatient0/envoy/scheduler/ScheduledWakeService.java), [`src/main/java/com/impatient0/envoy/mission/MissionService.java`](../src/main/java/com/impatient0/envoy/mission/MissionService.java).
+  - **Acceptance criteria:**
+    Update `ScheduledWakeService.reclampPendingWakes` and `ScheduledWakeService.pollDueWakes()` so explicit owner-initiated immediate wakes (`WakeUrgency.EMERGENCY` with `reason != "incoming_burst"`) always bypass quiet-hours clamping regardless of `policy.allowEmergencyQuietHoursBypass()`, while auto-detected incoming emergencies (`reason == "incoming_burst"` with `WakeUrgency.EMERGENCY`) continue to honor `policy.allowEmergencyQuietHoursBypass()`;
+    add unit tests covering both `reclampPendingWakes` and `pollDueWakes()` for `colleague`/`client` contacts (`allow_emergency_quiet_hours_bypass: false`) during quiet hours verifying `"immediate"` proactive wakes fire unclamped while auto-detected incoming `EMERGENCY` wakes still clamp.
+  - **Verification:**
+    `./mvnw test`.
+
+## Ready, unblocked
+<!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
+
+*(None currently.)*
 
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
 
-*(None currently.)*
+- **Peer & Envoy live typing status in Dashboard Live Monitor** ([ADR 0009 §4](adr/0009-live-contact-monitor-and-control-plane.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
+  - **Unblocking condition:**
+    Blocked until the Live Contact Monitor & Control Plane (`v1`) milestone lands on `main`;
+    Envoy-only peer `is_typing` plus inferred Envoy pre-typing/active-job status can ship immediately after `v1`, while exact connector-side `daemon_typing`, motor sub-phase (reading pause vs. active typing vs. yielding to peer typing vs. inter-bubble pause), and remaining viewport-hold duration additionally require a Cadence Protocol `v1.5` extension on `ReadChatResponse` synced to `tg-cadence`.
+- **Brief manual takeover / Dashboard message composer (`origin = "human"`)** ([ADR 0009 §4](adr/0009-live-contact-monitor-and-control-plane.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
+  - **Unblocking condition:**
+    Blocked until the Live Contact Monitor & Control Plane (`v1`) milestone lands on `main` and Cadence Protocol `v1.5` (plus `tg-cadence`) provides an explicit `origin = "human"` manual-send path that does not trigger `human_active_in_chat_recently` lockout, paired with a short composing-hold lock in Envoy so autonomous replies cannot race the operator mid-message.
 
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
 
+- **Live Contact Monitor & Control Plane (`v1` — Backend Wiring + Dashboard UI)** ([ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
+  - **Open decision:**
+    Architectural boundaries, Envoy-only zero-migration scope, and backend-first Gear 2 sequencing (with Dashboard UI as the final slice) are settled in [ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), sequenced immediately after the two `Do next` items land;
+    run `/ground` to lock the remaining slice-level details to `Open Decisions = 0` before dispatching:
+    - Exact `/admin/api/contacts/{chatId}/{live,messages,wake,cancel,session/evict}` and shadow-draft resolution REST DTO schemas, precondition/error responses, and lightweight Envoy-local global live-activity summary shape for `ContactsPage` and `OverviewPage`.
+    - Visibility-aware polling interval defaults, default stealth chat history window/pagination limits, and initial privacy-blur state.
+    - `Live Monitor` tab layout, visual hierarchy (status/focus/patience strip, stealth chat stream, inline shadow draft card, recent turn decision log, active directives peek, quick action controls), Contacts/Overview live badges, and UI-change-gate authorization.
+    - Concrete backend-first wave and slice split (runtime tracker + actor pause-cancel + wake/cancel/evict services → `/admin/api/**` live/messages/drafts controllers → React `Live Monitor` + Contacts/Overview UI).
 - **Owner Control Protocol `v2` `/mcp` Tool-Surface Consolidation (`16 -> ~11-12` tools)** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`docs/roadmap.md`](roadmap.md#owner-control-plane-decoupling)):
   - **Open decision:**
     Slice E4 (3-Tier Behavioral Control Dashboard) has landed on `main`;
@@ -48,10 +70,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
   - **Open decision:**
     `PromptResourceLoader` currently loads `config/owner-profile.md` once at startup from read-only `/app/config` into prompt-cache Block 1;
     decide whether Dashboard edits should live as a SQLite override layered over `config/owner-profile.md` (preserving `/app/config:ro`) and whether saving should immediately evict active `CacheSession`s or take effect on each chat's next cold wake.
-- **`"immediate"` proactive outreach vs. `allow_emergency_quiet_hours_bypass` quiet-hours clamping** ([`src/main/java/com/impatient0/envoy/mission/MissionService.java`](../src/main/java/com/impatient0/envoy/mission/MissionService.java), [`src/main/java/com/impatient0/envoy/scheduler/ScheduledWakeService.java`](../src/main/java/com/impatient0/envoy/scheduler/ScheduledWakeService.java), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
-  - **Open decision:**
-    `MissionService.scheduleOutreachWake` schedules `urgency = "immediate"` proactive wakes unclamped with `WakeUrgency.EMERGENCY`, whereas `ScheduledWakeService.reclampPendingWakes` and `pollDueWakes()`'s dispatch-time availability guard check `urgency == EMERGENCY && policy.allowEmergencyQuietHoursBypass()`, which re-clamps `"immediate"` wakes for contacts whose `allow_emergency_quiet_hours_bypass` is `false` (for example, `colleague` or `client`) during quiet hours;
-    decide whether owner-initiated `"immediate"` outreach should honor `allow_emergency_quiet_hours_bypass` at `dispatch_outreach` time or remain unconditionally exempt from quiet-hours clamping.
 
 ## Waiting on an external trigger
 <!-- Blocked on an upstream release, real-world usage data, or a measured bottleneck; must state the trigger metric or event. -->

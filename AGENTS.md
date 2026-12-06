@@ -162,6 +162,8 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
   [`docs/adr/0007-policy-overrides-admin-api-and-dashboard.md`](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md).
 - 3-tier behavioral `focus.*` inheritance (7 relationship-dependent fields), privacy-safe Cadence Protocol `v1.4` `/mcp/ro` `get_pacing_history` client with session-level daemon exclusion, human-concept macro wrapper & preview-only Auto-Fit behind `/admin/api/pacing/**`, and 3-tier Dashboard Pacing Workbench UI:
   [`docs/adr/0008-pacing-workbench-and-three-tier-focus.md`](docs/adr/0008-pacing-workbench-and-three-tier-focus.md).
+- Envoy-only Live Contact Monitor & Control Plane (stealth `/mcp/ro` `read_chat` viewer, live per-contact status/turn-phase/focus/patience/decision-log observability, inline shadow-draft review, Force Wake with optional Block 4 steering hint, granular abort/evict controls, `pauseChat` in-flight turn cancel fix) and unconditional quiet-hours bypass for owner-initiated `"immediate"` wakes:
+  [`docs/adr/0009-live-contact-monitor-and-control-plane.md`](docs/adr/0009-live-contact-monitor-and-control-plane.md).
 
 ## Domain & Java 25 Engineering Invariants
 
