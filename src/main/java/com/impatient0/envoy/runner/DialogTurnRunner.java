@@ -2306,7 +2306,12 @@ public final class DialogTurnRunner implements TurnHandler {
                         yield ToolExecutionOutcome.error("{\"error\":\"text must contain at least one non-blank bubble\"}");
                     }
                     Boolean markRead = asBoolean(args.get("mark_read"));
-                    Long replyTo = asLong(args.get("reply_to_msg_id"));
+                    Object rawReplyTo = args.get("reply_to_msg_id");
+                    Long replyTo = asLong(rawReplyTo);
+                    if (rawReplyTo != null && (replyTo == null || replyTo <= 0L)) {
+                        yield ToolExecutionOutcome.error(
+                                "{\"error\":\"reply_to_msg_id must be a positive integer message ID\"}");
+                    }
                     // ADR 0005 §2, §4: Classify post-send pacing outside the persona LLM and inject
                     // survival-sampled viewport hold & offline linger durations into /mcp/dialog.
                     TurnPacingClassifier.PacingDecision pacing = turnPacingClassifier.classify(
@@ -2650,15 +2655,22 @@ public final class DialogTurnRunner implements TurnHandler {
         }
     }
 
-    private static Long asLong(Object value) {
+    static Long asLong(Object value) {
         if (value == null) {
             return null;
         }
         if (value instanceof Number n) {
             return n.longValue();
         }
+        String text = value.toString().trim();
+        if (text.startsWith("#")) {
+            text = text.substring(1).trim();
+        }
+        if (text.isEmpty()) {
+            return null;
+        }
         try {
-            return Long.parseLong(value.toString().trim());
+            return Long.parseLong(text);
         } catch (NumberFormatException ex) {
             return null;
         }

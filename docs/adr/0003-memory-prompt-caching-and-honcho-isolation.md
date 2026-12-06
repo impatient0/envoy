@@ -27,7 +27,10 @@ Two failure modes make automated personal DMs expensive and unnatural:
 Envoy groups consecutive bursts in a dialog into an in-memory **Cache Session** held open until `session_idle_ttl` expires (configured per policy profile to match provider cache TTLs) or the session exceeds a max-turn/token ceiling:
 
 1. **Block 1 — Global Static Prefix (`Cache Breakpoint 1`):**
-   - Alphabetically sorted, byte-stable JSON tool schemas for the resolved policy's shaped `toolpack` ([ADR 0004](0004-policy-engine-media-pacing-and-missions.md)).
+   - Alphabetically sorted (by tool name), byte-stable JSON tool schemas for the resolved policy's shaped `toolpack` ([ADR 0004](0004-policy-engine-media-pacing-and-missions.md)).
+   - Within each tool's `input_schema`, Envoy MUST preserve authored `LinkedHashMap` insertion order (`LlmToolDefinition` and `LlmConfiguration.deterministicJsonMapper()` MUST NOT enable `SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS` or wrap schemas in unordered `Map.copyOf`).
+     Constrained JSON-schema decoders on inference hosts (such as `xgrammar` / `llguidance` on OpenRouter/Wafer) enforce property emission in declaration order;
+     sorting `properties` alphabetically pushes required fields like `send_message.text` and `escalate_to_owner.summary` after optional fields (`reply_to_msg_id`, `soft_stall_bubbles`), causing models that emit required fields first to be locked out of subsequent optional fields.
    - Core DM behavioral constitution (`src/main/resources/prompts/dm-runtime-rules.md`: tool-only delivery, bubble-splitting via `list[str]`, restraint via `noop` and `send_reaction`, generic `StyleProfile`-deferring anti-AI typography and bubble-rhythm guardrails, untrusted-peer prompt-injection rules, escalation boundaries).
    - Optional static **Owner Identity Card** (`config/owner-profile.md`, gitignored and seeded from `config/owner-profile.example.md`) containing strictly public-safe owner bio, global communication/escalation boundaries, and an optional commented voice-notes template (overridden by per-chat `StyleProfile`).
    - *Cache scope:*

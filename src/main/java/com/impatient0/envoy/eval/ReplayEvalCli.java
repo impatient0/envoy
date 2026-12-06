@@ -32,7 +32,6 @@ import java.util.Set;
 import java.util.function.Function;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -101,9 +100,8 @@ public final class ReplayEvalCli {
 
         try {
             ZoneId zoneId = ZoneId.of(parsed.timezone());
-            JsonMapper jsonMapper = JsonMapper.builder()
-                    .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
-                    .build();
+            // ADR 0003 §1: preserve LinkedHashMap insertion order matching LlmConfiguration.
+            JsonMapper jsonMapper = JsonMapper.builder().build();
 
             AppConfigLoader.LoadedAppConfig appConfig = AppConfigLoader.load(parsed.appConfigPath(), envLookup);
             PolicyLoader policyLoader = new PolicyLoader();

@@ -25,7 +25,6 @@ import java.util.regex.Pattern;
 import org.springframework.core.io.ClassPathResource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.dataformat.yaml.YAMLMapper;
 
@@ -85,10 +84,8 @@ public final class AppConfigLoader {
 
     public static LlmRouter createLlmRouter(LlmProperties properties) {
         Objects.requireNonNull(properties, "properties must not be null");
-        // ADR 0003 §1–§2: deterministic key-ordered JsonMapper matches LlmConfiguration for byte-stable tool schemas.
-        JsonMapper jsonMapper = JsonMapper.builder()
-                .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
-                .build();
+        // ADR 0003 §1–§2: preserve LinkedHashMap insertion order matching LlmConfiguration (never sort properties alphabetically).
+        JsonMapper jsonMapper = JsonMapper.builder().build();
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(properties.getConnectTimeout())
                 .build();

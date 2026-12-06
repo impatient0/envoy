@@ -4,7 +4,6 @@ import java.net.http.HttpClient;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -41,11 +40,11 @@ public class LlmConfiguration {
     }
 
     /**
-     * Produces byte-stable JSON with sorted map keys so Block 1 tool schemas never drift across restarts (ADR 0003 §1).
+     * Produces byte-stable JSON preserving {@code LinkedHashMap} insertion order so Block 1 tool schemas
+     * never drift across restarts while keeping authored required-first {@code properties} order intact for
+     * schema-order constrained decoders (ADR 0003 §1).
      */
     static JsonMapper deterministicJsonMapper() {
-        return JsonMapper.builder()
-                .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
-                .build();
+        return JsonMapper.builder().build();
     }
 }

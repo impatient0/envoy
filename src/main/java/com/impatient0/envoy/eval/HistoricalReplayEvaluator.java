@@ -1083,8 +1083,15 @@ public final class HistoricalReplayEvaluator {
         if (value instanceof Number n) {
             return n.longValue();
         }
+        String text = value.toString().trim();
+        if (text.startsWith("#")) {
+            text = text.substring(1).trim();
+        }
+        if (text.isEmpty()) {
+            return null;
+        }
         try {
-            return Long.parseLong(value.toString().trim());
+            return Long.parseLong(text);
         } catch (NumberFormatException ex) {
             return null;
         }

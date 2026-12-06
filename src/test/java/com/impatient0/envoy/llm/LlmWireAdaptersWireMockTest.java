@@ -22,15 +22,13 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import com.impatient0.envoy.runner.DialogToolCatalog;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 class LlmWireAdaptersWireMockTest {
 
-    private static final JsonMapper JSON_MAPPER = JsonMapper.builder()
-            .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
-            .build();
+    private static final JsonMapper JSON_MAPPER = LlmConfiguration.deterministicJsonMapper();
 
     @RegisterExtension
     static WireMockExtension wireMock = WireMockExtension.newInstance()
@@ -928,6 +926,62 @@ class LlmWireAdaptersWireMockTest {
                                   "usage": { "prompt_tokens": 10, "completion_tokens": 2 }
                                 }
                                 """)));
+    }
+
+    @Test
+    void openAiWireAdapterPreservesCatalogToolSchemaPropertyInsertionOrder() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-order-1",
+                                  "model": "moonshotai/kimi-k3.1-pro",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": null,
+                                      "tool_calls": [{
+                                        "id": "send_message:0",
+                                        "type": "function",
+                                        "function": {
+                                          "name": "send_message",
+                                          "arguments": "{\\"text\\":[\\"ok\\"],\\"reply_to_msg_id\\":862321}"
+                                        }
+                                      }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                  }],
+                                  "usage": {"prompt_tokens": 100, "completion_tokens": 20}
+                                }
+                                """)));
+
+        DialogToolCatalog catalog = new DialogToolCatalog();
+        List<LlmToolDefinition> tools = catalog.resolve(List.of("escalate_to_owner", "send_message"));
+        LlmRequest req = new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "moonshotai/kimi-k3.1-pro",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.LOW,
+                tools,
+                List.of(new PromptBlock("Block 1", true)),
+                List.of(LlmMessage.userText("hi")),
+                1024);
+
+        LlmResponse resp = router.complete(req);
+        assertThat(resp.toolCalls()).hasSize(1);
+        assertThat(resp.toolCalls().getFirst().arguments()).containsEntry("reply_to_msg_id", 862321);
+
+        String sentBody = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
+        JsonNode root = JSON_MAPPER.readTree(sentBody);
+        JsonNode escalateProps = root.path("tools").get(0).path("function").path("parameters").path("properties");
+        assertThat(escalateProps.propertyNames())
+                .containsExactly("reason", "summary", "suggested_reply", "soft_stall_bubbles");
+        JsonNode sendProps = root.path("tools").get(1).path("function").path("parameters").path("properties");
+        assertThat(sendProps.propertyNames())
+                .containsExactly("text", "reply_to_msg_id", "mark_read");
     }
 
     private static LlmRequest withRequestTimeout(LlmRequest base, Duration timeout) {

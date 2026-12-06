@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ByteArrayResource;
-import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 class DialogToolCatalogTest {
@@ -89,17 +88,39 @@ class DialogToolCatalogTest {
     }
 
     @Test
-    void producesByteStableJsonAcrossCatalogInstances() {
-        JsonMapper deterministicMapper = JsonMapper.builder()
-                .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
-                .build();
+    void producesByteStableJsonAndPreservesAuthoredPropertyOrderAcrossCatalogInstances() {
+        // ADR 0003 §1: byte stability comes from LinkedHashMap insertion order, never ORDER_MAP_ENTRIES_BY_KEYS.
+        JsonMapper insertionOrderMapper = JsonMapper.builder().build();
 
         DialogToolCatalog first = new DialogToolCatalog();
         DialogToolCatalog second = new DialogToolCatalog();
 
-        String json1 = deterministicMapper.writeValueAsString(first.resolve(EXPECTED_RUNTIME_TOOLS));
-        String json2 = deterministicMapper.writeValueAsString(second.resolve(EXPECTED_RUNTIME_TOOLS));
+        String json1 = insertionOrderMapper.writeValueAsString(first.resolve(EXPECTED_RUNTIME_TOOLS));
+        String json2 = insertionOrderMapper.writeValueAsString(second.resolve(EXPECTED_RUNTIME_TOOLS));
         assertThat(json1).isEqualTo(json2);
+
+        String sendMessageJson = insertionOrderMapper.writeValueAsString(first.resolve(List.of("send_message")));
+        assertThat(sendMessageJson.indexOf("\"text\""))
+                .isGreaterThan(-1)
+                .isLessThan(sendMessageJson.indexOf("\"reply_to_msg_id\""));
+        assertThat(sendMessageJson.indexOf("\"reply_to_msg_id\""))
+                .isLessThan(sendMessageJson.indexOf("\"mark_read\""));
+
+        String escalateJson = insertionOrderMapper.writeValueAsString(first.resolve(List.of("escalate_to_owner")));
+        assertThat(escalateJson.indexOf("\"reason\""))
+                .isGreaterThan(-1)
+                .isLessThan(escalateJson.indexOf("\"summary\""));
+        assertThat(escalateJson.indexOf("\"summary\""))
+                .isLessThan(escalateJson.indexOf("\"suggested_reply\""));
+        assertThat(escalateJson.indexOf("\"suggested_reply\""))
+                .isLessThan(escalateJson.indexOf("\"soft_stall_bubbles\""));
+
+        String reactionJson = insertionOrderMapper.writeValueAsString(first.resolve(List.of("send_reaction")));
+        assertThat(reactionJson.indexOf("\"msg_id\""))
+                .isGreaterThan(-1)
+                .isLessThan(reactionJson.indexOf("\"emoji\""));
+        assertThat(reactionJson.indexOf("\"emoji\""))
+                .isLessThan(reactionJson.indexOf("\"mark_read\""));
     }
 
     @Test
