@@ -10,17 +10,7 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **Live Monitor `v1` — Slice LM3: React Dashboard `Live Monitor` Tab + Contacts & Overview Live UI** (Wave 3, Gear 1 interactive pairing + live preview; [ADR 0009 §3](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0007 §6–§7](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
-  - **Core files:**
-    [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/features/contacts/ContactDetailPage.tsx`](../frontend/src/features/contacts/ContactDetailPage.tsx), [`frontend/src/features/contacts/ContactsPage.tsx`](../frontend/src/features/contacts/ContactsPage.tsx), [`frontend/src/features/overview/OverviewPage.tsx`](../frontend/src/features/overview/OverviewPage.tsx).
-  - **Acceptance criteria:**
-    Add typed API bindings for all LM2 endpoints and a visibility-aware polling hook (`3s` on `Live Monitor`, `5s` on `ContactsPage`/`OverviewPage`, pausing when `document.hidden` or off-tab);
-    sync `ContactDetailPage` `UnderlineTabs` with `?tab=live|policy|prompt|pacing` (`Live Monitor | Policy & Identity | Prompt Inspector | Pacing Workbench`, default `Policy & Identity` unless `?tab=live`);
-    implement `LiveMonitorTab` with Option A layout (top Status/Focus/Patience/Controls strip, 60/40 responsive split with default-blurred Stealth Chat Stream + inline Shadow Draft review card on the left and Recent Turn Decision Log with `"View in Prompt Inspector"` jump + Pending Wake & Active Directives peek on the right);
-    add live activity badges + `"Live / Active"` filter chip on `ContactsPage` and clickable KPI drill-downs on `OverviewPage` linking to `/contacts/:chatId?tab=live`;
-    inspect live in browser preview before finalizing.
-  - **Verification:**
-    `npm --prefix frontend test && npm --prefix frontend run build`.
+*(None currently.)*
 
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
@@ -30,16 +20,18 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
 
-- **Peer & Envoy live typing status, SSE live push, and high-frequency signals in Dashboard Live Monitor** ([ADR 0009 §4](adr/0009-live-contact-monitor-and-control-plane.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
-  - **Unblocking condition:**
-    Blocked until the Live Contact Monitor & Control Plane (`v1`) milestone lands on `main`;
-    adds additive SSE streaming (`GET /admin/api/contacts/{chatId}/live/stream`, async-aware `EnvoyAdminAuthFilter`, `X-Accel-Buffering: no`, heartbeats) paired with Envoy-only peer `is_typing`, inferred Envoy pre-typing/active-job status, and sub-second tool-phase transitions immediately after `v1`, while exact connector-side `daemon_typing`, motor sub-phase (reading pause vs. active typing vs. yielding to peer typing vs. inter-bubble pause), and remaining viewport-hold duration additionally require a Cadence Protocol `v1.5` extension on `ReadChatResponse` synced to `tg-cadence`.
 - **Brief manual takeover / Dashboard message composer (`origin = "human"`)** ([ADR 0009 §4](adr/0009-live-contact-monitor-and-control-plane.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
   - **Unblocking condition:**
-    Blocked until the Live Contact Monitor & Control Plane (`v1`) milestone lands on `main` and Cadence Protocol `v1.5` (plus `tg-cadence`) provides an explicit `origin = "human"` manual-send path that does not trigger `human_active_in_chat_recently` lockout, paired with a short composing-hold lock in Envoy so autonomous replies cannot race the operator mid-message.
+    Live Monitor `v1` has landed on `main`;
+    remains gated until Cadence Protocol `v1.5` (plus `tg-cadence`) provides an explicit `origin = "human"` manual-send path that does not trigger `human_active_in_chat_recently` lockout, paired with a short composing-hold lock in Envoy so autonomous replies cannot race the operator mid-message.
 
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
+
+- **Peer & Envoy live typing status, SSE live push, and high-frequency signals in Dashboard Live Monitor** ([ADR 0009 §4](adr/0009-live-contact-monitor-and-control-plane.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
+  - **Open decision:**
+    Live Monitor `v1` has landed on `main`, unblocking Envoy-only SSE push (`GET /admin/api/contacts/{chatId}/live/stream`, async-aware `EnvoyAdminAuthFilter`, `X-Accel-Buffering: no`, heartbeats) paired with peer `is_typing`, inferred Envoy pre-typing/active-job status, and sub-second tool-phase transitions;
+    run `/ground` to lock the SSE event taxonomy and decide whether to ship the Envoy-only SSE + peer typing slice now or batch it with the Cadence Protocol `v1.5` `ReadChatResponse` extension (`daemon_typing`, motor sub-phase, remaining viewport-hold countdown) synced to `tg-cadence`.
 
 - **Owner Control Protocol `v2` `/mcp` Tool-Surface Consolidation (`16 -> ~11-12` tools)** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`docs/roadmap.md`](roadmap.md#owner-control-plane-decoupling)):
   - **Open decision:**
