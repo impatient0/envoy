@@ -57,14 +57,18 @@ concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative
 
 ## Operator UX & Policy Management
 
-- **Dashboard Post-Launch Extensions (Pacing Workbench, Owner Profile, & Live Prompt Inspection)** ([ADR 0005](adr/0005-focus-pacing-and-cross-repo-delay-boundary.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
-  Extends the embedded 3-Tier Behavioral Control Dashboard with interactive pacing curve fitting and auto-fit (gated on the companion `tg-cadence` `/mcp/ro` pacing-history helper), editable Owner Profile (`config/owner-profile.md`) management with Block 1 cache-invalidation awareness, and read-only inspection of the last-assembled 4-block system prompt per contact.
+- **Dashboard Post-Launch Extensions (Owner Profile Editor & Model Picker)** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
+  Extends the embedded 3-Tier Behavioral Control Dashboard with editable Owner Profile (`config/owner-profile.md`) management with Block 1 cache-invalidation awareness and a provider-backed search-as-you-type model picker (Read-only 4-Block Prompt Inspector and 3-Tier Pacing Workbench completed).
 - **Full Dashboard CRUD for Structural `policies.yaml` Entities (Profiles, Modifiers, & Toolpacks)** ([ADR 0004](adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
   Gradually eliminates remaining `policies.yaml`-only and read-only surfaces in the Dashboard so operators can create and delete `primary_profiles` and `modifiers`, create and edit `toolpacks`, and manage any remaining YAML-only settings directly from the control panel.
   Requires amending [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)'s overlay-only structural boundary via `/ground` to define how SQLite-created/deleted entities and toolpack edits coexist with `/app/config/policies.yaml:ro` baselines, hot reloads, and drift quarantine.
   Both backend validation and the Dashboard UI must strictly prevent adding `ToolpackShaper.FORBIDDEN_LLM_TOOLS` (`get_job_status`, `get_message_media`, `leave_chat`, `cancel_outbound_jobs`) to any toolpack and keep toolpacks unreachable from `/mcp` (optional advisory UI warnings for empty or unusual toolpacks may be considered during grounding).
 
 ## Completed Milestones
+
+- **3-Tier GUI Pacing Curve Fitting & Auto-Fit Workbench (Waves 1–3, `P1a`–`P3`)** ([ADR 0008](adr/0008-pacing-workbench-and-three-tier-focus.md), [ADR 0005](adr/0005-focus-pacing-and-cross-repo-delay-boundary.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
+  Completed across three waves:
+  3-tier behavioral `focus.*` inheritance (7 relationship-dependent fields across `defaults` → `primary_profile` → `modifier` → `chat`), `/mcp/ro` `get_pacing_history` client (`TG_CADENCE_RO_TOKEN`) with loopback interop, session-level `origin == "daemon"` exclusion (`>= 1h` idle boundaries, per-session baseline reset, unbiased duty-cycle denominator), human-concept macro mapping (`Cold Pickup Range`, `Chat Engagement`, `Warm-Up Eagerness`) & preview-only bounded Auto-Fit (`KS + 0.15 * log10_W1 + 0.01 * anchor_L2`) behind `/admin/api/pacing/{simulate,autofit}` with warning-only 2-level sufficiency guardrails and 5m LRU history cache, and the zero-dependency React SVG 3-Tier Pacing Workbench UI (shared `UnderlineTabs`, live throttled sliders, animated log-scale ECDF with Saved Baseline ghost curve, quantile & regime strip, and on-demand 3-track single-seed Timeline Inspector).
 
 - **3-Tier Behavioral Control Dashboard (Stages 1–2, Waves 1–4, E1–E4)** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`docs/deployment.md`](deployment.md)):
   Completed across four waves:

@@ -10,16 +10,7 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **Pacing Workbench Wave 3 (`P3`): Frontend 3-Tier Pacing Workbench UI** ([ADR 0008 §3–§4](adr/0008-pacing-workbench-and-three-tier-focus.md)):
-  - **Gear & Wave:**
-    Gear 1 (Interactive Pairing), Wave 3 (unblocked — Waves 1–2 `P1a`, `P1b`, and `P2` merged to `main`).
-  - **Core files:**
-    [`frontend/src/ui/primitives/index.ts`](../frontend/src/ui/primitives/index.ts), [`frontend/src/features/policies/TierPages.tsx`](../frontend/src/features/policies/TierPages.tsx), [`frontend/src/features/contacts/ContactDetailPage.tsx`](../frontend/src/features/contacts/ContactDetailPage.tsx), [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts).
-  - **Acceptance criteria:**
-    - Extract shared `UnderlineTabs` (`role="tablist"`) and mount `Pacing Workbench` consistently across Global Defaults (`Policy | Pacing Workbench`), Primary Profiles (below profile `SegmentedTabs`: `Policy | Pacing Workbench`), and Contact Detail (`Policy & Identity | Prompt Inspector | Pacing Workbench`).
-    - Implement human-concept sliders (`Cold Pickup Range`, `Chat Engagement`, `Warm-Up Eagerness`, plus manual context controls and expandable Advanced/Raw Fields drawer), lookback selector (`30d | 90d | 180d | All`), Refresh History control, warning-only 2-level sufficiency banners with clean/excluded session counts, preview-only Auto-Fit with explicit leaf-diff Save modal (`PATCH /admin/api/policies/{scopeType}/{scopeKey}`), and zero-dependency theme-aware React SVG charts (Log-Scale ECDF, Quantile & Regime Strip, Single-Seed 3-Track Timeline Inspector with session jump and quiet-hours shading).
-  - **Verification:**
-    `npm --prefix frontend test && npm --prefix frontend run build && ./mvnw test && rig check-docs && rig reflow-docs --check`.
+*(None — 3-Tier GUI Pacing Curve Fitting & Auto-Fit Workbench Waves 1–3 (`P1a`, `P1b`, `P2`, `P3`) completed and merged to `main`.)*
 
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
