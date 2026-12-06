@@ -376,7 +376,7 @@ class AdminRestApiMockMvcTest {
 
         ContactControlService.ContactSummary patchedSummary = new ContactControlService.ContactSummary(
                 1001L, true, List.of("friend"), "friend", "shadow_draft", false, "Alice", "alice",
-                "shadow_draft", "alice_peer", null, null, 0, List.of("10:00-23:30"), true, null, null);
+                "shadow_draft", "alice_peer", null, null, 0, 1795975805L, List.of("10:00-23:30"), true, null, null);
         when(contactSettingsService.updateSettings(
                         eq(1001L), eq(List.of("friend")), eq(PolicyMode.SHADOW_DRAFT), eq(false),
                         eq("alice_peer"), eq(false), eq("admin")))
@@ -531,6 +531,7 @@ class AdminRestApiMockMvcTest {
                 null,
                 null,
                 0,
+                1795975805L,
                 List.of("09:00-23:00"),
                 true,
                 null,

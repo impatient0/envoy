@@ -10,6 +10,7 @@ import type {
   ContactPromptResponse,
   ContactSummary,
   DiscardDraftResult,
+  FavoriteContactsResponse,
   ForceWakeResult,
   GlobalLiveSummaryResponse,
   JsonValue,
@@ -43,7 +44,7 @@ export class AdminApiError extends Error {
 async function requestJson<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: unknown;
     includeCsrf?: boolean;
   } = {},
@@ -187,6 +188,17 @@ export const adminApi = {
     }
     const qs = search.toString();
     return requestJson<ContactListResponse>(`/admin/api/contacts${qs ? `?${qs}` : ''}`);
+  },
+
+  getFavoriteContacts(): Promise<FavoriteContactsResponse> {
+    return requestJson<FavoriteContactsResponse>('/admin/api/contacts/favorites');
+  },
+
+  updateFavoriteContacts(chatIds: number[]): Promise<FavoriteContactsResponse> {
+    return requestJson<FavoriteContactsResponse>('/admin/api/contacts/favorites', {
+      method: 'PUT',
+      body: { chat_ids: chatIds },
+    });
   },
 
   getContact(chatId: number): Promise<ContactDetailResponse> {

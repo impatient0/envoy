@@ -1,6 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Activity, ChevronRight, Search } from 'lucide-react';
+import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import { Activity, ChevronRight, GripVertical, Search, Star } from 'lucide-react';
 import { adminApi, AdminApiError } from '../../api/client';
 import type {
   ActiveChatSummary,
@@ -24,6 +40,15 @@ import {
   type SelectOption,
 } from '../../ui/primitives';
 import { formatLiveState } from '../live/liveFormatters';
+import {
+  CONTACT_SORT_OPTIONS,
+  formatRelativeInteraction,
+  loadStoredContactSort,
+  partitionAndSortContacts,
+  reorderVisibleFavorites,
+  saveStoredContactSort,
+  type ContactSortMode,
+} from './contactsSort';
 
 const SUMMARY_POLL_MS = 5000;
 
@@ -39,6 +64,204 @@ function modeTone(mode: string): BadgeTone {
   }
 }
 
+interface ContactRowProps {
+  contact: ContactSummary;
+  pinned: boolean;
+  overrides: number;
+  busy: boolean;
+  live: ActiveChatSummary | undefined;
+  onToggleFavorite: (chatId: number) => void;
+  onOpenContact: (chatId: number) => void;
+  onOpenLive: (chatId: number) => void;
+  onPauseOrResume: (contact: ContactSummary) => void;
+  dragHandle?: React.ReactNode;
+  rowRef?: React.Ref<HTMLDivElement>;
+  rowStyle?: CSSProperties;
+  isDragging?: boolean;
+}
+
+function ContactRow({
+  contact,
+  pinned,
+  overrides,
+  busy,
+  live,
+  onToggleFavorite,
+  onOpenContact,
+  onOpenLive,
+  onPauseOrResume,
+  dragHandle,
+  rowRef,
+  rowStyle,
+  isDragging = false,
+}: ContactRowProps) {
+  const liveState = live
+    ? formatLiveState(live.state, live.active_phase, live.next_pending_wake_at)
+    : null;
+  const relativeLast = formatRelativeInteraction(contact.last_message_at);
+  const fullLastTitle =
+    contact.last_message_at != null
+      ? new Date(contact.last_message_at * 1000).toLocaleString()
+      : undefined;
+  const labelName = contact.display_name || String(contact.chat_id);
+
+  return (
+    <div
+      ref={rowRef}
+      style={rowStyle}
+      data-testid={`contact-row-${contact.chat_id}`}
+      className={`px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 transition-colors ${
+        isDragging
+          ? 'bg-[var(--surface-elevated)] shadow-sm opacity-90 relative z-10'
+          : 'hover:bg-[var(--surface-subtle)]/55'
+      }`}
+    >
+      <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+        {dragHandle}
+
+        <button
+          type="button"
+          onClick={() => onToggleFavorite(contact.chat_id)}
+          aria-label={pinned ? `Unpin ${labelName}` : `Pin ${labelName}`}
+          aria-pressed={pinned}
+          title={pinned ? 'Unpin from favorites' : 'Pin to top'}
+          className={`p-1 rounded-md transition-colors cursor-pointer shrink-0 ${
+            pinned
+              ? 'text-amber-500 hover:text-amber-600'
+              : 'text-[var(--ink-muted)] hover:text-amber-500'
+          }`}
+        >
+          <Star className={`w-4 h-4 ${pinned ? 'fill-current' : ''}`} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onOpenContact(contact.chat_id)}
+          className="flex-1 min-w-0 text-left space-y-1.5 cursor-pointer"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-semibold text-[var(--ink-primary)]">
+              {contact.display_name || `Chat ${contact.chat_id}`}
+            </span>
+            <span className="text-xs font-mono text-[var(--ink-muted)]">
+              {contact.username ? `@${contact.username} · ` : ''}
+              {contact.chat_id}
+            </span>
+            {relativeLast ? (
+              <span
+                className="text-xs text-[var(--ink-muted)]"
+                title={fullLastTitle ? `Last message: ${fullLastTitle}` : undefined}
+              >
+                · {relativeLast}
+              </span>
+            ) : null}
+            <Badge tone={modeTone(contact.policy_mode)}>{contact.policy_mode}</Badge>
+            {contact.autonomy_paused ? (
+              <Badge tone="warn" title={contact.autonomy_paused_reason ?? 'Paused'}>
+                Paused
+              </Badge>
+            ) : null}
+            {live && liveState ? (
+              <Badge tone={liveState.tone}>{liveState.label}</Badge>
+            ) : null}
+            {live && live.pending_draft_count > 0 ? (
+              <Badge tone="override" mono>
+                {live.pending_draft_count} draft
+                {live.pending_draft_count === 1 ? '' : 's'}
+              </Badge>
+            ) : null}
+            {live && live.focus > 0.05 ? (
+              <Badge tone="neutral" mono>
+                Focus {live.focus.toFixed(2)}
+              </Badge>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {contact.tags.length > 0 ? (
+              contact.tags.map((tag) => (
+                <Badge key={tag} tone="neutral">
+                  {tag}
+                </Badge>
+              ))
+            ) : (
+              <Badge tone="neutral">untagged</Badge>
+            )}
+            {contact.availability_windows.length > 0 ? (
+              <Badge tone="neutral" mono>
+                {contact.availability_windows.join(', ')}
+              </Badge>
+            ) : null}
+            {overrides > 0 ? (
+              <Badge tone="override">
+                {overrides} chat override{overrides === 1 ? '' : 's'}
+              </Badge>
+            ) : null}
+          </div>
+        </button>
+      </div>
+
+      <div className="flex items-center gap-2 shrink-0">
+        <Button
+          variant="ghost"
+          size="sm"
+          icon={<Activity className="w-3.5 h-3.5" />}
+          aria-label={`Live monitor for ${labelName}`}
+          onClick={() => onOpenLive(contact.chat_id)}
+        >
+          Live
+        </Button>
+        <PauseResumeButton
+          paused={contact.autonomy_paused}
+          loading={busy}
+          onClick={() => onPauseOrResume(contact)}
+        />
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={`Open ${labelName}`}
+          onClick={() => onOpenContact(contact.chat_id)}
+        >
+          <ChevronRight className="w-4 h-4" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function SortablePinnedContactRow(props: Omit<ContactRowProps, 'pinned' | 'dragHandle' | 'rowRef' | 'rowStyle' | 'isDragging'>) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: props.contact.chat_id,
+  });
+  const style: CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+  };
+  const labelName = props.contact.display_name || String(props.contact.chat_id);
+
+  return (
+    <ContactRow
+      {...props}
+      pinned
+      rowRef={setNodeRef}
+      rowStyle={style}
+      isDragging={isDragging}
+      dragHandle={
+        <button
+          type="button"
+          {...attributes}
+          {...listeners}
+          aria-label={`Reorder ${labelName}`}
+          title="Drag to reorder favorite"
+          className="p-1 -ml-1 rounded-md text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-grab active:cursor-grabbing touch-none shrink-0"
+        >
+          <GripVertical className="w-4 h-4" />
+        </button>
+      }
+    />
+  );
+}
+
 export function ContactsPage({
   policies,
   onPoliciesRefresh,
@@ -49,12 +272,14 @@ export function ContactsPage({
   const navigate = useNavigate();
 
   const [contacts, setContacts] = useState<ContactSummary[]>([]);
+  const [favoriteChatIds, setFavoriteChatIds] = useState<number[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
   const [tagFilter, setTagFilter] = useState('');
   const [modeFilter, setModeFilter] = useState('');
+  const [sortMode, setSortMode] = useState<ContactSortMode>(loadStoredContactSort);
   const [pausedOnly, setPausedOnly] = useState(false);
   const [liveOnly, setLiveOnly] = useState(false);
   const [includeUnconfigured, setIncludeUnconfigured] = useState(false);
@@ -64,12 +289,20 @@ export function ContactsPage({
   const [pauseReason, setPauseReason] = useState('');
   const [mutatingChatId, setMutatingChatId] = useState<number | null>(null);
 
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
   const loadContacts = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const resp = await adminApi.listContacts({ includeUnconfigured });
       setContacts(resp.contacts);
+      if (Array.isArray(resp.favorite_chat_ids)) {
+        setFavoriteChatIds(resp.favorite_chat_ids);
+      }
     } catch (err) {
       setError(err instanceof AdminApiError ? err.message : 'Failed to load contacts');
     } finally {
@@ -142,6 +375,13 @@ export function ContactsPage({
     }
   }, [modeFilter, modeOptions]);
 
+  const handleSortChange = (next: string) => {
+    if (next === 'recent' || next === 'name' || next === 'id') {
+      setSortMode(next);
+      saveStoredContactSort(next);
+    }
+  };
+
   const filteredContacts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return contacts.filter((c) => {
@@ -156,6 +396,54 @@ export function ContactsPage({
       return idStr.includes(q) || name.includes(q) || user.includes(q);
     });
   }, [contacts, search, tagFilter, modeFilter, pausedOnly, liveOnly, liveByChatId]);
+
+  const { pinned: pinnedContacts, unpinned: unpinnedContacts } = useMemo(
+    () => partitionAndSortContacts(filteredContacts, favoriteChatIds, sortMode),
+    [filteredContacts, favoriteChatIds, sortMode],
+  );
+
+  const persistFavorites = useCallback(
+    async (nextIds: number[], previousIds: number[]) => {
+      setFavoriteChatIds(nextIds);
+      setError(null);
+      try {
+        const resp = await adminApi.updateFavoriteContacts(nextIds);
+        setFavoriteChatIds(resp.chat_ids);
+      } catch (err) {
+        setFavoriteChatIds(previousIds);
+        setError(err instanceof AdminApiError ? err.message : 'Failed to update favorites');
+      }
+    },
+    [],
+  );
+
+  const handleToggleFavorite = useCallback(
+    (chatId: number) => {
+      const previous = favoriteChatIds;
+      const next = previous.includes(chatId)
+        ? previous.filter((id) => id !== chatId)
+        : [...previous, chatId];
+      void persistFavorites(next, previous);
+    },
+    [favoriteChatIds, persistFavorites],
+  );
+
+  const handleFavoriteDragEnd = useCallback(
+    (event: DragEndEvent) => {
+      const { active, over } = event;
+      if (!over || active.id === over.id) {
+        return;
+      }
+      const activeId = Number(active.id);
+      const overId = Number(over.id);
+      const visibleIds = pinnedContacts.map((c) => c.chat_id);
+      const next = reorderVisibleFavorites(favoriteChatIds, visibleIds, activeId, overId);
+      if (next !== favoriteChatIds) {
+        void persistFavorites(next, favoriteChatIds);
+      }
+    },
+    [favoriteChatIds, pinnedContacts, persistFavorites],
+  );
 
   const countChatOverrides = (chatId: number): number => {
     const scope = policies?.chat_overrides[String(chatId)];
@@ -191,6 +479,15 @@ export function ContactsPage({
       setError(err instanceof AdminApiError ? err.message : 'Failed to resume contact');
     } finally {
       setMutatingChatId(null);
+    }
+  };
+
+  const handlePauseOrResume = (contact: ContactSummary) => {
+    if (contact.autonomy_paused) {
+      void handleResume(contact.chat_id);
+    } else {
+      setPauseTarget(contact);
+      setPauseReason('');
     }
   };
 
@@ -232,6 +529,15 @@ export function ContactsPage({
               options={modeOptions}
               onChange={setModeFilter}
               className="min-w-[144px]"
+            />
+
+            <Select
+              ariaLabel="Sort contacts"
+              size="sm"
+              value={sortMode}
+              options={CONTACT_SORT_OPTIONS}
+              onChange={handleSortChange}
+              className="min-w-[164px]"
             />
 
             <Button
@@ -280,111 +586,67 @@ export function ContactsPage({
               />
             </div>
           ) : (
-            <div className="divide-y divide-[var(--border-subtle)]">
-              {filteredContacts.map((contact) => {
-                const overrides = countChatOverrides(contact.chat_id);
-                const busy = mutatingChatId === contact.chat_id;
-                const live = liveByChatId.get(contact.chat_id);
-                const liveState = live
-                  ? formatLiveState(live.state, live.active_phase, live.next_pending_wake_at)
-                  : null;
-                return (
-                  <div
-                    key={contact.chat_id}
-                    className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-[var(--surface-subtle)]/55 transition-colors"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/contacts/${contact.chat_id}`)}
-                      className="flex-1 min-w-[220px] text-left space-y-1.5 cursor-pointer"
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-[var(--ink-primary)]">
-                          {contact.display_name || `Chat ${contact.chat_id}`}
-                        </span>
-                        <span className="text-xs font-mono text-[var(--ink-muted)]">
-                          {contact.username ? `@${contact.username} · ` : ''}
-                          {contact.chat_id}
-                        </span>
-                        <Badge tone={modeTone(contact.policy_mode)}>{contact.policy_mode}</Badge>
-                        {contact.autonomy_paused ? (
-                          <Badge tone="warn" title={contact.autonomy_paused_reason ?? 'Paused'}>
-                            Paused
-                          </Badge>
-                        ) : null}
-                        {live && liveState ? (
-                          <Badge tone={liveState.tone}>{liveState.label}</Badge>
-                        ) : null}
-                        {live && live.pending_draft_count > 0 ? (
-                          <Badge tone="override" mono>
-                            {live.pending_draft_count} draft
-                            {live.pending_draft_count === 1 ? '' : 's'}
-                          </Badge>
-                        ) : null}
-                        {live && live.focus > 0.05 ? (
-                          <Badge tone="neutral" mono>
-                            Focus {live.focus.toFixed(2)}
-                          </Badge>
-                        ) : null}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {contact.tags.length > 0 ? (
-                          contact.tags.map((tag) => (
-                            <Badge key={tag} tone="neutral">
-                              {tag}
-                            </Badge>
-                          ))
-                        ) : (
-                          <Badge tone="neutral">untagged</Badge>
-                        )}
-                        {contact.availability_windows.length > 0 ? (
-                          <Badge tone="neutral" mono>
-                            {contact.availability_windows.join(', ')}
-                          </Badge>
-                        ) : null}
-                        {overrides > 0 ? (
-                          <Badge tone="override">
-                            {overrides} chat override{overrides === 1 ? '' : 's'}
-                          </Badge>
-                        ) : null}
-                      </div>
-                    </button>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        icon={<Activity className="w-3.5 h-3.5" />}
-                        aria-label={`Live monitor for ${contact.display_name || contact.chat_id}`}
-                        onClick={() => navigate(`/contacts/${contact.chat_id}?tab=live`)}
-                      >
-                        Live
-                      </Button>
-                      <PauseResumeButton
-                        paused={contact.autonomy_paused}
-                        loading={busy}
-                        onClick={() => {
-                          if (contact.autonomy_paused) {
-                            void handleResume(contact.chat_id);
-                          } else {
-                            setPauseTarget(contact);
-                            setPauseReason('');
-                          }
-                        }}
-                      />
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`Open ${contact.display_name || contact.chat_id}`}
-                        onClick={() => navigate(`/contacts/${contact.chat_id}`)}
-                      >
-                        <ChevronRight className="w-4 h-4" />
-                      </Button>
-                    </div>
+            <div>
+              {pinnedContacts.length > 0 ? (
+                <div>
+                  <div className="px-5 py-1.5 bg-[var(--surface-subtle)]/70 border-b border-[var(--border-subtle)] flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
+                    <span>Pinned · {pinnedContacts.length}</span>
+                    <span className="normal-case tracking-normal font-normal">Drag to reorder</span>
                   </div>
-                );
-              })}
+                  <DndContext
+                    sensors={sensors}
+                    collisionDetection={closestCenter}
+                    onDragEnd={handleFavoriteDragEnd}
+                  >
+                    <SortableContext
+                      items={pinnedContacts.map((c) => c.chat_id)}
+                      strategy={verticalListSortingStrategy}
+                    >
+                      <div className="divide-y divide-[var(--border-subtle)]">
+                        {pinnedContacts.map((contact) => (
+                          <SortablePinnedContactRow
+                            key={contact.chat_id}
+                            contact={contact}
+                            overrides={countChatOverrides(contact.chat_id)}
+                            busy={mutatingChatId === contact.chat_id}
+                            live={liveByChatId.get(contact.chat_id)}
+                            onToggleFavorite={handleToggleFavorite}
+                            onOpenContact={(id) => navigate(`/contacts/${id}`)}
+                            onOpenLive={(id) => navigate(`/contacts/${id}?tab=live`)}
+                            onPauseOrResume={handlePauseOrResume}
+                          />
+                        ))}
+                      </div>
+                    </SortableContext>
+                  </DndContext>
+                </div>
+              ) : null}
+
+              {unpinnedContacts.length > 0 ? (
+                <div className={pinnedContacts.length > 0 ? 'border-t border-[var(--border-subtle)]' : ''}>
+                  {pinnedContacts.length > 0 ? (
+                    <div className="px-5 py-1.5 bg-[var(--surface-subtle)]/70 border-b border-[var(--border-subtle)] text-[11px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
+                      Contacts · {unpinnedContacts.length}
+                    </div>
+                  ) : null}
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {unpinnedContacts.map((contact) => (
+                      <ContactRow
+                        key={contact.chat_id}
+                        contact={contact}
+                        pinned={false}
+                        overrides={countChatOverrides(contact.chat_id)}
+                        busy={mutatingChatId === contact.chat_id}
+                        live={liveByChatId.get(contact.chat_id)}
+                        onToggleFavorite={handleToggleFavorite}
+                        onOpenContact={(id) => navigate(`/contacts/${id}`)}
+                        onOpenLive={(id) => navigate(`/contacts/${id}?tab=live`)}
+                        onPauseOrResume={handlePauseOrResume}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
           )}
         </div>
