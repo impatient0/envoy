@@ -10,7 +10,37 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-*(None currently.)*
+- **Live Monitor `v1` — Slice LM1: Runtime Tracking, Pause-Cancel & Live Control Primitives** (Wave 1, Gear 2; [ADR 0009 §3](adr/0009-live-contact-monitor-and-control-plane.md)):
+  - **Core files:**
+    [`src/main/java/com/impatient0/envoy/runner/DialogActorCoordinator.java`](../src/main/java/com/impatient0/envoy/runner/DialogActorCoordinator.java), [`src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java`](../src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java), [`src/main/java/com/impatient0/envoy/webhook/IncomingBurstSettler.java`](../src/main/java/com/impatient0/envoy/webhook/IncomingBurstSettler.java), [`src/main/java/com/impatient0/envoy/mission/ContactControlService.java`](../src/main/java/com/impatient0/envoy/mission/ContactControlService.java), [`src/main/java/com/impatient0/envoy/scheduler/ScheduledWakeService.java`](../src/main/java/com/impatient0/envoy/scheduler/ScheduledWakeService.java), [`src/main/java/com/impatient0/envoy/scheduler/FocusPacingEngine.java`](../src/main/java/com/impatient0/envoy/scheduler/FocusPacingEngine.java), [`src/main/java/com/impatient0/envoy/state/MediaArtifactRepository.java`](../src/main/java/com/impatient0/envoy/state/MediaArtifactRepository.java), [`src/main/java/com/impatient0/envoy/state/ShadowDraftRepository.java`](../src/main/java/com/impatient0/envoy/state/ShadowDraftRepository.java).
+  - **Acceptance criteria:**
+    Add bounded in-memory `ChatActivityTracker` (LRU cap `200`, phases `READING_CHAT`, `PROCESSING_MEDIA`, `CALLING_LLM(round, startedAt)`, `EXECUTING_TOOL(toolName, startedAt)`, `ESCALATING`, last `noop` reason + timestamp, last turn error/abort + timestamp) wired into `DialogTurnRunner`;
+    add read-only inspection (`isRunning`, `activeChatIds`, `pendingCount`) and granular `cancelChat(chatId)` on `DialogActorCoordinator`;
+    add `peekPendingBurst(chatId)`, `pendingChatIds()`, and `flushNow(chatId)` on `IncomingBurstSettler`;
+    wire `DialogActorCoordinator.cancelChat(chatId)` into `ContactControlService.pauseChat` so pausing cancels in-flight turns alongside burst timers, pending wakes, and `tg-cadence` outbound jobs;
+    add read-only focus/pickup/hold snapshot inspection on `FocusPacingEngine`, batch lookup `findByChatIdAndMsgIds` on `MediaArtifactRepository`, and `findAllPending` on `ShadowDraftRepository`;
+    implement Envoy-local live snapshot assembly, Force Wake (flushing pending burst / claiming pending wake / triggering fresh turn with optional `steering_hint` <= `500` chars in Block 4 `proactivePayloadJson`, bypassing quiet hours per [ADR 0009 §1](adr/0009-live-contact-monitor-and-control-plane.md), guarding `ignore`, `observe_only`, `autonomy_paused`, `human_active_in_chat_recently`, and `turn_already_running`), granular `cancelTurn` (clearing burst, pending wakes, in-flight turn, and optionally `tg-cadence` outbound jobs without latching `autonomy_paused`), and `evictSession` (`CacheSessionStore.evict`) with unit tests covering every branch.
+  - **Verification:**
+    `./mvnw test`.
+- **Live Monitor `v1` — Slice LM2: `/admin/api/**` Live Monitor, Stealth Messages, Drafts & Global Summary Endpoints** (Wave 2, Gear 2 after LM1; [ADR 0009 §2–§3](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0007 §5](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
+  - **Core files:**
+    [`src/main/java/com/impatient0/envoy/admin/AdminExceptionHandler.java`](../src/main/java/com/impatient0/envoy/admin/AdminExceptionHandler.java), [`src/main/java/com/impatient0/envoy/admin/AdminContactsController.java`](../src/main/java/com/impatient0/envoy/admin/AdminContactsController.java), [`src/main/java/com/impatient0/envoy/admin/AdminConfiguration.java`](../src/main/java/com/impatient0/envoy/admin/AdminConfiguration.java), [`src/main/java/com/impatient0/envoy/mission/DraftResolutionService.java`](../src/main/java/com/impatient0/envoy/mission/DraftResolutionService.java).
+  - **Acceptance criteria:**
+    Extend `AdminExceptionHandler` with `AdminNotFoundException` (`404`) and `AdminConflictException` (`409`) returning `{"error": "...", "code": "..."}` while preserving `"error"` compatibility;
+    expose `GET /admin/api/live/summary` (strictly Envoy-local, zero connector calls), `GET /admin/api/contacts/{chatId}/live` (resilient `200 OK` with `connector.reachable = false` if `tg-cadence` fails), `GET /admin/api/contacts/{chatId}/messages` (`limit` default `30` max `100`, `before_msg_id`, `after_msg_id`, enriched from `MediaArtifactRepository`), `POST /admin/api/contacts/{chatId}/wake`, `POST /admin/api/contacts/{chatId}/cancel-turn` (`cancel_outbound_job` default `true`), `DELETE /admin/api/contacts/{chatId}/session`, `POST /admin/api/drafts/{draftId}/approve`, and `DELETE /admin/api/drafts/{draftId}` with MockMvc integration tests covering auth, CSRF, preconditions (`404`/`409`), connector failure resilience, and pagination/enrichment.
+  - **Verification:**
+    `./mvnw test && npm --prefix frontend test && npm --prefix frontend run build`.
+- **Live Monitor `v1` — Slice LM3: React Dashboard `Live Monitor` Tab + Contacts & Overview Live UI** (Wave 3, Gear 1 interactive pairing + live preview after LM2; [ADR 0009 §3](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0007 §6–§7](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
+  - **Core files:**
+    [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/features/contacts/ContactDetailPage.tsx`](../frontend/src/features/contacts/ContactDetailPage.tsx), [`frontend/src/features/contacts/ContactsPage.tsx`](../frontend/src/features/contacts/ContactsPage.tsx), [`frontend/src/features/overview/OverviewPage.tsx`](../frontend/src/features/overview/OverviewPage.tsx).
+  - **Acceptance criteria:**
+    Add typed API bindings for all LM2 endpoints and a visibility-aware polling hook (`3s` on `Live Monitor`, `5s` on `ContactsPage`/`OverviewPage`, pausing when `document.hidden` or off-tab);
+    sync `ContactDetailPage` `UnderlineTabs` with `?tab=live|policy|prompt|pacing` (`Live Monitor | Policy & Identity | Prompt Inspector | Pacing Workbench`, default `Policy & Identity` unless `?tab=live`);
+    implement `LiveMonitorTab` with Option A layout (top Status/Focus/Patience/Controls strip, 60/40 responsive split with default-blurred Stealth Chat Stream + inline Shadow Draft review card on the left and Recent Turn Decision Log with `"View in Prompt Inspector"` jump + Pending Wake & Active Directives peek on the right);
+    add live activity badges + `"Live / Active"` filter chip on `ContactsPage` and clickable KPI drill-downs on `OverviewPage` linking to `/contacts/:chatId?tab=live`;
+    inspect live in browser preview before finalizing.
+  - **Verification:**
+    `npm --prefix frontend test && npm --prefix frontend run build`.
 
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
@@ -20,10 +50,10 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
 
-- **Peer & Envoy live typing status in Dashboard Live Monitor** ([ADR 0009 §4](adr/0009-live-contact-monitor-and-control-plane.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
+- **Peer & Envoy live typing status, SSE live push, and high-frequency signals in Dashboard Live Monitor** ([ADR 0009 §4](adr/0009-live-contact-monitor-and-control-plane.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
   - **Unblocking condition:**
     Blocked until the Live Contact Monitor & Control Plane (`v1`) milestone lands on `main`;
-    Envoy-only peer `is_typing` plus inferred Envoy pre-typing/active-job status can ship immediately after `v1`, while exact connector-side `daemon_typing`, motor sub-phase (reading pause vs. active typing vs. yielding to peer typing vs. inter-bubble pause), and remaining viewport-hold duration additionally require a Cadence Protocol `v1.5` extension on `ReadChatResponse` synced to `tg-cadence`.
+    adds additive SSE streaming (`GET /admin/api/contacts/{chatId}/live/stream`, async-aware `EnvoyAdminAuthFilter`, `X-Accel-Buffering: no`, heartbeats) paired with Envoy-only peer `is_typing`, inferred Envoy pre-typing/active-job status, and sub-second tool-phase transitions immediately after `v1`, while exact connector-side `daemon_typing`, motor sub-phase (reading pause vs. active typing vs. yielding to peer typing vs. inter-bubble pause), and remaining viewport-hold duration additionally require a Cadence Protocol `v1.5` extension on `ReadChatResponse` synced to `tg-cadence`.
 - **Brief manual takeover / Dashboard message composer (`origin = "human"`)** ([ADR 0009 §4](adr/0009-live-contact-monitor-and-control-plane.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
   - **Unblocking condition:**
     Blocked until the Live Contact Monitor & Control Plane (`v1`) milestone lands on `main` and Cadence Protocol `v1.5` (plus `tg-cadence`) provides an explicit `origin = "human"` manual-send path that does not trigger `human_active_in_chat_recently` lockout, paired with a short composing-hold lock in Envoy so autonomous replies cannot race the operator mid-message.
@@ -31,14 +61,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
 
-- **Live Contact Monitor & Control Plane (`v1` — Backend Wiring + Dashboard UI)** ([ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
-  - **Open decision:**
-    Architectural boundaries, Envoy-only zero-migration scope, and backend-first Gear 2 sequencing (with Dashboard UI as the final slice) are settled in [ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), sequenced immediately after the two `Do next` items land;
-    run `/ground` to lock the remaining slice-level details to `Open Decisions = 0` before dispatching:
-    - Exact `/admin/api/contacts/{chatId}/{live,messages,wake,cancel,session/evict}` and shadow-draft resolution REST DTO schemas, precondition/error responses, and lightweight Envoy-local global live-activity summary shape for `ContactsPage` and `OverviewPage`.
-    - Visibility-aware polling interval defaults, default stealth chat history window/pagination limits, and initial privacy-blur state.
-    - `Live Monitor` tab layout, visual hierarchy (status/focus/patience strip, stealth chat stream, inline shadow draft card, recent turn decision log, active directives peek, quick action controls), Contacts/Overview live badges, and UI-change-gate authorization.
-    - Concrete backend-first wave and slice split (runtime tracker + actor pause-cancel + wake/cancel/evict services → `/admin/api/**` live/messages/drafts controllers → React `Live Monitor` + Contacts/Overview UI).
 - **Owner Control Protocol `v2` `/mcp` Tool-Surface Consolidation (`16 -> ~11-12` tools)** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`docs/roadmap.md`](roadmap.md#owner-control-plane-decoupling)):
   - **Open decision:**
     Slice E4 (3-Tier Behavioral Control Dashboard) has landed on `main`;
@@ -60,6 +82,9 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Waiting on an external trigger
 <!-- Blocked on an upstream release, real-world usage data, or a measured bottleneck; must state the trigger metric or event. -->
 
+- **Normalize `/admin/api/contacts/{chatId}` resource/parameter naming (`/chats/{chatId}` or `/contacts/{contactId}`)** ([ADR 0007 §5](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`src/main/java/com/impatient0/envoy/admin/AdminContactsController.java`](../src/main/java/com/impatient0/envoy/admin/AdminContactsController.java)):
+  Triggered if a future breaking `/admin/api/v2` cleanup pass is undertaken;
+  until then, all Admin REST routes keep the established `/admin/api/contacts/{chatId}` convention for consistency.
 - **Dashboard Custom Theme Builder & Scoped Sparse YAML Patch Editor** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
   Triggered if operators outgrow the 4 curated APCA-verified palettes (`Nordic Slate`, `Warm Stone`, `Mist Cobalt`, `Porcelain Plum`) or need bulk text-based overrides for a single scope beyond the structured 3-tier forms and read-only Effective YAML preview.
 

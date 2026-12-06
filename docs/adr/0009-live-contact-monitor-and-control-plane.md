@@ -47,32 +47,40 @@ The Dashboard's per-contact live conversation viewer proxies structured history 
 
 ### 3. Envoy-Only Live Runtime Observability & Control Surface (`v1`, Zero `tg-cadence` Changes, Zero Flyway Migrations)
 
-All Live Monitor `v1` endpoints live under the existing `ENVOY_ADMIN_TOKEN`-authenticated `/admin/api/**` boundary ([ADR 0007 §5](0007-policy-overrides-admin-api-and-dashboard.md)) and use visibility-aware browser polling (pausing automatically when backgrounded or off-tab, avoiding SSE/WebSocket proxy complexity in `v1`):
+All Live Monitor `v1` endpoints live under the existing `ENVOY_ADMIN_TOKEN`-authenticated `/admin/api/**` boundary ([ADR 0007 §5](0007-policy-overrides-admin-api-and-dashboard.md), retaining the established `/admin/api/contacts/{chatId}/...` convention) and use visibility-aware browser polling (`3s` on `Live Monitor`, `5s` on `ContactsPage`/`OverviewPage`, pausing automatically when `document.hidden` or off-tab; SSE streaming is deferred together with live typing and high-frequency signals in §4):
 
 - **Per-contact live runtime snapshot (`ChatActivityTracker` + existing stores):**
-  A lightweight in-memory `ChatActivityTracker` records active turn phase (`READING_CHAT`, `PROCESSING_MEDIA`, `CALLING_LLM` with round number and elapsed start time, `EXECUTING_TOOL` with tool name, `ESCALATING`), the last `noop` `reason`, and the last unhandled turn error/abort per `chat_id`.
-  Combined with read-only inspection hooks on `IncomingBurstSettler`, `DialogActorCoordinator`, `FocusPacingEngine` (live decayed `[0.0, 1.0]` `focus` reconciled read-only against viewport metadata, plus derived pickup range and expected mean hold), `CacheSessionStore`, `ScheduledWakeRepository` (`wake_at` vs. `raw_wake_at` to distinguish pickup delay from quiet-hours clamping), `ShadowDraftRepository`, `DirectiveRepository`, `TurnTelemetryRepository` (including policy baseline `typing_patience` and last-turn `pacing_patience` / `pacing_dwell` / `hold_in_chat_sec`), and `/mcp/ro` `read_chat` (`daemon_in_chat`, `human_active_in_chat_recently`, `active_outbound_job`, `last_aborted_draft`), Envoy exposes a unified per-contact state machine, recent turn decision log (linking the latest turn to `Prompt Inspector`), pending shadow drafts, and active directives/missions.
-- **Per-contact live controls & pause-race fix:**
-  1. **Force Wake Now (with optional one-shot steering hint):**
+  A lightweight bounded in-memory `ChatActivityTracker` (LRU cap `200`, matching `LastPromptSnapshotStore`) records active turn phase (`READING_CHAT`, `PROCESSING_MEDIA`, `CALLING_LLM` with round number and start instant, `EXECUTING_TOOL` with tool name and start instant, `ESCALATING`), the last `noop` `reason` + timestamp, and the last unhandled turn error/abort + timestamp per `chat_id`.
+  Combined with read-only inspection hooks on `IncomingBurstSettler` (`peekPendingBurst`, `pendingChatIds`), `DialogActorCoordinator` (`isRunning`, `activeChatIds`, `pendingCount`), `FocusPacingEngine` (live decayed `[0.0, 1.0]` `focus` reconciled read-only against viewport metadata, plus derived pickup range and expected mean hold), `CacheSessionStore`, `ScheduledWakeRepository` (`wake_at` vs. `raw_wake_at` to distinguish pickup delay from quiet-hours clamping), `ShadowDraftRepository`, `DirectiveRepository`, `TurnTelemetryRepository` (including policy baseline `typing_patience` and last-turn `pacing_patience` / `pacing_dwell` / `hold_in_chat_sec`), and lightweight `/mcp/ro` `read_chat(chatId, limit=1)` (`daemon_in_chat`, `human_active_in_chat_recently`, `active_outbound_job`, `last_aborted_draft`), Envoy exposes `GET /admin/api/contacts/{chatId}/live` with a unified per-contact state machine, recent turn decision log (last 10 turns, linking the latest turn to `Prompt Inspector` when `prompt_snapshot_available`), pending shadow drafts, and active directives.
+  If `tg-cadence` is temporarily unreachable, `GET /admin/api/contacts/{chatId}/live` still returns `200 OK` with `connector: { reachable: false, error: "..." }` so Envoy-local runtime state and controls remain usable (whereas `GET /admin/api/contacts/{chatId}/messages` returns `502 Bad Gateway`).
+- **Stealth chat stream endpoint (`GET /admin/api/contacts/{chatId}/messages`):**
+  Accepts `limit` (default `30`, max `100`), `before_msg_id`, and `after_msg_id`, proxies `/mcp/ro` `read_chat`, enriches returned messages on the fly via batch lookup on `MediaArtifactRepository`, and includes `active_outbound_job` and `last_aborted_draft`.
+- **Per-contact live controls, REST routes, semantic error codes, & pause-race fix:**
+  `AdminExceptionHandler` extends its `{"error": "..."}` JSON envelope with an optional machine-readable `"code"` field and adds `AdminNotFoundException` (`404 Not Found`) and `AdminConflictException` (`409 Conflict`) for preconditions (`contact_ignored`, `contact_observe_only`, `contact_paused`, `human_active_recently`, `turn_already_running`, `draft_not_found`, `draft_already_resolved`):
+  1. **Force Wake Now (`POST /admin/api/contacts/{chatId}/wake`, optional `{ "steering_hint"?: string }`, max `500` chars):**
      Flushes any unsettled burst in `IncomingBurstSettler`, claims/dispatches a pending wake immediately (bypassing quiet hours per §1), or triggers a fresh turn on an idle chat;
      an optional single-line operator steering hint rides in uncached Block 4 (`proactivePayloadJson`) so it does not invalidate the Block 1–3 prompt cache and keeps `origin = "daemon"` honest.
-     Guarded against `ignore`, `observe_only`, `autonomy_paused`, and `human_active_in_chat_recently`.
-  2. **Inline Shadow Draft review:**
-     Exposes `DraftResolutionService` (`approveDraft` with optional edited bubbles, `discardDraft`) inside `/admin/api/**` so `shadow_draft` replies can be reviewed and sent directly from the Live Monitor chat stream.
-  3. **Granular abort & session reset controls:**
-     Supports cancelling a pending wake or aborting an in-flight turn/outbound job without latching `autonomy_paused = true`, and evicting the warm `CacheSession` via `CacheSessionStore.evict(chatId)` to test cold wakes.
+     Rejects with `409 Conflict` when the contact is `ignore`, `observe_only`, `autonomy_paused`, `human_active_in_chat_recently`, or already executing an active turn (`turn_already_running`, requiring an explicit cancel first).
+  2. **Inline Shadow Draft review (`POST /admin/api/drafts/{draftId}/approve` + `DELETE /admin/api/drafts/{draftId}`):**
+     Exposes `DraftResolutionService` (`approveDraft` with optional `{ "edited_bubbles"?: string[] }`, `discardDraft`) inside `/admin/api/**` so `shadow_draft` replies can be reviewed and sent directly from the Live Monitor chat stream, mapping missing drafts to `404 draft_not_found` and already-resolved drafts to `409 draft_already_resolved`.
+  3. **Granular turn/activity cancel (`POST /admin/api/contacts/{chatId}/cancel-turn`, optional `{ "cancel_outbound_job"?: boolean }`, default `true`) & session eviction (`DELETE /admin/api/contacts/{chatId}/session`):**
+     `POST .../cancel-turn` cancels any unsettled burst, pending `scheduled_wakes`, in-flight `DialogActorCoordinator` turn, and (by default) `tg-cadence` outbound jobs via `cancel_outbound_jobs("admin_cancel")` without latching `autonomy_paused = true`;
+     `DELETE .../session` evicts the warm `CacheSession` via `CacheSessionStore.evict(chatId)` to test cold wakes.
   4. **In-flight turn cancellation on `pauseChat`:**
      `ContactControlService.pauseChat` cancels any active in-flight turn in `DialogActorCoordinator` alongside burst timers, pending wakes, and `tg-cadence` outbound jobs so pausing mid-inference cannot queue a late `send_message`.
-- **Global live activity visibility (zero N+1 connector calls):**
-  `ContactsPage` live activity badges (`Thinking`, pending wake countdown, pending draft count, active `focus`) and `OverviewPage` drill-downs for active actors, pending wakes, and pending drafts are served strictly from Envoy-local in-memory/SQLite state without per-contact `/mcp/ro` `read_chat` fan-out.
+- **Global live activity summary (`GET /admin/api/live/summary`, zero N+1 connector calls):**
+  Serves strictly Envoy-local in-memory and SQLite active state (`timestamp`, `active_chats[]`, `pending_wakes[]`, `pending_drafts[]`) with zero `tg-cadence` calls, leaving `GET /admin/api/status` and `GET /admin/api/contacts` untouched so `ContactsPage` live badges and `OverviewPage` KPI drill-downs can poll every `5s` without triggering `/mcp/ro get_inbox_status`.
+- **Dashboard `Live Monitor` layout & defaults (`ContactDetailPage`, `ContactsPage`, `OverviewPage`):**
+  `ContactDetailPage` syncs `UnderlineTabs` with `?tab=live|policy|prompt|pacing`, ordering tabs `Live Monitor | Policy & Identity | Prompt Inspector | Pacing Workbench` (defaulting to `Policy & Identity` when `?tab=` is omitted, while `ContactsPage` live badges and `OverviewPage` drill-downs deep-link directly to `/contacts/:chatId?tab=live`).
+  `LiveMonitorTab` uses a full-width top Status/Focus/Patience/Controls strip above a responsive 60/40 split (left: Stealth Chat Stream blurred by default with one-click `Reveal / Mask` + inline Pending Shadow Draft card; right: Recent Turn Decision Log with `"View in Prompt Inspector"` jump + Pending Wake & Active Directives peek).
 
 ### 4. Deferred Capabilities (Gated on Live Monitor `v1` & Cadence Protocol `v1.5`)
 
 Two capabilities are intentionally deferred until Live Monitor `v1` lands on `main` (tracked in [`docs/backlog.md`](../backlog.md)):
 
-- **Peer & Envoy live typing status:**
-  Deferred until after Live Monitor `v1`;
-  exact connector-side `daemon_typing`, motor sub-phase (reading pause vs. active typing vs. yielding to peer typing vs. inter-bubble pause), and remaining viewport-hold duration additionally require a Cadence Protocol `v1.5` extension on `ReadChatResponse` synced to `tg-cadence` (whereas Envoy-only peer `is_typing` plus inferred Envoy pre-typing/active-job status can ship immediately after `v1` without connector changes).
+- **Peer & Envoy live typing status, SSE live push, and high-frequency signals:**
+  Deferred together immediately behind Live Monitor `v1`;
+  adds an additive SSE push stream (`GET /admin/api/contacts/{chatId}/live/stream`, async-aware `EnvoyAdminAuthFilter`, `X-Accel-Buffering: no`, and periodic heartbeats) together with Envoy-only peer `is_typing`, inferred Envoy pre-typing/active-job status, and sub-second tool-phase transitions right after `v1`, while exact connector-side `daemon_typing`, motor sub-phase (reading pause vs. active typing vs. yielding to peer typing vs. inter-bubble pause), and remaining viewport-hold countdown additionally require a Cadence Protocol `v1.5` extension on `ReadChatResponse` synced to `tg-cadence`.
 - **Brief manual takeover / Dashboard message composer:**
   Deferred until Live Monitor `v1` lands and Cadence Protocol `v1.5` (plus `tg-cadence`) provides an explicit `origin = "human"` manual-send mechanism that avoids triggering `human_active_in_chat_recently` lockout, paired with a short composing-hold lock in Envoy so autonomous replies cannot race the operator mid-message.
 
@@ -86,7 +94,13 @@ Two capabilities are intentionally deferred until Live Monitor `v1` lands on `ma
   Rejected because `allow_emergency_quiet_hours_bypass` is a guardrail against false-positive LLM-classified incoming emergencies;
   manual `"immediate"` outreach and Dashboard Force Wake express explicit owner intent, while owners wishing to respect quiet hours can schedule `"normal"` or `"urgent"` outreach.
 - **Introducing SSE or WebSocket streaming infrastructure for Live Monitor `v1`:**
-  Rejected for `v1` because visibility-aware 2–3s polling over existing `HttpOnly` cookie auth avoids reverse-proxy buffering issues, async servlet filter edge cases, and connection-management complexity while meeting live monitoring needs.
+  Rejected for `v1` because WebSockets duplicate REST control semantics while SSE still requires connector polling for `/mcp/ro read_chat` plus `EnvoyAdminAuthFilter` async-dispatch and proxy-buffering plumbing;
+  visibility-aware `3s`/`5s` polling covers `v1`'s multi-second state transitions cleanly, and additive SSE streaming (`GET /admin/api/contacts/{chatId}/live/stream`) is co-deferred with live typing and other high-frequency signals immediately behind `v1` (§4).
+- **Embedding global live-activity polling into `GET /admin/api/contacts` or `GET /admin/api/status`, or RPC-verb `POST` routes for pure resource deletion (`session/evict`, `drafts/{id}/discard`):**
+  Rejected because `GET /admin/api/contacts` queries `/mcp/ro get_inbox_status` on `tg-cadence`, whereas a dedicated `GET /admin/api/live/summary` stays strictly Envoy-local with zero connector traffic;
+  `DELETE /admin/api/contacts/{chatId}/session` and `DELETE /admin/api/drafts/{draftId}` express resource eviction/discard cleanly while `POST /admin/api/contacts/{chatId}/cancel-turn` matches the existing verb-RPC contact actions (`pause`, `resume`, `wake`).
+- **Silently interrupting an active in-flight turn on Force Wake (`POST /admin/api/contacts/{chatId}/wake`):**
+  Rejected in favor of returning `409 Conflict` (`code: "turn_already_running"`) so operators explicitly invoke `POST .../cancel-turn` before restarting a turn rather than accidentally aborting a running LLM call.
 - **Persisting live chat transcripts or transient turn-phase state in `data/envoy.db`:**
   Rejected to preserve [ADR 0002](0002-java25-stack-and-system-topology.md)'s zero-mirror-tables boundary and avoid Flyway schema churn for ephemeral runtime state.
 
