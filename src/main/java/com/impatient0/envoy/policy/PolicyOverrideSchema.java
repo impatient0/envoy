@@ -189,6 +189,21 @@ public final class PolicyOverrideSchema {
                 "Active HH:MM-HH:MM local time windows during which non-emergency replies may send.");
         register(chat, "pickup_curve.allow_emergency_quiet_hours_bypass", FieldType.BOOLEAN,
                 "Allow emergency messages in this scope to wake and reply during quiet hours.");
+        // ADR 0008 §1: 7 relationship-dependent behavioral focus.* fields promoted to 3-tier inheritance (never MCP-writable).
+        register(chat, "focus.half_life", FieldType.DURATION,
+                "Half-life for exponential decay of per-chat conversational focus.");
+        register(chat, "focus.peer_message_boost", FieldType.DOUBLE,
+                "Focus boost applied when a new inbound peer message arrives.");
+        register(chat, "focus.pickup_exponent", FieldType.DOUBLE,
+                "Exponent shaping how strongly focus compresses pickup delay toward warm delays.");
+        register(chat, "focus.warm_min_delay", FieldType.DURATION,
+                "Minimum pickup delay when focus is high (active conversation).");
+        register(chat, "focus.warm_max_delay", FieldType.DURATION,
+                "Maximum pickup delay when focus is high (active conversation).");
+        register(chat, "focus.high_focus_mean_hold", FieldType.DURATION,
+                "Mean viewport hold duration after sending when focus is high.");
+        register(chat, "focus.low_focus_mean_hold", FieldType.DURATION,
+                "Mean viewport hold duration after sending when focus is low.");
         register(chat, "media_rules.unknown_media_action", FieldType.MEDIA_ACTION,
                 "Fallback action when an unrecognized Telegram media type arrives.");
         registerMediaRuleFields(chat, "media_rules.photo", "photos");

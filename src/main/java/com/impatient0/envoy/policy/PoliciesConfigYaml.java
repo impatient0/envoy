@@ -50,6 +50,7 @@ final class PoliciesConfigYaml {
             @JsonProperty("typing_extend") String typingExtend,
             @JsonProperty("max_wait") String maxWait) {}
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     record FocusYaml(
             @JsonProperty("half_life") String halfLife,
             @JsonProperty("peer_message_boost") Double peerMessageBoost,
@@ -89,6 +90,16 @@ final class PoliciesConfigYaml {
     record ToolpackYaml(@JsonProperty("tools") List<String> tools) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
+    record FocusPatchYaml(
+            @JsonProperty("half_life") String halfLife,
+            @JsonProperty("peer_message_boost") Double peerMessageBoost,
+            @JsonProperty("pickup_exponent") Double pickupExponent,
+            @JsonProperty("warm_min_delay") String warmMinDelay,
+            @JsonProperty("warm_max_delay") String warmMaxDelay,
+            @JsonProperty("high_focus_mean_hold") String highFocusMeanHold,
+            @JsonProperty("low_focus_mean_hold") String lowFocusMeanHold) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     record PrimaryProfileYaml(
             @JsonProperty("description") String description,
             @JsonProperty("priority") Integer priority,
@@ -111,7 +122,8 @@ final class PoliciesConfigYaml {
             @JsonProperty("vision_summary_model") String visionSummaryModel,
             @JsonProperty("initial_history_budget_tokens") Integer initialHistoryBudgetTokens,
             @JsonProperty("dynamic_context_budget_tokens") Integer dynamicContextBudgetTokens,
-            @JsonProperty("typing_patience") Double typingPatience) {}
+            @JsonProperty("typing_patience") Double typingPatience,
+            @JsonProperty("focus") FocusPatchYaml focus) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record ModifierYaml(
@@ -136,7 +148,8 @@ final class PoliciesConfigYaml {
             @JsonProperty("vision_summary_model") String visionSummaryModel,
             @JsonProperty("initial_history_budget_tokens") Integer initialHistoryBudgetTokens,
             @JsonProperty("dynamic_context_budget_tokens") Integer dynamicContextBudgetTokens,
-            @JsonProperty("typing_patience") Double typingPatience) {}
+            @JsonProperty("typing_patience") Double typingPatience,
+            @JsonProperty("focus") FocusPatchYaml focus) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record PolicyPatchYaml(
@@ -159,7 +172,8 @@ final class PoliciesConfigYaml {
             @JsonProperty("vision_summary_model") String visionSummaryModel,
             @JsonProperty("initial_history_budget_tokens") Integer initialHistoryBudgetTokens,
             @JsonProperty("dynamic_context_budget_tokens") Integer dynamicContextBudgetTokens,
-            @JsonProperty("typing_patience") Double typingPatience) {}
+            @JsonProperty("typing_patience") Double typingPatience,
+            @JsonProperty("focus") FocusPatchYaml focus) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record PickupCurveYaml(

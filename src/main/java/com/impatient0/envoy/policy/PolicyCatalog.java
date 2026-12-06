@@ -427,6 +427,11 @@ public record PolicyCatalog(
                             "defaults.focus.high_focus_mean_hold must be >= low_focus_mean_hold");
                 }
                 requireNonNegative(maxHold, "defaults.focus.max_hold");
+                // ADR 0008 §1: High-focus mean hold cannot exceed the global max_hold ceiling.
+                if (highFocusMeanHold.compareTo(maxHold) > 0) {
+                    throw new PolicyValidationException(
+                            "defaults.focus.high_focus_mean_hold must be <= max_hold");
+                }
                 requirePositive(lowFocusMeanOffline, "defaults.focus.low_focus_mean_offline");
                 requirePositive(highFocusMeanOffline, "defaults.focus.high_focus_mean_offline");
                 if (highFocusMeanOffline.compareTo(lowFocusMeanOffline) < 0) {
@@ -511,6 +516,35 @@ public record PolicyCatalog(
                         DEFAULT_READ_BEAT_MIN,
                         DEFAULT_READ_BEAT_MAX,
                         DEFAULT_READ_BEAT_CPS);
+            }
+
+            /**
+             * Applies an optional sparse 3-tier {@link FocusPatch} atop this resolved {@link Focus} (ADR 0008 §1).
+             */
+            public Focus applyPatch(FocusPatch patch) {
+                if (patch == null || patch.isEmpty()) {
+                    return this;
+                }
+                return new Focus(
+                        patch.halfLife() != null ? patch.halfLife() : halfLife,
+                        patch.peerMessageBoost() != null ? patch.peerMessageBoost() : peerMessageBoost,
+                        ackBoost,
+                        inChatReconcileFocus,
+                        patch.pickupExponent() != null ? patch.pickupExponent() : pickupExponent,
+                        patch.warmMinDelay() != null ? patch.warmMinDelay() : warmMinDelay,
+                        patch.warmMaxDelay() != null ? patch.warmMaxDelay() : warmMaxDelay,
+                        patch.highFocusMeanHold() != null ? patch.highFocusMeanHold() : highFocusMeanHold,
+                        patch.lowFocusMeanHold() != null ? patch.lowFocusMeanHold() : lowFocusMeanHold,
+                        maxHold,
+                        lowFocusMeanOffline,
+                        highFocusMeanOffline,
+                        minOffline,
+                        maxOffline,
+                        earlyReadHeadroom,
+                        holdShape,
+                        readBeatMin,
+                        readBeatMax,
+                        readBeatCps);
             }
 
             private static void requirePositive(Duration value, String path) {
@@ -626,7 +660,8 @@ public record PolicyCatalog(
             int initialHistoryBudgetTokens,
             int dynamicContextBudgetTokens,
             double typingPatience,
-            String description) {
+            String description,
+            FocusPatch focus) {
 
         public PrimaryProfile {
             allowedHonchoScopes = List.copyOf(allowedHonchoScopes);
@@ -656,6 +691,62 @@ public record PolicyCatalog(
                 throw new PolicyValidationException("typing_patience must be in [0.0, 1.0]");
             }
             description = (description == null || description.isBlank()) ? null : description.trim();
+            focus = focus == null ? FocusPatch.EMPTY : focus;
+        }
+
+        public PrimaryProfile(
+                String name,
+                int priority,
+                PolicyMode mode,
+                boolean honchoSync,
+                List<String> allowedHonchoScopes,
+                String toolpack,
+                String model,
+                ReasoningEffort reasoningEffort,
+                CacheTtl cacheTtl,
+                Duration sessionIdleTtl,
+                List<String> coldStartVoiceNotes,
+                List<String> instructions,
+                PickupCurve pickupCurve,
+                MediaRules mediaRules,
+                boolean explicitAvailabilityWindows,
+                boolean explicitAllowEmergencyQuietHoursBypass,
+                EarlyReadMode earlyReadBeforeLlm,
+                Integer styleSampleTurns,
+                String sttModel,
+                boolean sttExtractTone,
+                String visionSummaryModel,
+                int initialHistoryBudgetTokens,
+                int dynamicContextBudgetTokens,
+                double typingPatience,
+                String description) {
+            this(
+                    name,
+                    priority,
+                    mode,
+                    honchoSync,
+                    allowedHonchoScopes,
+                    toolpack,
+                    model,
+                    reasoningEffort,
+                    cacheTtl,
+                    sessionIdleTtl,
+                    coldStartVoiceNotes,
+                    instructions,
+                    pickupCurve,
+                    mediaRules,
+                    explicitAvailabilityWindows,
+                    explicitAllowEmergencyQuietHoursBypass,
+                    earlyReadBeforeLlm,
+                    styleSampleTurns,
+                    sttModel,
+                    sttExtractTone,
+                    visionSummaryModel,
+                    initialHistoryBudgetTokens,
+                    dynamicContextBudgetTokens,
+                    typingPatience,
+                    description,
+                    FocusPatch.EMPTY);
         }
 
         public PrimaryProfile(
@@ -871,6 +962,65 @@ public record PolicyCatalog(
         }
     }
 
+    /**
+     * Sparse 3-tier behavioral {@code focus.*} override patch covering the 7 relationship-dependent
+     * fields promoted above {@code defaults.focus} (ADR 0008 §1).
+     */
+    public record FocusPatch(
+            Duration halfLife,
+            Double peerMessageBoost,
+            Double pickupExponent,
+            Duration warmMinDelay,
+            Duration warmMaxDelay,
+            Duration highFocusMeanHold,
+            Duration lowFocusMeanHold) {
+
+        public static final FocusPatch EMPTY = new FocusPatch(null, null, null, null, null, null, null);
+
+        public FocusPatch {
+            if (halfLife != null && (halfLife.isNegative() || halfLife.isZero())) {
+                throw new PolicyValidationException("focus.half_life must be positive");
+            }
+            if (peerMessageBoost != null
+                    && (!Double.isFinite(peerMessageBoost) || peerMessageBoost < 0.0 || peerMessageBoost > 1.0)) {
+                throw new PolicyValidationException("focus.peer_message_boost must be in [0.0, 1.0]");
+            }
+            if (pickupExponent != null && (!Double.isFinite(pickupExponent) || pickupExponent <= 0.0)) {
+                throw new PolicyValidationException("focus.pickup_exponent must be positive");
+            }
+            if (warmMinDelay != null && warmMinDelay.isNegative()) {
+                throw new PolicyValidationException("focus.warm_min_delay must not be negative");
+            }
+            if (warmMaxDelay != null && warmMaxDelay.isNegative()) {
+                throw new PolicyValidationException("focus.warm_max_delay must not be negative");
+            }
+            if (warmMinDelay != null && warmMaxDelay != null && warmMaxDelay.compareTo(warmMinDelay) < 0) {
+                throw new PolicyValidationException("focus.warm_max_delay must be >= warm_min_delay");
+            }
+            if (highFocusMeanHold != null && (highFocusMeanHold.isNegative() || highFocusMeanHold.isZero())) {
+                throw new PolicyValidationException("focus.high_focus_mean_hold must be positive");
+            }
+            if (lowFocusMeanHold != null && (lowFocusMeanHold.isNegative() || lowFocusMeanHold.isZero())) {
+                throw new PolicyValidationException("focus.low_focus_mean_hold must be positive");
+            }
+            if (highFocusMeanHold != null
+                    && lowFocusMeanHold != null
+                    && highFocusMeanHold.compareTo(lowFocusMeanHold) < 0) {
+                throw new PolicyValidationException("focus.high_focus_mean_hold must be >= low_focus_mean_hold");
+            }
+        }
+
+        public boolean isEmpty() {
+            return halfLife == null
+                    && peerMessageBoost == null
+                    && pickupExponent == null
+                    && warmMinDelay == null
+                    && warmMaxDelay == null
+                    && highFocusMeanHold == null
+                    && lowFocusMeanHold == null;
+        }
+    }
+
     public record PolicyPatch(
             PolicyMode mode,
             Boolean honchoSync,
@@ -891,7 +1041,8 @@ public record PolicyCatalog(
             String visionSummaryModel,
             Integer initialHistoryBudgetTokens,
             Integer dynamicContextBudgetTokens,
-            Double typingPatience) {
+            Double typingPatience,
+            FocusPatch focus) {
 
         public PolicyPatch {
             allowedHonchoScopes = allowedHonchoScopes != null ? List.copyOf(allowedHonchoScopes) : null;
@@ -926,6 +1077,54 @@ public record PolicyCatalog(
                     && (!Double.isFinite(typingPatience) || typingPatience < 0.0 || typingPatience > 1.0)) {
                 throw new PolicyValidationException("typing_patience must be in [0.0, 1.0] when specified");
             }
+            if (focus != null && focus.isEmpty()) {
+                focus = null;
+            }
+        }
+
+        public PolicyPatch(
+                PolicyMode mode,
+                Boolean honchoSync,
+                List<String> allowedHonchoScopes,
+                String toolpack,
+                String model,
+                ReasoningEffort reasoningEffort,
+                CacheTtl cacheTtl,
+                Duration sessionIdleTtl,
+                List<String> coldStartVoiceNotes,
+                List<String> instructions,
+                PickupCurve.Patch pickupCurve,
+                MediaRules.Patch mediaRules,
+                EarlyReadMode earlyReadBeforeLlm,
+                Integer styleSampleTurns,
+                String sttModel,
+                Boolean sttExtractTone,
+                String visionSummaryModel,
+                Integer initialHistoryBudgetTokens,
+                Integer dynamicContextBudgetTokens,
+                Double typingPatience) {
+            this(
+                    mode,
+                    honchoSync,
+                    allowedHonchoScopes,
+                    toolpack,
+                    model,
+                    reasoningEffort,
+                    cacheTtl,
+                    sessionIdleTtl,
+                    coldStartVoiceNotes,
+                    instructions,
+                    pickupCurve,
+                    mediaRules,
+                    earlyReadBeforeLlm,
+                    styleSampleTurns,
+                    sttModel,
+                    sttExtractTone,
+                    visionSummaryModel,
+                    initialHistoryBudgetTokens,
+                    dynamicContextBudgetTokens,
+                    typingPatience,
+                    null);
         }
 
         public PolicyPatch(

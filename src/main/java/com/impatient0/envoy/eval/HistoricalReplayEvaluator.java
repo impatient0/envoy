@@ -954,7 +954,8 @@ public final class HistoricalReplayEvaluator {
                 base.visionSummaryModel(),
                 base.initialHistoryBudgetTokens(),
                 base.dynamicContextBudgetTokens(),
-                base.typingPatience());
+                base.typingPatience(),
+                base.focus());
     }
 
     private static TurnResult buildTurnResult(

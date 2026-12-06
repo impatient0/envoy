@@ -140,7 +140,7 @@ public final class PolicyLoader {
                             "Tag '" + name + "' cannot be defined in both primary_profiles and modifiers");
                 }
                 PoliciesConfigYaml.ModifierYaml raw = requireNonNullValue(entry.getValue(), "modifiers." + name);
-                modifiers.put(name, buildModifier(name, raw, toolpacks));
+                modifiers.put(name, buildModifier(name, raw, toolpacks, defaults));
             }
         }
 
@@ -153,7 +153,12 @@ public final class PolicyLoader {
                 }
                 PoliciesConfigYaml.PolicyPatchYaml raw = requireNonNullValue(
                         entry.getValue(), "chat_overrides." + chatId);
-                chatOverrides.put(chatId, buildPatch("chat_overrides." + chatId, raw, toolpacks));
+                PolicyCatalog.PolicyPatch patch = buildPatch(
+                        "chat_overrides." + chatId, raw, toolpacks, defaults);
+                if (patch.focus() != null) {
+                    validateChatFocusBounds(chatId, patch.focus(), defaults, primaryProfiles, modifiers);
+                }
+                chatOverrides.put(chatId, patch);
             }
         }
 
@@ -464,6 +469,10 @@ public final class PolicyLoader {
         double typingPatience = raw.typingPatience() == null
                 ? defaults.typingPatience()
                 : validateTypingPatience(raw.typingPatience(), prefix + ".typing_patience");
+        PolicyCatalog.FocusPatch focusPatch = buildFocusPatch(raw.focus(), prefix + ".focus", defaults.focus());
+        if (focusPatch != null) {
+            defaults.focus().applyPatch(focusPatch);
+        }
 
         return new PolicyCatalog.PrimaryProfile(
                 name,
@@ -490,7 +499,8 @@ public final class PolicyLoader {
                 initialHistoryBudgetTokens,
                 dynamicContextBudgetTokens,
                 typingPatience,
-                raw.description());
+                raw.description(),
+                focusPatch);
     }
 
     private void validateUntaggedFailClosed(
@@ -536,7 +546,8 @@ public final class PolicyLoader {
     private PolicyCatalog.ModifierOverlay buildModifier(
             String name,
             PoliciesConfigYaml.ModifierYaml raw,
-            Map<String, List<String>> toolpacks) {
+            Map<String, List<String>> toolpacks,
+            PolicyCatalog.Defaults defaults) {
         String prefix = "modifiers." + name;
         int priority = requireNonNegativePriority(raw.priority(), prefix + ".priority");
         PolicyCatalog.PolicyPatch patch = buildPatch(
@@ -561,15 +572,21 @@ public final class PolicyLoader {
                         raw.visionSummaryModel(),
                         raw.initialHistoryBudgetTokens(),
                         raw.dynamicContextBudgetTokens(),
-                        raw.typingPatience()),
-                toolpacks);
+                        raw.typingPatience(),
+                        raw.focus()),
+                toolpacks,
+                defaults);
+        if (patch.focus() != null) {
+            defaults.focus().applyPatch(patch.focus());
+        }
         return new PolicyCatalog.ModifierOverlay(name, priority, patch, raw.description());
     }
 
     private PolicyCatalog.PolicyPatch buildPatch(
             String prefix,
             PoliciesConfigYaml.PolicyPatchYaml raw,
-            Map<String, List<String>> toolpacks) {
+            Map<String, List<String>> toolpacks,
+            PolicyCatalog.Defaults defaults) {
         List<String> scopes = raw.allowedHonchoScopes() == null
                 ? null
                 : normalizeStringList(raw.allowedHonchoScopes(), prefix + ".allowed_honcho_scopes");
@@ -607,6 +624,7 @@ public final class PolicyLoader {
         Double typingPatience = raw.typingPatience() == null
                 ? null
                 : validateTypingPatience(raw.typingPatience(), prefix + ".typing_patience");
+        PolicyCatalog.FocusPatch focusPatch = buildFocusPatch(raw.focus(), prefix + ".focus", defaults.focus());
 
         return new PolicyCatalog.PolicyPatch(
                 raw.mode(),
@@ -628,7 +646,125 @@ public final class PolicyLoader {
                 visionSummaryModel,
                 raw.initialHistoryBudgetTokens(),
                 raw.dynamicContextBudgetTokens(),
-                typingPatience);
+                typingPatience,
+                focusPatch);
+    }
+
+    private static PolicyCatalog.FocusPatch buildFocusPatch(
+            PoliciesConfigYaml.FocusPatchYaml raw, String prefix, PolicyCatalog.Defaults.Focus defaultsFocus) {
+        if (raw == null) {
+            return null;
+        }
+        Duration halfLife = raw.halfLife() != null
+                ? DurationParser.parsePositive(raw.halfLife(), prefix + ".half_life")
+                : null;
+        Double peerMessageBoost = raw.peerMessageBoost();
+        if (peerMessageBoost != null
+                && (!Double.isFinite(peerMessageBoost) || peerMessageBoost < 0.0 || peerMessageBoost > 1.0)) {
+            throw new PolicyValidationException(prefix + ".peer_message_boost must be in [0.0, 1.0]");
+        }
+        Double pickupExponent = raw.pickupExponent();
+        if (pickupExponent != null && (!Double.isFinite(pickupExponent) || pickupExponent <= 0.0)) {
+            throw new PolicyValidationException(prefix + ".pickup_exponent must be positive");
+        }
+        Duration warmMinDelay = raw.warmMinDelay() != null
+                ? DurationParser.parseNonNegative(raw.warmMinDelay(), prefix + ".warm_min_delay")
+                : null;
+        Duration warmMaxDelay = raw.warmMaxDelay() != null
+                ? DurationParser.parseNonNegative(raw.warmMaxDelay(), prefix + ".warm_max_delay")
+                : null;
+        Duration highFocusMeanHold = raw.highFocusMeanHold() != null
+                ? DurationParser.parsePositive(raw.highFocusMeanHold(), prefix + ".high_focus_mean_hold")
+                : null;
+        Duration lowFocusMeanHold = raw.lowFocusMeanHold() != null
+                ? DurationParser.parsePositive(raw.lowFocusMeanHold(), prefix + ".low_focus_mean_hold")
+                : null;
+        // ADR 0008 §1: Enforce global max_hold ceiling across all tiers.
+        if (highFocusMeanHold != null && highFocusMeanHold.compareTo(defaultsFocus.maxHold()) > 0) {
+            throw new PolicyValidationException(
+                    prefix + ".high_focus_mean_hold must be <= defaults.focus.max_hold");
+        }
+        return new PolicyCatalog.FocusPatch(
+                halfLife,
+                peerMessageBoost,
+                pickupExponent,
+                warmMinDelay,
+                warmMaxDelay,
+                highFocusMeanHold,
+                lowFocusMeanHold);
+    }
+
+    private static void validateChatFocusBounds(
+            long chatId,
+            PolicyCatalog.FocusPatch chatFocus,
+            PolicyCatalog.Defaults defaults,
+            Map<String, PolicyCatalog.PrimaryProfile> primaryProfiles,
+            Map<String, PolicyCatalog.ModifierOverlay> modifiers) {
+        if (chatFocus == null || chatFocus.isEmpty()) {
+            return;
+        }
+        PolicyCatalog.Defaults.Focus df = defaults.focus();
+        Duration minWarmMin = df.warmMinDelay();
+        Duration maxWarmMax = df.warmMaxDelay();
+        Duration minLowHold = df.lowFocusMeanHold();
+        Duration maxHighHold = df.highFocusMeanHold();
+        for (PolicyCatalog.PrimaryProfile profile : primaryProfiles.values()) {
+            PolicyCatalog.FocusPatch p = profile.focus();
+            if (p != null) {
+                if (p.warmMinDelay() != null && p.warmMinDelay().compareTo(minWarmMin) < 0) {
+                    minWarmMin = p.warmMinDelay();
+                }
+                if (p.warmMaxDelay() != null && p.warmMaxDelay().compareTo(maxWarmMax) > 0) {
+                    maxWarmMax = p.warmMaxDelay();
+                }
+                if (p.lowFocusMeanHold() != null && p.lowFocusMeanHold().compareTo(minLowHold) < 0) {
+                    minLowHold = p.lowFocusMeanHold();
+                }
+                if (p.highFocusMeanHold() != null && p.highFocusMeanHold().compareTo(maxHighHold) > 0) {
+                    maxHighHold = p.highFocusMeanHold();
+                }
+            }
+        }
+        for (PolicyCatalog.ModifierOverlay modifier : modifiers.values()) {
+            PolicyCatalog.FocusPatch p = modifier.patch().focus();
+            if (p != null) {
+                if (p.warmMinDelay() != null && p.warmMinDelay().compareTo(minWarmMin) < 0) {
+                    minWarmMin = p.warmMinDelay();
+                }
+                if (p.warmMaxDelay() != null && p.warmMaxDelay().compareTo(maxWarmMax) > 0) {
+                    maxWarmMax = p.warmMaxDelay();
+                }
+                if (p.lowFocusMeanHold() != null && p.lowFocusMeanHold().compareTo(minLowHold) < 0) {
+                    minLowHold = p.lowFocusMeanHold();
+                }
+                if (p.highFocusMeanHold() != null && p.highFocusMeanHold().compareTo(maxHighHold) > 0) {
+                    maxHighHold = p.highFocusMeanHold();
+                }
+            }
+        }
+        String prefix = "chat_overrides." + chatId + ".focus";
+        if (chatFocus.warmMinDelay() != null
+                && chatFocus.warmMaxDelay() == null
+                && chatFocus.warmMinDelay().compareTo(maxWarmMax) > 0) {
+            throw new PolicyValidationException(prefix + ".warm_max_delay must be >= warm_min_delay");
+        }
+        if (chatFocus.warmMaxDelay() != null
+                && chatFocus.warmMinDelay() == null
+                && chatFocus.warmMaxDelay().compareTo(minWarmMin) < 0) {
+            throw new PolicyValidationException(prefix + ".warm_max_delay must be >= warm_min_delay");
+        }
+        if (chatFocus.lowFocusMeanHold() != null
+                && chatFocus.highFocusMeanHold() == null
+                && chatFocus.lowFocusMeanHold().compareTo(maxHighHold) > 0) {
+            throw new PolicyValidationException(
+                    prefix + ".high_focus_mean_hold must be >= low_focus_mean_hold");
+        }
+        if (chatFocus.highFocusMeanHold() != null
+                && chatFocus.lowFocusMeanHold() == null
+                && chatFocus.highFocusMeanHold().compareTo(minLowHold) < 0) {
+            throw new PolicyValidationException(
+                    prefix + ".high_focus_mean_hold must be >= low_focus_mean_hold");
+        }
     }
 
     private PickupCurve buildPickupCurve(

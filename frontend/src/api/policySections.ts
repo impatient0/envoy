@@ -82,8 +82,9 @@ export const TIER_POLICY_SECTIONS: readonly SectionDef[] = [
   {
     id: 'pickup',
     label: 'Pickup & Windows',
-    description: 'Reply delay curve, urgency multiplier, quiet-hours availability windows, and typing patience.',
-    match: (p) => p === 'typing_patience' || p.startsWith('pickup_curve.'),
+    description:
+      'Reply delay curve, behavioral focus & dwell, urgency multiplier, quiet-hours availability windows, and typing patience.',
+    match: (p) => p === 'typing_patience' || p.startsWith('pickup_curve.') || p.startsWith('focus.'),
   },
   {
     id: 'media',

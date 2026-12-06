@@ -199,4 +199,120 @@ class FocusPacingEngineTest {
                 base.modifiers(),
                 base.chatOverrides());
     }
+
+    @Test
+    void usesPerChatResolvedFocusOverridesWhileKeepingDefaultsDelegation() {
+        String yaml = """
+                defaults:
+                  focus:
+                    half_life: 150s
+                    peer_message_boost: 0.10
+                    pickup_exponent: 1.0
+                    warm_min_delay: 1s
+                    warm_max_delay: 4s
+                    high_focus_mean_hold: 75s
+                    low_focus_mean_hold: 8s
+                    max_hold: 240s
+                toolpacks:
+                  none: { tools: [] }
+                  personal: { tools: [read_chat, send_message] }
+                primary_profiles:
+                  untagged:
+                    priority: 0
+                    mode: ignore
+                    honcho_sync: false
+                    allowed_honcho_scopes: []
+                    toolpack: none
+                    model: none
+                    reasoning_effort: none
+                    cache_ttl: 5m
+                    session_idle_ttl: 5m
+                    pickup_curve: { min_delay: 0s, max_delay: 0s, urgency_multiplier: 1.0 }
+                    media_rules:
+                      unknown_media_action: ignore
+                      photo: { action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      voice: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      audio: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video_note: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      gif: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      sticker: { static_action: ignore, animated_action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      document: { action: ignore, max_size_bytes: 0, allowed_extensions: [], allowed_mime_types: [], exceed_action: ignore, disallowed_action: ignore }
+                  friend:
+                    priority: 20
+                    mode: autonomous
+                    honcho_sync: true
+                    allowed_honcho_scopes: []
+                    toolpack: personal
+                    model: m1
+                    reasoning_effort: low
+                    cache_ttl: 5m
+                    session_idle_ttl: 5m
+                    pickup_curve: { min_delay: 10s, max_delay: 100s, urgency_multiplier: 0.5 }
+                    media_rules:
+                      unknown_media_action: ignore
+                      photo: { action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      voice: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      audio: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video_note: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      gif: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      sticker: { static_action: ignore, animated_action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      document: { action: ignore, max_size_bytes: 0, allowed_extensions: [], allowed_mime_types: [], exceed_action: ignore, disallowed_action: ignore }
+                chat_overrides:
+                  201:
+                    focus:
+                      half_life: 300s
+                      peer_message_boost: 0.50
+                      pickup_exponent: 2.0
+                      warm_min_delay: 5s
+                      warm_max_delay: 20s
+                      high_focus_mean_hold: 180s
+                      low_focus_mean_hold: 20s
+                """;
+        PolicyCatalog customCatalog = new PolicyLoader().loadYaml(yaml);
+        PolicyResolver customResolver = new PolicyResolver(customCatalog);
+        ResolvedPolicy defaultChat = customResolver.resolve(101L, List.of("friend"));
+        ResolvedPolicy stickyChat = customResolver.resolve(201L, List.of("friend"));
+
+        FocusPacingEngine engine = new FocusPacingEngine(customCatalog, () -> Math.exp(-1.0));
+        Instant t0 = Instant.parse("2026-12-01T12:00:00Z");
+
+        assertThat(engine.recordPeerMessages(defaultChat, 101L, 1, false, null, t0)).isCloseTo(0.10, within(1e-9));
+        assertThat(engine.recordPeerMessages(stickyChat, 201L, 1, false, null, t0)).isCloseTo(0.50, within(1e-9));
+
+        // 150s later: chat 101 (half_life=150s) halved to 0.05; chat 201 (half_life=300s) decayed by 2^(-0.5)
+        Instant t1 = t0.plusSeconds(150);
+        assertThat(engine.currentFocus(defaultChat, 101L, t1)).isCloseTo(0.05, within(1e-9));
+        assertThat(engine.currentFocus(stickyChat, 201L, t1)).isCloseTo(0.50 * Math.pow(0.5, 0.5), within(1e-9));
+
+        // Viewport reconcile uses chat's resolved half_life
+        assertThat(engine.reconcileViewport(stickyChat, 202L, false, t0.getEpochSecond(), t0.plusSeconds(300)))
+                .isCloseTo(0.75 * 0.5, within(1e-9));
+
+        // Outbound send/ack decay with resolved half_life
+        engine.recordOutboundSend(stickyChat, 203L, 0.40, t0);
+        assertThat(engine.currentFocus(stickyChat, 203L, t0.plusSeconds(300))).isCloseTo(0.20, within(1e-9));
+        assertThat(engine.recordOutboundAck(stickyChat, 203L, t0.plusSeconds(300)))
+                .isCloseTo(1.0 - (1.0 - 0.20) * (1.0 - 0.15), within(1e-9));
+
+        // Warm pickup bounds and exponent come from resolved policy.focus()
+        FocusPacingEngine maxEngine = new FocusPacingEngine(customCatalog, () -> 1.0);
+        assertThat(maxEngine.samplePickupDelay(defaultChat, 1.0, false)).isEqualTo(Duration.ofSeconds(4));
+        assertThat(maxEngine.samplePickupDelay(stickyChat, 1.0, false)).isEqualTo(Duration.ofSeconds(20));
+
+        Duration accelDefault = maxEngine.acceleratePendingDelay(defaultChat, Duration.ofSeconds(40), 0.0, 0.5, false);
+        Duration accelSticky = maxEngine.acceleratePendingDelay(stickyChat, Duration.ofSeconds(40), 0.0, 0.5, false);
+        // exp=1.0 -> ratio 0.5 => 20s; exp=2.0 -> ratio 0.25 => 10s
+        assertThat(accelDefault).isEqualTo(Duration.ofSeconds(20));
+        assertThat(accelSticky).isEqualTo(Duration.ofSeconds(10));
+
+        // Hold time and chat-scoped offline delay respect resolved focus
+        assertThat(engine.sampleHoldInChatSec(stickyChat, 0.0))
+                .isGreaterThan(engine.sampleHoldInChatSec(defaultChat, 0.0));
+        assertThat(engine.sampleHoldInChatSec(stickyChat, 201L, t1))
+                .isGreaterThan(engine.sampleHoldInChatSec(defaultChat, 101L, t1));
+        assertThat(engine.sampleOfflineDelaySec(stickyChat, 201L, t1))
+                .isGreaterThanOrEqualTo(5.0);
+    }
 }

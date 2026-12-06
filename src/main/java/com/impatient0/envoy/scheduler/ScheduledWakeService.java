@@ -293,9 +293,10 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
         Object lock = lockFor(chatId);
         synchronized (lock) {
             Instant now = clock.instant();
-            // ADR 0005 §2: Continuous probabilistic focus replaces binary active_window and BurstPressureTracker.
-            double focusBefore = focusPacingEngine.currentFocus(chatId, now);
+            // ADR 0005 §2, ADR 0008 §1: Continuous probabilistic focus using chat's resolved 3-tier focus config.
+            double focusBefore = focusPacingEngine.currentFocus(policy, chatId, now);
             double focus = focusPacingEngine.recordPeerMessages(
+                    policy,
                     chatId,
                     payload.burstMessages().size(),
                     payload.daemonInChat(),

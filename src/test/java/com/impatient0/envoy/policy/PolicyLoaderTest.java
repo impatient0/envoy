@@ -633,6 +633,111 @@ class PolicyLoaderTest {
                 .hasMessageContaining("typing_patience");
     }
 
+    @Test
+    void loadsAndRoundTripsSparseThreeTierFocusAndRejectsGlobalOnlyAndInvalidCrossFieldBounds() {
+        String baseWithFriend = baselineYaml()
+                + """
+                  friend:
+                    priority: 20
+                    mode: autonomous
+                    honcho_sync: true
+                    allowed_honcho_scopes: []
+                    toolpack: none
+                    model: m1
+                    reasoning_effort: low
+                    cache_ttl: 5m
+                    session_idle_ttl: 5m
+                    focus:
+                      half_life: 5m
+                      high_focus_mean_hold: 120s
+                    pickup_curve:
+                      min_delay: 30s
+                      max_delay: 10m
+                      urgency_multiplier: 0.5
+                    media_rules:
+                      unknown_media_action: ignore
+                      photo: { action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      voice: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      audio: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video_note: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      gif: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      sticker: { static_action: ignore, animated_action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      document: { action: ignore, max_size_bytes: 0, allowed_extensions: [], allowed_mime_types: [], exceed_action: ignore, disallowed_action: ignore }
+                modifiers:
+                  warm:
+                    priority: 10
+                    focus:
+                      peer_message_boost: 0.4
+                      pickup_exponent: 2.0
+                chat_overrides:
+                  1001:
+                    focus:
+                      warm_min_delay: 2s
+                      warm_max_delay: 6s
+                      low_focus_mean_hold: 12s
+                """;
+
+        PolicyCatalog catalog = loader.loadYaml(baseWithFriend);
+        assertThat(catalog.primaryProfiles().get("untagged").focus()).isEqualTo(PolicyCatalog.FocusPatch.EMPTY);
+        PolicyCatalog.FocusPatch friendFocus = catalog.primaryProfiles().get("friend").focus();
+        assertThat(friendFocus.halfLife()).isEqualTo(java.time.Duration.ofMinutes(5));
+        assertThat(friendFocus.highFocusMeanHold()).isEqualTo(java.time.Duration.ofSeconds(120));
+        assertThat(friendFocus.warmMinDelay()).isNull();
+
+        String serialized = new PolicyYamlSerializer().toYaml(catalog);
+        // Sparse focus blocks are emitted ONLY on tiers with at least one promoted focus field set.
+        PolicyCatalog roundTripped = loader.loadYaml(serialized);
+        assertThat(roundTripped).isEqualTo(catalog);
+
+        // Verify untagged serialized YAML section omits focus: completely.
+        var tree = loader.parseYamlTree(serialized);
+        assertThat(tree.path("primary_profiles").path("untagged").has("focus")).isFalse();
+        assertThat(tree.path("primary_profiles").path("friend").path("focus").has("half_life")).isTrue();
+        assertThat(tree.path("primary_profiles").path("friend").path("focus").has("warm_min_delay")).isFalse();
+
+        // Global-only focus.* fields rejected on primary_profiles, modifiers, and chat_overrides.
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml().replace("    model: none", "    model: none\n    focus:\n      max_hold: 120s")))
+                .isInstanceOf(PolicyValidationException.class);
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml() + "\nmodifiers:\n  bad:\n    priority: 10\n    focus:\n      ack_boost: 0.2\n"))
+                .isInstanceOf(PolicyValidationException.class);
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml() + "\nchat_overrides:\n  42:\n    focus:\n      hold_shape: 2.0\n"))
+                .isInstanceOf(PolicyValidationException.class);
+
+        // Cross-field bounds enforced on defaults and across merged tiers.
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  focus:\n    max_hold: 60s\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("max_hold");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml().replace("    model: none", "    model: none\n    focus:\n      warm_min_delay: 10s")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("warm_max_delay");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml().replace("    model: none", "    model: none\n    focus:\n      low_focus_mean_hold: 90s")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("high_focus_mean_hold");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml().replace("    model: none", "    model: none\n    focus:\n      high_focus_mean_hold: 300s")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("max_hold");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml() + "\nmodifiers:\n  bad:\n    priority: 10\n    focus:\n      peer_message_boost: 1.2\n"))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("peer_message_boost");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml() + "\nchat_overrides:\n  42:\n    focus:\n      pickup_exponent: 0.0\n"))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("pickup_exponent");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml() + "\nchat_overrides:\n  42:\n    focus:\n      high_focus_mean_hold: 300s\n"))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("max_hold");
+    }
+
     private static String baselineYaml() {
         return """
                 toolpacks:

@@ -428,6 +428,119 @@ class CompositePolicyCatalogProviderIntegrationTest {
                 .isEqualTo(snapshotView.modifiers().get("vip").description());
     }
 
+    @Test
+    void supportsThreeTierBehavioralFocusOverridesProvenanceValidationAndDriftQuarantine() throws Exception {
+        // 1. Patch promoted focus.* fields across defaults, primary_profile, modifier, and chat.
+        overrideService.patchScope(
+                ScopeType.DEFAULTS,
+                "global",
+                Map.of("focus.half_life", StringNode.valueOf("180s")),
+                "admin");
+        overrideService.patchScope(
+                ScopeType.PRIMARY_PROFILE,
+                "friend",
+                Map.of(
+                        "focus.high_focus_mean_hold", StringNode.valueOf("150s"),
+                        "focus.warm_min_delay", StringNode.valueOf("2s")),
+                "admin");
+        overrideService.patchScope(
+                ScopeType.MODIFIER,
+                "vip",
+                Map.of("focus.peer_message_boost", DoubleNode.valueOf(0.35)),
+                "admin");
+        overrideService.patchScope(
+                ScopeType.CHAT,
+                "700",
+                Map.of("focus.pickup_exponent", DoubleNode.valueOf(2.2)),
+                "admin");
+
+        // 2. Provenance across inspectScope, inspectAll, and inspectResolvedChat accurately reflects inheritance vs override.
+        ScopeProvenance friendScope = overrideService.inspectScope(ScopeType.PRIMARY_PROFILE, "friend");
+        FieldProvenance friendHalfLife = findField(friendScope.fields(), "focus.half_life");
+        assertThat(friendHalfLife.effectiveValue().asString()).isEqualTo("3m");
+        assertThat(friendHalfLife.baselineValue().asString()).isEqualTo("150s");
+        assertThat(friendHalfLife.sourceTier()).isEqualTo(SourceTier.DEFAULT);
+        assertThat(friendHalfLife.overridden()).isFalse();
+
+        FieldProvenance friendHold = findField(friendScope.fields(), "focus.high_focus_mean_hold");
+        assertThat(friendHold.effectiveValue().asString()).isEqualTo("150s");
+        assertThat(friendHold.sourceTier()).isEqualTo(SourceTier.SQLITE_OVERRIDE);
+        assertThat(friendHold.overridden()).isTrue();
+
+        ResolvedChatProvenance chat700 = overrideService.inspectResolvedChat(700L, List.of("friend", "vip"));
+        assertThat(findField(chat700.fields(), "focus.half_life").sourceTier()).isEqualTo(SourceTier.SQLITE_OVERRIDE);
+        assertThat(findField(chat700.fields(), "focus.half_life").effectiveValue().asString()).isEqualTo("3m");
+        assertThat(findField(chat700.fields(), "focus.high_focus_mean_hold").sourceTier())
+                .isEqualTo(SourceTier.SQLITE_OVERRIDE);
+        assertThat(findField(chat700.fields(), "focus.low_focus_mean_hold").sourceTier()).isEqualTo(SourceTier.DEFAULT);
+        assertThat(findField(chat700.fields(), "focus.low_focus_mean_hold").overridden()).isFalse();
+        assertThat(findField(chat700.fields(), "focus.peer_message_boost").effectiveValue().asDouble())
+                .isEqualTo(0.35);
+        assertThat(findField(chat700.fields(), "focus.pickup_exponent").effectiveValue().asDouble()).isEqualTo(2.2);
+
+        PolicySnapshotView all = overrideService.inspectAll();
+        assertThat(findField(all.primaryProfiles().get("colleague").fields(), "focus.half_life").sourceTier())
+                .isEqualTo(SourceTier.DEFAULT);
+
+        // 3. Reject invalid writes BEFORE committing and reject focus.* via MCP allowlist.
+        long countBeforeInvalid = overrideRepo.countAll();
+        assertThatThrownBy(() -> overrideService.patchScope(
+                        ScopeType.PRIMARY_PROFILE,
+                        "friend",
+                        Map.of("focus.high_focus_mean_hold", StringNode.valueOf("300s")),
+                        "admin"))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("max_hold");
+        assertThatThrownBy(() -> overrideService.patchScope(
+                        ScopeType.CHAT,
+                        "700",
+                        Map.of("focus.warm_min_delay", StringNode.valueOf("10s")),
+                        "admin"))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("warm_max_delay");
+        assertThatThrownBy(() -> overrideService.patchAndClearAllowlistedChatScope(
+                        700L,
+                        Map.of("focus.half_life", StringNode.valueOf("60s")),
+                        Set.of(),
+                        PolicyOverrideSchema.MCP_WRITABLE_CHAT_FIELDS,
+                        "mcp"))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("not writable");
+        assertThat(overrideRepo.countAll()).isEqualTo(countBeforeInvalid);
+
+        // 4. Round-trip effective YAML preserves sparse 3-tier focus overrides.
+        String exportedYaml = overrideService.exportEffectiveYaml();
+        assertThat(policyLoader.loadYaml(exportedYaml)).isEqualTo(compositeProvider.current());
+
+        // 5. Upstream YAML drift reducing defaults.focus.max_hold below friend's SQLite high_focus_mean_hold
+        // quarantines only friend:focus.high_focus_mean_hold while keeping all other overrides intact.
+        String driftedYaml = Files.readString(policyFile, StandardCharsets.UTF_8)
+                .replace("max_hold: 240s", "max_hold: 100s");
+        Files.writeString(policyFile, driftedYaml, StandardCharsets.UTF_8);
+        Files.setLastModifiedTime(policyFile, FileTime.fromMillis(5_000_000L));
+
+        ReloadingPolicyCatalogProvider restartedBase =
+                new ReloadingPolicyCatalogProvider(policyFile, policyLoader, clock);
+        CompositePolicyCatalogProvider restartedComposite = new CompositePolicyCatalogProvider(
+                restartedBase, overrideRepo, policyLoader, JSON_MAPPER, clock);
+        PolicyOverrideService restartedService = new PolicyOverrideService(
+                restartedComposite, overrideRepo, policyLoader, jdbi, JSON_MAPPER, clock);
+
+        assertThat(restartedService.quarantineWarnings())
+                .extracting(w -> w.scopeType() + ":" + w.scopeKey() + ":" + w.fieldPath())
+                .containsExactly("primary_profile:friend:focus.high_focus_mean_hold");
+
+        ResolvedPolicy afterDrift = new PolicyResolver(restartedComposite).resolve(700L, List.of("friend", "vip"));
+        assertThat(afterDrift.focus().highFocusMeanHold()).isEqualTo(Duration.ofSeconds(75));
+        assertThat(afterDrift.focus().halfLife()).isEqualTo(Duration.ofMinutes(3));
+        assertThat(afterDrift.focus().peerMessageBoost()).isEqualTo(0.35);
+        assertThat(afterDrift.focus().pickupExponent()).isEqualTo(2.2);
+
+        // Resetting the quarantined field clears warnings cleanly.
+        restartedService.resetField(ScopeType.PRIMARY_PROFILE, "friend", "focus.high_focus_mean_hold");
+        assertThat(restartedService.quarantineWarnings()).isEmpty();
+    }
+
     private static FieldProvenance findField(List<FieldProvenance> fields, String path) {
         return fields.stream()
                 .filter(f -> f.fieldPath().equals(path))

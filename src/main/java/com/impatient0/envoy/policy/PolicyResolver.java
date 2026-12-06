@@ -69,7 +69,7 @@ public final class PolicyResolver {
                 .sorted(MODIFIER_ORDER)
                 .toList();
 
-        PolicyAccumulator state = PolicyAccumulator.from(primary);
+        PolicyAccumulator state = PolicyAccumulator.from(catalog.defaults(), primary);
         List<String> appliedModifierNames = new ArrayList<>(modifiers.size());
         for (PolicyCatalog.ModifierOverlay modifier : modifiers) {
             appliedModifierNames.add(modifier.name());
@@ -190,6 +190,7 @@ public final class PolicyResolver {
         private int initialHistoryBudgetTokens;
         private int dynamicContextBudgetTokens;
         private double typingPatience;
+        private PolicyCatalog.Defaults.Focus focus;
 
         private PolicyAccumulator(
                 PolicyMode mode,
@@ -211,7 +212,8 @@ public final class PolicyResolver {
                 String visionSummaryModel,
                 int initialHistoryBudgetTokens,
                 int dynamicContextBudgetTokens,
-                double typingPatience) {
+                double typingPatience,
+                PolicyCatalog.Defaults.Focus focus) {
             this.mode = mode;
             this.honchoSync = honchoSync;
             this.allowedHonchoScopes = allowedHonchoScopes;
@@ -232,9 +234,12 @@ public final class PolicyResolver {
             this.initialHistoryBudgetTokens = initialHistoryBudgetTokens;
             this.dynamicContextBudgetTokens = dynamicContextBudgetTokens;
             this.typingPatience = typingPatience;
+            this.focus = focus;
         }
 
-        static PolicyAccumulator from(PolicyCatalog.PrimaryProfile primary) {
+        static PolicyAccumulator from(PolicyCatalog.Defaults defaults, PolicyCatalog.PrimaryProfile primary) {
+            // ADR 0008 §1: Merge defaults.focus -> primary.focus before modifier and chat overlays.
+            PolicyCatalog.Defaults.Focus primaryFocus = defaults.focus().applyPatch(primary.focus());
             return new PolicyAccumulator(
                     primary.mode(),
                     primary.honchoSync(),
@@ -255,7 +260,8 @@ public final class PolicyResolver {
                     primary.visionSummaryModel(),
                     primary.initialHistoryBudgetTokens(),
                     primary.dynamicContextBudgetTokens(),
-                    primary.typingPatience());
+                    primary.typingPatience(),
+                    primaryFocus);
         }
 
         void apply(PolicyCatalog.PolicyPatch patch) {
@@ -322,6 +328,9 @@ public final class PolicyResolver {
             if (patch.typingPatience() != null) {
                 typingPatience = patch.typingPatience();
             }
+            if (patch.focus() != null) {
+                focus = focus.applyPatch(patch.focus());
+            }
         }
 
         ResolvedPolicy toResolvedPolicy(
@@ -350,7 +359,8 @@ public final class PolicyResolver {
                     visionSummaryModel,
                     initialHistoryBudgetTokens,
                     dynamicContextBudgetTokens,
-                    typingPatience);
+                    typingPatience,
+                    focus);
         }
     }
 }

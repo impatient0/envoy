@@ -674,4 +674,58 @@ class OfflinePacingSimulatorTest {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         return digest.digest(Files.readAllBytes(path));
     }
+
+    @Test
+    void honorsPerProfileAndPerChatFocusOverridesInSimulation() throws Exception {
+        Path dbPath = tempDir.resolve("three-tier-focus.db");
+        Path envoyDbPath = tempDir.resolve("three-tier-focus-envoy.db");
+        createTgCadenceV12Db(dbPath);
+        createEnvoyDb(envoyDbPath);
+
+        long dayBase = Instant.parse("2026-12-01T11:00:00Z").getEpochSecond();
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath.toAbsolutePath())) {
+            insertContact(conn, 301L, "DefaultFriend");
+            insertContact(conn, 302L, "StickyFriend");
+            for (int i = 0; i < 4; i++) {
+                long ts = dayBase + i * 120L;
+                insertMessage(conn, 301L, i + 1L, 0, "peer", "hey " + i, ts, null);
+                insertMessage(conn, 302L, i + 1L, 0, "peer", "hey " + i, ts, null);
+            }
+        }
+        try (Connection envoyConn = DriverManager.getConnection("jdbc:sqlite:" + envoyDbPath.toAbsolutePath())) {
+            insertChatSettings(envoyConn, 301L, "[\"friend\"]", null);
+            insertChatSettings(envoyConn, 302L, "[\"friend\"]", null);
+        }
+
+        String yaml = Files.readString(DEFAULT_POLICIES, StandardCharsets.UTF_8)
+                .replace("chat_overrides: {}", """
+                        chat_overrides:
+                          302:
+                            focus:
+                              half_life: 600s
+                              peer_message_boost: 0.45
+                              pickup_exponent: 2.5
+                              warm_min_delay: 1s
+                              warm_max_delay: 2s
+                              high_focus_mean_hold: 180s
+                              low_focus_mean_hold: 30s
+                        """);
+        PolicyCatalog catalog = new PolicyLoader().loadYaml(yaml);
+        TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, envoyDbPath, Filter.none());
+        SimulationConfig config = new SimulationConfig(
+                2.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC);
+
+        SimulationTrace trace = new OfflinePacingSimulator()
+                .simulateWithTrace(dataset, catalog, config, dbPath.toString(), "three-tier")
+                .trace();
+        List<SimulationTrace.ChatTrace> chats = trace.scenarios().getFirst().chats();
+        SimulationTrace.ChatTrace chat301 = chats.stream().filter(c -> c.chatId() == 301L).findFirst().orElseThrow();
+        SimulationTrace.ChatTrace chat302 = chats.stream().filter(c -> c.chatId() == 302L).findFirst().orElseThrow();
+
+        // Chat 302 has higher peer_message_boost (0.45 vs 0.10) and longer hold (30s..180s vs 8s..75s)
+        assertThat(chat302.turns().getFirst().focusAtSettle())
+                .isGreaterThan(chat301.turns().getFirst().focusAtSettle());
+        assertThat(chat302.turns().getFirst().holdInChatSec())
+                .isGreaterThan(chat301.turns().getFirst().holdInChatSec());
+    }
 }

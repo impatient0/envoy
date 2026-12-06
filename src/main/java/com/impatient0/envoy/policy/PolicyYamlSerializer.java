@@ -150,7 +150,8 @@ public final class PolicyYamlSerializer {
                 p.visionSummaryModel(),
                 p.initialHistoryBudgetTokens(),
                 p.dynamicContextBudgetTokens(),
-                p.typingPatience());
+                p.typingPatience(),
+                toFocusPatchYaml(p.focus()));
     }
 
     private static PoliciesConfigYaml.ModifierYaml toModifierYaml(PolicyCatalog.ModifierOverlay m) {
@@ -177,7 +178,8 @@ public final class PolicyYamlSerializer {
                 p.visionSummaryModel(),
                 p.initialHistoryBudgetTokens(),
                 p.dynamicContextBudgetTokens(),
-                p.typingPatience());
+                p.typingPatience(),
+                toFocusPatchYaml(p.focus()));
     }
 
     private static PoliciesConfigYaml.PolicyPatchYaml toPolicyPatchYaml(PolicyCatalog.PolicyPatch p) {
@@ -201,7 +203,23 @@ public final class PolicyYamlSerializer {
                 p.visionSummaryModel(),
                 p.initialHistoryBudgetTokens(),
                 p.dynamicContextBudgetTokens(),
-                p.typingPatience());
+                p.typingPatience(),
+                toFocusPatchYaml(p.focus()));
+    }
+
+    private static PoliciesConfigYaml.FocusPatchYaml toFocusPatchYaml(PolicyCatalog.FocusPatch f) {
+        // ADR 0008 §1: Emit sparse focus blocks on non-defaults tiers only when at least one promoted field is set.
+        if (f == null || f.isEmpty()) {
+            return null;
+        }
+        return new PoliciesConfigYaml.FocusPatchYaml(
+                formatDurationNullable(f.halfLife()),
+                f.peerMessageBoost(),
+                f.pickupExponent(),
+                formatDurationNullable(f.warmMinDelay()),
+                formatDurationNullable(f.warmMaxDelay()),
+                formatDurationNullable(f.highFocusMeanHold()),
+                formatDurationNullable(f.lowFocusMeanHold()));
     }
 
     private static PoliciesConfigYaml.PickupCurveYaml toPickupCurvePatchYaml(PickupCurve.Patch p) {

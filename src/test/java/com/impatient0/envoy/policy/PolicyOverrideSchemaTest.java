@@ -140,4 +140,51 @@ class PolicyOverrideSchemaTest {
                 "pickup_curve.allow_emergency_quiet_hours_bypass",
                 "instructions");
     }
+
+    @Test
+    void promotesExactlySevenBehavioralFocusFieldsAndKeepsTwelveGlobalOnly() {
+        java.util.List<String> promotedFocusFields = java.util.List.of(
+                "focus.half_life",
+                "focus.peer_message_boost",
+                "focus.pickup_exponent",
+                "focus.warm_min_delay",
+                "focus.warm_max_delay",
+                "focus.high_focus_mean_hold",
+                "focus.low_focus_mean_hold");
+        java.util.List<String> globalOnlyFocusFields = java.util.List.of(
+                "focus.ack_boost",
+                "focus.in_chat_reconcile_focus",
+                "focus.max_hold",
+                "focus.hold_shape",
+                "focus.low_focus_mean_offline",
+                "focus.high_focus_mean_offline",
+                "focus.min_offline",
+                "focus.max_offline",
+                "focus.early_read_headroom",
+                "focus.read_beat_min",
+                "focus.read_beat_max",
+                "focus.read_beat_cps");
+
+        for (String field : promotedFocusFields) {
+            for (ScopeType scope : ScopeType.values()) {
+                assertThat(PolicyOverrideSchema.validateFieldPath(scope, field).fieldPath()).isEqualTo(field);
+            }
+            assertThat(PolicyOverrideSchema.MCP_WRITABLE_CHAT_FIELDS).doesNotContain(field);
+        }
+
+        for (String field : globalOnlyFocusFields) {
+            assertThat(PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, field).fieldPath())
+                    .isEqualTo(field);
+            for (ScopeType tier : java.util.List.of(
+                    ScopeType.PRIMARY_PROFILE, ScopeType.MODIFIER, ScopeType.CHAT)) {
+                assertThatThrownBy(() -> PolicyOverrideSchema.validateFieldPath(tier, field))
+                        .isInstanceOf(PolicyValidationException.class)
+                        .hasMessageContaining("Unsupported field_path");
+            }
+        }
+
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateFieldPath(ScopeType.CHAT, "focus"))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("container object");
+    }
 }
