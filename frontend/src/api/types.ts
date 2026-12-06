@@ -240,3 +240,250 @@ export interface ContactPromptResponse {
   available: boolean;
   snapshot?: LastPromptSnapshot | null;
 }
+
+/* ---------- Pacing Curve Fitting & Auto-Fit Workbench (ADR 0008 §3–§4) ---------- */
+
+export type PacingScopeType = 'defaults' | 'primary_profile' | 'chat';
+
+export type SufficiencyLevel = 'good' | 'low_confidence' | 'insufficient';
+
+export interface PacingSufficiencyReport {
+  level: SufficiencyLevel;
+  auto_fit_recommended: boolean;
+  warning_message?: string | null;
+  chats: number;
+  clean_reply_pairs: number;
+}
+
+export interface PacingSampleSummary {
+  sampled_chats: number;
+  chats_with_clean_history: number;
+  chats_with_clean_pairs: number;
+  raw_messages: number;
+  retained_messages: number;
+  clean_human_sessions: number;
+  excluded_daemon_sessions: number;
+  excluded_span_ms: number;
+  clean_reply_pairs: number;
+  used_untagged_fallback: boolean;
+  fallback_message?: string | null;
+  truncated: boolean;
+  fetched_at: string;
+}
+
+export interface PacingMacroState {
+  engagement: number;
+  eagerness: number;
+  custom_raw_mix: boolean;
+  cold_min_delay_sec?: number | null;
+  cold_max_delay_sec?: number | null;
+}
+
+export interface PacingQuantileSummary {
+  count: number;
+  p10?: number | null;
+  p25?: number | null;
+  p50?: number | null;
+  p75?: number | null;
+  p90?: number | null;
+}
+
+export interface PacingRegimeBreakdown {
+  in_chat: number;
+  warm: number;
+  cold: number;
+  quiet_clamped: number;
+}
+
+export interface PacingEcdfPoint {
+  t_sec: number;
+  cdf: number;
+}
+
+export interface PacingEcdfSeries {
+  human: PacingEcdfPoint[];
+  simulated: PacingEcdfPoint[];
+}
+
+export interface PacingMetricsSummary {
+  simulated_turns: number;
+  simulated_quantiles: PacingQuantileSummary;
+  ks_distance: number;
+  log10_wasserstein1: number;
+  loss: number;
+  online_duty_cycle: number;
+  regime_breakdown: PacingRegimeBreakdown;
+}
+
+export interface SimulationPeerMessagePoint {
+  msg_id: number;
+  ts_ms: number;
+  char_len: number;
+}
+
+export interface SimulationHumanReplyPoint {
+  peer_ts_ms: number;
+  reply_ts_ms: number;
+  delay_sec: number;
+  origin: string;
+}
+
+export interface SimulationContactInfo {
+  chat_id: number;
+  display_name: string;
+  profile: string;
+  tags: string[];
+  early_read_before_llm: string;
+  availability_windows: string[];
+  peer_messages: SimulationPeerMessagePoint[];
+  human_replies: SimulationHumanReplyPoint[];
+}
+
+export interface SimulationTurnTrace {
+  turn_index: number;
+  burst_msg_count: number;
+  unread_chars: number;
+  outgoing_bubble_count: number;
+  first_arrival_ms: number;
+  last_arrival_ms: number;
+  burst_settled_ms: number;
+  wake_planned_ms: number;
+  turn_start_ms: number;
+  pickup_delay_sec: number;
+  quiet_hours_clamped: boolean;
+  daemon_in_chat_at_settle: boolean;
+  daemon_in_chat_at_turn_start: boolean;
+  early_read: boolean;
+  read_at_ms: number;
+  llm_done_at_ms: number;
+  typing_start_at_ms: number;
+  first_reply_at_ms: number;
+  send_complete_at_ms: number;
+  focus_before_settle: number;
+  focus_at_settle: number;
+  focus_at_turn_start: number;
+  focus_after_send: number;
+  dwell_level: string;
+  dwell_boost: number;
+  patience_level: string;
+  patience_value: number;
+  hold_in_chat_sec: number;
+  viewport_open_until_ms: number;
+  offline_delay_sec: number;
+  online_start_ms: number;
+  online_end_ms: number;
+  time_to_read_sec: number;
+  time_to_first_reply_sec: number;
+  regime: 'in_chat' | 'warm' | 'cold' | 'quiet_clamped' | string;
+}
+
+export interface SimulationFocusKnot {
+  ts_ms: number;
+  focus_before: number;
+  focus_after: number;
+  event: string;
+}
+
+export interface SimulationTimeInterval {
+  start_ms: number;
+  end_ms: number;
+}
+
+export interface SimulationChatTrace {
+  chat_id: number;
+  profile: string;
+  turns: SimulationTurnTrace[];
+  focus_knots: SimulationFocusKnot[];
+  in_chat_intervals: SimulationTimeInterval[];
+  online_intervals: SimulationTimeInterval[];
+}
+
+export interface SimulationScenarioTrace {
+  label: string;
+  simulated_turns: number;
+  online_duty_cycle: number;
+  chats: SimulationChatTrace[];
+}
+
+export interface SimulationTrace {
+  db_path: string;
+  policies_path: string;
+  timezone: string;
+  seed: number;
+  llm_latency_sec: number;
+  focus_half_life_sec: number;
+  default_patience: number;
+  observation_start_ms: number;
+  observation_end_ms: number;
+  contacts: SimulationContactInfo[];
+  scenarios: SimulationScenarioTrace[];
+}
+
+export interface PacingSimulateRequest {
+  scope_type: PacingScopeType;
+  scope_key: string;
+  lookback_days?: number | null;
+  seed?: number;
+  pool_seeds?: number;
+  llm_latency_sec?: number;
+  candidate_overrides?: Record<string, JsonValue>;
+  include_trace?: boolean;
+  trace_chat_id?: number | null;
+  refresh_history?: boolean;
+}
+
+export interface PacingSimulateResponse {
+  scope_type: PacingScopeType;
+  scope_key: string;
+  lookback_days?: number | null;
+  seed: number;
+  pool_seeds: number;
+  sufficiency: PacingSufficiencyReport;
+  sample_summary: PacingSampleSummary;
+  current_macros: PacingMacroState;
+  human_quantiles: PacingQuantileSummary;
+  simulated_quantiles: PacingQuantileSummary;
+  ks_distance: number;
+  log10_wasserstein1: number;
+  loss: number;
+  simulated_turns: number;
+  online_duty_cycle: number;
+  regime_breakdown: PacingRegimeBreakdown;
+  ecdf: PacingEcdfSeries;
+  trace?: SimulationTrace | null;
+}
+
+export interface PacingAutoFitRequest {
+  scope_type: PacingScopeType;
+  scope_key: string;
+  lookback_days?: number | null;
+  seed?: number;
+  pool_seeds?: number;
+  llm_latency_sec?: number;
+  candidate_overrides?: Record<string, JsonValue>;
+  fit_focus?: boolean;
+  refresh_history?: boolean;
+}
+
+export interface PacingAutoFitResponse {
+  scope_type: PacingScopeType;
+  scope_key: string;
+  lookback_days?: number | null;
+  seed: number;
+  pool_seeds: number;
+  fit_focus: boolean;
+  sufficiency: PacingSufficiencyReport;
+  sample_summary: PacingSampleSummary;
+  current_macros: PacingMacroState;
+  proposed_overrides: Record<string, JsonValue>;
+  proposed_macros: PacingMacroState;
+  baseline_loss: number;
+  fitted_loss: number;
+  evaluations: number;
+  duration_ms: number;
+  converged: boolean;
+  before_metrics: PacingMetricsSummary;
+  after_metrics: PacingMetricsSummary;
+  ecdf_before: PacingEcdfSeries;
+  ecdf_after: PacingEcdfPoint[];
+}

@@ -6,6 +6,7 @@ export { NumberInput, type NumberInputProps } from './NumberInput';
 export { Select, type SelectProps, type SelectOption } from './Select';
 export { Switch, type SwitchProps } from './Switch';
 export { SegmentedTabs, type SegmentedTabsProps, type TabOption } from './SegmentedTabs';
+export { UnderlineTabs, type UnderlineTabsProps, type UnderlineTabOption } from './UnderlineTabs';
 export { RadioGroup, type RadioGroupProps, type RadioOption } from './RadioGroup';
 export { Banner, type BannerTone } from './Banner';
 export { Modal, type ModalProps } from './Modal';
