@@ -1,10 +1,17 @@
 import type {
   AdminStatusResponse,
+  ApproveDraftResult,
+  CancelTurnResult,
   ContactDetailResponse,
   ContactListResponse,
+  ContactLiveSnapshot,
+  ContactMessagesPage,
   ContactPatchRequest,
   ContactPromptResponse,
   ContactSummary,
+  DiscardDraftResult,
+  ForceWakeResult,
+  GlobalLiveSummaryResponse,
   JsonValue,
   PacingAutoFitRequest,
   PacingAutoFitResponse,
@@ -14,6 +21,7 @@ import type {
   PolicyReloadResponse,
   ScopeProvenance,
   ScopeType,
+  SessionEvictResult,
   SessionResponse,
 } from './types';
 
@@ -22,11 +30,13 @@ const CSRF_HEADER_VALUE = '1';
 
 export class AdminApiError extends Error {
   readonly status: number;
+  readonly code: string | null;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code: string | null = null) {
     super(message);
     this.name = 'AdminApiError';
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -59,15 +69,19 @@ async function requestJson<T>(
 
   if (!response.ok) {
     let message = response.statusText || `HTTP ${response.status}`;
+    let code: string | null = null;
     try {
-      const parsed = (await response.json()) as { error?: string };
+      const parsed = (await response.json()) as { error?: string; code?: string };
       if (parsed && typeof parsed.error === 'string' && parsed.error.trim().length > 0) {
         message = parsed.error;
+      }
+      if (parsed && typeof parsed.code === 'string' && parsed.code.trim().length > 0) {
+        code = parsed.code;
       }
     } catch {
       // Fall back to statusText.
     }
-    throw new AdminApiError(response.status, message);
+    throw new AdminApiError(response.status, message, code);
   }
 
   return (await response.json()) as T;
@@ -215,6 +229,79 @@ export const adminApi = {
     return requestJson<PacingAutoFitResponse>('/admin/api/pacing/autofit', {
       method: 'POST',
       body: request,
+    });
+  },
+
+  // Live Contact Monitor & Control Plane (ADR 0009 §2–§3)
+  getLiveSummary(): Promise<GlobalLiveSummaryResponse> {
+    return requestJson<GlobalLiveSummaryResponse>('/admin/api/live/summary');
+  },
+
+  getContactLive(chatId: number): Promise<ContactLiveSnapshot> {
+    return requestJson<ContactLiveSnapshot>(`/admin/api/contacts/${chatId}/live`);
+  },
+
+  getContactMessages(
+    chatId: number,
+    params: {
+      limit?: number;
+      beforeMsgId?: number;
+      afterMsgId?: number;
+    } = {},
+  ): Promise<ContactMessagesPage> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) {
+      search.set('limit', String(params.limit));
+    }
+    if (params.beforeMsgId !== undefined) {
+      search.set('before_msg_id', String(params.beforeMsgId));
+    }
+    if (params.afterMsgId !== undefined) {
+      search.set('after_msg_id', String(params.afterMsgId));
+    }
+    const qs = search.toString();
+    return requestJson<ContactMessagesPage>(
+      `/admin/api/contacts/${chatId}/messages${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  forceWakeContact(chatId: number, steeringHint?: string): Promise<ForceWakeResult> {
+    const trimmed = steeringHint?.trim();
+    return requestJson<ForceWakeResult>(`/admin/api/contacts/${chatId}/wake`, {
+      method: 'POST',
+      body: trimmed ? { steering_hint: trimmed } : undefined,
+    });
+  },
+
+  cancelContactTurn(chatId: number, cancelOutboundJob = true): Promise<CancelTurnResult> {
+    return requestJson<CancelTurnResult>(`/admin/api/contacts/${chatId}/cancel-turn`, {
+      method: 'POST',
+      body: { cancel_outbound_job: cancelOutboundJob },
+    });
+  },
+
+  evictContactSession(chatId: number): Promise<SessionEvictResult> {
+    return requestJson<SessionEvictResult>(`/admin/api/contacts/${chatId}/session`, {
+      method: 'DELETE',
+    });
+  },
+
+  approveDraft(draftId: string, editedBubbles?: string[]): Promise<ApproveDraftResult> {
+    return requestJson<ApproveDraftResult>(
+      `/admin/api/drafts/${encodeURIComponent(draftId)}/approve`,
+      {
+        method: 'POST',
+        body:
+          editedBubbles && editedBubbles.length > 0
+            ? { edited_bubbles: editedBubbles }
+            : undefined,
+      },
+    );
+  },
+
+  discardDraft(draftId: string): Promise<DiscardDraftResult> {
+    return requestJson<DiscardDraftResult>(`/admin/api/drafts/${encodeURIComponent(draftId)}`, {
+      method: 'DELETE',
     });
   },
 };

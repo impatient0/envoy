@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import { adminApi, AdminApiError } from '../../api/client';
 import { formatShortTimestamp } from '../../api/policySections';
@@ -21,15 +21,25 @@ import {
 } from '../../ui/primitives';
 import { PacingWorkbench } from '../pacing/PacingWorkbench';
 import { PolicyScopeEditor } from '../policies/PolicyScopeEditor';
+import { LiveMonitorTab } from './LiveMonitorTab';
 import { PromptInspectorTab } from './PromptInspectorTab';
 
-type ContactTab = 'policy' | 'prompt' | 'pacing';
+type ContactTab = 'live' | 'policy' | 'prompt' | 'pacing';
 
+// ADR 0009 §3: Live Monitor first, Policy & Identity default when ?tab= is omitted.
 const CONTACT_TABS: readonly { id: ContactTab; label: string }[] = [
+  { id: 'live', label: 'Live Monitor' },
   { id: 'policy', label: 'Policy & Identity' },
   { id: 'prompt', label: 'Prompt Inspector' },
   { id: 'pacing', label: 'Pacing Workbench' },
 ];
+
+function parseContactTab(raw: string | null): ContactTab {
+  if (raw === 'live' || raw === 'policy' || raw === 'prompt' || raw === 'pacing') {
+    return raw;
+  }
+  return 'policy';
+}
 
 export function ContactDetailPage({
   policies,
@@ -39,8 +49,29 @@ export function ContactDetailPage({
   onPoliciesRefresh: () => Promise<void>;
 }) {
   const { chatId: rawChatId } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const chatId = Number(rawChatId);
+
+  const activeTab = parseContactTab(searchParams.get('tab'));
+
+  const handleTabChange = useCallback(
+    (next: ContactTab) => {
+      setSearchParams(
+        (prev) => {
+          const updated = new URLSearchParams(prev);
+          if (next === 'policy') {
+            updated.delete('tab');
+          } else {
+            updated.set('tab', next);
+          }
+          return updated;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
 
   const [detail, setDetail] = useState<ContactDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -56,7 +87,6 @@ export function ContactDetailPage({
   const [pauseOpen, setPauseOpen] = useState(false);
   const [pauseReason, setPauseReason] = useState('');
   const [pauseBusy, setPauseBusy] = useState(false);
-  const [activeTab, setActiveTab] = useState<ContactTab>('policy');
 
   const loadDetail = useCallback(async () => {
     if (!Number.isFinite(chatId) || chatId <= 0) {
@@ -80,7 +110,6 @@ export function ContactDetailPage({
   }, [chatId]);
 
   useEffect(() => {
-    setActiveTab('policy');
     void loadDetail();
   }, [loadDetail]);
 
@@ -291,15 +320,23 @@ export function ContactDetailPage({
         </Banner>
       ) : null}
 
-      {/* Page-level underline tab bar (ADR 0007 §7, ADR 0008 §4) */}
+      {/* Page-level underline tab bar (ADR 0007 §7, ADR 0008 §4, ADR 0009 §3) */}
       <UnderlineTabs
         options={CONTACT_TABS}
         value={activeTab}
-        onChange={setActiveTab}
+        onChange={handleTabChange}
         ariaLabel="Contact detail views"
       />
 
-      {activeTab === 'prompt' ? (
+      {activeTab === 'live' ? (
+        <div role="tabpanel" aria-label="Live Monitor">
+          <LiveMonitorTab
+            chatId={contact.chat_id}
+            onJumpToPrompt={() => handleTabChange('prompt')}
+            onContactChanged={loadDetail}
+          />
+        </div>
+      ) : activeTab === 'prompt' ? (
         <div role="tabpanel" aria-label="Prompt Inspector">
           <PromptInspectorTab chatId={contact.chat_id} />
         </div>

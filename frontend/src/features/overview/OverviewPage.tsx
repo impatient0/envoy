@@ -1,6 +1,19 @@
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { AdminStatusResponse, PoliciesOverviewResponse } from '../../api/types';
+import { Activity, ChevronRight, Clock, FileEdit } from 'lucide-react';
+import { adminApi } from '../../api/client';
+import { formatShortTimestamp } from '../../api/policySections';
+import type {
+  AdminStatusResponse,
+  GlobalLiveSummaryResponse,
+  PoliciesOverviewResponse,
+} from '../../api/types';
+import { useVisibilityInterval } from '../../hooks/useVisibilityInterval';
 import { Badge, Button, Card, CardBody, CardHeader, SubtlePanel } from '../../ui/primitives';
+import { formatCountdown, formatLiveState } from '../live/liveFormatters';
+
+const SUMMARY_POLL_MS = 5000;
+type DrilldownSection = 'actors' | 'wakes' | 'drafts' | null;
 
 function countOverrides(
   map: Record<string, { fields: { overridden: boolean }[] }> | undefined,
@@ -21,6 +34,23 @@ export function OverviewPage({
   policies: PoliciesOverviewResponse | null;
 }) {
   const navigate = useNavigate();
+  const [liveSummary, setLiveSummary] = useState<GlobalLiveSummaryResponse | null>(null);
+  const [openDrilldown, setOpenDrilldown] = useState<DrilldownSection>(null);
+
+  const loadLiveSummary = useCallback(async () => {
+    try {
+      const resp = await adminApi.getLiveSummary();
+      setLiveSummary(resp);
+    } catch {
+      // Best-effort Envoy-local drill-down; Overview still renders static status snapshot.
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadLiveSummary();
+  }, [loadLiveSummary]);
+
+  useVisibilityInterval(loadLiveSummary, SUMMARY_POLL_MS, true);
 
   if (!status || !policies) {
     return (
@@ -38,11 +68,33 @@ export function OverviewPage({
   const modifierOverrides = countOverrides(policies.modifiers);
   const chatOverrides = countOverrides(policies.chat_overrides);
 
-  const kpis = [
-    { label: 'Active Dialog Actors', value: status.active_dialog_actors },
+  const activeChats = liveSummary?.active_chats ?? [];
+  const pendingWakes = liveSummary?.pending_wakes ?? [];
+  const pendingDrafts = liveSummary?.pending_drafts ?? [];
+
+  const kpis: {
+    label: string;
+    value: number;
+    drilldown?: DrilldownSection;
+  }[] = [
+    {
+      label: 'Active Dialog Actors',
+      value: liveSummary
+        ? activeChats.filter((c) => c.active_turn).length
+        : status.active_dialog_actors,
+      drilldown: 'actors',
+    },
     { label: 'Active Cache Sessions', value: status.active_cache_sessions },
-    { label: 'Pending Wakes', value: status.pending_wakes },
-    { label: 'Pending Shadow Drafts', value: status.pending_shadow_drafts },
+    {
+      label: 'Pending Wakes',
+      value: liveSummary ? pendingWakes.length : status.pending_wakes,
+      drilldown: 'wakes',
+    },
+    {
+      label: 'Pending Shadow Drafts',
+      value: liveSummary ? pendingDrafts.length : status.pending_shadow_drafts,
+      drilldown: 'drafts',
+    },
     { label: 'Active Missions', value: status.active_missions },
   ];
 
@@ -56,19 +108,167 @@ export function OverviewPage({
         </p>
       </div>
 
-      {/* Runtime KPIs */}
+      {/* Runtime KPIs (clickable drill-downs for live activity; ADR 0009 §3) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
-        {kpis.map((item) => (
-          <Card key={item.label}>
-            <CardBody className="p-4 space-y-1">
-              <div className="text-xs text-[var(--ink-muted)]">{item.label}</div>
-              <div className="text-2xl font-semibold font-mono tabular-nums text-[var(--ink-primary)]">
-                {item.value}
-              </div>
-            </CardBody>
-          </Card>
-        ))}
+        {kpis.map((item) => {
+          const clickable = item.drilldown !== undefined;
+          const selected = clickable && openDrilldown === item.drilldown;
+          return (
+            <Card
+              key={item.label}
+              className={
+                clickable
+                  ? `transition-colors ${
+                      selected
+                        ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]'
+                        : 'hover:border-[var(--border-strong)]'
+                    }`
+                  : undefined
+              }
+            >
+              {clickable ? (
+                <button
+                  type="button"
+                  aria-expanded={selected}
+                  onClick={() =>
+                    setOpenDrilldown((prev) => (prev === item.drilldown ? null : item.drilldown!))
+                  }
+                  className="w-full text-left p-4 space-y-1 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-1 text-xs text-[var(--ink-muted)]">
+                    <span>{item.label}</span>
+                    <ChevronRight
+                      className={`w-3.5 h-3.5 transition-transform ${selected ? 'rotate-90' : ''}`}
+                    />
+                  </div>
+                  <div className="text-2xl font-semibold font-mono tabular-nums text-[var(--ink-primary)]">
+                    {item.value}
+                  </div>
+                </button>
+              ) : (
+                <CardBody className="p-4 space-y-1">
+                  <div className="text-xs text-[var(--ink-muted)]">{item.label}</div>
+                  <div className="text-2xl font-semibold font-mono tabular-nums text-[var(--ink-primary)]">
+                    {item.value}
+                  </div>
+                </CardBody>
+              )}
+            </Card>
+          );
+        })}
       </div>
+
+      {/* Live Activity Drill-Down Panel */}
+      {openDrilldown !== null ? (
+        <Card>
+          <CardHeader
+            title={
+              openDrilldown === 'actors'
+                ? 'Live Active Chats'
+                : openDrilldown === 'wakes'
+                  ? 'Pending Scheduled Wakes'
+                  : 'Pending Shadow Drafts'
+            }
+            description="Served from Envoy-local state (/admin/api/live/summary) with zero connector fan-out."
+            actions={
+              <Button variant="ghost" size="sm" onClick={() => setOpenDrilldown(null)}>
+                Close
+              </Button>
+            }
+          />
+          <CardBody className="space-y-2">
+            {openDrilldown === 'actors' ? (
+              activeChats.length === 0 ? (
+                <div className="text-xs text-[var(--ink-muted)]">No active chats right now.</div>
+              ) : (
+                activeChats.map((c) => {
+                  const st = formatLiveState(c.state, c.active_phase, c.next_pending_wake_at);
+                  return (
+                    <button
+                      key={c.chat_id}
+                      type="button"
+                      onClick={() => navigate(`/contacts/${c.chat_id}?tab=live`)}
+                      className="w-full text-left rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)]/60 hover:bg-[var(--surface-subtle)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 cursor-pointer transition-colors"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Activity className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                        <span className="text-xs font-mono font-semibold text-[var(--ink-primary)]">
+                          Chat {c.chat_id}
+                        </span>
+                        <Badge tone={st.tone}>{st.label}</Badge>
+                        {c.focus > 0.05 ? (
+                          <Badge tone="neutral" mono>
+                            Focus {c.focus.toFixed(2)}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <span className="text-xs text-[var(--accent)] inline-flex items-center gap-1">
+                        Open Live Monitor <ChevronRight className="w-3.5 h-3.5" />
+                      </span>
+                    </button>
+                  );
+                })
+              )
+            ) : openDrilldown === 'wakes' ? (
+              pendingWakes.length === 0 ? (
+                <div className="text-xs text-[var(--ink-muted)]">No pending scheduled wakes.</div>
+              ) : (
+                pendingWakes.map((w, idx) => (
+                  <button
+                    key={w.id ?? idx}
+                    type="button"
+                    onClick={() => navigate(`/contacts/${w.chat_id}?tab=live`)}
+                    className="w-full text-left rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)]/60 hover:bg-[var(--surface-subtle)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 cursor-pointer transition-colors"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Clock className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                      <span className="text-xs font-mono font-semibold text-[var(--ink-primary)]">
+                        Chat {w.chat_id}
+                      </span>
+                      <Badge tone={w.quiet_hours_clamped ? 'warn' : 'accent'}>
+                        {w.quiet_hours_clamped ? 'Quiet hours clamped' : w.urgency}
+                      </Badge>
+                      <span className="text-xs font-mono text-[var(--ink-muted)]">
+                        {formatCountdown(w.wake_at) ?? formatShortTimestamp(w.wake_at)} ({w.reason})
+                      </span>
+                    </div>
+                    <span className="text-xs text-[var(--accent)] inline-flex items-center gap-1">
+                      Open Live Monitor <ChevronRight className="w-3.5 h-3.5" />
+                    </span>
+                  </button>
+                ))
+              )
+            ) : pendingDrafts.length === 0 ? (
+              <div className="text-xs text-[var(--ink-muted)]">No pending shadow drafts.</div>
+            ) : (
+              pendingDrafts.map((d) => (
+                <button
+                  key={d.draft_id}
+                  type="button"
+                  onClick={() => navigate(`/contacts/${d.chat_id}?tab=live`)}
+                  className="w-full text-left rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)]/60 hover:bg-[var(--surface-subtle)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 cursor-pointer transition-colors"
+                >
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <FileEdit className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" />
+                    <span className="text-xs font-mono font-semibold text-[var(--ink-primary)]">
+                      Chat {d.chat_id}
+                    </span>
+                    <Badge tone="override" mono>
+                      {d.bubbles.length} bubble{d.bubbles.length === 1 ? '' : 's'}
+                    </Badge>
+                    <span className="text-xs text-[var(--ink-muted)] truncate max-w-md">
+                      {d.bubbles[0] ?? d.notes ?? d.draft_id}
+                    </span>
+                  </div>
+                  <span className="text-xs text-[var(--accent)] inline-flex items-center gap-1 shrink-0">
+                    Review Draft <ChevronRight className="w-3.5 h-3.5" />
+                  </span>
+                </button>
+              ))
+            )}
+          </CardBody>
+        </Card>
+      ) : null}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* 24h Telemetry */}

@@ -9,8 +9,10 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENVOY_PORT="${ENVOY_PREVIEW_PORT:-8770}"
+MOCK_CADENCE_PORT="${ENVOY_PREVIEW_CADENCE_PORT:-8771}"
 VITE_PORT="${VITE_PREVIEW_PORT:-5173}"
 ADMIN_TOKEN="${ENVOY_ADMIN_TOKEN:-preview-token}"
+RO_TOKEN="${ENVOY_PREVIEW_RO_TOKEN:-preview-ro-token}"
 DB_PATH="${ENVOY_PREVIEW_DB:-/tmp/envoy-ui-preview.db}"
 REBUILD=false
 
@@ -28,6 +30,7 @@ fi
 rm -f "${DB_PATH}" "${DB_PATH}-wal" "${DB_PATH}-shm"
 
 ENVOY_PID=""
+MOCK_CADENCE_PID=""
 cleanup() {
   if [[ -n "${ENVOY_PID}" ]] && kill -0 "${ENVOY_PID}" 2>/dev/null; then
     echo ""
@@ -35,8 +38,165 @@ cleanup() {
     kill "${ENVOY_PID}" 2>/dev/null || true
     wait "${ENVOY_PID}" 2>/dev/null || true
   fi
+  if [[ -n "${MOCK_CADENCE_PID}" ]] && kill -0 "${MOCK_CADENCE_PID}" 2>/dev/null; then
+    echo "[preview] Stopping mock tg-cadence /mcp/ro stub (PID ${MOCK_CADENCE_PID})..."
+    kill "${MOCK_CADENCE_PID}" 2>/dev/null || true
+    wait "${MOCK_CADENCE_PID}" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT INT TERM
+
+echo "[preview] Starting disposable mock tg-cadence /mcp/ro stub on 127.0.0.1:${MOCK_CADENCE_PORT}..."
+python3 - "${MOCK_CADENCE_PORT}" <<'PYEOF' >/tmp/envoy-ui-preview-cadence.log 2>&1 &
+import json, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+port = int(sys.argv[1])
+now = int(time.time())
+
+DIALOGS = {
+    100042: {
+        "display_name": "Alex K",
+        "username": "alex_k",
+        "online_status": "online",
+        "unread_count": 1,
+        "daemon_in_chat": True,
+        "last_daemon_in_chat_at": now - 15,
+        "human_active_in_chat_recently": False,
+        "active_outbound_job": {
+            "job_id": "job-preview-42",
+            "chat_id": 100042,
+            "job_type": "send_message",
+            "bubbles": ["Sounds great — see you around 7:30!"],
+            "status": "typing",
+            "created_at": now - 4,
+            "updated_at": now - 1,
+        },
+        "messages": [
+            {"chat_id": 100042, "msg_id": 490, "sender_id": 100042, "is_outgoing": False, "origin": "peer", "text": "Morning! Did you end up checking out that new coffee roaster on 5th?", "timestamp": now - 9600, "ingested_at": now - 9600},
+            {"chat_id": 100042, "msg_id": 491, "sender_id": 1, "is_outgoing": True, "origin": "daemon", "text": "Not yet, walked past it yesterday though — smelled amazing.", "timestamp": now - 9200, "ingested_at": now - 9200},
+            {"chat_id": 100042, "msg_id": 492, "sender_id": 100042, "is_outgoing": False, "origin": "peer", "text": "Their Ethiopian pour-over is genuinely top tier.", "timestamp": now - 8900, "ingested_at": now - 8900},
+            {"chat_id": 100042, "msg_id": 493, "sender_id": 100042, "is_outgoing": False, "origin": "peer", "text": "Also tiny reminder: you promised to send me that synth playlist!", "timestamp": now - 8840, "ingested_at": now - 8840},
+            {"chat_id": 100042, "msg_id": 494, "sender_id": 1, "is_outgoing": True, "origin": "daemon", "text": "Haha fair, I'll drop the link tonight once I'm back at my desk.", "timestamp": now - 8400, "ingested_at": now - 8400},
+            {"chat_id": 100042, "msg_id": 495, "sender_id": 100042, "is_outgoing": False, "origin": "peer", "text": "Deal. How's the week looking so far?", "timestamp": now - 7200, "ingested_at": now - 7200},
+            {"chat_id": 100042, "msg_id": 496, "sender_id": 1, "is_outgoing": True, "origin": "daemon", "text": "Pretty packed until Thursday afternoon, then finally breathing room.", "timestamp": now - 6600, "ingested_at": now - 6600},
+            {"chat_id": 100042, "msg_id": 497, "sender_id": 100042, "is_outgoing": False, "origin": "peer", "text": "Same here, sprint wrap-up is eating my whole Tuesday.", "timestamp": now - 5400, "ingested_at": now - 5400},
+            {"chat_id": 100042, "msg_id": 498, "sender_id": 100042, "is_outgoing": False, "origin": "peer", "text": "Makes Friday dinner feel extra earned tbh", "timestamp": now - 5350, "ingested_at": now - 5350},
+            {"chat_id": 100042, "msg_id": 499, "sender_id": 1, "is_outgoing": True, "origin": "daemon", "text": "100%, counting down to it.", "timestamp": now - 4800, "ingested_at": now - 4800},
+            {"chat_id": 100042, "msg_id": 500, "sender_id": 100042, "is_outgoing": False, "origin": "peer", "text": "Hey! Still on for Friday dinner?", "timestamp": now - 1800, "ingested_at": now - 1800},
+            {"chat_id": 100042, "msg_id": 501, "sender_id": 1, "is_outgoing": True, "origin": "daemon", "text": "Yeah definitely, anywhere near downtown works for me.", "timestamp": now - 1500, "ingested_at": now - 1500},
+            {"chat_id": 100042, "msg_id": 502, "sender_id": 100042, "is_outgoing": False, "origin": "peer", "text": "", "media_type": "voice", "media_meta": {"mime_type": "audio/ogg", "duration_sec": 8}, "timestamp": now - 900, "ingested_at": now - 900},
+            {"chat_id": 100042, "msg_id": 503, "sender_id": 1, "is_outgoing": True, "origin": "human", "text": "Oh nice, I love that ramen place too.", "timestamp": now - 600, "ingested_at": now - 600},
+            {"chat_id": 100042, "msg_id": 504, "sender_id": 100042, "is_outgoing": False, "origin": "peer", "text": "Cool, I'll book a table for 7:30 then!", "reply_to_msg_id": 503, "timestamp": now - 120, "reactions": [{"emoticon": "🔥", "count": 1}], "ingested_at": now - 120},
+        ],
+    },
+    100108: {
+        "display_name": "Maria S",
+        "username": "maria_s",
+        "online_status": "recently",
+        "unread_count": 0,
+        "daemon_in_chat": False,
+        "human_active_in_chat_recently": False,
+        "messages": [
+            {"chat_id": 100108, "msg_id": 601, "sender_id": 100108, "is_outgoing": False, "origin": "peer", "text": "Can we sync on the Q4 roadmap before Thursday?", "timestamp": now - 7200, "ingested_at": now - 7200},
+            {"chat_id": 100108, "msg_id": 602, "sender_id": 1, "is_outgoing": True, "origin": "human", "text": "Jumping in personally — let's do 2pm tomorrow.", "timestamp": now - 6900, "ingested_at": now - 6900},
+        ],
+    },
+    100255: {
+        "display_name": "Sarah (Acme)",
+        "username": "sarah_ops",
+        "online_status": "offline",
+        "unread_count": 1,
+        "daemon_in_chat": False,
+        "human_active_in_chat_recently": False,
+        "messages": [
+            {"chat_id": 100255, "msg_id": 880, "sender_id": 100255, "is_outgoing": False, "origin": "peer", "text": "Hi! Do you have an ETA on the revised milestone schedule?", "timestamp": now - 420, "ingested_at": now - 420},
+            {"chat_id": 100255, "msg_id": 881, "sender_id": 100255, "is_outgoing": False, "origin": "peer", "text": "No rush if tomorrow is easier.", "timestamp": now - 390, "ingested_at": now - 390},
+        ],
+    },
+}
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+    def do_DELETE(self):
+        self.send_response(204)
+        self.end_headers()
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(length) or b"{}")
+        method = body.get("method")
+        req_id = body.get("id")
+        if method == "notifications/initialized":
+            self.send_response(202)
+            self.send_header("Mcp-Session-Id", "preview-ro-session")
+            self.end_headers()
+            return
+        if method == "initialize":
+            result = {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "preview-tg-cadence", "version": "1.0.0"},
+            }
+        elif method == "tools/call":
+            params = body.get("params") or {}
+            name = params.get("name")
+            args = params.get("arguments") or {}
+            if name == "get_inbox_status":
+                dialogs = [
+                    {
+                        "chat_id": cid,
+                        "display_name": d["display_name"],
+                        "username": d["username"],
+                        "unread_count": d["unread_count"],
+                    }
+                    for cid, d in DIALOGS.items()
+                ]
+                payload = {"dialogs": dialogs, "has_more": False}
+            elif name == "read_chat":
+                cid = int(args.get("chat_id", 0))
+                limit = int(args.get("limit") or 30)
+                after_id = args.get("after_msg_id")
+                before_id = args.get("before_msg_id")
+                d = DIALOGS.get(cid, {"display_name": f"Chat {cid}", "username": None, "unread_count": 0, "daemon_in_chat": False, "human_active_in_chat_recently": False, "messages": []})
+                msgs = list(d["messages"])
+                if after_id is not None:
+                    msgs = [m for m in msgs if m["msg_id"] > int(after_id)]
+                if before_id is not None:
+                    msgs = [m for m in msgs if m["msg_id"] < int(before_id)]
+                msgs = msgs[-limit:]
+                payload = {
+                    "chat_id": cid,
+                    "display_name": d["display_name"],
+                    "username": d["username"],
+                    "online_status": d.get("online_status"),
+                    "is_typing": False,
+                    "unread_count": d["unread_count"],
+                    "human_active_in_chat_recently": d["human_active_in_chat_recently"],
+                    "daemon_in_chat": d["daemon_in_chat"],
+                    "last_daemon_in_chat_at": d.get("last_daemon_in_chat_at"),
+                    "active_outbound_job": d.get("active_outbound_job"),
+                    "messages": msgs,
+                    "has_more": False,
+                    "next_before_msg_id": msgs[0]["msg_id"] if msgs else None,
+                    "next_after_msg_id": msgs[-1]["msg_id"] if msgs else None,
+                }
+            else:
+                payload = {}
+            result = {"content": [{"type": "text", "text": json.dumps(payload)}], "isError": False}
+        else:
+            result = {}
+        resp = json.dumps({"jsonrpc": "2.0", "id": req_id, "result": result}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Mcp-Session-Id", "preview-ro-session")
+        self.send_header("Content-Length", str(len(resp)))
+        self.end_headers()
+        self.wfile.write(resp)
+
+ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+PYEOF
+MOCK_CADENCE_PID=$!
 
 echo "[preview] Starting Envoy backend on 127.0.0.1:${ENVOY_PORT} (DB: ${DB_PATH})..."
 java --enable-native-access=ALL-UNNAMED -jar "${JAR_PATH}" \
@@ -44,6 +204,8 @@ java --enable-native-access=ALL-UNNAMED -jar "${JAR_PATH}" \
   --envoy.policy.config-path="${REPO_ROOT}/config/policies.yaml" \
   --envoy.admin.token="${ADMIN_TOKEN}" \
   --envoy.admin.cookie-secure=false \
+  --envoy.tg-cadence.base-url="http://127.0.0.1:${MOCK_CADENCE_PORT}" \
+  --envoy.tg-cadence.ro-token="${RO_TOKEN}" \
   --envoy.scheduler.enabled=false \
   --envoy.missions.deadline-sweep-enabled=false \
   --envoy.honcho.enabled=false \
@@ -125,6 +287,18 @@ cur.execute(
     """INSERT OR REPLACE INTO missions (mission_id, objective, definition_of_done, status, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?)""",
     ("mission-preview-1", "Confirm Friday dinner time", "Alex confirms a time and restaurant", "active", t1, t0),
+)
+cur.execute(
+    """INSERT OR REPLACE INTO directives
+       (directive_id, mission_id, chat_id, display_name, instruction, definition_of_done, one_shot, status, wrap_up_only, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+    ("dir-preview-1", "mission-preview-1", 100042, "Alex K", "Confirm Friday dinner time and restaurant", "Time & place confirmed", 0, "active", 0, t1, t0),
+)
+cur.execute(
+    """INSERT OR REPLACE INTO media_artifacts
+       (chat_id, msg_id, media_type, mime_type, size_bytes, duration_sec, transcript, tone_note, provider, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+    (100042, 502, "voice", "audio/ogg", 14200, 8.0, "How about that ramen spot near the park around seven thirty?", "enthusiastic", "preview", t1, t1),
 )
 con.commit()
 con.close()

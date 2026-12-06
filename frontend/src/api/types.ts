@@ -487,3 +487,301 @@ export interface PacingAutoFitResponse {
   ecdf_before: PacingEcdfSeries;
   ecdf_after: PacingEcdfPoint[];
 }
+
+// ---------------------------------------------------------------------------
+// Live Contact Monitor & Control Plane (ADR 0009 §2–§3)
+// ---------------------------------------------------------------------------
+
+export type TurnPhaseKind =
+  | 'READING_CHAT'
+  | 'PROCESSING_MEDIA'
+  | 'CALLING_LLM'
+  | 'EXECUTING_TOOL'
+  | 'ESCALATING';
+
+export interface ActiveTurnPhase {
+  phase: TurnPhaseKind | string;
+  round?: number | null;
+  tool_name?: string | null;
+  started_at?: string | null;
+}
+
+export interface PendingBurstSnapshot {
+  chat_id: number;
+  message_count: number;
+  earliest_at?: string | null;
+  latest_at?: string | null;
+  scheduled_settle_at?: string | null;
+  typing_expires_at?: string | null;
+  extended_by_typing: boolean;
+}
+
+export interface FocusSnapshot {
+  focus: number;
+  min_pickup_sec: number;
+  max_pickup_sec: number;
+  expected_hold_sec: number;
+}
+
+export interface PendingWakeSummary {
+  id?: number | null;
+  chat_id: number;
+  reason: string;
+  urgency: string;
+  wake_at: string;
+  raw_wake_at?: string | null;
+  quiet_hours_clamped: boolean;
+  created_at?: string | null;
+}
+
+export interface WarmSessionSummary {
+  session_key: string;
+  last_active_at?: string | null;
+  expires_at?: string | null;
+  turn_count: number;
+  wake_baseline_tokens: number;
+  estimated_tokens: number;
+  last_reconciled_msg_id: number;
+  expired: boolean;
+}
+
+export interface PendingDraftSummary {
+  draft_id: string;
+  chat_id: number;
+  bubbles: string[];
+  notes?: string | null;
+  trigger_msg_id?: number | null;
+  created_at?: string | null;
+}
+
+export interface ActiveDirectiveSummary {
+  directive_id: string;
+  mission_id?: string | null;
+  instruction: string;
+  definition_of_done?: string | null;
+  one_shot: boolean;
+  wrap_up_only: boolean;
+  deadline_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface TurnDecisionSummary {
+  id?: number | null;
+  session_key?: string | null;
+  policy_profile?: string | null;
+  model?: string | null;
+  cache_ttl?: string | null;
+  terminal_action: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_creation_input_tokens: number;
+  cache_read_input_tokens: number;
+  reasoning_tokens: number;
+  tool_rounds: number;
+  cost_usd?: number | null;
+  cost_rub?: number | null;
+  latency_ms: number;
+  focus_after?: number | null;
+  hold_in_chat_sec?: number | null;
+  pacing_dwell?: string | null;
+  pacing_patience?: number | null;
+  pacing_llm_classified?: boolean | null;
+  created_at?: string | null;
+}
+
+export interface OutboundJobRecord {
+  job_id: string;
+  chat_id: number;
+  job_type?: string | null;
+  bubbles?: string[] | null;
+  status: string;
+  sent_msg_ids?: number[] | null;
+  error?: string | null;
+  created_at?: number | null;
+  updated_at?: number | null;
+}
+
+export interface AbortedDraftSummary {
+  job_id?: string | null;
+  status?: string | null;
+  sent_bubbles?: string[] | null;
+  unsent_bubbles?: string[] | null;
+}
+
+export interface ConnectorLiveState {
+  reachable: boolean;
+  error?: string | null;
+  display_name?: string | null;
+  username?: string | null;
+  online_status?: string | null;
+  last_seen?: number | null;
+  is_typing: boolean;
+  unread_count: number;
+  daemon_in_chat: boolean;
+  last_daemon_in_chat_at?: number | null;
+  human_active_in_chat_recently: boolean;
+  last_human_message_at?: number | null;
+  active_outbound_job?: OutboundJobRecord | null;
+  last_aborted_draft?: AbortedDraftSummary | null;
+}
+
+export interface ActiveChatSummary {
+  chat_id: number;
+  tags: string[];
+  policy_profile: string;
+  policy_mode: string;
+  autonomy_paused: boolean;
+  autonomy_paused_reason?: string | null;
+  state: string;
+  active_turn: boolean;
+  pending_coordinator_count: number;
+  active_phase?: ActiveTurnPhase | null;
+  pending_burst?: PendingBurstSnapshot | null;
+  next_pending_wake_at?: string | null;
+  next_wake_quiet_hours_clamped: boolean;
+  pending_wake_count: number;
+  pending_draft_count: number;
+  active_directive_count: number;
+  warm_session: boolean;
+  focus: number;
+  last_noop_reason?: string | null;
+  last_noop_at?: string | null;
+  last_error?: string | null;
+  last_error_at?: string | null;
+}
+
+export interface GlobalLiveSummaryResponse {
+  timestamp: string;
+  active_chats: ActiveChatSummary[];
+  pending_wakes: PendingWakeSummary[];
+  pending_drafts: PendingDraftSummary[];
+}
+
+export interface ContactLiveSnapshot {
+  chat_id: number;
+  timestamp: string;
+  configured: boolean;
+  tags: string[];
+  policy_profile: string;
+  policy_mode: string;
+  mode_override?: string | null;
+  external_peer_id?: string | null;
+  autonomy_paused: boolean;
+  autonomy_paused_reason?: string | null;
+  paused_at?: string | null;
+  typing_patience_baseline: number;
+  state: string;
+  active_turn: boolean;
+  pending_coordinator_count: number;
+  active_phase?: ActiveTurnPhase | null;
+  focus: FocusSnapshot;
+  pending_burst?: PendingBurstSnapshot | null;
+  pending_wakes: PendingWakeSummary[];
+  warm_session?: WarmSessionSummary | null;
+  pending_drafts: PendingDraftSummary[];
+  active_directives: ActiveDirectiveSummary[];
+  recent_decisions: TurnDecisionSummary[];
+  prompt_snapshot_available: boolean;
+  last_noop_reason?: string | null;
+  last_noop_at?: string | null;
+  last_error?: string | null;
+  last_error_at?: string | null;
+  connector: ConnectorLiveState;
+}
+
+export interface MediaMetadata {
+  mime_type?: string | null;
+  file_name?: string | null;
+  size_bytes?: number | null;
+  duration_sec?: number | null;
+  width?: number | null;
+  height?: number | null;
+}
+
+export interface MessageReaction {
+  emoticon?: string | null;
+  count?: number | null;
+}
+
+export interface MediaEnrichment {
+  media_type?: string | null;
+  mime_type?: string | null;
+  duration_sec?: number | null;
+  transcript?: string | null;
+  tone_note?: string | null;
+  summary_text?: string | null;
+  extracted_text?: string | null;
+}
+
+export interface LiveChatMessage {
+  msg_id: number;
+  sender_id?: number | null;
+  is_outgoing: boolean;
+  origin: 'peer' | 'human' | 'daemon' | string;
+  text?: string | null;
+  media_type?: string | null;
+  media_meta?: MediaMetadata | null;
+  reply_to_msg_id?: number | null;
+  timestamp: number;
+  edited_at?: number | null;
+  deleted_at?: number | null;
+  reactions?: MessageReaction[] | null;
+  ingested_at?: number | null;
+  media_enrichment?: MediaEnrichment | null;
+}
+
+export interface ContactMessagesPage {
+  chat_id: number;
+  display_name?: string | null;
+  username?: string | null;
+  unread_count: number;
+  daemon_in_chat: boolean;
+  last_daemon_in_chat_at?: number | null;
+  human_active_in_chat_recently: boolean;
+  last_human_message_at?: number | null;
+  has_more: boolean;
+  next_before_msg_id?: number | null;
+  next_after_msg_id?: number | null;
+  active_outbound_job?: OutboundJobRecord | null;
+  last_aborted_draft?: AbortedDraftSummary | null;
+  messages: LiveChatMessage[];
+}
+
+export interface ForceWakeResult {
+  chat_id: number;
+  dispatched: boolean;
+  source: string;
+  wake_id?: number | null;
+  steering_hint_applied: boolean;
+}
+
+export interface CancelTurnResult {
+  chat_id: number;
+  cancelled_burst: boolean;
+  cancelled_wakes: number;
+  cancelled_in_flight_turn: boolean;
+  cancelled_outbound_job: boolean;
+  outbound_cancel_error?: string | null;
+}
+
+export interface SessionEvictResult {
+  chat_id: number;
+  evicted: boolean;
+}
+
+export interface ApproveDraftResult {
+  draft_id: string;
+  chat_id: number;
+  status: string;
+  job_id: string;
+  job_status: string;
+  queue_position: number;
+  bubbles_count: number;
+  bubbles: string[];
+}
+
+export interface DiscardDraftResult {
+  draft_id: string;
+  chat_id: number;
+  status: string;
+}
