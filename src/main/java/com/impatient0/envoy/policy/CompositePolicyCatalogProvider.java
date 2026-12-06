@@ -157,6 +157,65 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
         return yamlSerializer.toYaml(current());
     }
 
+    /**
+     * Composes an in-memory preview {@link PolicyCatalog} by applying candidate overrides/clears for
+     * {@code (scopeType, scopeKey)} atop the live snapshot without mutating {@code policy_overrides} or
+     * the active catalog reference (ADR 0008 §4).
+     */
+    public PolicyCatalog previewWithCandidateOverrides(
+            PolicyOverrideSchema.ScopeType scopeType,
+            String scopeKey,
+            Map<String, JsonNode> setFields,
+            Set<String> clearFields) {
+        Objects.requireNonNull(scopeType, "scopeType must not be null");
+        ComposedSnapshot snapshot = currentSnapshot();
+        String canonicalKey = PolicyOverrideSchema.validateScopeKey(
+                scopeType, scopeKey, snapshot.baselineCatalog());
+
+        Map<String, JsonNode> normalizedSet = setFields == null ? Map.of() : setFields;
+        Set<String> normalizedClear = clearFields == null ? Set.of() : clearFields;
+        if (normalizedSet.isEmpty() && normalizedClear.isEmpty()) {
+            return snapshot.composedCatalog();
+        }
+
+        Map<String, JsonNode> validatedSets = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> entry : normalizedSet.entrySet()) {
+            PolicyOverrideSchema.FieldSpec spec =
+                    PolicyOverrideSchema.validateFieldPath(scopeType, entry.getKey());
+            JsonNode normalizedValue = PolicyOverrideSchema.validateAndNormalizeValue(
+                    spec, entry.getValue(), jsonMapper);
+            validatedSets.put(spec.fieldPath(), normalizedValue);
+        }
+
+        Set<String> validatedClears = new java.util.LinkedHashSet<>();
+        for (String rawClearPath : normalizedClear) {
+            PolicyOverrideSchema.FieldSpec spec =
+                    PolicyOverrideSchema.validateFieldPath(scopeType, rawClearPath);
+            if (validatedSets.containsKey(spec.fieldPath())) {
+                throw new IllegalArgumentException(
+                        "Field '" + spec.fieldPath() + "' cannot be both set and cleared in the same request");
+            }
+            validatedClears.add(spec.fieldPath());
+        }
+
+        ObjectNode tree = snapshot.baselineTree().deepCopy();
+        for (Map.Entry<OverrideKey, ActiveOverride> entry : snapshot.activeOverrides().entrySet()) {
+            OverrideKey key = entry.getKey();
+            if (key.scopeType() == scopeType
+                    && key.scopeKey().equals(canonicalKey)
+                    && (validatedClears.contains(key.fieldPath()) || validatedSets.containsKey(key.fieldPath()))) {
+                continue;
+            }
+            PolicyOverrideSchema.setNestedLeaf(
+                    tree, key.scopeType(), key.scopeKey(), key.fieldPath(), entry.getValue().normalizedValue());
+        }
+        for (Map.Entry<String, JsonNode> entry : validatedSets.entrySet()) {
+            PolicyOverrideSchema.setNestedLeaf(
+                    tree, scopeType, canonicalKey, entry.getKey(), entry.getValue());
+        }
+        return policyLoader.loadTree(tree);
+    }
+
     ComposedSnapshot currentSnapshot() {
         current();
         return snapshotRef.get();

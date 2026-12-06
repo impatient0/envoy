@@ -48,6 +48,7 @@ public class TurnPacingClassifier {
             "спокойной ночи", "угу", "ага", "до связи", "хорошо");
 
     private static final int MAX_RECENT_TURNS = 6;
+    private static final JsonMapper DETERMINISTIC_JSON_MAPPER = JsonMapper.builder().build();
 
     private final LlmRouter llmRouter;
     private final PolicyCatalogProvider catalogProvider;
@@ -91,7 +92,7 @@ public class TurnPacingClassifier {
      * Creates a deterministic-only classifier (no LLM calls) for offline simulation or unit tests.
      */
     public static TurnPacingClassifier deterministicOnly(PolicyCatalogProvider catalogProvider) {
-        return new TurnPacingClassifier(null, catalogProvider, JsonMapper.builder().build(), EnvoyMetrics.noop());
+        return new TurnPacingClassifier(null, catalogProvider, DETERMINISTIC_JSON_MAPPER, EnvoyMetrics.noop());
     }
 
     public boolean isAvailable() {
