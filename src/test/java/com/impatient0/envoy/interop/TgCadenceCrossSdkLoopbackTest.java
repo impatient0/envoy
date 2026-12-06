@@ -14,6 +14,8 @@ import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
+import com.impatient0.envoy.mcp.PacingHistoryQuery;
+import com.impatient0.envoy.mcp.PacingHistoryResponse;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.SearchChatHistoryResponse;
 import com.impatient0.envoy.mcp.StyleProfile;
@@ -191,6 +193,40 @@ class TgCadenceCrossSdkLoopbackTest {
         assertThat(aliceStyle.sampleSizeTurns()).isGreaterThanOrEqualTo(3);
         assertThat(aliceStyle.sampleTurns()).isNotEmpty().hasSizeLessThanOrEqualTo(3);
 
+        // ADR 0008 §2 / Cadence Protocol v1.4 §4.2: get_pacing_history omits denylisted 404 without oracle,
+        // returns non-plaintext chronological metadata, and truncates newest-first while sorting ascending.
+        PacingHistoryResponse pacingFull = readOnlyClient.getPacingHistory(
+                PacingHistoryQuery.forChats(List.of(101L, 404L), null, null, null, null));
+        assertThat(pacingFull.truncated()).isFalse();
+        assertThat(pacingFull.chats()).singleElement().satisfies(chat -> {
+            assertThat(chat.chatId()).isEqualTo(101L);
+            assertThat(chat.displayName()).isEqualTo("Alice");
+            assertThat(chat.totalMessagesInWindow()).isEqualTo(10);
+            assertThat(chat.truncated()).isFalse();
+            assertThat(chat.messages())
+                    .extracting(PacingHistoryResponse.PacingMessage::msgId)
+                    .containsExactly(1L, 2L, 3L, 4L, 5L, 6L, 7L, 10L, 11L, 12L);
+            assertThat(chat.messages().getFirst().origin()).isEqualTo("peer");
+            assertThat(chat.messages().getFirst().isOutgoing()).isFalse();
+            assertThat(chat.messages().getFirst().charLen()).isEqualTo("morning! did you sleep well?".length());
+            assertThat(chat.messages().getFirst().endsWithQuestion()).isTrue();
+            assertThat(chat.messages().get(1).origin()).isEqualTo("human");
+            assertThat(chat.messages().get(1).isOutgoing()).isTrue();
+            assertThat(chat.messages().get(1).endsWithQuestion()).isFalse();
+        });
+
+        PacingHistoryResponse pacingTruncated = readOnlyClient.getPacingHistory(
+                PacingHistoryQuery.forChat(101L, null, null, 3));
+        assertThat(pacingTruncated.truncated()).isTrue();
+        assertThat(pacingTruncated.chats()).singleElement().satisfies(chat -> {
+            assertThat(chat.chatId()).isEqualTo(101L);
+            assertThat(chat.totalMessagesInWindow()).isEqualTo(10);
+            assertThat(chat.truncated()).isTrue();
+            assertThat(chat.messages())
+                    .extracting(PacingHistoryResponse.PacingMessage::msgId)
+                    .containsExactly(10L, 11L, 12L);
+        });
+
         // Static DENYLISTED_CHAT_IDS fuse rejects 404 on /mcp/ro and /mcp control surface.
         assertThatThrownBy(() -> readOnlyClient.readChat(404L, 10, null, null, null))
                 .isInstanceOf(TgCadenceToolException.class)
@@ -245,6 +281,18 @@ class TgCadenceCrossSdkLoopbackTest {
             assertThat(sentJob.bubbles()).containsExactly("on my way!", "5 mins");
             assertThat(sentJob.sentMsgIds()).hasSize(2);
             assertThat(dialog.readChat().daemonInChat()).isTrue();
+
+            PacingHistoryResponse afterDaemonSend = readOnlyClient.getPacingHistory(
+                    PacingHistoryQuery.forChat(101L));
+            assertThat(afterDaemonSend.chats()).singleElement().satisfies(chat ->
+                    assertThat(chat.messages().stream()
+                            .filter(msg -> sentJob.sentMsgIds().contains(msg.msgId()))
+                            .toList())
+                            .hasSize(2)
+                            .allSatisfy(msg -> {
+                                assertThat(msg.isOutgoing()).isTrue();
+                                assertThat(msg.origin()).isEqualTo("daemon");
+                            }));
 
             LeaveChatResponse leftAfterSend = dialog.leaveChat(0.0, 0.05);
             assertThat(leftAfterSend.status()).isEqualTo("closed");
