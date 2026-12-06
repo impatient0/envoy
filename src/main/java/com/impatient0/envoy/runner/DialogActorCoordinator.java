@@ -4,7 +4,9 @@ import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import jakarta.annotation.PreDestroy;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -83,6 +85,49 @@ public class DialogActorCoordinator implements AutoCloseable {
 
     public int activeThreadCount() {
         return activeThreads.size();
+    }
+
+    /**
+     * Returns {@code true} if {@code chatId} currently has an active (non-retired) actor thread running.
+     */
+    public boolean isRunning(long chatId) {
+        ChatActor actor = actors.get(chatId);
+        return actor != null && actor.isRunningSnapshot();
+    }
+
+    /**
+     * Returns an immutable snapshot of {@code chat_id}s currently executing in the coordinator.
+     */
+    public Set<Long> activeChatIds() {
+        Set<Long> result = new LinkedHashSet<>();
+        for (Map.Entry<Long, ChatActor> entry : actors.entrySet()) {
+            if (entry.getValue().isRunningSnapshot()) {
+                result.add(entry.getKey());
+            }
+        }
+        return Set.copyOf(result);
+    }
+
+    /**
+     * Returns the number of queued (not yet started) triggers waiting behind an active turn for {@code chatId}.
+     */
+    public int pendingCount(long chatId) {
+        ChatActor actor = actors.get(chatId);
+        return actor == null ? 0 : actor.pendingCount();
+    }
+
+    /**
+     * Granularly cancels any in-flight turn and queued triggers for {@code chatId} without affecting
+     * other chats or shutting down the coordinator (ADR 0009 §3).
+     *
+     * @return {@code true} if an active turn or at least one queued trigger was cancelled.
+     */
+    public boolean cancelChat(long chatId) {
+        ChatActor actor = actors.get(chatId);
+        if (actor == null) {
+            return false;
+        }
+        return actor.cancelPendingAndActive();
     }
 
     private void startActorThread(ChatActor actor) {
@@ -182,6 +227,31 @@ public class DialogActorCoordinator implements AutoCloseable {
                 return EnqueueOutcome.START_NEW;
             }
             return EnqueueOutcome.ENQUEUED;
+        }
+
+        synchronized boolean isRunningSnapshot() {
+            return running && !retired;
+        }
+
+        synchronized int pendingCount() {
+            return pending.size();
+        }
+
+        boolean cancelPendingAndActive() {
+            List<DialogTurnTrigger> dropped;
+            boolean hadActive;
+            synchronized (this) {
+                dropped = List.copyOf(pending);
+                pending.clear();
+                hadActive = activeTurn != null;
+                if (activeTurn != null) {
+                    activeTurn.cancel();
+                }
+            }
+            for (DialogTurnTrigger trigger : dropped) {
+                notifyWakeOutcome(trigger, DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+            }
+            return hadActive || !dropped.isEmpty();
         }
 
         synchronized void shutdown() {

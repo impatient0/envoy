@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -42,7 +43,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Persistent macro-availability scheduler and due-wake dispatcher (ADR 0004 §3).
@@ -659,6 +662,145 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
     }
 
     /**
+     * Immediately claims and dispatches the earliest pending wake for {@code chatId}, bypassing
+     * quiet-hours clamping (ADR 0009 §1, §3).
+     *
+     * @return the claimed wake ID if a pending wake was dispatched, or empty if none existed.
+     */
+    public Optional<Long> forceDispatchPendingWake(long chatId, String steeringPayloadJson) {
+        if (chatId <= 0 || closed.get()) {
+            return Optional.empty();
+        }
+        ScheduledWake claimed;
+        DialogTurnTrigger trigger;
+        synchronized (lockFor(chatId)) {
+            List<ScheduledWake> pending = wakeRepository.findPendingByChatId(chatId);
+            if (pending.isEmpty()) {
+                return Optional.empty();
+            }
+            ScheduledWake current = pending.getFirst();
+            Instant claimTime = clock.instant();
+            if (wakeRepository.claimPending(current.id(), claimTime) == 0) {
+                return Optional.empty();
+            }
+            claimed = current;
+            final long claimedWakeId = current.id();
+            java.util.function.Consumer<DialogTurnTrigger.WakeTerminalStatus> completionCallback = status -> {
+                wakeRepository.updateStatus(claimedWakeId, status.dbValue(), clock.instant());
+                if (status == DialogTurnTrigger.WakeTerminalStatus.CANCELLED) {
+                    metrics.recordWakeLifecycle("cancelled");
+                }
+            };
+            if (REASON_INCOMING_BURST.equals(current.reason())) {
+                DelayedBurstWakePayload delayed = deserializeDelayedPayload(current.payloadJson());
+                trigger = new DialogTurnTrigger.DelayedBurstTrigger(
+                        current.id(),
+                        current.chatId(),
+                        delayed.dialogMcpUrl(),
+                        current.cachedDialogToken(),
+                        current.tokenExpiresAt(),
+                        delayed.burstMessages(),
+                        delayed.abortedDraft(),
+                        steeringPayloadJson,
+                        completionCallback);
+            } else {
+                String mergedPayload = mergeSteeringPayload(current.payloadJson(), steeringPayloadJson);
+                trigger = new DialogTurnTrigger.ProactiveWakeTrigger(
+                        current.id(),
+                        current.chatId(),
+                        current.reason(),
+                        mergedPayload,
+                        defaultDialogMcpUrl(),
+                        current.cachedDialogToken(),
+                        current.tokenExpiresAt(),
+                        completionCallback);
+            }
+        }
+        if (coordinator.submit(trigger)) {
+            metrics.recordWakeLifecycle("dispatched");
+            return Optional.of(claimed.id());
+        }
+        wakeRepository.resetDispatchedToPending(claimed.id(), clock.instant());
+        return Optional.empty();
+    }
+
+    /**
+     * Immediately dispatches a drained unsettled burst for {@code chatId} with an optional operator
+     * steering payload in Block 4, updating focus and coalescing/cancelling any pending
+     * {@code incoming_burst} wake row (ADR 0009 §3).
+     */
+    public boolean forceDispatchBurst(IncomingBurstWebhookPayload payload, String steeringPayloadJson) {
+        Objects.requireNonNull(payload, "payload must not be null");
+        if (closed.get()) {
+            return false;
+        }
+        long chatId = payload.chatId();
+        List<WebhookBurstMessage> mergedMessages = payload.burstMessages();
+        AbortedDraftSummary effectiveAbortedDraft = payload.abortedDraft();
+
+        synchronized (lockFor(chatId)) {
+            Instant now = clock.instant();
+            ContactSettings settings = contactSettingsService != null
+                    ? contactSettingsService.getOrDefault(chatId)
+                    : ContactSettings.defaultFor(chatId);
+            ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
+            focusPacingEngine.recordPeerMessages(
+                    policy,
+                    chatId,
+                    payload.burstMessages().size(),
+                    payload.daemonInChat(),
+                    payload.lastDaemonInChatAt(),
+                    now);
+
+            List<ScheduledWake> existingPending =
+                    wakeRepository.findPendingByChatIdAndReason(chatId, REASON_INCOMING_BURST);
+            if (!existingPending.isEmpty()) {
+                ScheduledWake existing = existingPending.getFirst();
+                DelayedBurstWakePayload prev = deserializeDelayedPayload(existing.payloadJson());
+                mergedMessages = mergeBurstMessages(prev.burstMessages(), payload.burstMessages());
+                if (effectiveAbortedDraft == null) {
+                    effectiveAbortedDraft = prev.abortedDraft();
+                }
+                int cancelled = wakeRepository.cancelPendingByChatIdAndReason(chatId, REASON_INCOMING_BURST, now);
+                metrics.recordWakeLifecycle("cancelled", cancelled);
+            }
+        }
+
+        DialogTurnTrigger trigger = new DialogTurnTrigger.DelayedBurstTrigger(
+                0L,
+                chatId,
+                defaultDialogMcpUrl(),
+                null,
+                null,
+                mergedMessages,
+                effectiveAbortedDraft,
+                steeringPayloadJson,
+                status -> {});
+        return coordinator.submit(trigger);
+    }
+
+    /**
+     * Submits a fresh proactive turn directly to {@link DialogActorCoordinator} without persisting a
+     * {@code scheduled_wakes} row (used by Dashboard Force Wake on idle contacts; ADR 0009 §3).
+     */
+    public boolean dispatchImmediateProactiveTurn(long chatId, String reason, String payloadJson) {
+        if (chatId <= 0 || closed.get()) {
+            return false;
+        }
+        String effectiveReason = (reason == null || reason.isBlank()) ? "admin_force_wake" : reason.strip();
+        DialogTurnTrigger trigger = new DialogTurnTrigger.ProactiveWakeTrigger(
+                0L,
+                chatId,
+                effectiveReason,
+                payloadJson,
+                defaultDialogMcpUrl(),
+                null,
+                null,
+                status -> {});
+        return coordinator.submit(trigger);
+    }
+
+    /**
      * Polls {@code scheduled_wakes} for due pending rows, atomically claims each row as {@code dispatched},
      * and enqueues the corresponding {@link DialogTurnTrigger} on {@link DialogActorCoordinator}.
      *
@@ -873,6 +1015,27 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
 
     private Object lockFor(long chatId) {
         return chatLocks.computeIfAbsent(chatId, id -> new Object());
+    }
+
+    private String mergeSteeringPayload(String existingPayloadJson, String steeringPayloadJson) {
+        if (steeringPayloadJson == null || steeringPayloadJson.isBlank()) {
+            return existingPayloadJson;
+        }
+        if (existingPayloadJson == null || existingPayloadJson.isBlank()) {
+            return steeringPayloadJson;
+        }
+        try {
+            JsonNode existingNode = jsonMapper.readTree(existingPayloadJson);
+            JsonNode steeringNode = jsonMapper.readTree(steeringPayloadJson);
+            if (existingNode instanceof ObjectNode existingObj && steeringNode instanceof ObjectNode steeringObj) {
+                ObjectNode merged = existingObj.deepCopy();
+                steeringObj.properties().forEach(entry -> merged.set(entry.getKey(), entry.getValue()));
+                return jsonMapper.writeValueAsString(merged);
+            }
+        } catch (JacksonException ignored) {
+            // Fall through to steering payload if existing payload is not a JSON object.
+        }
+        return steeringPayloadJson;
     }
 
     private String defaultDialogMcpUrl() {

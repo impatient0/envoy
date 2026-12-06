@@ -1,0 +1,725 @@
+package com.impatient0.envoy.mission;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
+
+import com.impatient0.envoy.llm.LlmMessage;
+import com.impatient0.envoy.mcp.AbortedDraftSummary;
+import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
+import com.impatient0.envoy.mcp.InboxStatusQuery;
+import com.impatient0.envoy.mcp.InboxStatusResponse;
+import com.impatient0.envoy.mcp.MediaMetadata;
+import com.impatient0.envoy.mcp.MessageReaction;
+import com.impatient0.envoy.mcp.MessageRecord;
+import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundJobRecord;
+import com.impatient0.envoy.mcp.ReadChatResponse;
+import com.impatient0.envoy.mcp.TgCadenceControlClient;
+import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
+import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
+import com.impatient0.envoy.mcp.TgCadenceToolException;
+import com.impatient0.envoy.mcp.WritePolicyReason;
+import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
+import com.impatient0.envoy.policy.PolicyCatalog;
+import com.impatient0.envoy.policy.PolicyCatalogProvider;
+import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.policy.PolicyMode;
+import com.impatient0.envoy.policy.PolicyOverrideService;
+import com.impatient0.envoy.policy.PolicyResolver;
+import com.impatient0.envoy.runner.CacheSession;
+import com.impatient0.envoy.runner.CacheSessionStore;
+import com.impatient0.envoy.runner.ChatActivityTracker;
+import com.impatient0.envoy.runner.DialogActorCoordinator;
+import com.impatient0.envoy.runner.DialogTurnTrigger;
+import com.impatient0.envoy.runner.LastPromptSnapshotStore;
+import com.impatient0.envoy.runner.RunnerProperties;
+import com.impatient0.envoy.scheduler.FocusPacingEngine;
+import com.impatient0.envoy.scheduler.LlmUrgencyClassifier;
+import com.impatient0.envoy.scheduler.MacroAvailabilityPlanner;
+import com.impatient0.envoy.scheduler.ScheduledWakeService;
+import com.impatient0.envoy.scheduler.SchedulerProperties;
+import com.impatient0.envoy.state.ChatSettingsRepository;
+import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.Directive;
+import com.impatient0.envoy.state.DirectiveRepository;
+import com.impatient0.envoy.state.MediaArtifact;
+import com.impatient0.envoy.state.MediaArtifactRepository;
+import com.impatient0.envoy.state.ScheduledWake;
+import com.impatient0.envoy.state.ScheduledWakeRepository;
+import com.impatient0.envoy.state.ShadowDraft;
+import com.impatient0.envoy.state.ShadowDraftRepository;
+import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.state.TurnTelemetry;
+import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.webhook.IncomingBurstSettler;
+import com.impatient0.envoy.webhook.PeerMessageWebhookPayload;
+import com.impatient0.envoy.webhook.WebhookBurstMessage;
+import com.impatient0.envoy.webhook.WebhookProperties;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import org.flywaydb.core.Flyway;
+import org.jdbi.v3.core.Jdbi;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.json.JsonMapper;
+
+class LiveContactServiceTest {
+
+    private static final Instant T0 = Instant.parse("2026-12-01T12:00:00Z");
+    private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
+
+    @TempDir
+    Path tempDir;
+
+    private HikariDataSource dataSource;
+    private MutableClock clock;
+    private PolicyResolver policyResolver;
+    private ContactSettingsService contactSettingsService;
+    private ScheduledWakeRepository wakeRepository;
+    private ShadowDraftRepository shadowDraftRepository;
+    private DirectiveRepository directiveRepository;
+    private TurnTelemetryRepository telemetryRepository;
+    private MediaArtifactRepository mediaArtifactRepository;
+    private CacheSessionStore sessionStore;
+    private LastPromptSnapshotStore promptSnapshotStore;
+    private ChatActivityTracker activityTracker;
+    private FocusPacingEngine focusPacingEngine;
+    private RunnerProperties runnerProperties;
+    private TgCadenceMcpProperties mcpProperties;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        HikariConfig hc = new HikariConfig();
+        hc.setJdbcUrl("jdbc:sqlite:" + tempDir.resolve("live-monitor.db"));
+        hc.setDriverClassName("org.sqlite.JDBC");
+        hc.setMaximumPoolSize(4);
+        dataSource = new HikariDataSource(hc);
+        Flyway.configure().dataSource(dataSource).locations("classpath:db/migration").load().migrate();
+
+        StateConfiguration stateConfig = new StateConfiguration();
+        Jdbi jdbi = stateConfig.jdbi(dataSource);
+        ChatSettingsRepository chatSettingsRepo = stateConfig.chatSettingsRepository(jdbi);
+        wakeRepository = stateConfig.scheduledWakeRepository(jdbi);
+        shadowDraftRepository = stateConfig.shadowDraftRepository(jdbi);
+        directiveRepository = stateConfig.directiveRepository(jdbi);
+        telemetryRepository = stateConfig.turnTelemetryRepository(jdbi);
+        mediaArtifactRepository = stateConfig.mediaArtifactRepository(jdbi);
+
+        clock = new MutableClock(T0);
+        PolicyLoader policyLoader = new PolicyLoader();
+        PolicyCatalog catalog = policyLoader.load(Path.of("config/policies.yaml"));
+        CompositePolicyCatalogProvider compositeCatalog = new CompositePolicyCatalogProvider(
+                PolicyCatalogProvider.staticCatalog(catalog),
+                stateConfig.policyOverrideRepository(jdbi),
+                policyLoader,
+                JSON_MAPPER,
+                clock);
+        PolicyOverrideService overrideService = new PolicyOverrideService(
+                compositeCatalog,
+                stateConfig.policyOverrideRepository(jdbi),
+                policyLoader,
+                jdbi,
+                JSON_MAPPER,
+                clock);
+        policyResolver = new PolicyResolver(compositeCatalog);
+        contactSettingsService = new ContactSettingsService(
+                chatSettingsRepo, policyResolver, overrideService, jdbi, JSON_MAPPER, clock);
+        sessionStore = new CacheSessionStore();
+        promptSnapshotStore = new LastPromptSnapshotStore();
+        activityTracker = new ChatActivityTracker(clock);
+        focusPacingEngine = new FocusPacingEngine(catalog, () -> 0.5);
+        runnerProperties = new RunnerProperties();
+        mcpProperties = new TgCadenceMcpProperties(
+                "http://127.0.0.1:8765", "ro", "ctrl", Duration.ofSeconds(1), Duration.ofSeconds(1));
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (dataSource != null) {
+            dataSource.close();
+        }
+    }
+
+    @Test
+    void globalLiveSummaryMakesZeroConnectorCallsAndAggregatesLocalState() throws Exception {
+        contactSettingsService.updateSettings(101L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(102L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(103L, List.of("friend"), null, false, null, false);
+
+        // Warm session on 101 + active phase + active directive
+        sessionStore.put(warmSession(101L, T0));
+        activityTracker.startCallingLlm(101L, 1);
+        directiveRepository.insert(new Directive(
+                "dir-1", null, 101L, "Alice", "check schedule", "confirmed", true, "active",
+                null, null, null, false, T0.plusSeconds(3600), T0, T0, null));
+
+        // Clamped pending wake on 102
+        wakeRepository.insert(new ScheduledWake(
+                null, 102L, "incoming_burst", T0.plusSeconds(3600), T0.plusSeconds(60),
+                "pending", "normal", null, null, "{}", T0, T0));
+
+        // Pending shadow draft on 103
+        shadowDraftRepository.insert(new ShadowDraft(
+                "draft-103", 103L, "[\"hello there\"]", "review tone", "pending", 99L, T0, null));
+
+        TgCadenceReadOnlyOperations forbiddenRo = new TgCadenceReadOnlyOperations() {
+            @Override
+            public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                throw new AssertionError("getGlobalLiveSummary must never call /mcp/ro get_inbox_status");
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                throw new AssertionError("getGlobalLiveSummary must never call /mcp/ro read_chat");
+            }
+        };
+
+        CountDownLatch actor101Started = new CountDownLatch(1);
+        CountDownLatch releaseActor101 = new CountDownLatch(1);
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+            actor101Started.countDown();
+            releaseActor101.await(3, TimeUnit.SECONDS);
+        })) {
+            coordinator.submit(new DialogTurnTrigger.ProactiveWakeTrigger(
+                    0L, 101L, "mission", null, "http://127.0.0.1:8765/mcp/dialog", null, null));
+            assertThat(actor101Started.await(2, TimeUnit.SECONDS)).isTrue();
+
+            try (IncomingBurstSettler settler = new IncomingBurstSettler(
+                    new NoopDispatcher(),
+                    () -> new WebhookProperties.BurstSettleConfig(
+                            Duration.ofSeconds(10), Duration.ofSeconds(10), Duration.ofSeconds(4), Duration.ofSeconds(20)),
+                    clock)) {
+                settler.submitPeerMessage(peerMessage(102L, 50L, "yo"));
+
+                LiveContactService service = newService(coordinator, settler, null, forbiddenRo, null);
+                LiveContactService.GlobalLiveSummary summary = service.getGlobalLiveSummary();
+
+                assertThat(summary.timestamp()).isEqualTo(T0);
+                assertThat(summary.pendingWakes()).hasSize(1);
+                assertThat(summary.pendingWakes().getFirst().quietHoursClamped()).isTrue();
+                assertThat(summary.pendingDrafts()).hasSize(1);
+                assertThat(summary.pendingDrafts().getFirst().bubbles()).containsExactly("hello there");
+                assertThat(summary.activeChats())
+                        .extracting(LiveContactService.ActiveChatSummary::chatId)
+                        .containsExactly(101L, 102L, 103L);
+
+                LiveContactService.ActiveChatSummary c101 = summary.activeChats().get(0);
+                assertThat(c101.state()).isEqualTo("active_turn");
+                assertThat(c101.activeTurn()).isTrue();
+                assertThat(c101.activePhase().phase()).isEqualTo(ChatActivityTracker.TurnPhaseKind.CALLING_LLM);
+                assertThat(c101.activeDirectiveCount()).isEqualTo(1);
+                assertThat(c101.warmSession()).isTrue();
+
+                LiveContactService.ActiveChatSummary c102 = summary.activeChats().get(1);
+                assertThat(c102.state()).isEqualTo("settling_burst");
+                assertThat(c102.pendingBurst().messageCount()).isEqualTo(1);
+                assertThat(c102.nextWakeQuietHoursClamped()).isTrue();
+
+                LiveContactService.ActiveChatSummary c103 = summary.activeChats().get(2);
+                assertThat(c103.state()).isEqualTo("pending_draft");
+                assertThat(c103.pendingDraftCount()).isEqualTo(1);
+            } finally {
+                releaseActor101.countDown();
+            }
+        }
+    }
+
+    @Test
+    void contactLiveAssemblesFullSnapshotAndDegradesGracefullyWhenConnectorUnreachable() throws Exception {
+        contactSettingsService.updateSettings(201L, List.of("friend"), null, false, "peer_201", false);
+        sessionStore.put(warmSession(201L, T0));
+        focusPacingEngine.recordPeerMessages(
+                contactSettingsService.resolvePolicy(201L), 201L, 1, false, null, T0.minusSeconds(150));
+        activityTracker.recordNoop(201L, "nothing_to_add", T0.minusSeconds(20));
+        for (int i = 0; i < 12; i++) {
+            telemetryRepository.insert(new TurnTelemetry(
+                    null, 201L, "s-201", "friend", "openai:gpt-4o", "1h", "send_message",
+                    100, 20, 0, 50, 0.1, 300L, T0.minusSeconds(120 - i),
+                    0.001, 0, 1, 0.25, 12.0, "medium", 0.5, true));
+        }
+
+        OutboundJobRecord activeJob = new OutboundJobRecord(
+                "job-201", 201L, "send_message", List.of("hi"), null, null, true, 0.5, null,
+                "sending", List.of(), null, T0.getEpochSecond(), T0.getEpochSecond());
+
+        TgCadenceReadOnlyOperations reachableRo = new TgCadenceReadOnlyOperations() {
+            @Override
+            public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                assertThat(limit).isEqualTo(1);
+                return new ReadChatResponse(
+                        chatId, "Alice", "alice", "online", null, false, 2, false, null,
+                        activeJob, null, List.of(), false, null, null, true, T0.getEpochSecond());
+            }
+        };
+
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
+            LiveContactService service = newService(coordinator, null, null, reachableRo, null);
+            LiveContactService.ContactLiveSnapshot live = service.getContactLive(201L);
+
+            assertThat(live.chatId()).isEqualTo(201L);
+            assertThat(live.connector().reachable()).isTrue();
+            assertThat(live.connector().daemonInChat()).isTrue();
+            assertThat(live.connector().activeOutboundJob()).isEqualTo(activeJob);
+            assertThat(live.state()).isEqualTo("sending_outbound");
+            assertThat(live.recentDecisions()).hasSize(10);
+            assertThat(live.warmSession()).isNotNull();
+            assertThat(live.warmSession().sessionKey()).isEqualTo("s-201");
+            assertThat(live.lastNoopReason()).isEqualTo("nothing_to_add");
+            // Read-only viewport floor applied without mutating internal focus state:
+            assertThat(live.focus().focus()).isCloseTo(0.75, within(1e-9));
+            assertThat(focusPacingEngine.currentFocus(contactSettingsService.resolvePolicy(201L), 201L, T0))
+                    .isCloseTo(0.05, within(1e-9));
+
+            // Now connector fails with TgCadenceToolException -> must degrade gracefully with 200-equivalent snapshot.
+            TgCadenceReadOnlyOperations failingRo = new TgCadenceReadOnlyOperations() {
+                @Override
+                public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                    throw new UnsupportedOperationException();
+                }
+
+                @Override
+                public ReadChatResponse readChat(
+                        long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                    throw new TgCadenceToolException(
+                            "read_chat", WritePolicyReason.UNKNOWN, null, "connector timeout", "connector timeout");
+                }
+            };
+            LiveContactService degraded = newService(coordinator, null, null, failingRo, null);
+            LiveContactService.ContactLiveSnapshot offlineLive = degraded.getContactLive(201L);
+            assertThat(offlineLive.connector().reachable()).isFalse();
+            assertThat(offlineLive.connector().error()).contains("connector timeout");
+            assertThat(offlineLive.warmSession()).isNotNull();
+            assertThat(offlineLive.focus().focus()).isCloseTo(0.05, within(1e-9));
+        }
+    }
+
+    @Test
+    void getContactMessagesEnrichesMediaArtifactsAndValidatesBounds() throws Exception {
+        mediaArtifactRepository.upsert(new MediaArtifact(
+                301L, 11L, "voice", "audio/ogg", 2048L, 4.5, "hey, running late", "hurried",
+                null, null, "stt", T0, T0));
+
+        AbortedDraftSummary abort = new AbortedDraftSummary(
+                "job-abort", "aborted_new_message", List.of("first"), List.of("second"));
+        List<Integer> seenLimits = new ArrayList<>();
+        TgCadenceReadOnlyOperations ro = new TgCadenceReadOnlyOperations() {
+            @Override
+            public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                seenLimits.add(limit);
+                return new ReadChatResponse(
+                        chatId,
+                        "Bob",
+                        "bob",
+                        "offline",
+                        null,
+                        false,
+                        1,
+                        false,
+                        null,
+                        null,
+                        abort,
+                        List.of(
+                                new MessageRecord(
+                                        chatId, 11L, 301L, false, "peer", null, "voice",
+                                        new MediaMetadata(4.5, null, "audio/ogg", null, 2048L),
+                                        null, T0.getEpochSecond(), null, null, List.of(), T0.getEpochSecond()),
+                                new MessageRecord(
+                                        chatId, 12L, 1L, true, "daemon", "no worries", null, null,
+                                        11L, T0.plusSeconds(10).getEpochSecond(), null, null,
+                                        List.of(new MessageReaction("👍", 1, false)), T0.plusSeconds(10).getEpochSecond())),
+                        true,
+                        11L,
+                        12L,
+                        false,
+                        null);
+            }
+        };
+
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
+            LiveContactService service = newService(coordinator, null, null, ro, null);
+            LiveContactService.ContactMessagesPage page = service.getContactMessages(301L, null, null, null);
+
+            assertThat(seenLimits).containsExactly(30);
+            assertThat(page.hasMore()).isTrue();
+            assertThat(page.nextBeforeMsgId()).isEqualTo(11L);
+            assertThat(page.nextAfterMsgId()).isEqualTo(12L);
+            assertThat(page.lastAbortedDraft()).isEqualTo(abort);
+            assertThat(page.messages()).hasSize(2);
+            assertThat(page.messages().get(0).origin()).isEqualTo("peer");
+            assertThat(page.messages().get(0).mediaEnrichment()).isNotNull();
+            assertThat(page.messages().get(0).mediaEnrichment().transcript()).isEqualTo("hey, running late");
+            assertThat(page.messages().get(0).mediaEnrichment().toneNote()).isEqualTo("hurried");
+            assertThat(page.messages().get(1).origin()).isEqualTo("daemon");
+            assertThat(page.messages().get(1).mediaEnrichment()).isNull();
+
+            assertThatThrownBy(() -> service.getContactMessages(0L, 10, null, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> service.getContactMessages(301L, 101, null, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> service.getContactMessages(301L, 0, null, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void forceWakeEnforcesAllPreconditionsAndDispatchesAcrossAllThreePathsBypassingQuietHours()
+            throws Exception {
+        contactSettingsService.updateSettings(401L, List.of("friend"), PolicyMode.IGNORE, false, null, false);
+        contactSettingsService.updateSettings(402L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false);
+        contactSettingsService.updateSettings(403L, List.of("friend"), PolicyMode.AUTONOMOUS, false, null, false);
+        contactSettingsService.pauseChat(403L, "manual_hold");
+        contactSettingsService.updateSettings(404L, List.of("friend"), PolicyMode.AUTONOMOUS, false, null, false);
+        contactSettingsService.updateSettings(405L, List.of("friend"), PolicyMode.AUTONOMOUS, false, null, false);
+        contactSettingsService.updateSettings(406L, List.of("friend"), PolicyMode.AUTONOMOUS, false, null, false);
+
+        AtomicBoolean humanActive405 = new AtomicBoolean(true);
+        TgCadenceReadOnlyOperations ro = new TgCadenceReadOnlyOperations() {
+            @Override
+            public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                return new ReadChatResponse(
+                        chatId, "Peer", "peer", "offline", null, false, 1,
+                        chatId == 405L && humanActive405.get(), null,
+                        null, null, List.of(), false, null, null, false, null);
+            }
+        };
+
+        List<DialogTurnTrigger> dispatchedTriggers = new CopyOnWriteArrayList<>();
+        CountDownLatch runningStarted404 = new CountDownLatch(1);
+        CountDownLatch release404 = new CountDownLatch(1);
+        CountDownLatch wakeDispatched = new CountDownLatch(1);
+        CountDownLatch proactiveDispatched = new CountDownLatch(1);
+        CountDownLatch burstFlushedDispatched = new CountDownLatch(1);
+
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+            dispatchedTriggers.add(ctx.trigger());
+            if (ctx.chatId() == 404L) {
+                runningStarted404.countDown();
+                release404.await(3, TimeUnit.SECONDS);
+            } else if (ctx.chatId() == 405L) {
+                wakeDispatched.countDown();
+            } else if (ctx.chatId() == 406L) {
+                if (ctx.trigger() instanceof DialogTurnTrigger.DelayedBurstTrigger) {
+                    burstFlushedDispatched.countDown();
+                } else {
+                    proactiveDispatched.countDown();
+                }
+            }
+        })) {
+            coordinator.submit(new DialogTurnTrigger.ProactiveWakeTrigger(
+                    0L, 404L, "running", null, "http://127.0.0.1:8765/mcp/dialog", null, null));
+            assertThat(runningStarted404.await(2, TimeUnit.SECONDS)).isTrue();
+
+            MacroAvailabilityPlanner planner = new MacroAvailabilityPlanner(
+                    policyResolver.catalogProvider(), runnerProperties);
+            ScheduledWakeService wakeService = new ScheduledWakeService(
+                    new SchedulerProperties(),
+                    policyResolver,
+                    sessionStore,
+                    wakeRepository,
+                    coordinator,
+                    focusPacingEngine,
+                    planner,
+                    new LlmUrgencyClassifier(
+                            new com.impatient0.envoy.llm.LlmRouter(
+                                    new com.impatient0.envoy.llm.LlmProperties(),
+                                    new com.impatient0.envoy.llm.OpenAiCompletionsLlmClient(
+                                            java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1)),
+                                    new com.impatient0.envoy.llm.AnthropicMessagesLlmClient(
+                                            java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1))),
+                            policyResolver.catalogProvider()),
+                    mcpProperties,
+                    JSON_MAPPER,
+                    clock,
+                    contactSettingsService);
+
+            try (wakeService;
+                 IncomingBurstSettler settler = new IncomingBurstSettler(
+                         wakeService,
+                         () -> new WebhookProperties.BurstSettleConfig(
+                                 Duration.ofSeconds(30), Duration.ofSeconds(30),
+                                 Duration.ofSeconds(4), Duration.ofSeconds(60)),
+                         clock,
+                         contactSettingsService)) {
+
+                LiveContactService service = newService(coordinator, settler, wakeService, ro, null);
+
+                // Hint length validation
+                assertThatThrownBy(() -> service.forceWake(406L, "x".repeat(501)))
+                        .isInstanceOf(IllegalArgumentException.class);
+
+                // Precondition 409 codes
+                assertConflictCode(() -> service.forceWake(401L, null), "contact_ignored");
+                assertConflictCode(() -> service.forceWake(402L, null), "contact_observe_only");
+                assertConflictCode(() -> service.forceWake(403L, null), "contact_paused");
+                assertConflictCode(() -> service.forceWake(404L, null), "turn_already_running");
+                assertConflictCode(() -> service.forceWake(405L, null), "human_active_recently");
+
+                // Path 2: Pending wake far in the future (quiet-hours clamped) -> Force Wake dispatches immediately!
+                humanActive405.set(false);
+                long futureWakeId = wakeRepository.insert(new ScheduledWake(
+                        null, 405L, "mission_outreach", T0.plusSeconds(7200), T0.plusSeconds(30),
+                        "pending", "normal", null, null, "{\"mission_id\":\"m1\"}", T0, T0));
+                LiveContactService.ForceWakeResult wakeRes = service.forceWake(405L, "  ask about tomorrow  ");
+                assertThat(wakeRes.dispatched()).isTrue();
+                assertThat(wakeRes.source()).isEqualTo("pending_wake");
+                assertThat(wakeRes.wakeId()).isEqualTo(futureWakeId);
+                assertThat(wakeRes.steeringHintApplied()).isTrue();
+                assertThat(wakeDispatched.await(2, TimeUnit.SECONDS)).isTrue();
+
+                DialogTurnTrigger.ProactiveWakeTrigger wakeTrigger = dispatchedTriggers.stream()
+                        .filter(t -> t.chatId() == 405L)
+                        .map(DialogTurnTrigger.ProactiveWakeTrigger.class::cast)
+                        .findFirst()
+                        .orElseThrow();
+                assertThat(wakeTrigger.payloadJson())
+                        .contains("mission_id")
+                        .contains("operator_steering_hint")
+                        .contains("ask about tomorrow");
+
+                // Path 1: Unsettled burst in IncomingBurstSettler with steering hint -> flushed immediately!
+                settler.submitPeerMessage(peerMessage(406L, 77L, "hey are you around?"));
+                assertThat(settler.peekPendingBurst(406L)).isPresent();
+                LiveContactService.ForceWakeResult burstRes = service.forceWake(406L, "confirm 7pm");
+                assertThat(burstRes.dispatched()).isTrue();
+                assertThat(burstRes.source()).isEqualTo("flushed_burst");
+                assertThat(burstRes.steeringHintApplied()).isTrue();
+                assertThat(settler.peekPendingBurst(406L)).isEmpty();
+                assertThat(burstFlushedDispatched.await(2, TimeUnit.SECONDS)).isTrue();
+
+                DialogTurnTrigger.DelayedBurstTrigger burstTrigger = dispatchedTriggers.stream()
+                        .filter(t -> t instanceof DialogTurnTrigger.DelayedBurstTrigger && t.chatId() == 406L)
+                        .map(DialogTurnTrigger.DelayedBurstTrigger.class::cast)
+                        .findFirst()
+                        .orElseThrow();
+                assertThat(burstTrigger.proactivePayloadJson()).contains("confirm 7pm");
+
+                // Wait briefly for 406 actor thread to retire cleanly before Path 3
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (coordinator.isRunning(406L) && System.nanoTime() < deadline) {
+                    Thread.sleep(10);
+                }
+
+                // Path 3: Idle chat -> fresh proactive turn submitted immediately
+                LiveContactService.ForceWakeResult idleRes = service.forceWake(406L, "check in politely");
+                assertThat(idleRes.dispatched()).isTrue();
+                assertThat(idleRes.source()).isEqualTo("proactive_turn");
+                assertThat(idleRes.steeringHintApplied()).isTrue();
+                assertThat(proactiveDispatched.await(2, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                release404.countDown();
+            }
+        }
+    }
+
+    @Test
+    void cancelTurnAndEvictSessionWorkGranularlyWithoutPausingContact() throws Exception {
+        contactSettingsService.updateSettings(501L, List.of("friend"), null, false, null, false);
+        sessionStore.put(warmSession(501L, T0));
+        wakeRepository.insert(new ScheduledWake(
+                null, 501L, "incoming_burst", T0.plusSeconds(60), T0.plusSeconds(60),
+                "pending", "normal", null, null, "{}", T0, T0));
+
+        CountDownLatch turnStarted = new CountDownLatch(1);
+        CountDownLatch turnInterrupted = new CountDownLatch(1);
+        List<String> cancelCalls = new ArrayList<>();
+        TgCadenceControlClient controlClient = new TgCadenceControlClient(mcpProperties, JSON_MAPPER) {
+            @Override
+            public CancelOutboundJobsResponse cancelOutboundJobs(long chatId, String reason) {
+                cancelCalls.add(chatId + ":" + reason);
+                if (cancelCalls.size() == 1) {
+                    return new CancelOutboundJobsResponse("cancelled", chatId, 1, true);
+                }
+                throw new TgCadenceToolException(
+                        "cancel_outbound_jobs", WritePolicyReason.HUMAN_TAKEOVER_ACTIVE,
+                        "human_takeover_active", "already taken over", "already taken over");
+            }
+
+            @Override
+            public MintedDialogTokenResponse mintDialogToken(long chatId, String mode, Integer ttlSec) {
+                throw new UnsupportedOperationException();
+            }
+        };
+
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+            turnStarted.countDown();
+            try {
+                Thread.sleep(5_000);
+            } catch (InterruptedException ex) {
+                turnInterrupted.countDown();
+                throw ex;
+            }
+        })) {
+            coordinator.submit(new DialogTurnTrigger.ProactiveWakeTrigger(
+                    0L, 501L, "mission", null, "http://127.0.0.1:8765/mcp/dialog", null, null));
+            assertThat(turnStarted.await(2, TimeUnit.SECONDS)).isTrue();
+
+            try (IncomingBurstSettler settler = new IncomingBurstSettler(
+                    new NoopDispatcher(),
+                    () -> new WebhookProperties.BurstSettleConfig(
+                            Duration.ofSeconds(10), Duration.ofSeconds(10),
+                            Duration.ofSeconds(4), Duration.ofSeconds(20)),
+                    clock)) {
+                settler.submitPeerMessage(peerMessage(501L, 1L, "wait"));
+
+                LiveContactService service = newService(coordinator, settler, null, null, controlClient);
+
+                LiveContactService.CancelTurnResult res = service.cancelTurn(501L, true);
+                assertThat(res.cancelledBurst()).isTrue();
+                assertThat(res.cancelledWakes()).isEqualTo(1);
+                assertThat(res.cancelledInFlightTurn()).isTrue();
+                assertThat(res.cancelledOutboundJob()).isTrue();
+                assertThat(res.outboundCancelError()).isNull();
+                assertThat(turnInterrupted.await(2, TimeUnit.SECONDS)).isTrue();
+                assertThat(cancelCalls).containsExactly("501:admin_cancel");
+                // Must NEVER latch autonomy_paused = true!
+                assertThat(contactSettingsService.getOrDefault(501L).autonomyPaused()).isFalse();
+
+                // Second call hits silent abort on cancel_outbound_jobs and handles cleanly.
+                LiveContactService.CancelTurnResult second = service.cancelTurn(501L, true);
+                assertThat(second.cancelledOutboundJob()).isFalse();
+                assertThat(second.outboundCancelError()).isNull();
+
+                // Session eviction
+                LiveContactService.SessionEvictResult evict1 = service.evictSession(501L);
+                assertThat(evict1.evicted()).isTrue();
+                LiveContactService.SessionEvictResult evict2 = service.evictSession(501L);
+                assertThat(evict2.evicted()).isFalse();
+            }
+        }
+    }
+
+    private LiveContactService newService(
+            DialogActorCoordinator coordinator,
+            IncomingBurstSettler settler,
+            ScheduledWakeService wakeService,
+            TgCadenceReadOnlyOperations ro,
+            TgCadenceControlClient controlClient) {
+        return new LiveContactService(
+                contactSettingsService,
+                policyResolver,
+                coordinator,
+                activityTracker,
+                settler,
+                sessionStore,
+                promptSnapshotStore,
+                focusPacingEngine,
+                wakeService,
+                wakeRepository,
+                shadowDraftRepository,
+                directiveRepository,
+                telemetryRepository,
+                mediaArtifactRepository,
+                ro,
+                controlClient,
+                runnerProperties,
+                JSON_MAPPER,
+                clock);
+    }
+
+    private CacheSession warmSession(long chatId, Instant createdAt) {
+        var resolved = contactSettingsService.resolvePolicy(chatId);
+        return new CacheSession(
+                chatId,
+                "s-" + chatId,
+                "sticky-" + chatId,
+                CacheSession.SessionFingerprint.of(resolved, List.of()),
+                null,
+                "block1",
+                "block2",
+                1L,
+                10L,
+                createdAt.getEpochSecond(),
+                Map.of(),
+                List.of(LlmMessage.userText("hi")),
+                createdAt);
+    }
+
+    private static PeerMessageWebhookPayload peerMessage(long chatId, long msgId, String text) {
+        return new PeerMessageWebhookPayload(
+                "peer_message",
+                chatId,
+                "Peer " + chatId,
+                "peer" + chatId,
+                1,
+                false,
+                null,
+                new WebhookBurstMessage(
+                        msgId, text, null, null, null, "2026-12-01T12:00:00Z", false, null),
+                null);
+    }
+
+    private static void assertConflictCode(
+            org.assertj.core.api.ThrowableAssert.ThrowingCallable callable, String expectedCode) {
+        assertThatThrownBy(callable)
+                .isInstanceOfSatisfying(
+                        LiveContactService.LiveControlConflictException.class,
+                        ex -> assertThat(ex.code()).isEqualTo(expectedCode));
+    }
+
+    private static final class NoopDispatcher
+            implements com.impatient0.envoy.webhook.IncomingBurstDispatcher {
+        @Override
+        public boolean submitIncomingBurst(com.impatient0.envoy.webhook.IncomingBurstWebhookPayload payload) {
+            return true;
+        }
+    }
+
+    private static final class MutableClock extends Clock {
+        private Instant current;
+
+        MutableClock(Instant initial) {
+            this.current = initial;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return current;
+        }
+    }
+}

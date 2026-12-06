@@ -1,9 +1,14 @@
 package com.impatient0.envoy.state;
 
 import java.time.Instant;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.jdbi.v3.sqlobject.config.RegisterConstructorMapper;
 import org.jdbi.v3.sqlobject.customizer.Bind;
+import org.jdbi.v3.sqlobject.customizer.BindList;
 import org.jdbi.v3.sqlobject.customizer.BindMethods;
 import org.jdbi.v3.sqlobject.statement.SqlQuery;
 import org.jdbi.v3.sqlobject.statement.SqlUpdate;
@@ -43,6 +48,32 @@ public interface MediaArtifactRepository {
             WHERE chat_id = :chatId AND msg_id = :msgId
             """)
     Optional<MediaArtifact> findByChatIdAndMsgId(@Bind("chatId") long chatId, @Bind("msgId") long msgId);
+
+    @SqlQuery("""
+            SELECT chat_id, msg_id, media_type, mime_type, size_bytes, duration_sec,
+                   transcript, tone_note, summary_text, extracted_text, provider,
+                   created_at, updated_at
+            FROM media_artifacts
+            WHERE chat_id = :chatId AND msg_id IN (<msgIds>)
+            """)
+    List<MediaArtifact> findByChatIdAndMsgIdList(
+            @Bind("chatId") long chatId, @BindList("msgIds") Collection<Long> msgIds);
+
+    default List<MediaArtifact> findByChatIdAndMsgIds(long chatId, Collection<Long> msgIds) {
+        if (msgIds == null || msgIds.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> uniqueIds = new LinkedHashSet<>();
+        for (Long id : msgIds) {
+            if (id != null) {
+                uniqueIds.add(id);
+            }
+        }
+        if (uniqueIds.isEmpty()) {
+            return List.of();
+        }
+        return findByChatIdAndMsgIdList(chatId, uniqueIds);
+    }
 
     @SqlUpdate("""
             UPDATE media_artifacts

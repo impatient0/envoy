@@ -1,0 +1,1109 @@
+package com.impatient0.envoy.mission;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.impatient0.envoy.mcp.AbortedDraftSummary;
+import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
+import com.impatient0.envoy.mcp.MediaMetadata;
+import com.impatient0.envoy.mcp.MessageReaction;
+import com.impatient0.envoy.mcp.MessageRecord;
+import com.impatient0.envoy.mcp.OutboundJobRecord;
+import com.impatient0.envoy.mcp.ReadChatResponse;
+import com.impatient0.envoy.mcp.TgCadenceControlClient;
+import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
+import com.impatient0.envoy.mcp.TgCadenceToolException;
+import com.impatient0.envoy.policy.PolicyMode;
+import com.impatient0.envoy.policy.PolicyResolver;
+import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.runner.CacheSession;
+import com.impatient0.envoy.runner.CacheSessionStore;
+import com.impatient0.envoy.runner.ChatActivityTracker;
+import com.impatient0.envoy.runner.DialogActorCoordinator;
+import com.impatient0.envoy.runner.LastPromptSnapshotStore;
+import com.impatient0.envoy.runner.RunnerProperties;
+import com.impatient0.envoy.scheduler.FocusPacingEngine;
+import com.impatient0.envoy.scheduler.ScheduledWakeService;
+import com.impatient0.envoy.state.ContactSettings;
+import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.Directive;
+import com.impatient0.envoy.state.DirectiveRepository;
+import com.impatient0.envoy.state.MediaArtifact;
+import com.impatient0.envoy.state.MediaArtifactRepository;
+import com.impatient0.envoy.state.ScheduledWake;
+import com.impatient0.envoy.state.ScheduledWakeRepository;
+import com.impatient0.envoy.state.ShadowDraft;
+import com.impatient0.envoy.state.ShadowDraftRepository;
+import com.impatient0.envoy.state.TurnTelemetry;
+import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.webhook.IncomingBurstSettler;
+import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Live Contact Monitor observability and control service backing {@code /admin/api/live/**} and
+ * {@code /admin/api/contacts/{chatId}/{live,messages,wake,cancel-turn,session}} (ADR 0009 §1–§3).
+ */
+public class LiveContactService {
+
+    public static final int DEFAULT_MESSAGES_LIMIT = 30;
+    public static final int MAX_MESSAGES_LIMIT = 100;
+    public static final int MAX_STEERING_HINT_CHARS = 500;
+    public static final int RECENT_DECISIONS_LIMIT = 10;
+
+    public static final String CODE_CONTACT_IGNORED = "contact_ignored";
+    public static final String CODE_CONTACT_OBSERVE_ONLY = "contact_observe_only";
+    public static final String CODE_CONTACT_PAUSED = "contact_paused";
+    public static final String CODE_TURN_ALREADY_RUNNING = "turn_already_running";
+    public static final String CODE_HUMAN_ACTIVE_RECENTLY = "human_active_recently";
+
+    private static final Logger log = LoggerFactory.getLogger(LiveContactService.class);
+    private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() {};
+
+    private final ContactSettingsService contactSettingsService;
+    private final PolicyResolver policyResolver;
+    private final DialogActorCoordinator coordinator;
+    private final ChatActivityTracker activityTracker;
+    private final IncomingBurstSettler burstSettler;
+    private final CacheSessionStore sessionStore;
+    private final LastPromptSnapshotStore promptSnapshotStore;
+    private final FocusPacingEngine focusPacingEngine;
+    private final ScheduledWakeService wakeService;
+    private final ScheduledWakeRepository wakeRepository;
+    private final ShadowDraftRepository shadowDraftRepository;
+    private final DirectiveRepository directiveRepository;
+    private final TurnTelemetryRepository turnTelemetryRepository;
+    private final MediaArtifactRepository mediaArtifactRepository;
+    private final TgCadenceReadOnlyOperations tgCadenceReadOnly;
+    private final TgCadenceControlClient controlClient;
+    private final RunnerProperties runnerProperties;
+    private final JsonMapper jsonMapper;
+    private final Clock clock;
+
+    public LiveContactService(
+            ContactSettingsService contactSettingsService,
+            PolicyResolver policyResolver,
+            DialogActorCoordinator coordinator,
+            ChatActivityTracker activityTracker,
+            IncomingBurstSettler burstSettler,
+            CacheSessionStore sessionStore,
+            LastPromptSnapshotStore promptSnapshotStore,
+            FocusPacingEngine focusPacingEngine,
+            ScheduledWakeService wakeService,
+            ScheduledWakeRepository wakeRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            DirectiveRepository directiveRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            MediaArtifactRepository mediaArtifactRepository,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            TgCadenceControlClient controlClient,
+            RunnerProperties runnerProperties,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        this.contactSettingsService = Objects.requireNonNull(
+                contactSettingsService, "contactSettingsService must not be null");
+        this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
+        this.coordinator = Objects.requireNonNull(coordinator, "coordinator must not be null");
+        this.activityTracker = activityTracker;
+        this.burstSettler = burstSettler;
+        this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore must not be null");
+        this.promptSnapshotStore = promptSnapshotStore;
+        this.focusPacingEngine = Objects.requireNonNull(focusPacingEngine, "focusPacingEngine must not be null");
+        this.wakeService = wakeService;
+        this.wakeRepository = Objects.requireNonNull(wakeRepository, "wakeRepository must not be null");
+        this.shadowDraftRepository = Objects.requireNonNull(
+                shadowDraftRepository, "shadowDraftRepository must not be null");
+        this.directiveRepository = Objects.requireNonNull(
+                directiveRepository, "directiveRepository must not be null");
+        this.turnTelemetryRepository = Objects.requireNonNull(
+                turnTelemetryRepository, "turnTelemetryRepository must not be null");
+        this.mediaArtifactRepository = mediaArtifactRepository;
+        this.tgCadenceReadOnly = tgCadenceReadOnly;
+        this.controlClient = controlClient;
+        this.runnerProperties = runnerProperties == null ? new RunnerProperties() : runnerProperties;
+        this.jsonMapper = jsonMapper == null ? JsonMapper.builder().build() : jsonMapper;
+        this.clock = clock == null ? Clock.systemUTC() : clock;
+    }
+
+    /**
+     * Aggregates strictly Envoy-local live state across active actors, unsettled bursts, pending wakes,
+     * pending shadow drafts, active directives, and warm cache sessions with zero {@code tg-cadence}
+     * connector calls (ADR 0009 §3).
+     */
+    public GlobalLiveSummary getGlobalLiveSummary() {
+        Instant now = clock.instant();
+
+        Map<Long, ContactSettings> settingsByChat = new LinkedHashMap<>();
+        for (ContactSettings settings : contactSettingsService.listAll()) {
+            settingsByChat.put(settings.chatId(), settings);
+        }
+
+        List<ScheduledWake> pendingWakeRows = wakeRepository.findAllPending();
+        Map<Long, List<PendingWakeSummary>> wakesByChat = new LinkedHashMap<>();
+        List<PendingWakeSummary> pendingWakeSummaries = new ArrayList<>(pendingWakeRows.size());
+        for (ScheduledWake wake : pendingWakeRows) {
+            PendingWakeSummary summary = toPendingWakeSummary(wake);
+            pendingWakeSummaries.add(summary);
+            wakesByChat.computeIfAbsent(wake.chatId(), k -> new ArrayList<>()).add(summary);
+        }
+
+        List<ShadowDraft> pendingDraftRows = shadowDraftRepository.findAllPending();
+        Map<Long, List<PendingDraftSummary>> draftsByChat = new LinkedHashMap<>();
+        List<PendingDraftSummary> pendingDraftSummaries = new ArrayList<>(pendingDraftRows.size());
+        for (ShadowDraft draft : pendingDraftRows) {
+            PendingDraftSummary summary = toPendingDraftSummary(draft);
+            pendingDraftSummaries.add(summary);
+            draftsByChat.computeIfAbsent(draft.chatId(), k -> new ArrayList<>()).add(summary);
+        }
+
+        Map<Long, Integer> activeDirectivesCountByChat = new LinkedHashMap<>();
+        for (Directive directive : directiveRepository.findAllActive()) {
+            activeDirectivesCountByChat.merge(directive.chatId(), 1, Integer::sum);
+        }
+
+        Set<Long> activeActors = coordinator.activeChatIds();
+        Map<Long, ChatActivityTracker.ActiveTurnPhase> activePhases = activityTracker != null
+                ? activityTracker.activePhases()
+                : Map.of();
+        Set<Long> unsettledBurstChats = burstSettler != null ? burstSettler.pendingChatIds() : Set.of();
+        Set<Long> warmSessionChats = sessionStore.activeChatIds();
+
+        Set<Long> allActiveIds = new LinkedHashSet<>();
+        allActiveIds.addAll(activeActors);
+        allActiveIds.addAll(activePhases.keySet());
+        allActiveIds.addAll(unsettledBurstChats);
+        allActiveIds.addAll(wakesByChat.keySet());
+        allActiveIds.addAll(draftsByChat.keySet());
+        allActiveIds.addAll(warmSessionChats);
+
+        List<ActiveChatSummary> activeChats = allActiveIds.stream()
+                .sorted()
+                .map(chatId -> buildActiveChatSummary(
+                        chatId,
+                        settingsByChat.getOrDefault(chatId, ContactSettings.defaultFor(chatId)),
+                        activeActors.contains(chatId),
+                        activePhases.get(chatId),
+                        burstSettler != null ? burstSettler.peekPendingBurst(chatId).orElse(null) : null,
+                        wakesByChat.getOrDefault(chatId, List.of()),
+                        draftsByChat.getOrDefault(chatId, List.of()),
+                        activeDirectivesCountByChat.getOrDefault(chatId, 0),
+                        warmSessionChats.contains(chatId),
+                        now))
+                .toList();
+
+        return new GlobalLiveSummary(
+                now,
+                activeChats,
+                List.copyOf(pendingWakeSummaries),
+                List.copyOf(pendingDraftSummaries));
+    }
+
+    /**
+     * Builds the full per-contact live snapshot combining Envoy-local runtime state with best-effort
+     * {@code /mcp/ro read_chat(chatId, 1)} metadata, degrading gracefully when {@code tg-cadence}
+     * is unreachable (ADR 0009 §3).
+     */
+    public ContactLiveSnapshot getContactLive(long chatId) {
+        requirePositiveChatId(chatId);
+
+        ConnectorLiveState connector = fetchConnectorLiveStateBestEffort(chatId, true);
+        Instant now = clock.instant();
+        ContactSettings settings = contactSettingsService.getOrDefault(chatId);
+        ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
+        PolicyMode activeModeOverride = policyResolver.activeChatModeOverride(chatId);
+
+        boolean activeTurn = coordinator.isRunning(chatId);
+        int pendingCoordinatorCount = coordinator.pendingCount(chatId);
+        ChatActivityTracker.ChatActivity activity = activityTracker != null
+                ? activityTracker.findByChatId(chatId).orElse(null)
+                : null;
+        ChatActivityTracker.ActiveTurnPhase activePhase = activity != null ? activity.activePhase() : null;
+        IncomingBurstSettler.PendingBurstSnapshot pendingBurst = burstSettler != null
+                ? burstSettler.peekPendingBurst(chatId).orElse(null)
+                : null;
+
+        List<PendingWakeSummary> pendingWakes = wakeRepository.findPendingByChatId(chatId).stream()
+                .map(LiveContactService::toPendingWakeSummary)
+                .toList();
+        List<PendingDraftSummary> pendingDrafts = shadowDraftRepository.findPendingByChatId(chatId).stream()
+                .map(this::toPendingDraftSummary)
+                .toList();
+        List<ActiveDirectiveSummary> activeDirectives = directiveRepository.findActiveByChatId(chatId).stream()
+                .map(LiveContactService::toActiveDirectiveSummary)
+                .toList();
+        List<TurnDecisionSummary> recentDecisions = turnTelemetryRepository
+                .findRecentByChatId(chatId, RECENT_DECISIONS_LIMIT)
+                .stream()
+                .map(LiveContactService::toTurnDecisionSummary)
+                .toList();
+
+        FocusPacingEngine.FocusSnapshot focus = connector.reachable()
+                ? focusPacingEngine.snapshot(
+                        policy, chatId, connector.daemonInChat(), connector.lastDaemonInChatAt(), now)
+                : focusPacingEngine.snapshot(policy, chatId, now);
+
+        WarmSessionSummary warmSession = sessionStore.peek(chatId)
+                .map(session -> toWarmSessionSummary(session, policy, now))
+                .orElse(null);
+
+        boolean promptSnapshotAvailable = promptSnapshotStore != null
+                && promptSnapshotStore.findByChatId(chatId).isPresent();
+
+        String derivedState = deriveState(
+                policy.mode(),
+                settings.autonomyPaused(),
+                activeTurn || activePhase != null,
+                connector,
+                pendingBurst != null,
+                pendingWakes,
+                !pendingDrafts.isEmpty(),
+                warmSession != null);
+
+        return new ContactLiveSnapshot(
+                chatId,
+                now,
+                settings.configured(),
+                settings.tags(),
+                policy.primaryTag(),
+                policy.mode().yamlValue(),
+                activeModeOverride == null ? null : activeModeOverride.yamlValue(),
+                settings.externalPeerId(),
+                settings.autonomyPaused(),
+                settings.autonomyPausedReason(),
+                settings.pausedAt(),
+                policy.typingPatience(),
+                derivedState,
+                activeTurn,
+                pendingCoordinatorCount,
+                activePhase,
+                focus,
+                pendingBurst,
+                pendingWakes,
+                warmSession,
+                pendingDrafts,
+                activeDirectives,
+                recentDecisions,
+                promptSnapshotAvailable,
+                activity == null ? null : activity.lastNoopReason(),
+                activity == null ? null : activity.lastNoopAt(),
+                activity == null ? null : activity.lastError(),
+                activity == null ? null : activity.lastErrorAt(),
+                connector);
+    }
+
+    /**
+     * Fetches stealth conversation history from {@code tg-cadence} {@code /mcp/ro read_chat} and
+     * enriches returned messages on the fly from {@link MediaArtifactRepository} (ADR 0009 §2, §3).
+     */
+    public ContactMessagesPage getContactMessages(
+            long chatId, Integer limit, Long beforeMsgId, Long afterMsgId) {
+        requirePositiveChatId(chatId);
+        int effectiveLimit = limit == null ? DEFAULT_MESSAGES_LIMIT : limit;
+        if (effectiveLimit < 1 || effectiveLimit > MAX_MESSAGES_LIMIT) {
+            throw new IllegalArgumentException(
+                    "limit must be between 1 and " + MAX_MESSAGES_LIMIT);
+        }
+        if (beforeMsgId != null && beforeMsgId <= 0) {
+            throw new IllegalArgumentException("before_msg_id must be a positive integer");
+        }
+        if (afterMsgId != null && afterMsgId <= 0) {
+            throw new IllegalArgumentException("after_msg_id must be a positive integer");
+        }
+        if (tgCadenceReadOnly == null) {
+            throw new IllegalStateException("tg-cadence /mcp/ro client is not configured");
+        }
+
+        ReadChatResponse response = tgCadenceReadOnly.readChat(
+                chatId, effectiveLimit, beforeMsgId, null, afterMsgId);
+        if (response == null) {
+            throw new IllegalStateException("tg-cadence /mcp/ro read_chat returned null response");
+        }
+        if (response.lastHumanMessageAt() != null) {
+            contactSettingsService.reconcileHumanMessage(
+                    chatId, Instant.ofEpochSecond(response.lastHumanMessageAt()));
+        }
+
+        List<MessageRecord> rawMessages = response.messages();
+        List<Long> msgIds = rawMessages.stream()
+                .filter(Objects::nonNull)
+                .map(MessageRecord::msgId)
+                .filter(id -> id > 0)
+                .toList();
+
+        Map<Long, MediaArtifact> artifactsByMsgId = new LinkedHashMap<>();
+        if (mediaArtifactRepository != null && !msgIds.isEmpty()) {
+            for (MediaArtifact artifact : mediaArtifactRepository.findByChatIdAndMsgIds(chatId, msgIds)) {
+                if (artifact != null) {
+                    artifactsByMsgId.put(artifact.msgId(), artifact);
+                }
+            }
+        }
+
+        List<LiveChatMessage> enriched = new ArrayList<>(rawMessages.size());
+        for (MessageRecord msg : rawMessages) {
+            if (msg == null) {
+                continue;
+            }
+            MediaArtifact artifact = artifactsByMsgId.get(msg.msgId());
+            enriched.add(toLiveChatMessage(msg, artifact));
+        }
+
+        return new ContactMessagesPage(
+                response.chatId(),
+                response.displayName(),
+                response.username(),
+                response.unreadCount(),
+                response.daemonInChat(),
+                response.lastDaemonInChatAt(),
+                response.humanActiveInChatRecently(),
+                response.lastHumanMessageAt(),
+                response.hasMore(),
+                response.nextBeforeMsgId(),
+                response.nextAfterMsgId(),
+                response.activeOutboundJob(),
+                response.lastAbortedDraft(),
+                List.copyOf(enriched));
+    }
+
+    /**
+     * Immediately wakes a contact (bypassing quiet hours per ADR 0009 §1) by flushing any unsettled
+     * burst, claiming/dispatching a pending wake, or submitting a fresh proactive turn with optional
+     * uncached Block 4 steering hint (ADR 0009 §3).
+     */
+    public ForceWakeResult forceWake(long chatId, String steeringHint) {
+        requirePositiveChatId(chatId);
+        String normalizedHint = normalizeSteeringHint(steeringHint);
+
+        ContactSettings initialSettings = contactSettingsService.getOrDefault(chatId);
+        ResolvedPolicy initialPolicy = policyResolver.resolve(chatId, initialSettings.tags());
+        if (initialPolicy.mode() == PolicyMode.IGNORE) {
+            throw new LiveControlConflictException(
+                    CODE_CONTACT_IGNORED, "Cannot wake chat_id=" + chatId + ": policy mode is ignore");
+        }
+        if (initialPolicy.mode() == PolicyMode.OBSERVE_ONLY) {
+            throw new LiveControlConflictException(
+                    CODE_CONTACT_OBSERVE_ONLY,
+                    "Cannot wake chat_id=" + chatId + ": policy mode is observe_only");
+        }
+
+        ConnectorLiveState connector = fetchConnectorLiveStateBestEffort(chatId, true);
+        ContactSettings settings = contactSettingsService.getOrDefault(chatId);
+        ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
+        if (policy.mode() == PolicyMode.IGNORE) {
+            throw new LiveControlConflictException(
+                    CODE_CONTACT_IGNORED, "Cannot wake chat_id=" + chatId + ": policy mode is ignore");
+        }
+        if (policy.mode() == PolicyMode.OBSERVE_ONLY) {
+            throw new LiveControlConflictException(
+                    CODE_CONTACT_OBSERVE_ONLY,
+                    "Cannot wake chat_id=" + chatId + ": policy mode is observe_only");
+        }
+        if (settings.autonomyPaused()) {
+            throw new LiveControlConflictException(
+                    CODE_CONTACT_PAUSED,
+                    "Cannot wake chat_id=" + chatId + ": contact autonomy is paused");
+        }
+        if (coordinator.isRunning(chatId)) {
+            throw new LiveControlConflictException(
+                    CODE_TURN_ALREADY_RUNNING,
+                    "Cannot wake chat_id=" + chatId + ": a turn is already running");
+        }
+        if (connector.reachable() && connector.humanActiveInChatRecently()) {
+            throw new LiveControlConflictException(
+                    CODE_HUMAN_ACTIVE_RECENTLY,
+                    "Cannot wake chat_id=" + chatId + ": owner was active in chat recently");
+        }
+
+        // ADR 0009 §3: Any non-blank steering hint rides strictly in uncached Block 4 (proactivePayloadJson)
+        // so Blocks 1-3 remain cache-identical.
+        String steeringPayloadJson = normalizedHint == null ? null : serializeSteeringHint(normalizedHint);
+
+        if (burstSettler != null && burstSettler.peekPendingBurst(chatId).isPresent()) {
+            if (steeringPayloadJson == null) {
+                if (burstSettler.flushNow(chatId)) {
+                    Long claimedWakeId = null;
+                    if (wakeService != null && !coordinator.isRunning(chatId)) {
+                        claimedWakeId = wakeService.forceDispatchPendingWake(chatId, null).orElse(null);
+                    }
+                    return new ForceWakeResult(chatId, true, "flushed_burst", claimedWakeId, false);
+                }
+            } else {
+                Optional<IncomingBurstWebhookPayload> drained = burstSettler.drainPendingBurst(chatId);
+                if (drained.isPresent()) {
+                    boolean dispatched = wakeService != null
+                            ? wakeService.forceDispatchBurst(drained.get(), steeringPayloadJson)
+                            : coordinator.submit(new com.impatient0.envoy.runner.DialogTurnTrigger.DelayedBurstTrigger(
+                                    0L,
+                                    chatId,
+                                    null,
+                                    null,
+                                    null,
+                                    drained.get().burstMessages(),
+                                    drained.get().abortedDraft(),
+                                    steeringPayloadJson,
+                                    status -> {}));
+                    return new ForceWakeResult(chatId, dispatched, "flushed_burst", null, true);
+                }
+            }
+        }
+
+        if (wakeService != null) {
+            Optional<Long> claimedWakeId = wakeService.forceDispatchPendingWake(chatId, steeringPayloadJson);
+            if (claimedWakeId.isPresent()) {
+                return new ForceWakeResult(
+                        chatId, true, "pending_wake", claimedWakeId.get(), steeringPayloadJson != null);
+            }
+            boolean dispatched = wakeService.dispatchImmediateProactiveTurn(
+                    chatId, "admin_force_wake", steeringPayloadJson);
+            return new ForceWakeResult(
+                    chatId, dispatched, "proactive_turn", null, steeringPayloadJson != null);
+        }
+
+        // Fallback when wakeService is absent (e.g. standalone unit tests using WakeRepository directly).
+        List<ScheduledWake> pending = wakeRepository.findPendingByChatId(chatId);
+        if (!pending.isEmpty()) {
+            ScheduledWake next = pending.getFirst();
+            if (wakeRepository.claimPending(next.id(), clock.instant()) > 0) {
+                boolean dispatched = coordinator.submit(
+                        new com.impatient0.envoy.runner.DialogTurnTrigger.ProactiveWakeTrigger(
+                                next.id(),
+                                chatId,
+                                next.reason(),
+                                steeringPayloadJson != null ? steeringPayloadJson : next.payloadJson(),
+                                null,
+                                next.cachedDialogToken(),
+                                next.tokenExpiresAt(),
+                                status -> wakeRepository.updateStatus(
+                                        next.id(), status.dbValue(), clock.instant())));
+                if (!dispatched) {
+                    wakeRepository.resetDispatchedToPending(next.id(), clock.instant());
+                }
+                return new ForceWakeResult(
+                        chatId, dispatched, "pending_wake", next.id(), steeringPayloadJson != null);
+            }
+        }
+
+        boolean dispatched = coordinator.submit(
+                new com.impatient0.envoy.runner.DialogTurnTrigger.ProactiveWakeTrigger(
+                        0L,
+                        chatId,
+                        "admin_force_wake",
+                        steeringPayloadJson,
+                        null,
+                        null,
+                        null,
+                        status -> {}));
+        return new ForceWakeResult(
+                chatId, dispatched, "proactive_turn", null, steeringPayloadJson != null);
+    }
+
+    /**
+     * Granularly cancels any unsettled burst, pending {@code scheduled_wakes}, active/queued
+     * {@link DialogActorCoordinator} turn, and (when {@code cancelOutboundJob} is {@code true})
+     * {@code tg-cadence} outbound jobs without latching {@code autonomy_paused = true} (ADR 0009 §3).
+     */
+    public CancelTurnResult cancelTurn(long chatId, boolean cancelOutboundJob) {
+        requirePositiveChatId(chatId);
+
+        boolean cancelledBurst = burstSettler != null && burstSettler.cancelPendingBurstIfPresent(chatId);
+        int cancelledWakes = wakeService != null
+                ? wakeService.cancelAllPendingWakes(chatId)
+                : wakeRepository.cancelAllPendingByChatId(chatId, clock.instant());
+        boolean cancelledInFlightTurn = coordinator.cancelChat(chatId);
+
+        boolean cancelledOutboundJob = false;
+        String outboundCancelError = null;
+        if (cancelOutboundJob && controlClient != null) {
+            try {
+                CancelOutboundJobsResponse response = controlClient.cancelOutboundJobs(chatId, "admin_cancel");
+                cancelledOutboundJob = response != null && response.cancelledJobs() > 0;
+            } catch (TgCadenceToolException ex) {
+                if (ex.isSilentAbort()) {
+                    log.info(
+                            "cancel_outbound_jobs reported [{}] for chat_id={} during cancel_turn; continuing cleanly",
+                            ex.reason().code(),
+                            chatId);
+                } else {
+                    log.warn(
+                            "cancel_outbound_jobs failed for chat_id={} during cancel_turn: {}",
+                            chatId,
+                            ex.getMessage());
+                    outboundCancelError = ex.getMessage();
+                }
+            } catch (RuntimeException ex) {
+                log.warn(
+                        "cancel_outbound_jobs failed for chat_id={} during cancel_turn: {}",
+                        chatId,
+                        ex.getMessage());
+                outboundCancelError = ex.getMessage();
+            }
+        }
+
+        return new CancelTurnResult(
+                chatId,
+                cancelledBurst,
+                cancelledWakes,
+                cancelledInFlightTurn,
+                cancelledOutboundJob,
+                outboundCancelError);
+    }
+
+    /**
+     * Evicts any warm {@link CacheSession} for {@code chatId} (ADR 0009 §3).
+     */
+    public SessionEvictResult evictSession(long chatId) {
+        requirePositiveChatId(chatId);
+        boolean existed = sessionStore.peek(chatId).isPresent();
+        sessionStore.evict(chatId);
+        return new SessionEvictResult(chatId, existed);
+    }
+
+    private ActiveChatSummary buildActiveChatSummary(
+            long chatId,
+            ContactSettings settings,
+            boolean activeTurn,
+            ChatActivityTracker.ActiveTurnPhase activePhase,
+            IncomingBurstSettler.PendingBurstSnapshot pendingBurst,
+            List<PendingWakeSummary> pendingWakes,
+            List<PendingDraftSummary> pendingDrafts,
+            int activeDirectiveCount,
+            boolean warmSession,
+            Instant now) {
+        ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
+        FocusPacingEngine.FocusSnapshot focusSnapshot = focusPacingEngine.snapshot(policy, chatId, now);
+        ChatActivityTracker.ChatActivity activity = activityTracker != null
+                ? activityTracker.findByChatId(chatId).orElse(null)
+                : null;
+        PendingWakeSummary earliestWake = pendingWakes.isEmpty() ? null : pendingWakes.getFirst();
+        String derivedState = deriveState(
+                policy.mode(),
+                settings.autonomyPaused(),
+                activeTurn || activePhase != null,
+                null,
+                pendingBurst != null,
+                pendingWakes,
+                !pendingDrafts.isEmpty(),
+                warmSession);
+
+        return new ActiveChatSummary(
+                chatId,
+                settings.tags(),
+                policy.primaryTag(),
+                policy.mode().yamlValue(),
+                settings.autonomyPaused(),
+                settings.autonomyPausedReason(),
+                derivedState,
+                activeTurn,
+                coordinator.pendingCount(chatId),
+                activePhase,
+                pendingBurst,
+                earliestWake == null ? null : earliestWake.wakeAt(),
+                earliestWake != null && earliestWake.quietHoursClamped(),
+                pendingWakes.size(),
+                pendingDrafts.size(),
+                activeDirectiveCount,
+                warmSession,
+                focusSnapshot.focus(),
+                activity == null ? null : activity.lastNoopReason(),
+                activity == null ? null : activity.lastNoopAt(),
+                activity == null ? null : activity.lastError(),
+                activity == null ? null : activity.lastErrorAt());
+    }
+
+    private ConnectorLiveState fetchConnectorLiveStateBestEffort(long chatId, boolean reconcileHumanMessage) {
+        if (tgCadenceReadOnly == null) {
+            return ConnectorLiveState.unreachable("tg-cadence /mcp/ro client is not configured");
+        }
+        try {
+            ReadChatResponse response = tgCadenceReadOnly.readChat(chatId, 1, null, null, null);
+            if (response == null) {
+                return ConnectorLiveState.unreachable("tg-cadence /mcp/ro read_chat returned null response");
+            }
+            if (reconcileHumanMessage && response.lastHumanMessageAt() != null) {
+                // ADR 0006 §4: Reconcile factual last_human_message_at whenever /mcp/ro read_chat succeeds.
+                contactSettingsService.reconcileHumanMessage(
+                        chatId, Instant.ofEpochSecond(response.lastHumanMessageAt()));
+            }
+            return ConnectorLiveState.reachable(response);
+        } catch (TgCadenceToolException ex) {
+            log.warn("Best-effort /mcp/ro read_chat failed for chat_id={}: {}", chatId, ex.getMessage());
+            return ConnectorLiveState.unreachable(ex.getMessage());
+        } catch (RuntimeException ex) {
+            log.warn("Best-effort /mcp/ro read_chat failed for chat_id={}: {}", chatId, ex.getMessage());
+            return ConnectorLiveState.unreachable(ex.getMessage());
+        }
+    }
+
+    private WarmSessionSummary toWarmSessionSummary(
+            CacheSession session, ResolvedPolicy policy, Instant now) {
+        Instant expiresAt = session.lastActiveAt().plus(policy.sessionIdleTtl());
+        boolean expired = now.isAfter(expiresAt)
+                || session.turnCount() >= runnerProperties.getMaxSessionTurns()
+                || session.estimatedTokens()
+                        >= (long) session.wakeBaselineTokens() + policy.dynamicContextBudgetTokens();
+        return new WarmSessionSummary(
+                session.sessionKey(),
+                session.lastActiveAt(),
+                expiresAt,
+                session.turnCount(),
+                session.wakeBaselineTokens(),
+                session.estimatedTokens(),
+                session.lastReconciledMsgId(),
+                expired);
+    }
+
+    private PendingDraftSummary toPendingDraftSummary(ShadowDraft draft) {
+        return new PendingDraftSummary(
+                draft.draftId(),
+                draft.chatId(),
+                parseBubbles(draft.bubblesJson()),
+                draft.notes(),
+                draft.triggerMsgId(),
+                draft.createdAt());
+    }
+
+    private List<String> parseBubbles(String bubblesJson) {
+        if (bubblesJson == null || bubblesJson.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<String> parsed = jsonMapper.readValue(bubblesJson, STRING_LIST_TYPE);
+            return parsed == null ? List.of() : List.copyOf(parsed);
+        } catch (JacksonException ex) {
+            return List.of();
+        }
+    }
+
+    private String serializeSteeringHint(String hint) {
+        try {
+            return jsonMapper.writeValueAsString(Map.of("operator_steering_hint", hint));
+        } catch (JacksonException ex) {
+            throw new IllegalStateException("Failed to serialize operator steering hint", ex);
+        }
+    }
+
+    private static String normalizeSteeringHint(String steeringHint) {
+        if (steeringHint == null) {
+            return null;
+        }
+        String trimmed = steeringHint.strip();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (trimmed.length() > MAX_STEERING_HINT_CHARS) {
+            throw new IllegalArgumentException(
+                    "steering_hint must not exceed " + MAX_STEERING_HINT_CHARS + " characters");
+        }
+        return trimmed;
+    }
+
+    private static void requirePositiveChatId(long chatId) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+    }
+
+    private static String deriveState(
+            PolicyMode mode,
+            boolean autonomyPaused,
+            boolean activeTurn,
+            ConnectorLiveState connector,
+            boolean hasPendingBurst,
+            List<PendingWakeSummary> pendingWakes,
+            boolean hasPendingDraft,
+            boolean hasWarmSession) {
+        if (mode == PolicyMode.IGNORE) {
+            return "ignored";
+        }
+        if (mode == PolicyMode.OBSERVE_ONLY) {
+            return "observe_only";
+        }
+        if (autonomyPaused) {
+            return "paused";
+        }
+        if (activeTurn) {
+            return "active_turn";
+        }
+        if (connector != null && connector.reachable()) {
+            if (connector.humanActiveInChatRecently()) {
+                return "human_active";
+            }
+            if (connector.activeOutboundJob() != null) {
+                return "sending_outbound";
+            }
+            if (connector.daemonInChat()) {
+                return "in_chat_hold";
+            }
+        }
+        if (hasPendingBurst) {
+            return "settling_burst";
+        }
+        if (pendingWakes != null && !pendingWakes.isEmpty()) {
+            return pendingWakes.getFirst().quietHoursClamped() ? "quiet_hours_clamped" : "waiting_wake";
+        }
+        if (hasPendingDraft) {
+            return "pending_draft";
+        }
+        if (hasWarmSession) {
+            return "warm_session";
+        }
+        return "idle";
+    }
+
+    private static PendingWakeSummary toPendingWakeSummary(ScheduledWake wake) {
+        Instant raw = wake.rawWakeAt() != null ? wake.rawWakeAt() : wake.wakeAt();
+        boolean clamped = raw != null && wake.wakeAt() != null && wake.wakeAt().isAfter(raw);
+        return new PendingWakeSummary(
+                wake.id(),
+                wake.chatId(),
+                wake.reason(),
+                wake.urgency(),
+                wake.wakeAt(),
+                raw,
+                clamped,
+                wake.createdAt());
+    }
+
+    private static ActiveDirectiveSummary toActiveDirectiveSummary(Directive d) {
+        return new ActiveDirectiveSummary(
+                d.directiveId(),
+                d.missionId(),
+                d.instruction(),
+                d.definitionOfDone(),
+                d.oneShot(),
+                d.wrapUpOnly(),
+                d.deadlineAt(),
+                d.createdAt());
+    }
+
+    private static TurnDecisionSummary toTurnDecisionSummary(TurnTelemetry t) {
+        return new TurnDecisionSummary(
+                t.id(),
+                t.sessionKey(),
+                t.policyProfile(),
+                t.model(),
+                t.cacheTtl(),
+                t.terminalAction(),
+                t.inputTokens(),
+                t.outputTokens(),
+                t.cacheCreationInputTokens(),
+                t.cacheReadInputTokens(),
+                t.reasoningTokens(),
+                t.toolRounds(),
+                t.costUsd(),
+                t.costRub(),
+                t.latencyMs(),
+                t.focusAfter(),
+                t.holdInChatSec(),
+                t.pacingDwell(),
+                t.pacingPatience(),
+                t.pacingLlmClassified(),
+                t.createdAt());
+    }
+
+    private static LiveChatMessage toLiveChatMessage(MessageRecord msg, MediaArtifact artifact) {
+        String origin = (msg.origin() != null && !msg.origin().isBlank())
+                ? msg.origin().strip().toLowerCase(Locale.ROOT)
+                : (msg.isOutgoing() ? "human" : "peer");
+        MediaEnrichment enrichment = artifact == null
+                ? null
+                : new MediaEnrichment(
+                        artifact.mediaType(),
+                        artifact.mimeType(),
+                        artifact.durationSec(),
+                        artifact.transcript(),
+                        artifact.toneNote(),
+                        artifact.summaryText(),
+                        artifact.extractedText());
+        return new LiveChatMessage(
+                msg.msgId(),
+                msg.senderId(),
+                msg.isOutgoing(),
+                origin,
+                msg.text(),
+                msg.mediaType(),
+                msg.mediaMeta(),
+                msg.replyToMsgId(),
+                msg.timestamp(),
+                msg.editedAt(),
+                msg.deletedAt(),
+                msg.reactions(),
+                msg.ingestedAt(),
+                enrichment);
+    }
+
+    /**
+     * Typed precondition conflict carrying a machine-readable {@code code} for HTTP {@code 409 Conflict}
+     * mapping in {@code AdminExceptionHandler} (ADR 0009 §3).
+     */
+    public static final class LiveControlConflictException extends RuntimeException {
+
+        private final String code;
+
+        public LiveControlConflictException(String code, String message) {
+            super(message);
+            this.code = Objects.requireNonNull(code, "code must not be null");
+        }
+
+        public String code() {
+            return code;
+        }
+
+        public String getCode() {
+            return code;
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record GlobalLiveSummary(
+            @JsonProperty("timestamp") Instant timestamp,
+            @JsonProperty("active_chats") List<ActiveChatSummary> activeChats,
+            @JsonProperty("pending_wakes") List<PendingWakeSummary> pendingWakes,
+            @JsonProperty("pending_drafts") List<PendingDraftSummary> pendingDrafts) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ActiveChatSummary(
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("tags") List<String> tags,
+            @JsonProperty("policy_profile") String policyProfile,
+            @JsonProperty("policy_mode") String policyMode,
+            @JsonProperty("autonomy_paused") boolean autonomyPaused,
+            @JsonProperty("autonomy_paused_reason") String autonomyPausedReason,
+            @JsonProperty("state") String state,
+            @JsonProperty("active_turn") boolean activeTurn,
+            @JsonProperty("pending_coordinator_count") int pendingCoordinatorCount,
+            @JsonProperty("active_phase") ChatActivityTracker.ActiveTurnPhase activePhase,
+            @JsonProperty("pending_burst") IncomingBurstSettler.PendingBurstSnapshot pendingBurst,
+            @JsonProperty("next_pending_wake_at") Instant nextPendingWakeAt,
+            @JsonProperty("next_wake_quiet_hours_clamped") boolean nextWakeQuietHoursClamped,
+            @JsonProperty("pending_wake_count") int pendingWakeCount,
+            @JsonProperty("pending_draft_count") int pendingDraftCount,
+            @JsonProperty("active_directive_count") int activeDirectiveCount,
+            @JsonProperty("warm_session") boolean warmSession,
+            @JsonProperty("focus") double focus,
+            @JsonProperty("last_noop_reason") String lastNoopReason,
+            @JsonProperty("last_noop_at") Instant lastNoopAt,
+            @JsonProperty("last_error") String lastError,
+            @JsonProperty("last_error_at") Instant lastErrorAt) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ContactLiveSnapshot(
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("timestamp") Instant timestamp,
+            @JsonProperty("configured") boolean configured,
+            @JsonProperty("tags") List<String> tags,
+            @JsonProperty("policy_profile") String policyProfile,
+            @JsonProperty("policy_mode") String policyMode,
+            @JsonProperty("mode_override") String modeOverride,
+            @JsonProperty("external_peer_id") String externalPeerId,
+            @JsonProperty("autonomy_paused") boolean autonomyPaused,
+            @JsonProperty("autonomy_paused_reason") String autonomyPausedReason,
+            @JsonProperty("paused_at") Instant pausedAt,
+            @JsonProperty("typing_patience_baseline") double typingPatienceBaseline,
+            @JsonProperty("state") String state,
+            @JsonProperty("active_turn") boolean activeTurn,
+            @JsonProperty("pending_coordinator_count") int pendingCoordinatorCount,
+            @JsonProperty("active_phase") ChatActivityTracker.ActiveTurnPhase activePhase,
+            @JsonProperty("focus") FocusPacingEngine.FocusSnapshot focus,
+            @JsonProperty("pending_burst") IncomingBurstSettler.PendingBurstSnapshot pendingBurst,
+            @JsonProperty("pending_wakes") List<PendingWakeSummary> pendingWakes,
+            @JsonProperty("warm_session") WarmSessionSummary warmSession,
+            @JsonProperty("pending_drafts") List<PendingDraftSummary> pendingDrafts,
+            @JsonProperty("active_directives") List<ActiveDirectiveSummary> activeDirectives,
+            @JsonProperty("recent_decisions") List<TurnDecisionSummary> recentDecisions,
+            @JsonProperty("prompt_snapshot_available") boolean promptSnapshotAvailable,
+            @JsonProperty("last_noop_reason") String lastNoopReason,
+            @JsonProperty("last_noop_at") Instant lastNoopAt,
+            @JsonProperty("last_error") String lastError,
+            @JsonProperty("last_error_at") Instant lastErrorAt,
+            @JsonProperty("connector") ConnectorLiveState connector) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ConnectorLiveState(
+            @JsonProperty("reachable") boolean reachable,
+            @JsonProperty("error") String error,
+            @JsonProperty("display_name") String displayName,
+            @JsonProperty("username") String username,
+            @JsonProperty("online_status") String onlineStatus,
+            @JsonProperty("last_seen") Long lastSeen,
+            @JsonProperty("is_typing") boolean isTyping,
+            @JsonProperty("unread_count") int unreadCount,
+            @JsonProperty("daemon_in_chat") boolean daemonInChat,
+            @JsonProperty("last_daemon_in_chat_at") Long lastDaemonInChatAt,
+            @JsonProperty("human_active_in_chat_recently") boolean humanActiveInChatRecently,
+            @JsonProperty("last_human_message_at") Long lastHumanMessageAt,
+            @JsonProperty("active_outbound_job") OutboundJobRecord activeOutboundJob,
+            @JsonProperty("last_aborted_draft") AbortedDraftSummary lastAbortedDraft) {
+
+        static ConnectorLiveState reachable(ReadChatResponse r) {
+            return new ConnectorLiveState(
+                    true,
+                    null,
+                    r.displayName(),
+                    r.username(),
+                    r.onlineStatus(),
+                    r.lastSeen(),
+                    r.isTyping(),
+                    r.unreadCount(),
+                    r.daemonInChat(),
+                    r.lastDaemonInChatAt(),
+                    r.humanActiveInChatRecently(),
+                    r.lastHumanMessageAt(),
+                    r.activeOutboundJob(),
+                    r.lastAbortedDraft());
+        }
+
+        static ConnectorLiveState unreachable(String error) {
+            String msg = (error == null || error.isBlank()) ? "tg-cadence connector unreachable" : error.strip();
+            return new ConnectorLiveState(
+                    false, msg, null, null, null, null, false, 0, false, null, false, null, null, null);
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PendingWakeSummary(
+            @JsonProperty("id") Long id,
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("reason") String reason,
+            @JsonProperty("urgency") String urgency,
+            @JsonProperty("wake_at") Instant wakeAt,
+            @JsonProperty("raw_wake_at") Instant rawWakeAt,
+            @JsonProperty("quiet_hours_clamped") boolean quietHoursClamped,
+            @JsonProperty("created_at") Instant createdAt) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record WarmSessionSummary(
+            @JsonProperty("session_key") String sessionKey,
+            @JsonProperty("last_active_at") Instant lastActiveAt,
+            @JsonProperty("expires_at") Instant expiresAt,
+            @JsonProperty("turn_count") int turnCount,
+            @JsonProperty("wake_baseline_tokens") int wakeBaselineTokens,
+            @JsonProperty("estimated_tokens") int estimatedTokens,
+            @JsonProperty("last_reconciled_msg_id") long lastReconciledMsgId,
+            @JsonProperty("expired") boolean expired) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PendingDraftSummary(
+            @JsonProperty("draft_id") String draftId,
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("bubbles") List<String> bubbles,
+            @JsonProperty("notes") String notes,
+            @JsonProperty("trigger_msg_id") Long triggerMsgId,
+            @JsonProperty("created_at") Instant createdAt) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ActiveDirectiveSummary(
+            @JsonProperty("directive_id") String directiveId,
+            @JsonProperty("mission_id") String missionId,
+            @JsonProperty("instruction") String instruction,
+            @JsonProperty("definition_of_done") String definitionOfDone,
+            @JsonProperty("one_shot") boolean oneShot,
+            @JsonProperty("wrap_up_only") boolean wrapUpOnly,
+            @JsonProperty("deadline_at") Instant deadlineAt,
+            @JsonProperty("created_at") Instant createdAt) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record TurnDecisionSummary(
+            @JsonProperty("id") Long id,
+            @JsonProperty("session_key") String sessionKey,
+            @JsonProperty("policy_profile") String policyProfile,
+            @JsonProperty("model") String model,
+            @JsonProperty("cache_ttl") String cacheTtl,
+            @JsonProperty("terminal_action") String terminalAction,
+            @JsonProperty("input_tokens") int inputTokens,
+            @JsonProperty("output_tokens") int outputTokens,
+            @JsonProperty("cache_creation_input_tokens") int cacheCreationInputTokens,
+            @JsonProperty("cache_read_input_tokens") int cacheReadInputTokens,
+            @JsonProperty("reasoning_tokens") int reasoningTokens,
+            @JsonProperty("tool_rounds") int toolRounds,
+            @JsonProperty("cost_usd") Double costUsd,
+            @JsonProperty("cost_rub") Double costRub,
+            @JsonProperty("latency_ms") long latencyMs,
+            @JsonProperty("focus_after") Double focusAfter,
+            @JsonProperty("hold_in_chat_sec") Double holdInChatSec,
+            @JsonProperty("pacing_dwell") String pacingDwell,
+            @JsonProperty("pacing_patience") Double pacingPatience,
+            @JsonProperty("pacing_llm_classified") Boolean pacingLlmClassified,
+            @JsonProperty("created_at") Instant createdAt) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ContactMessagesPage(
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("display_name") String displayName,
+            @JsonProperty("username") String username,
+            @JsonProperty("unread_count") int unreadCount,
+            @JsonProperty("daemon_in_chat") boolean daemonInChat,
+            @JsonProperty("last_daemon_in_chat_at") Long lastDaemonInChatAt,
+            @JsonProperty("human_active_in_chat_recently") boolean humanActiveInChatRecently,
+            @JsonProperty("last_human_message_at") Long lastHumanMessageAt,
+            @JsonProperty("has_more") boolean hasMore,
+            @JsonProperty("next_before_msg_id") Long nextBeforeMsgId,
+            @JsonProperty("next_after_msg_id") Long nextAfterMsgId,
+            @JsonProperty("active_outbound_job") OutboundJobRecord activeOutboundJob,
+            @JsonProperty("last_aborted_draft") AbortedDraftSummary lastAbortedDraft,
+            @JsonProperty("messages") List<LiveChatMessage> messages) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record LiveChatMessage(
+            @JsonProperty("msg_id") long msgId,
+            @JsonProperty("sender_id") Long senderId,
+            @JsonProperty("is_outgoing") boolean isOutgoing,
+            @JsonProperty("origin") String origin,
+            @JsonProperty("text") String text,
+            @JsonProperty("media_type") String mediaType,
+            @JsonProperty("media_meta") MediaMetadata mediaMeta,
+            @JsonProperty("reply_to_msg_id") Long replyToMsgId,
+            @JsonProperty("timestamp") long timestamp,
+            @JsonProperty("edited_at") Long editedAt,
+            @JsonProperty("deleted_at") Long deletedAt,
+            @JsonProperty("reactions") List<MessageReaction> reactions,
+            @JsonProperty("ingested_at") long ingestedAt,
+            @JsonProperty("media_enrichment") MediaEnrichment mediaEnrichment) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record MediaEnrichment(
+            @JsonProperty("media_type") String mediaType,
+            @JsonProperty("mime_type") String mimeType,
+            @JsonProperty("duration_sec") Double durationSec,
+            @JsonProperty("transcript") String transcript,
+            @JsonProperty("tone_note") String toneNote,
+            @JsonProperty("summary_text") String summaryText,
+            @JsonProperty("extracted_text") String extractedText) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ForceWakeResult(
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("dispatched") boolean dispatched,
+            @JsonProperty("source") String source,
+            @JsonProperty("wake_id") Long wakeId,
+            @JsonProperty("steering_hint_applied") boolean steeringHintApplied) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record CancelTurnResult(
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("cancelled_burst") boolean cancelledBurst,
+            @JsonProperty("cancelled_wakes") int cancelledWakes,
+            @JsonProperty("cancelled_in_flight_turn") boolean cancelledInFlightTurn,
+            @JsonProperty("cancelled_outbound_job") boolean cancelledOutboundJob,
+            @JsonProperty("outbound_cancel_error") String outboundCancelError) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record SessionEvictResult(
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("evicted") boolean evicted) {}
+}

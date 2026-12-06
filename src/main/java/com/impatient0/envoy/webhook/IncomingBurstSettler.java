@@ -1,5 +1,7 @@
 package com.impatient0.envoy.webhook;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.ResolvedPolicy;
@@ -10,9 +12,12 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -124,6 +129,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             } else {
                 PendingBurst burst = state.activeBurst;
                 burst.latestPayload = payload;
+                burst.latestArrival = now;
                 if (payload.abortedDraft() != null) {
                     burst.latestAbortedDraft = payload.abortedDraft();
                 }
@@ -221,15 +227,110 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
      * Immediately cancels any unsettled burst and typing state for {@code chatId} (used on pause/escalation; ADR 0006 §4).
      */
     public void cancelPendingBurst(long chatId) {
+        cancelPendingBurstIfPresent(chatId);
+    }
+
+    /**
+     * Cancels any unsettled burst and typing state for {@code chatId}, returning {@code true} if a burst or
+     * active settle timer was present (ADR 0009 §3).
+     */
+    public boolean cancelPendingBurstIfPresent(long chatId) {
         ChatSettleState state = chatStates.get(chatId);
         if (state == null) {
-            return;
+            return false;
         }
         synchronized (state) {
+            boolean hadPending = state.activeBurst != null || state.pendingTimer != null;
             state.generation++;
             state.activeBurst = null;
             state.typingExpiresAt = null;
             cancelTimerLocked(state);
+            return hadPending;
+        }
+    }
+
+    /**
+     * Returns a read-only snapshot of any currently unsettled burst for {@code chatId} (ADR 0009 §3).
+     */
+    public Optional<PendingBurstSnapshot> peekPendingBurst(long chatId) {
+        ChatSettleState state = chatStates.get(chatId);
+        if (state == null) {
+            return Optional.empty();
+        }
+        Instant now = clock.instant();
+        synchronized (state) {
+            PendingBurst burst = state.activeBurst;
+            if (burst == null) {
+                return Optional.empty();
+            }
+            Instant activeTypingExpiry = (state.typingExpiresAt != null && state.typingExpiresAt.isAfter(now))
+                    ? state.typingExpiresAt
+                    : null;
+            return Optional.of(new PendingBurstSnapshot(
+                    chatId,
+                    burst.messagesById.size(),
+                    burst.firstArrival,
+                    burst.latestArrival,
+                    burst.effectiveTargetAt,
+                    activeTypingExpiry,
+                    burst.extendedByTyping));
+        }
+    }
+
+    /**
+     * Returns an immutable snapshot of {@code chat_id}s currently holding an unsettled burst (ADR 0009 §3).
+     */
+    public Set<Long> pendingChatIds() {
+        Set<Long> result = new LinkedHashSet<>();
+        for (Map.Entry<Long, ChatSettleState> entry : chatStates.entrySet()) {
+            ChatSettleState state = entry.getValue();
+            synchronized (state) {
+                if (state.activeBurst != null) {
+                    result.add(entry.getKey());
+                }
+            }
+        }
+        return Set.copyOf(result);
+    }
+
+    /**
+     * Cancels the settle timer and immediately dispatches any buffered burst for {@code chatId} to
+     * {@link IncomingBurstDispatcher} (ADR 0009 §3).
+     *
+     * @return {@code true} if an unsettled burst was present and flushed.
+     */
+    public boolean flushNow(long chatId) {
+        Optional<IncomingBurstWebhookPayload> drained = drainPendingBurst(chatId);
+        if (drained.isEmpty()) {
+            return false;
+        }
+        dispatchSettled(chatId, drained.get());
+        return true;
+    }
+
+    /**
+     * Cancels the settle timer and removes any buffered burst for {@code chatId}, returning the
+     * settled payload without invoking {@link IncomingBurstDispatcher} (used when Force Wake overrides
+     * dispatch with an operator steering hint; ADR 0009 §3).
+     */
+    public Optional<IncomingBurstWebhookPayload> drainPendingBurst(long chatId) {
+        if (closed.get()) {
+            return Optional.empty();
+        }
+        ChatSettleState state = chatStates.get(chatId);
+        if (state == null) {
+            return Optional.empty();
+        }
+        synchronized (state) {
+            if (closed.get() || state.activeBurst == null) {
+                return Optional.empty();
+            }
+            PendingBurst burst = state.activeBurst;
+            state.generation++;
+            state.activeBurst = null;
+            state.typingExpiresAt = null;
+            cancelTimerLocked(state);
+            return Optional.of(buildSettledPayload(burst));
         }
     }
 
@@ -288,6 +389,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             return;
         }
 
+        IncomingBurstWebhookPayload settled;
         synchronized (state) {
             if (closed.get()) {
                 return;
@@ -299,27 +401,33 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             state.activeBurst = null;
             state.typingExpiresAt = null;
             state.pendingTimer = null;
-
-            PeerMessageWebhookPayload latest = burst.latestPayload;
-            IncomingBurstWebhookPayload settled = new IncomingBurstWebhookPayload(
-                    "peer_message",
-                    latest.chatId(),
-                    latest.displayName(),
-                    latest.username(),
-                    latest.unreadCount(),
-                    List.copyOf(burst.messagesById.values()),
-                    burst.latestAbortedDraft,
-                    latest.daemonInChat(),
-                    latest.lastDaemonInChatAt());
-
-            try {
-                if (!burstDispatcher.submitIncomingBurst(settled)) {
-                    log.debug("Downstream dispatcher rejected settled burst for chat_id={} during shutdown", chatId);
-                }
-            } catch (RuntimeException ex) {
-                log.warn("Failed to submit settled burst for chat_id={}", chatId, ex);
-            }
+            settled = buildSettledPayload(burst);
         }
+        dispatchSettled(chatId, settled);
+    }
+
+    private void dispatchSettled(long chatId, IncomingBurstWebhookPayload settled) {
+        try {
+            if (!burstDispatcher.submitIncomingBurst(settled)) {
+                log.debug("Downstream dispatcher rejected settled burst for chat_id={} during shutdown", chatId);
+            }
+        } catch (RuntimeException ex) {
+            log.warn("Failed to submit settled burst for chat_id={}", chatId, ex);
+        }
+    }
+
+    private static IncomingBurstWebhookPayload buildSettledPayload(PendingBurst burst) {
+        PeerMessageWebhookPayload latest = burst.latestPayload;
+        return new IncomingBurstWebhookPayload(
+                "peer_message",
+                latest.chatId(),
+                latest.displayName(),
+                latest.username(),
+                latest.unreadCount(),
+                List.copyOf(burst.messagesById.values()),
+                burst.latestAbortedDraft,
+                latest.daemonInChat(),
+                latest.lastDaemonInChatAt());
     }
 
     private void rescheduleLocked(
@@ -431,6 +539,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
     private static final class PendingBurst {
         long generation;
         final Instant firstArrival;
+        Instant latestArrival;
         Instant maxDeadline;
         Instant baseTargetAt;
         Instant effectiveTargetAt;
@@ -447,6 +556,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
                 PeerMessageWebhookPayload latestPayload) {
             this.generation = generation;
             this.firstArrival = firstArrival;
+            this.latestArrival = firstArrival;
             this.maxDeadline = maxDeadline;
             this.baseTargetAt = baseTargetAt;
             this.effectiveTargetAt = baseTargetAt;
@@ -454,6 +564,16 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             this.latestAbortedDraft = latestPayload.abortedDraft();
         }
     }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PendingBurstSnapshot(
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("message_count") int messageCount,
+            @JsonProperty("earliest_at") Instant earliestAt,
+            @JsonProperty("latest_at") Instant latestAt,
+            @JsonProperty("scheduled_settle_at") Instant scheduledSettleAt,
+            @JsonProperty("typing_expires_at") Instant typingExpiresAt,
+            @JsonProperty("extended_by_typing") boolean extendedByTyping) {}
 
     interface Cancellable {
         void cancel();

@@ -3,6 +3,7 @@ package com.impatient0.envoy.runner;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -59,5 +60,9 @@ public final class CacheSessionStore {
 
     public int activeCount() {
         return sessions.size();
+    }
+
+    public Set<Long> activeChatIds() {
+        return Set.copyOf(sessions.keySet());
     }
 }

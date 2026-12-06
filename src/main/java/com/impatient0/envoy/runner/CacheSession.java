@@ -31,14 +31,14 @@ public final class CacheSession {
     private final List<LastPromptSnapshotStore.OriginSource> originSources;
     private final Map<String, String> fieldOrigins;
     private final Long windowStartMsgId;
-    private long lastReconciledMsgId;
-    private Long lastTimestampSec;
+    private volatile long lastReconciledMsgId;
+    private volatile Long lastTimestampSec;
     private final Map<Long, MessageSnapshot> seenSnapshots;
     private final List<LlmMessage> appendOnlyHistory;
-    private Instant lastActiveAt;
-    private int turnCount;
-    private int wakeBaselineTokens;
-    private int estimatedTokens;
+    private volatile Instant lastActiveAt;
+    private volatile int turnCount;
+    private volatile int wakeBaselineTokens;
+    private volatile int estimatedTokens;
 
     public CacheSession(
             long chatId,

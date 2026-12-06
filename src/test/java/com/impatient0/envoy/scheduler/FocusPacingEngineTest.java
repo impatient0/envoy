@@ -315,4 +315,34 @@ class FocusPacingEngineTest {
         assertThat(engine.sampleOfflineDelaySec(stickyChat, 201L, t1))
                 .isGreaterThanOrEqualTo(5.0);
     }
+
+    @Test
+    void readOnlySnapshotComputesDecayedFocusPickupBoundsAndExpectedHoldWithoutMutatingState() {
+        FocusPacingEngine engine = new FocusPacingEngine(catalog, () -> 0.5);
+        ResolvedPolicy friend = resolver.resolve(10L, List.of("friend")); // 30s..20m
+        Instant t0 = Instant.parse("2026-12-01T12:00:00Z");
+
+        // Record 1 message -> focus = 0.10
+        engine.recordPeerMessages(friend, 10L, 1, false, null, t0);
+        Instant t1 = t0.plusSeconds(150); // decayed to 0.05
+
+        FocusPacingEngine.FocusSnapshot decayedOnly = engine.snapshot(friend, 10L, t1);
+        assertThat(decayedOnly.focus()).isCloseTo(0.05, within(1e-9));
+        assertThat(decayedOnly.minPickupSec()).isGreaterThan(0.0).isLessThanOrEqualTo(30.0);
+        assertThat(decayedOnly.maxPickupSec()).isGreaterThanOrEqualTo(decayedOnly.minPickupSec())
+                .isLessThanOrEqualTo(1200.0);
+        assertThat(decayedOnly.expectedHoldSec()).isGreaterThan(8.0).isLessThan(120.0);
+
+        // Read-only viewport reconciliation floors snapshot focus at 0.75 without mutating internal state
+        FocusPacingEngine.FocusSnapshot inChatSnap = engine.snapshot(friend, 10L, true, null, t1);
+        double tauLow = friend.focus().lowFocusMeanHold().toMillis() / 1000.0;
+        double tauHigh = friend.focus().highFocusMeanHold().toMillis() / 1000.0;
+        assertThat(inChatSnap.focus()).isCloseTo(0.75, within(1e-9));
+        assertThat(inChatSnap.minPickupSec()).isZero();
+        assertThat(inChatSnap.maxPickupSec()).isZero();
+        assertThat(inChatSnap.expectedHoldSec()).isCloseTo(tauLow + (tauHigh - tauLow) * 0.75, within(1e-6));
+
+        // Internal state must remain unmutated at 0.05
+        assertThat(engine.currentFocus(friend, 10L, t1)).isCloseTo(0.05, within(1e-9));
+    }
 }

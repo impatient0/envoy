@@ -26,6 +26,9 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.flywaydb.core.Flyway;
 import org.jdbi.v3.core.Jdbi;
 import org.junit.jupiter.api.AfterEach;
@@ -244,5 +247,62 @@ class ContactControlServiceTest {
         assertThat(degradedList).hasSize(1);
         assertThat(degradedList.getFirst().displayName()).isNull();
         assertThat(degraded.getContact(10L).displayName()).isNull();
+    }
+
+    @Test
+    void pauseChatCancelsInFlightTurnAlongsideTimersAndOutboundJobs() throws Exception {
+        CountDownLatch turnStarted = new CountDownLatch(1);
+        CountDownLatch turnInterrupted = new CountDownLatch(1);
+        AtomicInteger lateSendAttempted = new AtomicInteger(0);
+        List<Long> cancelledTimerChats = new ArrayList<>();
+        List<String> cancelledOutboundReasons = new ArrayList<>();
+
+        TgCadenceControlClient controlClient = new TgCadenceControlClient(
+                new TgCadenceMcpProperties("http://127.0.0.1:8765", "", "", Duration.ofSeconds(1), Duration.ofSeconds(1)),
+                JSON_MAPPER) {
+            @Override
+            public CancelOutboundJobsResponse cancelOutboundJobs(long chatId, String reason) {
+                cancelledOutboundReasons.add(chatId + ":" + reason);
+                return new CancelOutboundJobsResponse("cancelled", chatId, 1, false);
+            }
+
+            @Override
+            public MintedDialogTokenResponse mintDialogToken(long chatId, String mode, Integer ttlSec) {
+                throw new UnsupportedOperationException();
+            }
+        };
+
+        try (com.impatient0.envoy.runner.DialogActorCoordinator coordinator =
+                new com.impatient0.envoy.runner.DialogActorCoordinator(ctx -> {
+                    turnStarted.countDown();
+                    try {
+                        Thread.sleep(5_000);
+                        lateSendAttempted.incrementAndGet();
+                    } catch (InterruptedException ex) {
+                        turnInterrupted.countDown();
+                        throw ex;
+                    }
+                })) {
+            coordinator.submit(new com.impatient0.envoy.runner.DialogTurnTrigger.ProactiveWakeTrigger(
+                    0L, 601L, "mission", null, "http://127.0.0.1:8765/mcp/dialog", null, null));
+            assertThat(turnStarted.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(coordinator.isRunning(601L)).isTrue();
+
+            ContactControlService service = new ContactControlService(
+                    contactSettingsService,
+                    policyResolver,
+                    null,
+                    null,
+                    cancelledTimerChats::add,
+                    coordinator::cancelChat,
+                    controlClient);
+
+            ContactControlService.ContactSummary paused = service.pauseChat(601L, "operator_pause");
+            assertThat(paused.autonomyPaused()).isTrue();
+            assertThat(turnInterrupted.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(lateSendAttempted.get()).isZero();
+            assertThat(cancelledTimerChats).containsExactly(601L);
+            assertThat(cancelledOutboundReasons).containsExactly("601:operator_pause");
+        }
     }
 }

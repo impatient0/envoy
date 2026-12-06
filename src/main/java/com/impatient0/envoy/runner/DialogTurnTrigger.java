@@ -61,11 +61,33 @@ public sealed interface DialogTurnTrigger permits
             Instant tokenExpiresAt,
             List<WebhookBurstMessage> burstMessages,
             AbortedDraftSummary abortedDraft,
+            String proactivePayloadJson,
             Consumer<WakeTerminalStatus> completionCallback) implements DialogTurnTrigger {
 
         public DelayedBurstTrigger {
             burstMessages = burstMessages == null ? List.of() : List.copyOf(burstMessages);
             completionCallback = completionCallback == null ? status -> {} : completionCallback;
+        }
+
+        public DelayedBurstTrigger(
+                long wakeId,
+                long chatId,
+                String dialogMcpUrl,
+                String cachedDialogToken,
+                Instant tokenExpiresAt,
+                List<WebhookBurstMessage> burstMessages,
+                AbortedDraftSummary abortedDraft,
+                Consumer<WakeTerminalStatus> completionCallback) {
+            this(
+                    wakeId,
+                    chatId,
+                    dialogMcpUrl,
+                    cachedDialogToken,
+                    tokenExpiresAt,
+                    burstMessages,
+                    abortedDraft,
+                    null,
+                    completionCallback);
         }
 
         public DelayedBurstTrigger(
@@ -84,6 +106,7 @@ public sealed interface DialogTurnTrigger permits
                     tokenExpiresAt,
                     burstMessages,
                     abortedDraft,
+                    null,
                     status -> {});
         }
 
