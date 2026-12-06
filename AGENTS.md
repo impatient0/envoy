@@ -160,6 +160,8 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
   [`docs/adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md`](docs/adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md).
 - Sparse leaf-path SQLite `policy_overrides` overlay (`CompositePolicyCatalogProvider`), unified per-chat `mode`, `raw_wake_at` pending-wake re-clamping, Owner Control Protocol `v1.3` selective `/mcp` overrides, authenticated `/admin/api/**` (`ENVOY_ADMIN_TOKEN` + signed `HttpOnly` cookie), and React + TypeScript + Vite Dashboard GUI:
   [`docs/adr/0007-policy-overrides-admin-api-and-dashboard.md`](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md).
+- 3-tier behavioral `focus.*` inheritance (7 relationship-dependent fields), privacy-safe `/mcp/ro` `get_pacing_history` client with session-level daemon exclusion, human-concept macro wrapper & preview-only Auto-Fit behind `/admin/api/pacing/**`, and 3-tier Dashboard Pacing Workbench UI:
+  [`docs/adr/0008-pacing-workbench-and-three-tier-focus.md`](docs/adr/0008-pacing-workbench-and-three-tier-focus.md).
 
 ## Domain & Java 25 Engineering Invariants
 
