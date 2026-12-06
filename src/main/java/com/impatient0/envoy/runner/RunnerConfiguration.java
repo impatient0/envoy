@@ -76,6 +76,11 @@ public class RunnerConfiguration {
     }
 
     @Bean
+    public ChatActivityTracker chatActivityTracker(Clock clock) {
+        return new ChatActivityTracker(clock);
+    }
+
+    @Bean
     @ConditionalOnMissingBean(ContactMemoryProvider.class)
     @ConditionalOnProperty(prefix = "envoy.honcho", name = "enabled", havingValue = "false", matchIfMissing = true)
     public ContactMemoryProvider defaultContactMemoryProvider() {
@@ -151,6 +156,7 @@ public class RunnerConfiguration {
             ObjectProvider<EnvoyMetrics> envoyMetricsProvider,
             ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
             ObjectProvider<PolicyOverrideService> policyOverrideServiceProvider,
+            ObjectProvider<ChatActivityTracker> activityTrackerProvider,
             @Value("${envoy.scheduler.token-refresh-margin:60s}") Duration tokenRefreshMargin,
             @Value("${envoy.scheduler.token-ttl-sec:900}") int tokenTtlSec,
             JsonMapper jsonMapper,
@@ -208,6 +214,7 @@ public class RunnerConfiguration {
                 envoyMetricsProvider.getIfAvailable(EnvoyMetrics::noop),
                 promptSnapshotStoreProvider.getIfAvailable(),
                 policyOverrideServiceProvider.getIfAvailable(),
+                activityTrackerProvider.getIfAvailable(),
                 jsonMapper,
                 clock);
     }

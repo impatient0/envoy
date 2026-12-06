@@ -51,6 +51,7 @@ public class ContactControlService {
     private final PolicyOverrideService policyOverrideService;
     private final TgCadenceReadOnlyOperations tgCadenceReadOnly;
     private final LongConsumer pendingTimerCanceller;
+    private final LongConsumer inFlightTurnCanceller;
     private final TgCadenceControlClient controlClient;
 
     public ContactControlService(
@@ -65,6 +66,7 @@ public class ContactControlService {
                 null,
                 tgCadenceReadOnly,
                 pendingTimerCanceller,
+                null,
                 controlClient);
     }
 
@@ -75,12 +77,31 @@ public class ContactControlService {
             TgCadenceReadOnlyOperations tgCadenceReadOnly,
             LongConsumer pendingTimerCanceller,
             TgCadenceControlClient controlClient) {
+        this(
+                contactSettingsService,
+                policyResolver,
+                policyOverrideService,
+                tgCadenceReadOnly,
+                pendingTimerCanceller,
+                null,
+                controlClient);
+    }
+
+    public ContactControlService(
+            ContactSettingsService contactSettingsService,
+            PolicyResolver policyResolver,
+            PolicyOverrideService policyOverrideService,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            LongConsumer pendingTimerCanceller,
+            LongConsumer inFlightTurnCanceller,
+            TgCadenceControlClient controlClient) {
         this.contactSettingsService = Objects.requireNonNull(
                 contactSettingsService, "contactSettingsService must not be null");
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
         this.policyOverrideService = policyOverrideService;
         this.tgCadenceReadOnly = tgCadenceReadOnly;
         this.pendingTimerCanceller = pendingTimerCanceller;
+        this.inFlightTurnCanceller = inFlightTurnCanceller;
         this.controlClient = controlClient;
     }
 
@@ -271,10 +292,14 @@ public class ContactControlService {
     }
 
     public ContactSummary pauseChat(long chatId, String reason, boolean enrichMetadata) {
-        // Persist Envoy's pause latch and cancel Envoy timers before signalling tg-cadence (ADR 0006 §4-§5).
+        // Persist Envoy's pause latch and cancel Envoy timers + in-flight turns before signalling tg-cadence (ADR 0006 §4-§5, ADR 0009 §3).
         ContactSettings paused = contactSettingsService.pauseChat(chatId, reason);
         if (pendingTimerCanceller != null) {
             pendingTimerCanceller.accept(chatId);
+        }
+        if (inFlightTurnCanceller != null) {
+            // ADR 0009 §3: Interrupt any active DialogActorCoordinator turn so pausing mid-inference cannot queue a late send_message.
+            inFlightTurnCanceller.accept(chatId);
         }
         if (controlClient != null) {
             try {

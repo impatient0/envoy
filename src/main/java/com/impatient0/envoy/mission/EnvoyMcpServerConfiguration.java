@@ -8,11 +8,16 @@ import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.runner.CacheSessionStore;
+import com.impatient0.envoy.runner.ChatActivityTracker;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
+import com.impatient0.envoy.runner.LastPromptSnapshotStore;
+import com.impatient0.envoy.runner.RunnerProperties;
+import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.MacroAvailabilityPlanner;
 import com.impatient0.envoy.scheduler.ScheduledWakeService;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.DirectiveRepository;
+import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.MissionRepository;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.ShadowDraftRepository;
@@ -152,8 +157,9 @@ public class EnvoyMcpServerConfiguration {
             ObjectProvider<TgCadenceReadOnlyOperations> tgCadenceReadOnlyProvider,
             ObjectProvider<IncomingBurstSettler> burstSettlerProvider,
             ObjectProvider<ScheduledWakeService> wakeServiceProvider,
+            ObjectProvider<DialogActorCoordinator> coordinatorProvider,
             ObjectProvider<TgCadenceControlClient> controlClientProvider) {
-        // Resolve settler & wake service lazily at pause time to avoid Spring constructor cycles (ADR 0006 §5).
+        // Resolve settler, wake service, & coordinator lazily at pause time to avoid Spring constructor cycles (ADR 0006 §5, ADR 0009 §3).
         return new ContactControlService(
                 contactSettingsService,
                 policyResolver,
@@ -169,7 +175,57 @@ public class EnvoyMcpServerConfiguration {
                         wakeService.cancelAllPendingWakes(chatId);
                     }
                 },
+                chatId -> {
+                    DialogActorCoordinator coordinator = coordinatorProvider.getIfAvailable();
+                    if (coordinator != null) {
+                        coordinator.cancelChat(chatId);
+                    }
+                },
                 controlClientProvider.getIfAvailable());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(LiveContactService.class)
+    public LiveContactService liveContactService(
+            ContactSettingsService contactSettingsService,
+            PolicyResolver policyResolver,
+            DialogActorCoordinator coordinator,
+            ObjectProvider<ChatActivityTracker> activityTrackerProvider,
+            ObjectProvider<IncomingBurstSettler> burstSettlerProvider,
+            CacheSessionStore sessionStore,
+            ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
+            FocusPacingEngine focusPacingEngine,
+            ObjectProvider<ScheduledWakeService> wakeServiceProvider,
+            ScheduledWakeRepository wakeRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            DirectiveRepository directiveRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            ObjectProvider<MediaArtifactRepository> mediaArtifactRepositoryProvider,
+            ObjectProvider<TgCadenceReadOnlyOperations> tgCadenceReadOnlyProvider,
+            ObjectProvider<TgCadenceControlClient> controlClientProvider,
+            ObjectProvider<RunnerProperties> runnerPropertiesProvider,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        return new LiveContactService(
+                contactSettingsService,
+                policyResolver,
+                coordinator,
+                activityTrackerProvider.getIfAvailable(),
+                burstSettlerProvider.getIfAvailable(),
+                sessionStore,
+                promptSnapshotStoreProvider.getIfAvailable(),
+                focusPacingEngine,
+                wakeServiceProvider.getIfAvailable(),
+                wakeRepository,
+                shadowDraftRepository,
+                directiveRepository,
+                turnTelemetryRepository,
+                mediaArtifactRepositoryProvider.getIfAvailable(),
+                tgCadenceReadOnlyProvider.getIfAvailable(),
+                controlClientProvider.getIfAvailable(),
+                runnerPropertiesProvider.getIfAvailable(RunnerProperties::new),
+                jsonMapper,
+                clock);
     }
 
     @Bean

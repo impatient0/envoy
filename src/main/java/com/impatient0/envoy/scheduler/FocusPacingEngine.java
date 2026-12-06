@@ -1,5 +1,6 @@
 package com.impatient0.envoy.scheduler;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.policy.PickupCurve;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
@@ -214,20 +215,78 @@ public class FocusPacingEngine {
     }
 
     /**
+     * Returns a read-only pacing snapshot (live decayed {@code focus}, derived pickup delay range,
+     * and expected mean viewport hold) for {@code chatId} without mutating internal focus state (ADR 0009 §3).
+     */
+    public FocusSnapshot snapshot(ResolvedPolicy policy, long chatId, Instant now) {
+        return snapshot(policy, chatId, false, null, now);
+    }
+
+    /**
+     * Returns a read-only pacing snapshot for {@code chatId}, reconciling read-only against optional
+     * {@code tg-cadence} viewport metadata ({@code daemonInChat} / {@code lastDaemonInChatAtSec}) without
+     * mutating internal focus state (ADR 0009 §3).
+     */
+    public FocusSnapshot snapshot(
+            ResolvedPolicy policy,
+            long chatId,
+            boolean daemonInChat,
+            Long lastDaemonInChatAtSec,
+            Instant now) {
+        Objects.requireNonNull(policy, "policy must not be null");
+        Objects.requireNonNull(now, "now must not be null");
+        PolicyCatalog.Defaults.Focus cfg = policy.focus();
+        double base = currentFocus(cfg, chatId, now);
+        // ADR 0009 §3: Reconcile read-only against viewport metadata without mutating FocusPacingEngine state.
+        double focus = applyViewportFloor(base, daemonInChat, lastDaemonInChatAtSec, now, cfg);
+        PickupBoundsMs bounds = pickupBoundsMs(policy, focus, daemonInChat);
+        double maxHoldSec = cfg.maxHold().toMillis() / 1000.0;
+        double expectedHoldSec;
+        if (maxHoldSec <= 0.0) {
+            expectedHoldSec = 0.0;
+        } else {
+            double tauHigh = Math.max(0.001, cfg.highFocusMeanHold().toMillis() / 1000.0);
+            double tauLow = Math.max(0.001, cfg.lowFocusMeanHold().toMillis() / 1000.0);
+            expectedHoldSec = Math.min(maxHoldSec, Math.max(0.0, lerp(tauLow, tauHigh, clampUnit(focus))));
+        }
+        return new FocusSnapshot(
+                focus,
+                bounds.minMs() / 1000.0,
+                bounds.maxMs() / 1000.0,
+                expectedHoldSec);
+    }
+
+    /**
      * Samples a smooth pickup delay before waking a dialog turn (ADR 0005 §2):
      * {@code 0s} when {@code daemonInChat == true}; otherwise interpolates continuously as a function of
      * {@code (1 - focus)^pickup_exponent} between the warm floor and the profile's {@code [min_delay, max_delay]}.
      */
     public Duration samplePickupDelay(ResolvedPolicy policy, double focus, boolean daemonInChat) {
         Objects.requireNonNull(policy, "policy must not be null");
+        PickupBoundsMs bounds = pickupBoundsMs(policy, focus, daemonInChat);
+        long effMinMs = bounds.minMs();
+        long effMaxMs = bounds.maxMs();
+        if (effMaxMs == effMinMs) {
+            return Duration.ofMillis(effMinMs);
+        }
+        double u = sampleUnit();
+        // Shifted log-uniform over [effMinMs, effMaxMs] preserves heavy-tailed human reply pickups
+        // (fast median with realistic upper tail) while handling effMinMs == 0 cleanly (ADR 0005 §2).
+        double lo = effMinMs + PICKUP_LOG_OFFSET_MS;
+        double hi = effMaxMs + PICKUP_LOG_OFFSET_MS;
+        long sampledMs = Math.round(lo * Math.pow(hi / lo, u) - PICKUP_LOG_OFFSET_MS);
+        return Duration.ofMillis(Math.min(effMaxMs, Math.max(effMinMs, sampledMs)));
+    }
+
+    private static PickupBoundsMs pickupBoundsMs(ResolvedPolicy policy, double focus, boolean daemonInChat) {
         if (daemonInChat) {
-            return Duration.ZERO;
+            return new PickupBoundsMs(0L, 0L);
         }
         PickupCurve curve = policy.pickupCurve();
         long coldMinMs = Math.max(0L, curve.minDelay().toMillis());
         long coldMaxMs = Math.max(coldMinMs, curve.maxDelay().toMillis());
         if (coldMinMs == 0L && coldMaxMs == 0L) {
-            return Duration.ZERO;
+            return new PickupBoundsMs(0L, 0L);
         }
 
         // ADR 0008 §1: Use the chat's resolved 3-tier behavioral focus parameters.
@@ -239,16 +298,7 @@ public class FocusPacingEngine {
         double g = Math.pow(1.0 - clampUnit(focus), cfg.pickupExponent());
         long effMinMs = Math.round(lerp(warmMinMs, coldMinMs, g));
         long effMaxMs = Math.max(effMinMs, Math.round(lerp(warmMaxMs, coldMaxMs, g)));
-        if (effMaxMs == effMinMs) {
-            return Duration.ofMillis(effMinMs);
-        }
-        double u = sampleUnit();
-        // Shifted log-uniform over [effMinMs, effMaxMs] preserves heavy-tailed human reply pickups
-        // (fast median with realistic upper tail) while handling effMinMs == 0 cleanly (ADR 0005 §2).
-        double lo = effMinMs + PICKUP_LOG_OFFSET_MS;
-        double hi = effMaxMs + PICKUP_LOG_OFFSET_MS;
-        long sampledMs = Math.round(lo * Math.pow(hi / lo, u) - PICKUP_LOG_OFFSET_MS);
-        return Duration.ofMillis(Math.min(effMaxMs, Math.max(effMinMs, sampledMs)));
+        return new PickupBoundsMs(effMinMs, effMaxMs);
     }
 
     /**
@@ -464,6 +514,14 @@ public class FocusPacingEngine {
         }
         return Math.max(0.0, Math.min(1.0, value));
     }
+
+    private record PickupBoundsMs(long minMs, long maxMs) {}
+
+    public record FocusSnapshot(
+            @JsonProperty("focus") double focus,
+            @JsonProperty("min_pickup_sec") double minPickupSec,
+            @JsonProperty("max_pickup_sec") double maxPickupSec,
+            @JsonProperty("expected_hold_sec") double expectedHoldSec) {}
 
     private record FocusState(double focus, Instant updatedAt) {}
 }

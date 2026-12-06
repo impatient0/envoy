@@ -37,6 +37,14 @@ public interface ShadowDraftRepository {
     List<ShadowDraft> findPendingByChatId(@Bind("chatId") long chatId);
 
     @SqlQuery("""
+            SELECT draft_id, chat_id, bubbles_json, notes, status, trigger_msg_id, created_at, resolved_at
+            FROM shadow_drafts
+            WHERE status = 'pending'
+            ORDER BY created_at DESC
+            """)
+    List<ShadowDraft> findAllPending();
+
+    @SqlQuery("""
             SELECT COUNT(*)
             FROM shadow_drafts
             WHERE status = 'pending'

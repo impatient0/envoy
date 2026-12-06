@@ -49,6 +49,16 @@ public interface DirectiveRepository {
                    one_shot, status, outcome_summary, evidence_msg_id, evidence_quote, wrap_up_only,
                    deadline_at, created_at, updated_at, resolved_at
             FROM directives
+            WHERE status = 'active'
+            ORDER BY created_at ASC
+            """)
+    List<Directive> findAllActive();
+
+    @SqlQuery("""
+            SELECT directive_id, mission_id, chat_id, display_name, instruction, definition_of_done,
+                   one_shot, status, outcome_summary, evidence_msg_id, evidence_quote, wrap_up_only,
+                   deadline_at, created_at, updated_at, resolved_at
+            FROM directives
             WHERE mission_id = :missionId
             ORDER BY created_at ASC
             """)

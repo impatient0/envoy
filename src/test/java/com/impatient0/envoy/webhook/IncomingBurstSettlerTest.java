@@ -394,6 +394,59 @@ class IncomingBurstSettlerTest {
         return new ContactSettingsService(repo, resolver, JsonMapper.builder().build(), clock);
     }
 
+    @Test
+    void peeksPendingBurstListsPendingChatsAndFlushesImmediately() {
+        MutableClock clock = new MutableClock(T0);
+        FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
+        RecordingDispatcher dispatcher = new RecordingDispatcher();
+        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+                Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofSeconds(4), Duration.ofSeconds(20));
+
+        try (IncomingBurstSettler settler = new IncomingBurstSettler(
+                dispatcher, () -> cfg, clock, () -> 0.5, scheduler)) {
+            assertThat(settler.peekPendingBurst(301L)).isEmpty();
+            assertThat(settler.pendingChatIds()).isEmpty();
+            assertThat(settler.flushNow(301L)).isFalse();
+
+            settler.submitPeerMessage(peerMessage(
+                    301L, 1L, "first", false, null, null, false, null, "tok"));
+            clock.advance(Duration.ofSeconds(2));
+            settler.submitPeerMessage(peerMessage(
+                    301L, 2L, "second", false, null, null, false, null, "tok"));
+            settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 301L, true, 6.0));
+
+            assertThat(settler.pendingChatIds()).containsExactly(301L);
+            IncomingBurstSettler.PendingBurstSnapshot snap = settler.peekPendingBurst(301L).orElseThrow();
+            assertThat(snap.chatId()).isEqualTo(301L);
+            assertThat(snap.messageCount()).isEqualTo(2);
+            assertThat(snap.earliestAt()).isEqualTo(T0);
+            assertThat(snap.latestAt()).isEqualTo(T0.plusSeconds(2));
+            assertThat(snap.scheduledSettleAt()).isEqualTo(T0.plusSeconds(7));
+            assertThat(snap.typingExpiresAt()).isEqualTo(T0.plusSeconds(8));
+            assertThat(snap.extendedByTyping()).isFalse();
+
+            // Flush immediately cancels settle timer and dispatches buffered burst once.
+            assertThat(settler.flushNow(301L)).isTrue();
+            assertThat(dispatcher.bursts).hasSize(1);
+            assertThat(dispatcher.bursts.getFirst().burstMessages())
+                    .extracting(WebhookBurstMessage::msgId)
+                    .containsExactly(1L, 2L);
+            assertThat(settler.peekPendingBurst(301L)).isEmpty();
+            assertThat(settler.pendingChatIds()).isEmpty();
+
+            // Advancing past original settle time must not double-dispatch.
+            clock.advance(Duration.ofSeconds(20));
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).hasSize(1);
+
+            // cancelPendingBurstIfPresent reports true when burst present and false when absent.
+            settler.submitPeerMessage(peerMessage(
+                    302L, 1L, "cancel me", false, null, null, false, null, "tok"));
+            assertThat(settler.cancelPendingBurstIfPresent(302L)).isTrue();
+            assertThat(settler.cancelPendingBurstIfPresent(302L)).isFalse();
+        }
+    }
+
     private static PeerMessageWebhookPayload peerMessage(
             long chatId,
             long msgId,

@@ -193,4 +193,84 @@ class DialogActorCoordinatorTest {
             assertThat(delayedStatus.get()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
         }
     }
+
+    @Test
+    void inspectsActiveAndPendingChatsAndGranularlyCancelsSingleChatWithoutAffectingOthers() throws Exception {
+        CountDownLatch chat1Started = new CountDownLatch(1);
+        CountDownLatch chat2Started = new CountDownLatch(1);
+        CountDownLatch chat1Interrupted = new CountDownLatch(1);
+        CountDownLatch releaseChat2 = new CountDownLatch(1);
+        CountDownLatch chat2Done = new CountDownLatch(1);
+        CountDownLatch queuedWakeCancelled = new CountDownLatch(1);
+        CountDownLatch chat1PostCancelDone = new CountDownLatch(1);
+        AtomicReference<DialogTurnTrigger.WakeTerminalStatus> queuedWakeStatus = new AtomicReference<>();
+
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+            if (ctx.chatId() == 101L) {
+                if (ctx.trigger() instanceof DialogTurnTrigger.ProactiveWakeTrigger p
+                        && "post_cancel".equals(p.reason())) {
+                    chat1PostCancelDone.countDown();
+                    return;
+                }
+                chat1Started.countDown();
+                try {
+                    Thread.sleep(10_000);
+                } catch (InterruptedException ex) {
+                    chat1Interrupted.countDown();
+                    throw ex;
+                }
+            } else if (ctx.chatId() == 202L) {
+                chat2Started.countDown();
+                releaseChat2.await(5, TimeUnit.SECONDS);
+                chat2Done.countDown();
+            }
+        })) {
+            assertThat(coordinator.isRunning(101L)).isFalse();
+            assertThat(coordinator.activeChatIds()).isEmpty();
+            assertThat(coordinator.pendingCount(101L)).isZero();
+            assertThat(coordinator.cancelChat(101L)).isFalse();
+
+            coordinator.submit(burst(101L, 1L, "chat 1 active"));
+            coordinator.submit(burst(202L, 1L, "chat 2 active"));
+            assertThat(chat1Started.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(chat2Started.await(3, TimeUnit.SECONDS)).isTrue();
+
+            var queuedProactive = new DialogTurnTrigger.ProactiveWakeTrigger(
+                    55L,
+                    101L,
+                    "queued_outreach",
+                    null,
+                    "http://127.0.0.1:8765/mcp/dialog",
+                    null,
+                    null,
+                    status -> {
+                        queuedWakeStatus.set(status);
+                        queuedWakeCancelled.countDown();
+                    });
+            coordinator.submit(queuedProactive);
+
+            assertThat(coordinator.isRunning(101L)).isTrue();
+            assertThat(coordinator.isRunning(202L)).isTrue();
+            assertThat(coordinator.activeChatIds()).containsExactlyInAnyOrder(101L, 202L);
+            assertThat(coordinator.pendingCount(101L)).isEqualTo(1);
+            assertThat(coordinator.pendingCount(202L)).isZero();
+
+            // Granularly cancel chat 101; chat 202 and coordinator remain completely healthy.
+            assertThat(coordinator.cancelChat(101L)).isTrue();
+            assertThat(chat1Interrupted.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(queuedWakeCancelled.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(queuedWakeStatus.get()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+            assertThat(coordinator.pendingCount(101L)).isZero();
+            assertThat(coordinator.isRunning(202L)).isTrue();
+
+            releaseChat2.countDown();
+            assertThat(chat2Done.await(3, TimeUnit.SECONDS)).isTrue();
+
+            // Coordinator still accepts new turns for chat 101 after granular cancellation.
+            assertThat(coordinator.submit(new DialogTurnTrigger.ProactiveWakeTrigger(
+                    0L, 101L, "post_cancel", null, "http://127.0.0.1:8765/mcp/dialog", null, null)))
+                    .isTrue();
+            assertThat(chat1PostCancelDone.await(3, TimeUnit.SECONDS)).isTrue();
+        }
+    }
 }

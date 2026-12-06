@@ -485,4 +485,43 @@ class StateRepositoriesIntegrationTest {
                         new PolicyOverride("invalid_scope", "global", "mode", "\"ignore\"", t1, "admin")))
                 .isInstanceOf(UnableToExecuteStatementException.class);
     }
+
+    @Test
+    void supportsBatchMediaLookupAndGlobalPendingDraftsAndActiveDirectives() {
+        Instant t1 = Instant.parse("2026-12-01T10:00:00Z");
+        Instant t2 = Instant.parse("2026-12-01T10:05:00Z");
+        Instant t3 = Instant.parse("2026-12-01T10:10:00Z");
+
+        mediaArtifacts.upsert(new MediaArtifact(
+                801L, 11L, "voice", "audio/ogg", 1024L, 3.2, "hey there", "warm", null, null, "stt", t1, t1));
+        mediaArtifacts.upsert(new MediaArtifact(
+                801L, 12L, "photo", "image/jpeg", 2048L, null, null, null, "coffee cup", null, "vision", t2, t2));
+        mediaArtifacts.upsert(new MediaArtifact(
+                802L, 11L, "voice", "audio/ogg", 512L, 1.0, "other chat", null, null, null, "stt", t1, t1));
+
+        assertThat(mediaArtifacts.findByChatIdAndMsgIds(801L, List.of())).isEmpty();
+        assertThat(mediaArtifacts.findByChatIdAndMsgIds(801L, List.of(11L, 12L, 99L)))
+                .extracting(MediaArtifact::msgId)
+                .containsExactlyInAnyOrder(11L, 12L);
+
+        shadowDrafts.insert(new ShadowDraft("d-old", 801L, "[\"hi\"]", "note1", "pending", 11L, t1, null));
+        shadowDrafts.insert(new ShadowDraft("d-new", 802L, "[\"yo\"]", "note2", "pending", 12L, t3, null));
+        shadowDrafts.insert(new ShadowDraft("d-done", 801L, "[\"ok\"]", null, "approved", 13L, t2, t3));
+
+        assertThat(shadowDrafts.findAllPending())
+                .extracting(ShadowDraft::draftId)
+                .containsExactly("d-new", "d-old");
+
+        directives.insert(new Directive(
+                "dir-a1", null, 801L, "Alice", "ask about Friday", "confirmed", true, "active",
+                null, null, null, false, t3, t1, t1, null));
+        directives.insert(new Directive(
+                "dir-a2", null, 802L, "Bob", "follow up", "confirmed", false, "confirmed",
+                "done", null, null, false, t3, t2, t2, t3));
+
+        assertThat(directives.findAllActive())
+                .extracting(Directive::directiveId)
+                .contains("dir-a1")
+                .doesNotContain("dir-a2");
+    }
 }

@@ -526,6 +526,9 @@ public final class PromptAssembler {
                 sb.append("wake_payload: ").append(sanitizeInline(proactivePayloadJson)).append('\n');
             }
             sb.append("note: Initiating proactive outreach rather than replying to a new incoming peer burst.\n");
+        } else if (proactivePayloadJson != null && !proactivePayloadJson.isBlank()) {
+            // ADR 0009 §3: Operator Force Wake steering hint rides strictly in uncached Block 4 so Blocks 1-3 remain cached.
+            sb.append("operator_steering: ").append(sanitizeInline(proactivePayloadJson)).append('\n');
         }
 
         if (newlySurfacedAbort != null) {
