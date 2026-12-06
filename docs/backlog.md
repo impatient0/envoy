@@ -10,21 +10,7 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **Ignore symlinked `frontend/node_modules` in linked worktrees** ([`.gitignore`](../.gitignore)):
-  - **Core files:**
-    [`.gitignore`](../.gitignore).
-  - **Acceptance criteria:**
-    Change `.gitignore` line 10 from `frontend/node_modules/` (trailing slash matches directories only) to `frontend/node_modules` so symlinked `frontend/node_modules` inside linked worktrees does not appear as untracked in `git status`.
-  - **Verification:**
-    `rig check-docs && rig reflow-docs --check`.
-- **Unconditional quiet-hours bypass for owner-initiated `"immediate"` proactive wakes** ([ADR 0009 §1](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0007 §3](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/owner-control-protocol.md`](owner-control-protocol.md)):
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/scheduler/ScheduledWakeService.java`](../src/main/java/com/impatient0/envoy/scheduler/ScheduledWakeService.java), [`src/main/java/com/impatient0/envoy/mission/MissionService.java`](../src/main/java/com/impatient0/envoy/mission/MissionService.java).
-  - **Acceptance criteria:**
-    Update `ScheduledWakeService.reclampPendingWakes` and `ScheduledWakeService.pollDueWakes()` so explicit owner-initiated immediate wakes (`WakeUrgency.EMERGENCY` with `reason != "incoming_burst"`) always bypass quiet-hours clamping regardless of `policy.allowEmergencyQuietHoursBypass()`, while auto-detected incoming emergencies (`reason == "incoming_burst"` with `WakeUrgency.EMERGENCY`) continue to honor `policy.allowEmergencyQuietHoursBypass()`;
-    add unit tests covering both `reclampPendingWakes` and `pollDueWakes()` for `colleague`/`client` contacts (`allow_emergency_quiet_hours_bypass: false`) during quiet hours verifying `"immediate"` proactive wakes fire unclamped while auto-detected incoming `EMERGENCY` wakes still clamp.
-  - **Verification:**
-    `./mvnw test`.
+*(None currently.)*
 
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
