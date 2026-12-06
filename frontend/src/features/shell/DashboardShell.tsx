@@ -20,6 +20,7 @@ import type {
   SessionResponse,
 } from '../../api/types';
 import { formatRemainingDuration, formatShortTimestamp } from '../../api/policySections';
+import { useRefreshSpin } from '../../hooks/useRefreshSpin';
 import { ThemePicker } from '../../ui/composites';
 import { Badge, Banner, Button } from '../../ui/primitives';
 import { YamlExportModal } from '../policies/YamlExportModal';
@@ -50,6 +51,7 @@ export function DashboardShell({
   const navigate = useNavigate();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [yamlModalOpen, setYamlModalOpen] = useState(false);
+  const { spinKey: reloadSpinKey, triggerSpin: triggerReloadSpin } = useRefreshSpin();
 
   const quarantineCount = policies?.quarantine_warnings.length ?? 0;
 
@@ -202,9 +204,17 @@ export function DashboardShell({
             <Button
               variant="secondary"
               size="sm"
-              loading={reloading}
-              onClick={onReloadPolicies}
-              icon={<RefreshCw className="w-3.5 h-3.5" />}
+              disabled={reloading}
+              onClick={() => {
+                triggerReloadSpin();
+                onReloadPolicies();
+              }}
+              icon={
+                <RefreshCw
+                  key={reloadSpinKey}
+                  className={`w-3.5 h-3.5 ${reloading ? 'animate-spin' : reloadSpinKey > 0 ? 'envoy-spin-once' : ''}`}
+                />
+              }
             >
               <span className="hidden sm:inline">Reload YAML</span>
             </Button>

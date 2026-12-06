@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'r
 import { Check, Copy, Eye, EyeOff, FileAudio, Image as ImageIcon, RefreshCw, Wrench } from 'lucide-react';
 import { adminApi, AdminApiError } from '../../api/client';
 import { formatBytesHelper, formatShortTimestamp } from '../../api/policySections';
+import { useRefreshSpin } from '../../hooks/useRefreshSpin';
 import type {
   ContactPromptResponse,
   PromptHistoryBlock,
@@ -252,6 +253,7 @@ export function PromptInspectorTab({ chatId }: { chatId: number }) {
   const [data, setData] = useState<ContactPromptResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const { spinKey, triggerSpin } = useRefreshSpin();
   const [error, setError] = useState<string | null>(null);
   // ADR 0007 §7: Mask Block 3 raw chat excerpt inline behind a click-to-reveal placeholder.
   const [block3Revealed, setBlock3Revealed] = useState(false);
@@ -352,9 +354,17 @@ export function PromptInspectorTab({ chatId }: { chatId: number }) {
           <Button
             variant="secondary"
             size="sm"
-            loading={refreshing}
-            icon={<RefreshCw className="w-3.5 h-3.5" />}
-            onClick={() => void loadPrompt(true)}
+            disabled={refreshing}
+            icon={
+              <RefreshCw
+                key={spinKey}
+                className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : spinKey > 0 ? 'envoy-spin-once' : ''}`}
+              />
+            }
+            onClick={() => {
+              triggerSpin();
+              void loadPrompt(true);
+            }}
           >
             Refresh
           </Button>
@@ -414,9 +424,17 @@ export function PromptInspectorTab({ chatId }: { chatId: number }) {
               <Button
                 variant="secondary"
                 size="sm"
-                loading={refreshing}
-                icon={<RefreshCw className="w-3.5 h-3.5" />}
-                onClick={() => void loadPrompt(true)}
+                disabled={refreshing}
+                icon={
+                  <RefreshCw
+                    key={spinKey}
+                    className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : spinKey > 0 ? 'envoy-spin-once' : ''}`}
+                  />
+                }
+                onClick={() => {
+                  triggerSpin();
+                  void loadPrompt(true);
+                }}
               >
                 Refresh
               </Button>

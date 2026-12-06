@@ -1,0 +1,406 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import type {
+  AdminStatusResponse,
+  ContactLiveSnapshot,
+  ContactMessagesPage,
+  GlobalLiveSummaryResponse,
+  PoliciesOverviewResponse,
+} from '../api/types';
+import { ContactsPage } from '../features/contacts/ContactsPage';
+import { LiveMonitorTab } from '../features/contacts/LiveMonitorTab';
+import { OverviewPage } from '../features/overview/OverviewPage';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+const SAMPLE_LIVE: ContactLiveSnapshot = {
+  chat_id: 100042,
+  timestamp: '2026-12-07T00:00:00Z',
+  configured: true,
+  tags: ['friend'],
+  policy_profile: 'friend',
+  policy_mode: 'shadow_draft',
+  autonomy_paused: false,
+  typing_patience_baseline: 0.65,
+  state: 'waiting_wake',
+  active_turn: false,
+  pending_coordinator_count: 0,
+  focus: {
+    focus: 0.72,
+    min_pickup_sec: 12,
+    max_pickup_sec: 85,
+    expected_hold_sec: 44,
+  },
+  pending_wakes: [
+    {
+      id: 7,
+      chat_id: 100042,
+      reason: 'incoming_burst',
+      urgency: 'normal',
+      wake_at: '2026-12-07T09:00:00Z',
+      raw_wake_at: '2026-12-07T00:08:00Z',
+      quiet_hours_clamped: true,
+      created_at: '2026-12-07T00:00:00Z',
+    },
+  ],
+  warm_session: {
+    session_key: 'sess-1',
+    last_active_at: '2026-12-06T23:55:00Z',
+    expires_at: '2026-12-07T00:55:00Z',
+    turn_count: 4,
+    wake_baseline_tokens: 12000,
+    estimated_tokens: 18500,
+    last_reconciled_msg_id: 501,
+    expired: false,
+  },
+  pending_drafts: [
+    {
+      draft_id: 'draft-abc-123',
+      chat_id: 100042,
+      bubbles: ['Sounds good!', 'See you at 7'],
+      notes: 'Drafted while in shadow_draft mode',
+      trigger_msg_id: 501,
+      created_at: '2026-12-06T23:58:00Z',
+    },
+  ],
+  active_directives: [
+    {
+      directive_id: 'dir-1',
+      mission_id: 'mission-1',
+      instruction: 'Confirm dinner time for Friday.',
+      one_shot: true,
+      wrap_up_only: false,
+      created_at: '2026-12-06T20:00:00Z',
+    },
+  ],
+  recent_decisions: [
+    {
+      id: 11,
+      terminal_action: 'shadow_draft',
+      input_tokens: 4000,
+      output_tokens: 300,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 16000,
+      reasoning_tokens: 120,
+      tool_rounds: 1,
+      latency_ms: 1420,
+      focus_after: 0.72,
+      hold_in_chat_sec: 42,
+      pacing_dwell: 'normal',
+      pacing_patience: 0.7,
+      created_at: '2026-12-06T23:58:00Z',
+    },
+  ],
+  prompt_snapshot_available: true,
+  last_noop_reason: 'Peer just sent an acknowledgement',
+  last_noop_at: '2026-12-06T23:40:00Z',
+  connector: {
+    reachable: true,
+    display_name: 'Alex K',
+    username: 'alex_k',
+    is_typing: false,
+    unread_count: 1,
+    daemon_in_chat: true,
+    human_active_in_chat_recently: false,
+  },
+};
+
+const SAMPLE_MESSAGES: ContactMessagesPage = {
+  chat_id: 100042,
+  display_name: 'Alex K',
+  username: 'alex_k',
+  unread_count: 1,
+  daemon_in_chat: true,
+  human_active_in_chat_recently: false,
+  has_more: true,
+  next_before_msg_id: 500,
+  next_after_msg_id: 501,
+  messages: [
+    {
+      msg_id: 500,
+      is_outgoing: false,
+      origin: 'peer',
+      text: 'Are we still on for Friday?',
+      timestamp: 1796590000,
+      media_enrichment: {
+        media_type: 'voice',
+        transcript: 'Hey, are we still on for Friday?',
+        tone_note: 'casual',
+      },
+    },
+    {
+      msg_id: 501,
+      is_outgoing: true,
+      origin: 'daemon',
+      text: 'Yep, totally!',
+      timestamp: 1796590060,
+    },
+  ],
+};
+
+const SAMPLE_SUMMARY: GlobalLiveSummaryResponse = {
+  timestamp: '2026-12-07T00:00:00Z',
+  active_chats: [
+    {
+      chat_id: 100042,
+      tags: ['friend'],
+      policy_profile: 'friend',
+      policy_mode: 'shadow_draft',
+      autonomy_paused: false,
+      state: 'active_turn',
+      active_turn: true,
+      pending_coordinator_count: 0,
+      active_phase: { phase: 'CALLING_LLM', round: 2 },
+      next_wake_quiet_hours_clamped: false,
+      pending_wake_count: 1,
+      pending_draft_count: 1,
+      active_directive_count: 1,
+      warm_session: true,
+      focus: 0.72,
+    },
+  ],
+  pending_wakes: SAMPLE_LIVE.pending_wakes,
+  pending_drafts: SAMPLE_LIVE.pending_drafts,
+};
+
+describe('LiveMonitorTab', () => {
+  it('renders telemetry, default-blurred stealth stream, draft review, and controls', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/admin/api/contacts/100042/live')) {
+        return jsonResponse(SAMPLE_LIVE);
+      }
+      if (url.includes('/admin/api/contacts/100042/messages')) {
+        return jsonResponse(SAMPLE_MESSAGES);
+      }
+      if (url.endsWith('/admin/api/contacts/100042/wake') && method === 'POST') {
+        return jsonResponse({
+          chat_id: 100042,
+          dispatched: true,
+          source: 'pending_wake',
+          wake_id: 7,
+          steering_hint_applied: true,
+        });
+      }
+      if (url.endsWith('/admin/api/contacts/100042/session') && method === 'DELETE') {
+        return jsonResponse({ chat_id: 100042, evicted: true });
+      }
+      if (url.endsWith('/admin/api/contacts/100042/cancel-turn') && method === 'POST') {
+        return jsonResponse({
+          chat_id: 100042,
+          cancelled_burst: false,
+          cancelled_wakes: 1,
+          cancelled_in_flight_turn: false,
+          cancelled_outbound_job: true,
+        });
+      }
+      if (url.endsWith('/admin/api/drafts/draft-abc-123') && method === 'DELETE') {
+        return jsonResponse({ draft_id: 'draft-abc-123', chat_id: 100042, status: 'discarded' });
+      }
+      return jsonResponse({ error: 'Not found' }, 404);
+    });
+
+    const onJumpToPrompt = vi.fn();
+    render(<LiveMonitorTab chatId={100042} onJumpToPrompt={onJumpToPrompt} />);
+
+    // Waits for live snapshot & messages
+    expect(await screen.findByText('Stealth Chat Stream')).toBeTruthy();
+    expect(screen.getByText('0.72')).toBeTruthy();
+    expect(screen.getByText('base 0.65')).toBeTruthy();
+    expect(screen.getByText('Pending Shadow Draft')).toBeTruthy();
+    expect(screen.getByText('Confirm dinner time for Friday.')).toBeTruthy();
+
+    // Default blurred -> click Reveal switches to Mask
+    const revealBtn = screen.getByRole('button', { name: 'Reveal' });
+    fireEvent.click(revealBtn);
+    expect(screen.getByRole('button', { name: 'Mask' })).toBeTruthy();
+
+    // Prompt Inspector jump button works
+    fireEvent.click(screen.getByRole('button', { name: /View in Prompt Inspector/i }));
+    expect(onJumpToPrompt).toHaveBeenCalledTimes(1);
+
+    // Force Wake sends steering hint
+    const hintInput = screen.getByLabelText('Optional Block 4 steering hint');
+    fireEvent.change(hintInput, { target: { value: 'Mention 7pm' } });
+    fireEvent.click(screen.getByRole('button', { name: /Force Wake/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Force Wake dispatched/i)).toBeTruthy();
+    });
+    const wakeCall = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/wake'));
+    expect(wakeCall).toBeTruthy();
+    expect(JSON.parse(String(wakeCall?.[1]?.body))).toEqual({ steering_hint: 'Mention 7pm' });
+
+    // Evict Session calls DELETE .../session
+    fireEvent.click(screen.getByRole('button', { name: /Evict Session/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Warm prompt-cache session evicted/i)).toBeTruthy();
+    });
+
+    // Cancel Turn opens confirmation modal with outbound-job toggle
+    fireEvent.click(screen.getByRole('button', { name: /Cancel Turn/i }));
+    expect(await screen.findByText('Cancel active turn & pending work?')).toBeTruthy();
+    const confirmCancelBtns = screen.getAllByRole('button', { name: /Cancel Turn/i });
+    fireEvent.click(confirmCancelBtns[confirmCancelBtns.length - 1]!);
+    await waitFor(() => {
+      expect(screen.getByText(/Cancelled 1 wake\(s\), outbound job\./i)).toBeTruthy();
+    });
+
+    // Discard draft calls DELETE /admin/api/drafts/draft-abc-123
+    fireEvent.click(screen.getByRole('button', { name: /^Discard$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Shadow draft discarded/i)).toBeTruthy();
+    });
+  });
+
+  it('surfaces 409 precondition conflict code and connector-unreachable banner gracefully', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/admin/api/contacts/100042/live')) {
+        return jsonResponse({
+          ...SAMPLE_LIVE,
+          connector: { reachable: false, error: 'Connection refused', is_typing: false, unread_count: 0, daemon_in_chat: false, human_active_in_chat_recently: false },
+        });
+      }
+      if (url.includes('/admin/api/contacts/100042/messages')) {
+        return jsonResponse({ error: 'tg-cadence offline' }, 502);
+      }
+      if (url.endsWith('/admin/api/contacts/100042/wake')) {
+        return jsonResponse(
+          { error: 'Turn already running', code: 'turn_already_running' },
+          409,
+        );
+      }
+      return jsonResponse({}, 200);
+    });
+
+    render(<LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />);
+
+    expect(await screen.findByText(/Connector unreachable/i)).toBeTruthy();
+    expect(screen.queryByText('tg-cadence offline')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Force Wake/i }));
+    expect(await screen.findByText('turn_already_running')).toBeTruthy();
+  });
+});
+
+describe('ContactsPage & OverviewPage live integration', () => {
+  const MINIMAL_POLICIES: PoliciesOverviewResponse = {
+    quarantine_warnings: [],
+    defaults: { scope_type: 'defaults', scope_key: 'global', fields: [] },
+    primary_profiles: { friend: { scope_type: 'primary_profile', scope_key: 'friend', fields: [] } },
+    modifiers: {},
+    chat_overrides: {},
+    toolpacks: {},
+    schema: { defaults: [], primary_profile: [], modifier: [], chat: [] },
+  };
+
+  it('renders live badges and Live / Active filter on ContactsPage', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/admin/api/live/summary')) {
+        return jsonResponse(SAMPLE_SUMMARY);
+      }
+      if (url.includes('/admin/api/contacts')) {
+        return jsonResponse({
+          contacts: [
+            {
+              chat_id: 100042,
+              configured: true,
+              tags: ['friend'],
+              policy_profile: 'friend',
+              policy_mode: 'shadow_draft',
+              autonomy_paused: false,
+              display_name: 'Alex K',
+              availability_windows: [],
+              allow_emergency_quiet_hours_bypass: false,
+            },
+            {
+              chat_id: 100999,
+              configured: true,
+              tags: ['colleague'],
+              policy_profile: 'colleague',
+              policy_mode: 'autonomous',
+              autonomy_paused: false,
+              display_name: 'Idle Contact',
+              availability_windows: [],
+              allow_emergency_quiet_hours_bypass: false,
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <MemoryRouter>
+        <ContactsPage policies={MINIMAL_POLICIES} onPoliciesRefresh={async () => {}} />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Thinking · Round 2')).toBeTruthy();
+    expect(screen.getByText('1 draft')).toBeTruthy();
+    expect(screen.getByText('Focus 0.72')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Live \/ Active/i }));
+    expect(screen.getByText('Alex K')).toBeTruthy();
+    expect(screen.queryByText('Idle Contact')).toBeNull();
+  });
+
+  it('opens clickable live KPI drill-down on OverviewPage', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/admin/api/live/summary')) {
+        return jsonResponse(SAMPLE_SUMMARY);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const status: AdminStatusResponse = {
+      timestamp: '2026-12-07T00:00:00Z',
+      active_cache_sessions: 1,
+      active_dialog_actors: 1,
+      pending_wakes: 1,
+      pending_shadow_drafts: 1,
+      active_missions: 0,
+      telemetry_24h: {
+        turn_count: 3,
+        input_tokens: 10000,
+        output_tokens: 1200,
+        reasoning_tokens: 300,
+        cache_creation_input_tokens: 5000,
+        cache_read_input_tokens: 25000,
+        cache_hit_ratio: 0.625,
+        cost_rub: 0,
+        cost_usd: 0.12,
+      },
+      policy_overrides_count: 2,
+      quarantined_overrides_count: 0,
+      ui_enabled: true,
+    };
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route path="/" element={<OverviewPage status={status} policies={MINIMAL_POLICIES} />} />
+          <Route path="/contacts/:chatId" element={<div>Contact Live Route</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const wakesCard = await screen.findByRole('button', { name: /Pending Wakes/i });
+    fireEvent.click(wakesCard);
+    expect(await screen.findByText('Pending Scheduled Wakes')).toBeTruthy();
+    expect(screen.getByText('Quiet hours clamped')).toBeTruthy();
+  });
+});

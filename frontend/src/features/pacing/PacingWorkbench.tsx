@@ -9,6 +9,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { adminApi, AdminApiError } from '../../api/client';
+import { useRefreshSpin } from '../../hooks/useRefreshSpin';
 import type {
   FieldProvenance,
   JsonValue,
@@ -120,6 +121,7 @@ export function PacingWorkbench({
   const [simResult, setSimResult] = useState<PacingSimulateResponse | null>(null);
   const [savedBaselineEcdf, setSavedBaselineEcdf] = useState<PacingEcdfPoint[] | null>(null);
   const [simLoading, setSimLoading] = useState<boolean>(false);
+  const { spinKey: historySpinKey, triggerSpin: triggerHistorySpin } = useRefreshSpin();
   const [simError, setSimError] = useState<string | null>(null);
 
   const [autoFitResult, setAutoFitResult] = useState<PacingAutoFitResponse | null>(null);
@@ -431,9 +433,20 @@ export function PacingWorkbench({
           <Button
             variant="secondary"
             size="sm"
-            icon={<RefreshCw className={['w-3.5 h-3.5', simLoading ? 'animate-spin' : ''].join(' ')} />}
+            icon={
+              <RefreshCw
+                key={historySpinKey}
+                className={[
+                  'w-3.5 h-3.5',
+                  simLoading ? 'animate-spin' : historySpinKey > 0 ? 'envoy-spin-once' : '',
+                ].join(' ')}
+              />
+            }
             disabled={simLoading}
-            onClick={() => void runSimulation({ overrides: candidateOverrides, refreshHistory: true })}
+            onClick={() => {
+              triggerHistorySpin();
+              void runSimulation({ overrides: candidateOverrides, refreshHistory: true });
+            }}
           >
             Refresh History
           </Button>

@@ -525,3 +525,71 @@
 [data-origin-show-all="true"][data-origin-has-active="true"] .envoy-origin-pill:not([data-active="true"]) {
   opacity: 0.45;
 }
+
+/* Custom theme-aware scrollbars across all scrollable dashboard surfaces */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--border-strong) 72%, transparent) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--border-strong) 72%, transparent);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-muted);
+  border: 1.5px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* One-shot smooth 360deg spin for Refresh / Reload action icons */
+@keyframes envoy-spin-once {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.envoy-spin-once {
+  animation: envoy-spin-once 560ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+/* Left-to-right 3s interval progress fill for Live Monitor polling toggle */
+@keyframes envoy-poll-fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.envoy-poll-fill {
+  transform-origin: left center;
+  animation: envoy-poll-fill 3000ms linear 1 forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .envoy-spin-once,
+  .envoy-poll-fill {
+    animation: none;
+  }
+}

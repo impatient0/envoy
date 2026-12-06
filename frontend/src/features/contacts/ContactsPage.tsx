@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronRight, Search } from 'lucide-react';
+import { Activity, ChevronRight, Search } from 'lucide-react';
 import { adminApi, AdminApiError } from '../../api/client';
-import type { ContactSummary, PoliciesOverviewResponse } from '../../api/types';
+import type {
+  ActiveChatSummary,
+  ContactSummary,
+  PoliciesOverviewResponse,
+} from '../../api/types';
+import { useVisibilityInterval } from '../../hooks/useVisibilityInterval';
 import { PauseResumeButton } from '../../ui/composites';
 import {
   Badge,
@@ -18,6 +23,9 @@ import {
   type BadgeTone,
   type SelectOption,
 } from '../../ui/primitives';
+import { formatLiveState } from '../live/liveFormatters';
+
+const SUMMARY_POLL_MS = 5000;
 
 function modeTone(mode: string): BadgeTone {
   switch (mode) {
@@ -48,7 +56,9 @@ export function ContactsPage({
   const [tagFilter, setTagFilter] = useState('');
   const [modeFilter, setModeFilter] = useState('');
   const [pausedOnly, setPausedOnly] = useState(false);
+  const [liveOnly, setLiveOnly] = useState(false);
   const [includeUnconfigured, setIncludeUnconfigured] = useState(false);
+  const [liveByChatId, setLiveByChatId] = useState<Map<number, ActiveChatSummary>>(new Map());
 
   const [pauseTarget, setPauseTarget] = useState<ContactSummary | null>(null);
   const [pauseReason, setPauseReason] = useState('');
@@ -70,6 +80,25 @@ export function ContactsPage({
   useEffect(() => {
     void loadContacts();
   }, [loadContacts]);
+
+  const loadLiveSummary = useCallback(async () => {
+    try {
+      const summary = await adminApi.getLiveSummary();
+      const map = new Map<number, ActiveChatSummary>();
+      for (const item of summary.active_chats) {
+        map.set(item.chat_id, item);
+      }
+      setLiveByChatId(map);
+    } catch {
+      // Best-effort Envoy-local live badges; do not block contact list.
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadLiveSummary();
+  }, [loadLiveSummary]);
+
+  useVisibilityInterval(loadLiveSummary, SUMMARY_POLL_MS, true);
 
   // Dynamically derive non-empty tag & mode filter options (with live counts) from loaded contacts.
   const tagOptions = useMemo<SelectOption[]>(() => {
@@ -119,13 +148,14 @@ export function ContactsPage({
       if (tagFilter && !c.tags.includes(tagFilter)) return false;
       if (modeFilter && c.policy_mode !== modeFilter) return false;
       if (pausedOnly && !c.autonomy_paused) return false;
+      if (liveOnly && !liveByChatId.has(c.chat_id)) return false;
       if (!q) return true;
       const idStr = String(c.chat_id);
       const name = (c.display_name ?? '').toLowerCase();
       const user = (c.username ?? '').toLowerCase();
       return idStr.includes(q) || name.includes(q) || user.includes(q);
     });
-  }, [contacts, search, tagFilter, modeFilter, pausedOnly]);
+  }, [contacts, search, tagFilter, modeFilter, pausedOnly, liveOnly, liveByChatId]);
 
   const countChatOverrides = (chatId: number): number => {
     const scope = policies?.chat_overrides[String(chatId)];
@@ -205,6 +235,17 @@ export function ContactsPage({
             />
 
             <Button
+              variant={liveOnly ? 'primary' : 'secondary'}
+              size="sm"
+              aria-pressed={liveOnly}
+              icon={<Activity className="w-3.5 h-3.5" />}
+              onClick={() => setLiveOnly((v) => !v)}
+            >
+              Live / Active
+              {liveByChatId.size > 0 ? ` (${liveByChatId.size})` : ''}
+            </Button>
+
+            <Button
               variant={pausedOnly ? 'primary' : 'secondary'}
               size="sm"
               aria-pressed={pausedOnly}
@@ -243,6 +284,10 @@ export function ContactsPage({
               {filteredContacts.map((contact) => {
                 const overrides = countChatOverrides(contact.chat_id);
                 const busy = mutatingChatId === contact.chat_id;
+                const live = liveByChatId.get(contact.chat_id);
+                const liveState = live
+                  ? formatLiveState(live.state, live.active_phase, live.next_pending_wake_at)
+                  : null;
                 return (
                   <div
                     key={contact.chat_id}
@@ -265,6 +310,20 @@ export function ContactsPage({
                         {contact.autonomy_paused ? (
                           <Badge tone="warn" title={contact.autonomy_paused_reason ?? 'Paused'}>
                             Paused
+                          </Badge>
+                        ) : null}
+                        {live && liveState ? (
+                          <Badge tone={liveState.tone}>{liveState.label}</Badge>
+                        ) : null}
+                        {live && live.pending_draft_count > 0 ? (
+                          <Badge tone="override" mono>
+                            {live.pending_draft_count} draft
+                            {live.pending_draft_count === 1 ? '' : 's'}
+                          </Badge>
+                        ) : null}
+                        {live && live.focus > 0.05 ? (
+                          <Badge tone="neutral" mono>
+                            Focus {live.focus.toFixed(2)}
                           </Badge>
                         ) : null}
                       </div>
@@ -293,6 +352,15 @@ export function ContactsPage({
                     </button>
 
                     <div className="flex items-center gap-2 shrink-0">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={<Activity className="w-3.5 h-3.5" />}
+                        aria-label={`Live monitor for ${contact.display_name || contact.chat_id}`}
+                        onClick={() => navigate(`/contacts/${contact.chat_id}?tab=live`)}
+                      >
+                        Live
+                      </Button>
                       <PauseResumeButton
                         paused={contact.autonomy_paused}
                         loading={busy}

@@ -1,0 +1,1221 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Check,
+  Clock,
+  Eye,
+  EyeOff,
+  Flame,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  Square,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-react';
+import { adminApi, AdminApiError } from '../../api/client';
+import { formatShortTimestamp } from '../../api/policySections';
+import type {
+  ContactLiveSnapshot,
+  ContactMessagesPage,
+  LiveChatMessage,
+  PendingDraftSummary,
+} from '../../api/types';
+import { useRefreshSpin } from '../../hooks/useRefreshSpin';
+import { useVisibilityInterval } from '../../hooks/useVisibilityInterval';
+import {
+  Badge,
+  Banner,
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  EmptyState,
+  Modal,
+  SubtlePanel,
+  TextInput,
+} from '../../ui/primitives';
+import {
+  formatCacheHitPct,
+  formatCountdown,
+  formatDurationCompact,
+  formatLiveState,
+  formatTurnPhase,
+  formatUnixTime,
+} from '../live/liveFormatters';
+
+const POLL_INTERVAL_MS = 3000;
+const PAGE_LIMIT = 30;
+const MAX_STEERING_HINT_CHARS = 500;
+
+function mergeMessagesChronological(
+  existing: LiveChatMessage[],
+  incoming: LiveChatMessage[],
+): LiveChatMessage[] {
+  const byId = new Map<number, LiveChatMessage>();
+  for (const m of existing) {
+    byId.set(m.msg_id, m);
+  }
+  for (const m of incoming) {
+    byId.set(m.msg_id, m);
+  }
+  return Array.from(byId.values()).sort((a, b) => a.msg_id - b.msg_id);
+}
+
+function originLabel(origin: string): string {
+  if (origin === 'daemon') return 'Envoy';
+  if (origin === 'human') return 'Owner (manual)';
+  return 'Peer';
+}
+
+function originBubbleClasses(origin: string): string {
+  if (origin === 'daemon') {
+    return 'ml-auto bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--ink-primary)]';
+  }
+  if (origin === 'human') {
+    return 'ml-auto bg-[var(--surface-subtle)] border-[var(--border-strong)] text-[var(--ink-primary)]';
+  }
+  return 'mr-auto bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--ink-primary)]';
+}
+
+function DraftReviewCard({
+  draft,
+  busy,
+  onApprove,
+  onDiscard,
+}: {
+  draft: PendingDraftSummary;
+  busy: boolean;
+  onApprove: (draftId: string, editedBubbles?: string[]) => Promise<void>;
+  onDiscard: (draftId: string) => Promise<void>;
+}) {
+  const [bubbles, setBubbles] = useState<string[]>(() =>
+    draft.bubbles.length > 0 ? [...draft.bubbles] : [''],
+  );
+
+  useEffect(() => {
+    setBubbles(draft.bubbles.length > 0 ? [...draft.bubbles] : ['']);
+  }, [draft.draft_id, draft.bubbles]);
+
+  const nonBlankBubbles = useMemo(
+    () => bubbles.map((b) => b.trim()).filter((b) => b.length > 0),
+    [bubbles],
+  );
+
+  const edited = useMemo(() => {
+    if (nonBlankBubbles.length !== draft.bubbles.length) return true;
+    return nonBlankBubbles.some((b, i) => b !== draft.bubbles[i]?.trim());
+  }, [nonBlankBubbles, draft.bubbles]);
+
+  return (
+    <Card className="border-[var(--override-border)]">
+      <CardHeader
+        title="Pending Shadow Draft"
+        description={
+          draft.created_at
+            ? `Created ${formatShortTimestamp(draft.created_at)}${draft.notes ? ` · ${draft.notes}` : ''}`
+            : draft.notes ?? 'Review, edit bubbles if needed, and approve or discard.'
+        }
+        actions={
+          <Badge tone="override" mono>
+            {draft.draft_id.slice(0, 12)}
+          </Badge>
+        }
+      />
+      <CardBody className="space-y-3">
+        <div className="space-y-2">
+          {bubbles.map((text, idx) => (
+            <div key={idx} className="flex items-start gap-2">
+              <textarea
+                aria-label={`Draft bubble ${idx + 1}`}
+                rows={2}
+                value={text}
+                onChange={(e) => {
+                  const next = [...bubbles];
+                  next[idx] = e.target.value;
+                  setBubbles(next);
+                }}
+                className="flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+              />
+              {bubbles.length > 1 ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Remove bubble ${idx + 1}`}
+                  disabled={busy}
+                  onClick={() => setBubbles((prev) => prev.filter((_, i) => i !== idx))}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </Button>
+              ) : null}
+            </div>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<Plus className="w-3.5 h-3.5" />}
+            disabled={busy}
+            onClick={() => setBubbles((prev) => [...prev, ''])}
+          >
+            Add bubble
+          </Button>
+
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<Trash2 className="w-3.5 h-3.5" />}
+              disabled={busy}
+              onClick={() => void onDiscard(draft.draft_id)}
+            >
+              Discard
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<Send className="w-3.5 h-3.5" />}
+              loading={busy}
+              disabled={nonBlankBubbles.length === 0}
+              onClick={() =>
+                void onApprove(draft.draft_id, edited ? nonBlankBubbles : undefined)
+              }
+            >
+              {edited ? 'Approve Edited & Send' : 'Approve & Send'}
+            </Button>
+          </div>
+        </div>
+      </CardBody>
+    </Card>
+  );
+}
+
+/**
+ * Envoy-only Live Contact Monitor & Control Plane tab (ADR 0009 §2–§3).
+ * Uses visibility-aware 3s polling over /admin/api/contacts/{chatId}/{live,messages} with
+ * default-blurred stealth chat stream, inline shadow draft review, and granular controls.
+ */
+export function LiveMonitorTab({
+  chatId,
+  onJumpToPrompt,
+  onContactChanged,
+}: {
+  chatId: number;
+  onJumpToPrompt: () => void;
+  onContactChanged?: () => Promise<void> | void;
+}) {
+  const [live, setLive] = useState<ContactLiveSnapshot | null>(null);
+  const [messagesPage, setMessagesPage] = useState<ContactMessagesPage | null>(null);
+  const [messages, setMessages] = useState<LiveChatMessage[]>([]);
+  const [hasMoreOlder, setHasMoreOlder] = useState(false);
+  const [nextBeforeMsgId, setNextBeforeMsgId] = useState<number | null>(null);
+  const latestMsgIdRef = useRef<number | null>(null);
+  const connectorReachableRef = useRef<boolean>(true);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const didInitialScrollRef = useRef<boolean>(false);
+
+  const [loading, setLoading] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [messagesError, setMessagesError] = useState<string | null>(null);
+
+  // ADR 0009 §2–§3: default blurred for shoulder-surfing safety (matches PromptInspectorTab).
+  const [masked, setMasked] = useState(true);
+  const [autoPoll, setAutoPoll] = useState(true);
+  const [pollCycle, setPollCycle] = useState(0);
+  const { spinKey: refreshSpinKey, triggerSpin: triggerRefreshSpin } = useRefreshSpin();
+
+  // Controls state
+  const [steeringHint, setSteeringHint] = useState('');
+  const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [cancelOutboundJob, setCancelOutboundJob] = useState(true);
+  const [actionBusy, setActionBusy] = useState<'wake' | 'cancel' | 'evict' | null>(null);
+  const [draftBusyId, setDraftBusyId] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    tone: 'ok' | 'warn' | 'danger';
+    message: string;
+    code?: string | null;
+  } | null>(null);
+
+  const loadAll = useCallback(
+    async (mode: 'initial' | 'poll' | 'manual') => {
+      if (mode === 'initial') {
+        setLoading(true);
+      } else if (mode === 'manual') {
+        setRefreshing(true);
+      }
+
+      const skipMessagesOnPoll = mode === 'poll' && !connectorReachableRef.current;
+
+      const [liveRes, msgRes] = await Promise.allSettled([
+        adminApi.getContactLive(chatId),
+        skipMessagesOnPoll
+          ? Promise.resolve<ContactMessagesPage | null>(null)
+          : mode === 'poll' && latestMsgIdRef.current !== null
+            ? adminApi.getContactMessages(chatId, {
+                limit: PAGE_LIMIT,
+                afterMsgId: latestMsgIdRef.current,
+              })
+            : adminApi.getContactMessages(chatId, { limit: PAGE_LIMIT }),
+      ]);
+
+      let connectorRecovered = false;
+      if (liveRes.status === 'fulfilled') {
+        const wasReachable = connectorReachableRef.current;
+        const nowReachable = liveRes.value.connector.reachable;
+        connectorReachableRef.current = nowReachable;
+        connectorRecovered = !wasReachable && nowReachable && skipMessagesOnPoll;
+        setLive(liveRes.value);
+        setLiveError(null);
+      } else {
+        const err = liveRes.reason;
+        setLiveError(err instanceof AdminApiError ? err.message : 'Failed to load live status');
+      }
+
+      if (msgRes.status === 'fulfilled' && msgRes.value !== null) {
+        const page = msgRes.value;
+        setMessagesPage(page);
+        setMessagesError(null);
+        if (mode === 'poll' && latestMsgIdRef.current !== null) {
+          if (page.messages.length > 0) {
+            setMessages((prev) => {
+              const merged = mergeMessagesChronological(prev, page.messages);
+              latestMsgIdRef.current = merged[merged.length - 1]?.msg_id ?? latestMsgIdRef.current;
+              return merged;
+            });
+          }
+        } else {
+          const sorted = mergeMessagesChronological([], page.messages);
+          setMessages(sorted);
+          setHasMoreOlder(page.has_more);
+          setNextBeforeMsgId(page.next_before_msg_id ?? sorted[0]?.msg_id ?? null);
+          latestMsgIdRef.current = sorted[sorted.length - 1]?.msg_id ?? null;
+        }
+      } else if (msgRes.status === 'rejected') {
+        const err = msgRes.reason;
+        setMessagesError(
+          err instanceof AdminApiError ? err.message : 'Failed to load stealth chat messages',
+        );
+      }
+
+      if (connectorRecovered) {
+        try {
+          const page = await adminApi.getContactMessages(chatId, { limit: PAGE_LIMIT });
+          const sorted = mergeMessagesChronological([], page.messages);
+          setMessagesPage(page);
+          setMessages(sorted);
+          setHasMoreOlder(page.has_more);
+          setNextBeforeMsgId(page.next_before_msg_id ?? sorted[0]?.msg_id ?? null);
+          latestMsgIdRef.current = sorted[sorted.length - 1]?.msg_id ?? null;
+          setMessagesError(null);
+        } catch {
+          // Next poll tick will retry.
+        }
+      }
+
+      if (mode === 'initial') {
+        setLoading(false);
+      } else if (mode === 'manual') {
+        setRefreshing(false);
+      }
+    },
+    [chatId],
+  );
+
+  useEffect(() => {
+    latestMsgIdRef.current = null;
+    connectorReachableRef.current = true;
+    didInitialScrollRef.current = false;
+    setMessages([]);
+    setMessagesPage(null);
+    setHasMoreOlder(false);
+    setNextBeforeMsgId(null);
+    setActionFeedback(null);
+    setPollCycle((c) => c + 1);
+    void loadAll('initial');
+  }, [loadAll]);
+
+  useEffect(() => {
+    if (!didInitialScrollRef.current && messages.length > 0 && chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+      didInitialScrollRef.current = true;
+    }
+  }, [messages.length]);
+
+  useVisibilityInterval(
+    () => {
+      setPollCycle((c) => c + 1);
+      void loadAll('poll');
+    },
+    POLL_INTERVAL_MS,
+    autoPoll && !loading,
+  );
+
+  const handleLoadOlder = async () => {
+    if (!nextBeforeMsgId || loadingOlder) return;
+    setLoadingOlder(true);
+    setMessagesError(null);
+    try {
+      const page = await adminApi.getContactMessages(chatId, {
+        limit: PAGE_LIMIT,
+        beforeMsgId: nextBeforeMsgId,
+      });
+      setMessages((prev) => mergeMessagesChronological(page.messages, prev));
+      setHasMoreOlder(page.has_more);
+      setNextBeforeMsgId(page.next_before_msg_id ?? page.messages[0]?.msg_id ?? null);
+    } catch (err) {
+      setMessagesError(
+        err instanceof AdminApiError ? err.message : 'Failed to load older messages',
+      );
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  const handleForceWake = async () => {
+    setActionBusy('wake');
+    setActionFeedback(null);
+    try {
+      const res = await adminApi.forceWakeContact(chatId, steeringHint);
+      setSteeringHint('');
+      setActionFeedback({
+        tone: 'ok',
+        message: `Force Wake dispatched (${res.source}${res.steering_hint_applied ? ', steering hint attached to Block 4' : ''}).`,
+      });
+      setCancelModalOpen(false);
+      await loadAll('manual');
+    } catch (err) {
+      if (err instanceof AdminApiError) {
+        setActionFeedback({
+          tone: err.status === 409 ? 'warn' : 'danger',
+          message: err.message,
+          code: err.code,
+        });
+      } else {
+        setActionFeedback({ tone: 'danger', message: 'Failed to trigger Force Wake.' });
+      }
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleCancelTurn = async () => {
+    setActionBusy('cancel');
+    setActionFeedback(null);
+    try {
+      const res = await adminApi.cancelContactTurn(chatId, cancelOutboundJob);
+      const parts: string[] = [];
+      if (res.cancelled_in_flight_turn) parts.push('in-flight turn');
+      if (res.cancelled_burst) parts.push('burst buffer');
+      if (res.cancelled_wakes > 0) parts.push(`${res.cancelled_wakes} wake(s)`);
+      if (res.cancelled_outbound_job) parts.push('outbound job');
+      const summary = parts.length > 0 ? `Cancelled ${parts.join(', ')}.` : 'Nothing active to cancel.';
+      setActionFeedback({
+        tone: res.outbound_cancel_error ? 'warn' : 'ok',
+        message: res.outbound_cancel_error
+          ? `${summary} Outbound cancel warning: ${res.outbound_cancel_error}`
+          : summary,
+      });
+      setCancelModalOpen(false);
+      await loadAll('manual');
+    } catch (err) {
+      setActionFeedback({
+        tone: 'danger',
+        message: err instanceof AdminApiError ? err.message : 'Failed to cancel active turn.',
+        code: err instanceof AdminApiError ? err.code : null,
+      });
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleEvictSession = async () => {
+    setActionBusy('evict');
+    setActionFeedback(null);
+    try {
+      const res = await adminApi.evictContactSession(chatId);
+      setActionFeedback({
+        tone: 'ok',
+        message: res.evicted
+          ? 'Warm prompt-cache session evicted; next turn will run a cold wake.'
+          : 'No warm prompt-cache session was active.',
+      });
+      setCancelModalOpen(false);
+      await loadAll('manual');
+    } catch (err) {
+      setActionFeedback({
+        tone: 'danger',
+        message: err instanceof AdminApiError ? err.message : 'Failed to evict session.',
+      });
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleApproveDraft = async (draftId: string, editedBubbles?: string[]) => {
+    setDraftBusyId(draftId);
+    setActionFeedback(null);
+    try {
+      const res = await adminApi.approveDraft(draftId, editedBubbles);
+      setActionFeedback({
+        tone: 'ok',
+        message: `Draft approved and queued (${res.bubbles_count} bubble${res.bubbles_count === 1 ? '' : 's'}, job ${res.job_id}).`,
+      });
+      await loadAll('manual');
+      await onContactChanged?.();
+    } catch (err) {
+      setActionFeedback({
+        tone: err instanceof AdminApiError && err.status === 409 ? 'warn' : 'danger',
+        message: err instanceof AdminApiError ? err.message : 'Failed to approve shadow draft.',
+        code: err instanceof AdminApiError ? err.code : null,
+      });
+    } finally {
+      setDraftBusyId(null);
+    }
+  };
+
+  const handleDiscardDraft = async (draftId: string) => {
+    setDraftBusyId(draftId);
+    setActionFeedback(null);
+    try {
+      await adminApi.discardDraft(draftId);
+      setActionFeedback({ tone: 'ok', message: 'Shadow draft discarded.' });
+      await loadAll('manual');
+      await onContactChanged?.();
+    } catch (err) {
+      setActionFeedback({
+        tone: err instanceof AdminApiError && err.status === 409 ? 'warn' : 'danger',
+        message: err instanceof AdminApiError ? err.message : 'Failed to discard shadow draft.',
+        code: err instanceof AdminApiError ? err.code : null,
+      });
+    } finally {
+      setDraftBusyId(null);
+    }
+  };
+
+  if (loading && !live) {
+    return (
+      <div className="py-12 text-center text-xs text-[var(--ink-muted)]">
+        Loading live monitor…
+      </div>
+    );
+  }
+
+  const nextWake = live?.pending_wakes[0] ?? null;
+  const stateDisplay = live
+    ? formatLiveState(live.state, live.active_phase, nextWake?.wake_at)
+    : { label: 'Unknown', tone: 'neutral' as const };
+  const focusPct = live ? Math.round(Math.max(0, Math.min(1, live.focus.focus)) * 100) : 0;
+  const latestDecision = live?.recent_decisions[0] ?? null;
+  const activeOutboundJob =
+    messagesPage?.active_outbound_job ?? live?.connector.active_outbound_job ?? null;
+  const lastAbortedDraft =
+    messagesPage?.last_aborted_draft ?? live?.connector.last_aborted_draft ?? null;
+
+  const wakeDisabledReason = !live
+    ? null
+    : live.policy_mode === 'ignore'
+      ? 'Contact mode is ignore'
+      : live.policy_mode === 'observe_only'
+        ? 'Contact mode is observe_only'
+        : live.autonomy_paused
+          ? 'Autonomy is paused'
+          : live.active_turn
+            ? 'Turn already running — cancel first'
+            : live.connector.reachable && live.connector.human_active_in_chat_recently
+              ? 'Owner active in chat recently'
+              : null;
+
+  const hasCancelableWork = Boolean(
+    live &&
+      (live.active_turn ||
+        live.pending_burst ||
+        live.pending_wakes.length > 0 ||
+        live.pending_coordinator_count > 0 ||
+        activeOutboundJob),
+  );
+
+  return (
+    <div className="space-y-5">
+      {liveError ? <Banner tone="danger">{liveError}</Banner> : null}
+
+      {live && !live.connector.reachable ? (
+        <Banner tone="warn">
+          <strong>Connector unreachable</strong> — {live.connector.error ?? 'tg-cadence /mcp/ro offline'}.
+          Envoy-local runtime state, wakes, shadow drafts, and controls remain available.
+        </Banner>
+      ) : null}
+
+      {actionFeedback ? (
+        <Banner tone={actionFeedback.tone}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {actionFeedback.code ? (
+                <Badge tone={actionFeedback.tone === 'danger' ? 'danger' : 'warn'} mono>
+                  {actionFeedback.code}
+                </Badge>
+              ) : null}
+              <span>{actionFeedback.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionFeedback(null)}
+              className="text-xs underline opacity-80 hover:opacity-100 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </Banner>
+      ) : null}
+
+      {/* Top Status, Telemetry & Controls Strip (ADR 0009 §3 Option A) */}
+      {live ? (
+        <Card>
+          <CardBody className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={stateDisplay.tone}>{stateDisplay.label}</Badge>
+                {live.active_phase ? (
+                  <Badge tone="accent" mono>
+                    {formatTurnPhase(live.active_phase)}
+                  </Badge>
+                ) : null}
+                {live.connector.reachable && live.connector.daemon_in_chat ? (
+                  <Badge tone="ok">In viewport</Badge>
+                ) : null}
+                {live.connector.reachable && live.connector.human_active_in_chat_recently ? (
+                  <Badge tone="warn">Owner active recently</Badge>
+                ) : null}
+                {live.warm_session && !live.warm_session.expired ? (
+                  <Badge tone="ok" mono>
+                    Warm cache · {live.warm_session.turn_count}t · ~
+                    {live.warm_session.estimated_tokens.toLocaleString()} tok
+                  </Badge>
+                ) : (
+                  <Badge tone="neutral">Cold session</Badge>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant={autoPoll ? 'secondary' : 'ghost'}
+                  size="sm"
+                  className="relative overflow-hidden"
+                  icon={autoPoll ? <Pause className="w-3.5 h-3.5 relative z-10" /> : <Play className="w-3.5 h-3.5 relative z-10" />}
+                  onClick={() => {
+                    setAutoPoll((v) => {
+                      if (!v) setPollCycle((c) => c + 1);
+                      return !v;
+                    });
+                  }}
+                >
+                  {autoPoll ? (
+                    <span
+                      key={pollCycle}
+                      aria-hidden="true"
+                      className="envoy-poll-fill absolute inset-0 bg-[var(--accent)]/15 pointer-events-none"
+                    />
+                  ) : null}
+                  <span className="relative z-10">{autoPoll ? 'Live · 3s' : 'Polling paused'}</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={
+                    <RefreshCw
+                      key={refreshSpinKey}
+                      className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : refreshSpinKey > 0 ? 'envoy-spin-once' : ''}`}
+                    />
+                  }
+                  onClick={() => {
+                    triggerRefreshSpin();
+                    if (autoPoll) setPollCycle((c) => c + 1);
+                    void loadAll('manual');
+                  }}
+                >
+                  Refresh
+                </Button>
+              </div>
+            </div>
+
+            {/* Focus, Patience & Session Telemetry Row */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <SubtlePanel className="p-3 space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[var(--ink-muted)] inline-flex items-center gap-1">
+                    <Flame className="w-3.5 h-3.5" />
+                    Live Focus
+                  </span>
+                  <span className="font-mono font-semibold text-[var(--ink-primary)]">
+                    {live.focus.focus.toFixed(2)}
+                  </span>
+                </div>
+                <div className="h-2 w-full rounded-full overflow-hidden bg-[var(--surface-card)] border border-[var(--border-subtle)]">
+                  <div
+                    className="h-full rounded-full bg-[var(--accent)] transition-all"
+                    style={{ width: `${focusPct}%` }}
+                  />
+                </div>
+                <div className="flex justify-between text-[11px] font-mono text-[var(--ink-muted)]">
+                  <span>
+                    Pickup {formatDurationCompact(live.focus.min_pickup_sec)}–
+                    {formatDurationCompact(live.focus.max_pickup_sec)}
+                  </span>
+                  <span>Hold ~{formatDurationCompact(live.focus.expected_hold_sec)}</span>
+                </div>
+              </SubtlePanel>
+
+              <SubtlePanel className="p-3 space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[var(--ink-muted)]">Typing Patience</span>
+                  <span className="font-mono font-semibold text-[var(--ink-primary)]">
+                    base {live.typing_patience_baseline.toFixed(2)}
+                  </span>
+                </div>
+                <div className="text-[11px] font-mono text-[var(--ink-muted)] flex flex-wrap gap-x-3 gap-y-0.5">
+                  <span>
+                    last:{' '}
+                    {latestDecision?.pacing_patience !== null &&
+                    latestDecision?.pacing_patience !== undefined
+                      ? latestDecision.pacing_patience.toFixed(2)
+                      : '—'}
+                  </span>
+                  <span>dwell: {latestDecision?.pacing_dwell ?? '—'}</span>
+                  <span>
+                    hold:{' '}
+                    {latestDecision?.hold_in_chat_sec !== null &&
+                    latestDecision?.hold_in_chat_sec !== undefined
+                      ? formatDurationCompact(latestDecision.hold_in_chat_sec)
+                      : '—'}
+                  </span>
+                </div>
+              </SubtlePanel>
+
+              <SubtlePanel className="p-3 space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[var(--ink-muted)]">Pending Work</span>
+                  <span className="font-mono font-semibold text-[var(--ink-primary)]">
+                    {live.pending_wakes.length} wake · {live.pending_drafts.length} draft
+                  </span>
+                </div>
+                <div className="text-[11px] font-mono text-[var(--ink-muted)]">
+                  {live.pending_burst
+                    ? `Settling ${live.pending_burst.message_count} msg(s)${live.pending_burst.extended_by_typing ? ' (peer typing)' : ''}`
+                    : nextWake
+                      ? `Next wake: ${formatCountdown(nextWake.wake_at) ?? 'soon'}${nextWake.quiet_hours_clamped ? ' (quiet hours)' : ''}`
+                      : 'No burst or wake queued'}
+                </div>
+              </SubtlePanel>
+            </div>
+
+            {/* Inline Quick Controls */}
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-subtle)]">
+              <div className="flex-1 min-w-[240px] flex items-center gap-2">
+                <TextInput
+                  aria-label="Optional Block 4 steering hint"
+                  value={steeringHint}
+                  maxLength={MAX_STEERING_HINT_CHARS}
+                  onChange={(e) => setSteeringHint(e.target.value)}
+                  placeholder="Optional one-shot Block 4 steering hint (preserves prompt cache)…"
+                  className="h-8 text-xs"
+                  disabled={actionBusy !== null}
+                />
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="whitespace-nowrap shrink-0"
+                  icon={<Zap className="w-3.5 h-3.5" />}
+                  loading={actionBusy === 'wake'}
+                  disabled={actionBusy !== null || wakeDisabledReason !== null}
+                  title={wakeDisabledReason ?? 'Trigger immediate turn (bypasses quiet hours)'}
+                  onClick={() => void handleForceWake()}
+                >
+                  Force Wake
+                </Button>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="whitespace-nowrap shrink-0"
+                  icon={<Square className="w-3.5 h-3.5" />}
+                  disabled={actionBusy !== null || !hasCancelableWork}
+                  title="Cancel burst, pending wake, in-flight turn, and optionally outbound job without pausing"
+                  onClick={() => {
+                    setCancelOutboundJob(true);
+                    setCancelModalOpen(true);
+                  }}
+                >
+                  Cancel Turn
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="whitespace-nowrap shrink-0"
+                  icon={<Trash2 className="w-3.5 h-3.5" />}
+                  loading={actionBusy === 'evict'}
+                  disabled={actionBusy !== null || !live.warm_session}
+                  title="Clears Envoy's warm prompt-cache session so the next turn runs a cold wake (rebuilds Block 2 style, memory, and policy)"
+                  onClick={() => void handleEvictSession()}
+                >
+                  Evict Session
+                </Button>
+              </div>
+            </div>
+          </CardBody>
+        </Card>
+      ) : null}
+
+      {/* Responsive 60/40 Split (ADR 0009 §3 Option A) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Left Column (~60%): Stealth Chat Stream + Inline Shadow Draft Review */}
+        <div className="lg:col-span-7 space-y-5">
+          <Card>
+            <CardHeader
+              title="Stealth Chat Stream"
+              description="Read strictly from tg-cadence's local mirror — zero read receipts and zero takeover side effects."
+              actions={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={masked ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  onClick={() => setMasked((v) => !v)}
+                >
+                  {masked ? 'Reveal' : 'Mask'}
+                </Button>
+              }
+            />
+            <CardBody className="space-y-3">
+              {messagesError && live?.connector.reachable !== false ? (
+                <Banner tone="danger">{messagesError}</Banner>
+              ) : null}
+
+              {hasMoreOlder ? (
+                <div className="flex justify-center">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    loading={loadingOlder}
+                    onClick={() => void handleLoadOlder()}
+                  >
+                    Load older messages
+                  </Button>
+                </div>
+              ) : null}
+
+              {messages.length === 0 && !activeOutboundJob ? (
+                <EmptyState
+                  title={
+                    live?.connector.reachable === false
+                      ? 'Connector offline'
+                      : 'No mirrored messages yet'
+                  }
+                  description={
+                    live?.connector.reachable === false
+                      ? 'Stealth chat history requires tg-cadence /mcp/ro. Envoy-local state and controls above remain active.'
+                      : messagesError
+                        ? 'Unable to reach tg-cadence /mcp/ro read_chat right now.'
+                        : 'Once messages arrive in tg-cadence, they will appear here without emitting read receipts.'
+                  }
+                />
+              ) : (
+                <div
+                  ref={chatScrollRef}
+                  className="max-h-[540px] overflow-y-auto pr-1.5 space-y-2.5"
+                >
+                  {messages.map((msg) => {
+                    const enrich = msg.media_enrichment;
+                    return (
+                      <div
+                        key={msg.msg_id}
+                        className={`max-w-[88%] rounded-lg border px-3 py-2 space-y-1.5 ${originBubbleClasses(msg.origin)}`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)]">
+                          <div className="flex items-center gap-1.5">
+                            <Badge
+                              tone={
+                                msg.origin === 'daemon'
+                                  ? 'accent'
+                                  : msg.origin === 'human'
+                                    ? 'warn'
+                                    : 'neutral'
+                              }
+                            >
+                              {originLabel(msg.origin)}
+                            </Badge>
+                            <span className="font-mono">#{msg.msg_id}</span>
+                            {msg.reply_to_msg_id ? (
+                              <span className="font-mono">↩ #{msg.reply_to_msg_id}</span>
+                            ) : null}
+                          </div>
+                          <div className="flex items-center gap-1.5 font-mono">
+                            {msg.edited_at ? <span>edited</span> : null}
+                            {msg.deleted_at ? <span>deleted</span> : null}
+                            <span>{formatUnixTime(msg.timestamp)}</span>
+                          </div>
+                        </div>
+
+                        <div
+                          className={`text-xs whitespace-pre-wrap break-words leading-relaxed transition ${
+                            masked ? 'blur-sm select-none cursor-pointer' : ''
+                          }`}
+                          onClick={masked ? () => setMasked(false) : undefined}
+                          title={masked ? 'Click to reveal chat stream' : undefined}
+                        >
+                          {msg.text && msg.text.trim().length > 0 ? (
+                            msg.text
+                          ) : msg.media_type ? (
+                            <span className="italic text-[var(--ink-muted)]">
+                              [{msg.media_type}
+                              {msg.media_meta?.file_name ? `: ${msg.media_meta.file_name}` : ''}]
+                            </span>
+                          ) : (
+                            <span className="italic text-[var(--ink-muted)]">(empty message)</span>
+                          )}
+                        </div>
+
+                        {enrich ? (
+                          <div
+                            className={`rounded border border-[var(--border-subtle)] bg-[var(--surface-subtle)]/70 px-2.5 py-1.5 text-[11px] space-y-1 ${
+                              masked ? 'blur-sm select-none' : ''
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5 text-[var(--ink-muted)]">
+                              <Sparkles className="w-3 h-3" />
+                              <span className="font-medium">
+                                {enrich.media_type ?? msg.media_type ?? 'media'}
+                              </span>
+                              {enrich.duration_sec ? (
+                                <span className="font-mono">
+                                  {formatDurationCompact(enrich.duration_sec)}
+                                </span>
+                              ) : null}
+                              {enrich.tone_note ? (
+                                <Badge tone="neutral">tone: {enrich.tone_note}</Badge>
+                              ) : null}
+                            </div>
+                            {enrich.transcript ? (
+                              <div className="text-[var(--ink-primary)]">
+                                <span className="text-[var(--ink-muted)]">Transcript: </span>
+                                {enrich.transcript}
+                              </div>
+                            ) : null}
+                            {enrich.summary_text ? (
+                              <div className="text-[var(--ink-primary)]">
+                                <span className="text-[var(--ink-muted)]">Summary: </span>
+                                {enrich.summary_text}
+                              </div>
+                            ) : null}
+                            {enrich.extracted_text ? (
+                              <div className="text-[var(--ink-primary)] line-clamp-3">
+                                <span className="text-[var(--ink-muted)]">Extracted: </span>
+                                {enrich.extracted_text}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+
+                        {msg.reactions && msg.reactions.length > 0 ? (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {msg.reactions.map((r, i) => (
+                              <span
+                                key={i}
+                                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px]"
+                              >
+                                {r.emoticon}
+                                {r.count && r.count > 1 ? <span>{r.count}</span> : null}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+
+                  {/* Active outbound job sending indicator (scrolls naturally at bottom of stream) */}
+                  {activeOutboundJob ? (
+                    <div className="ml-auto max-w-[88%] rounded-lg border border-dashed border-[var(--accent-border)] bg-[var(--accent-soft)]/50 px-3 py-2 space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <Badge tone="ok">Sending ({activeOutboundJob.status})…</Badge>
+                        <span className="font-mono text-[var(--ink-muted)]">
+                          {activeOutboundJob.job_id}
+                        </span>
+                      </div>
+                      {activeOutboundJob.bubbles && activeOutboundJob.bubbles.length > 0 ? (
+                        <div
+                          className={`text-xs space-y-1 ${masked ? 'blur-sm select-none' : ''}`}
+                        >
+                          {activeOutboundJob.bubbles.map((b, i) => (
+                            <p key={i} className="whitespace-pre-wrap">
+                              {b}
+                            </p>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              )}
+
+              {/* Last aborted draft callout */}
+              {lastAbortedDraft ? (
+                <Banner tone="warn">
+                  <div className="space-y-1 text-xs">
+                    <div className="font-medium">
+                      Last outbound draft aborted ({lastAbortedDraft.status ?? 'aborted'})
+                    </div>
+                    {lastAbortedDraft.unsent_bubbles && lastAbortedDraft.unsent_bubbles.length > 0 ? (
+                      <div className={masked ? 'blur-sm select-none' : ''}>
+                        Unsent: {lastAbortedDraft.unsent_bubbles.join(' / ')}
+                      </div>
+                    ) : null}
+                  </div>
+                </Banner>
+              ) : null}
+            </CardBody>
+          </Card>
+
+          {/* Inline Shadow Draft Review Card(s) */}
+          {live && live.pending_drafts.length > 0 ? (
+            <div className="space-y-3">
+              {live.pending_drafts.map((draft) => (
+                <DraftReviewCard
+                  key={draft.draft_id}
+                  draft={draft}
+                  busy={draftBusyId === draft.draft_id}
+                  onApprove={handleApproveDraft}
+                  onDiscard={handleDiscardDraft}
+                />
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        {/* Right Column (~40%): Recent Turn Decision Log + Pending Wakes & Active Directives */}
+        <div className="lg:col-span-5 space-y-5">
+          {/* Recent Turn Decision Log */}
+          <Card>
+            <CardHeader
+              title="Recent Turn Decisions"
+              description="Last 10 recorded turns from turn_telemetry."
+              actions={
+                live?.prompt_snapshot_available ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={<ArrowUpRight className="w-3.5 h-3.5" />}
+                    onClick={onJumpToPrompt}
+                  >
+                    View in Prompt Inspector
+                  </Button>
+                ) : null
+              }
+            />
+            <CardBody className="space-y-3">
+              {live?.last_error ? (
+                <Banner tone="danger">
+                  <div className="flex items-start gap-2 text-xs">
+                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-medium">
+                        Last turn error
+                        {live.last_error_at ? ` · ${formatShortTimestamp(live.last_error_at)}` : ''}
+                      </div>
+                      <div className="font-mono text-[11px] break-all">{live.last_error}</div>
+                    </div>
+                  </div>
+                </Banner>
+              ) : null}
+
+              {live?.last_noop_reason ? (
+                <SubtlePanel className="p-2.5 text-xs space-y-0.5">
+                  <div className="flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+                    <span className="inline-flex items-center gap-1 font-medium">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      Last noop reason
+                    </span>
+                    {live.last_noop_at ? (
+                      <span className="font-mono">{formatShortTimestamp(live.last_noop_at)}</span>
+                    ) : null}
+                  </div>
+                  <div className="text-[var(--ink-primary)]">{live.last_noop_reason}</div>
+                </SubtlePanel>
+              ) : null}
+
+              {!live || live.recent_decisions.length === 0 ? (
+                <div className="py-6 text-center text-xs text-[var(--ink-muted)]">
+                  No turns recorded for this contact yet.
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {live.recent_decisions.map((d, idx) => (
+                    <div key={d.id ?? idx} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <Badge
+                            tone={
+                              d.terminal_action === 'sent'
+                                ? 'ok'
+                                : d.terminal_action === 'shadow_draft'
+                                  ? 'override'
+                                  : d.terminal_action === 'escalated'
+                                    ? 'warn'
+                                    : 'neutral'
+                            }
+                          >
+                            {d.terminal_action}
+                          </Badge>
+                          <span className="text-[11px] font-mono text-[var(--ink-muted)]">
+                            {d.latency_ms}ms · {d.tool_rounds}r
+                          </span>
+                        </div>
+                        <span className="text-[11px] font-mono text-[var(--ink-muted)]">
+                          {d.created_at ? formatShortTimestamp(d.created_at) : '—'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono text-[var(--ink-muted)]">
+                        <span>
+                          cache{' '}
+                          {formatCacheHitPct(
+                            d.input_tokens,
+                            d.cache_creation_input_tokens,
+                            d.cache_read_input_tokens,
+                          )}
+                        </span>
+                        {d.focus_after !== null && d.focus_after !== undefined ? (
+                          <span>focus {d.focus_after.toFixed(2)}</span>
+                        ) : null}
+                        {d.hold_in_chat_sec !== null && d.hold_in_chat_sec !== undefined ? (
+                          <span>hold {formatDurationCompact(d.hold_in_chat_sec)}</span>
+                        ) : null}
+                        {d.pacing_dwell ? <span>dwell {d.pacing_dwell}</span> : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardBody>
+          </Card>
+
+          {/* Pending Wakes & Active Directives Peek */}
+          <Card>
+            <CardHeader
+              title="Pending Wakes & Active Directives"
+              description="Scheduled wake queue (showing quiet-hours clamping) and active mission directives."
+            />
+            <CardBody className="space-y-4">
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                  Pending Wakes ({live?.pending_wakes.length ?? 0})
+                </div>
+                {!live || live.pending_wakes.length === 0 ? (
+                  <div className="text-xs text-[var(--ink-muted)]">No pending wakes scheduled.</div>
+                ) : (
+                  <div className="space-y-2">
+                    {live.pending_wakes.map((w, idx) => (
+                      <SubtlePanel key={w.id ?? idx} className="p-2.5 space-y-1 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <Badge tone={w.quiet_hours_clamped ? 'warn' : 'accent'}>
+                              {w.urgency}
+                            </Badge>
+                            <span className="font-mono text-[11px]">{w.reason}</span>
+                          </div>
+                          <span className="font-mono font-medium">
+                            {formatCountdown(w.wake_at) ?? formatShortTimestamp(w.wake_at)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-mono text-[var(--ink-muted)] flex flex-wrap gap-x-3">
+                          <span>wake: {formatShortTimestamp(w.wake_at)}</span>
+                          {w.quiet_hours_clamped && w.raw_wake_at ? (
+                            <span className="text-[var(--warn-ink)]">
+                              clamped from {formatShortTimestamp(w.raw_wake_at)}
+                            </span>
+                          ) : null}
+                        </div>
+                      </SubtlePanel>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2 pt-3 border-t border-[var(--border-subtle)]">
+                <div className="text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                  Active Directives ({live?.active_directives.length ?? 0})
+                </div>
+                {!live || live.active_directives.length === 0 ? (
+                  <div className="text-xs text-[var(--ink-muted)]">No active directives.</div>
+                ) : (
+                  <div className="space-y-2">
+                    {live.active_directives.map((dir) => (
+                      <SubtlePanel key={dir.directive_id} className="p-2.5 space-y-1 text-xs">
+                        <div className="text-[var(--ink-primary)] leading-snug">
+                          {dir.instruction}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {dir.one_shot ? <Badge tone="accent">one_shot</Badge> : null}
+                          {dir.wrap_up_only ? <Badge tone="warn">wrap_up_only</Badge> : null}
+                          {dir.deadline_at ? (
+                            <Badge tone="neutral" mono>
+                              due {formatShortTimestamp(dir.deadline_at)}
+                            </Badge>
+                          ) : null}
+                        </div>
+                      </SubtlePanel>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </CardBody>
+          </Card>
+        </div>
+      </div>
+      <Modal
+        open={cancelModalOpen}
+        onClose={() => setCancelModalOpen(false)}
+        title="Cancel active turn & pending work?"
+        description="Stops any in-flight LLM turn, unsettled incoming burst, and pending scheduled wakes for this contact without pausing future autonomy."
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setCancelModalOpen(false)}>
+              Keep Running
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={actionBusy === 'cancel'}
+              onClick={() => void handleCancelTurn()}
+            >
+              Cancel Turn
+            </Button>
+          </>
+        }
+      >
+        <label className="inline-flex items-start gap-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={cancelOutboundJob}
+            onChange={(e) => setCancelOutboundJob(e.target.checked)}
+            className="mt-0.5 rounded border-[var(--border-strong)]"
+          />
+          <span>
+            Also cancel any active <code className="font-mono">tg-cadence</code> outbound typing /
+            sending job
+          </span>
+        </label>
+      </Modal>
+    </div>
+  );
+}
