@@ -14,6 +14,8 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.state.PolicyOverride;
 import com.impatient0.envoy.state.PolicyOverrideRepository;
+import com.impatient0.envoy.state.ShadowDraft;
+import com.impatient0.envoy.state.ShadowDraftRepository;
 import jakarta.servlet.http.Cookie;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -70,6 +72,9 @@ class AdminRestApiIntegrationTest {
 
     @Autowired
     private PolicyLoader policyLoader;
+
+    @Autowired
+    private ShadowDraftRepository shadowDraftRepository;
 
     @Test
     void endToEndCookieWorkflowContactsPoliciesQuarantineReloadAndExport() throws Exception {
@@ -219,6 +224,59 @@ class AdminRestApiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.policy_overrides_count").value(1))
                 .andExpect(jsonPath("$.quarantined_overrides_count").value(0));
+    }
+
+    @Test
+    void liveMonitorAndDraftEndpointsResolveCleanlyInSpringBootContext() throws Exception {
+        String draftId = "it-draft-5502";
+        shadowDraftRepository.insert(new ShadowDraft(
+                draftId, 5502L, "[\"hello there\"]", "review", "pending", 100L, Instant.now(), null));
+
+        // 1. Global live summary & per-contact live view (degrades gracefully without tg-cadence)
+        mockMvc.perform(get("/admin/api/live/summary")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pending_drafts[?(@.draft_id=='" + draftId + "')]").isNotEmpty());
+
+        mockMvc.perform(get("/admin/api/contacts/5502/live")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_id").value(5502))
+                .andExpect(jsonPath("$.connector.reachable").value(false))
+                .andExpect(jsonPath("$.pending_drafts[0].draft_id").value(draftId));
+
+        // 2. Wake on default ignore contact -> 409 contact_ignored
+        mockMvc.perform(post("/admin/api/contacts/5502/wake")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("contact_ignored"));
+
+        // 3. Cancel turn & evict session
+        mockMvc.perform(post("/admin/api/contacts/5502/cancel-turn")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_id").value(5502));
+
+        mockMvc.perform(delete("/admin/api/contacts/5502/session")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.evicted").value(false));
+
+        // 4. Draft discard, duplicate discard -> 409, missing draft -> 404
+        mockMvc.perform(delete("/admin/api/drafts/" + draftId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("discarded"));
+
+        mockMvc.perform(delete("/admin/api/drafts/" + draftId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("draft_already_resolved"));
+
+        mockMvc.perform(post("/admin/api/drafts/does-not-exist/approve")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("draft_not_found"));
     }
 
     private static String extractCookieValue(String setCookieHeader) {

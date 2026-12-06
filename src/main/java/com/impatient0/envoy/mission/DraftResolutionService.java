@@ -129,9 +129,9 @@ public class DraftResolutionService {
         }
         String cleanId = draftId.strip();
         ShadowDraft draft = shadowDraftRepository.findById(cleanId)
-                .orElseThrow(() -> new IllegalArgumentException("Shadow draft not found: " + cleanId));
+                .orElseThrow(() -> new DraftNotFoundException("Shadow draft not found: " + cleanId));
         if (!"pending".equals(draft.status())) {
-            throw new IllegalStateException("Shadow draft " + cleanId + " is already " + draft.status());
+            throw new DraftAlreadyResolvedException("Shadow draft " + cleanId + " is already " + draft.status());
         }
 
         List<String> effectiveBubbles = resolveBubbles(draft.bubblesJson(), editedBubbles);
@@ -152,7 +152,7 @@ public class DraftResolutionService {
 
         int updated = shadowDraftRepository.resolve(cleanId, "approved", clock.instant());
         if (updated == 0) {
-            throw new IllegalStateException("Shadow draft " + cleanId + " was resolved concurrently");
+            throw new DraftAlreadyResolvedException("Shadow draft " + cleanId + " was resolved concurrently");
         }
         resolveActiveOneShotDirectives(draft.chatId(), queued);
         return new ApproveDraftResult(
@@ -187,10 +187,13 @@ public class DraftResolutionService {
         }
         String cleanId = draftId.strip();
         ShadowDraft draft = shadowDraftRepository.findById(cleanId)
-                .orElseThrow(() -> new IllegalArgumentException("Shadow draft not found: " + cleanId));
+                .orElseThrow(() -> new DraftNotFoundException("Shadow draft not found: " + cleanId));
+        if (!"pending".equals(draft.status())) {
+            throw new DraftAlreadyResolvedException("Shadow draft " + cleanId + " is already " + draft.status());
+        }
         int updated = shadowDraftRepository.resolve(cleanId, "discarded", clock.instant());
         if (updated == 0) {
-            throw new IllegalStateException("Shadow draft " + cleanId + " is already " + draft.status());
+            throw new DraftAlreadyResolvedException("Shadow draft " + cleanId + " was resolved concurrently");
         }
         return new DiscardDraftResult(cleanId, draft.chatId(), "discarded");
     }
@@ -239,4 +242,24 @@ public class DraftResolutionService {
             @JsonProperty("draft_id") String draftId,
             @JsonProperty("chat_id") long chatId,
             @JsonProperty("status") String status) {}
+
+    /**
+     * Subclass of {@link IllegalArgumentException} preserving existing {@code /mcp} exception
+     * contracts while letting Admin REST map missing drafts to HTTP {@code 404} (ADR 0009 §3).
+     */
+    public static final class DraftNotFoundException extends IllegalArgumentException {
+        public DraftNotFoundException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Subclass of {@link IllegalStateException} preserving existing {@code /mcp} exception
+     * contracts while letting Admin REST map already-resolved drafts to HTTP {@code 409} (ADR 0009 §3).
+     */
+    public static final class DraftAlreadyResolvedException extends IllegalStateException {
+        public DraftAlreadyResolvedException(String message) {
+            super(message);
+        }
+    }
 }

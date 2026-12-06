@@ -1,7 +1,9 @@
 package com.impatient0.envoy.admin;
 
 import com.impatient0.envoy.mcp.TgCadenceToolException;
+import com.impatient0.envoy.mission.LiveContactService;
 import com.impatient0.envoy.policy.PolicyValidationException;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -48,8 +50,36 @@ public class AdminExceptionHandler {
         return errorResponse(HttpStatus.BAD_GATEWAY, ex.getMessage());
     }
 
+    // ADR 0009 §3: Semantic 404 / 409 error envelope with optional machine-readable "code" field.
+    @ExceptionHandler(AdminNotFoundException.class)
+    public ResponseEntity<Map<String, String>> handleNotFound(AdminNotFoundException ex) {
+        return errorResponse(HttpStatus.NOT_FOUND, ex.getMessage(), ex.code());
+    }
+
+    @ExceptionHandler(AdminConflictException.class)
+    public ResponseEntity<Map<String, String>> handleConflict(AdminConflictException ex) {
+        return errorResponse(HttpStatus.CONFLICT, ex.getMessage(), ex.code());
+    }
+
+    @ExceptionHandler(LiveContactService.LiveControlConflictException.class)
+    public ResponseEntity<Map<String, String>> handleLiveControlConflict(
+            LiveContactService.LiveControlConflictException ex) {
+        return errorResponse(HttpStatus.CONFLICT, ex.getMessage(), ex.code());
+    }
+
     private static ResponseEntity<Map<String, String>> errorResponse(HttpStatus status, String message) {
+        return errorResponse(status, message, null);
+    }
+
+    private static ResponseEntity<Map<String, String>> errorResponse(
+            HttpStatus status, String message, String code) {
         String safeMessage = (message == null || message.isBlank()) ? status.getReasonPhrase() : message;
+        if (code != null && !code.isBlank()) {
+            Map<String, String> body = new LinkedHashMap<>();
+            body.put("error", safeMessage);
+            body.put("code", code.strip());
+            return ResponseEntity.status(status).body(body);
+        }
         return ResponseEntity.status(status).body(Map.of("error", safeMessage));
     }
 }
