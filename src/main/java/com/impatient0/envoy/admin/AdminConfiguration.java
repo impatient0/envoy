@@ -1,5 +1,16 @@
 package com.impatient0.envoy.admin;
 
+import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
+import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
+import com.impatient0.envoy.pacing.PacingAutoFitService;
+import com.impatient0.envoy.pacing.PacingSessionCleaner;
+import com.impatient0.envoy.pacing.PacingSufficiencyEvaluator;
+import com.impatient0.envoy.pacing.PacingWorkbenchService;
+import com.impatient0.envoy.policy.PolicyCatalogProvider;
+import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.runner.RunnerProperties;
+import com.impatient0.envoy.simulator.OfflinePacingSimulator;
+import com.impatient0.envoy.state.ContactSettingsService;
 import jakarta.servlet.DispatcherType;
 import java.time.Clock;
 import java.util.EnumSet;
@@ -9,10 +20,11 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Spring wiring for Envoy's authenticated {@code /admin/api/**} security filter, session signer,
- * and login rate limiter (ADR 0007 §5).
+ * login rate limiter, and Pacing Workbench services (ADR 0007 §5, ADR 0008 §4).
  */
 @Configuration
 @EnableConfigurationProperties(EnvoyAdminProperties.class)
@@ -27,6 +39,49 @@ public class AdminConfiguration {
     @Bean
     public AdminLoginRateLimiter adminLoginRateLimiter(ObjectProvider<Clock> clockProvider) {
         return new AdminLoginRateLimiter(clockProvider.getIfAvailable(Clock::systemUTC));
+    }
+
+    @Bean
+    public PacingSessionCleaner pacingSessionCleaner() {
+        return new PacingSessionCleaner();
+    }
+
+    @Bean
+    public PacingSufficiencyEvaluator pacingSufficiencyEvaluator() {
+        return new PacingSufficiencyEvaluator();
+    }
+
+    @Bean
+    public PacingAutoFitService pacingAutoFitService() {
+        return new PacingAutoFitService(new OfflinePacingSimulator());
+    }
+
+    @Bean
+    public PacingWorkbenchService pacingWorkbenchService(
+            ObjectProvider<TgCadenceReadOnlyOperations> readOnlyOpsProvider,
+            ObjectProvider<TgCadenceMcpProperties> cadencePropertiesProvider,
+            ObjectProvider<PolicyCatalogProvider> catalogProviderProvider,
+            ObjectProvider<PolicyLoader> policyLoaderProvider,
+            ObjectProvider<ContactSettingsService> contactSettingsServiceProvider,
+            PacingSessionCleaner sessionCleaner,
+            PacingSufficiencyEvaluator sufficiencyEvaluator,
+            PacingAutoFitService autoFitService,
+            ObjectProvider<RunnerProperties> runnerPropertiesProvider,
+            ObjectProvider<JsonMapper> jsonMapperProvider,
+            ObjectProvider<Clock> clockProvider) {
+        return new PacingWorkbenchService(
+                readOnlyOpsProvider.getIfAvailable(),
+                cadencePropertiesProvider.getIfAvailable(),
+                catalogProviderProvider.getIfAvailable(),
+                policyLoaderProvider.getIfAvailable(PolicyLoader::new),
+                contactSettingsServiceProvider.getIfAvailable(),
+                new OfflinePacingSimulator(),
+                sessionCleaner,
+                sufficiencyEvaluator,
+                autoFitService,
+                runnerPropertiesProvider.getIfAvailable(RunnerProperties::new),
+                jsonMapperProvider.getIfAvailable(() -> JsonMapper.builder().build()),
+                clockProvider.getIfAvailable(Clock::systemUTC));
     }
 
     @Bean

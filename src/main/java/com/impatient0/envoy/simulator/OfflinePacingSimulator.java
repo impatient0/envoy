@@ -49,7 +49,8 @@ public final class OfflinePacingSimulator {
 
     public static final long DEFAULT_HUMAN_SESSION_CAP_SEC = 86_400L;
     private static final int REPLY_TURN_GAP_SEC = 60;
-    private static final List<String> DEFAULT_SYNTHETIC_BUBBLES = List.of("Got it, sounds good.");
+    private static final List<ReplyBubble> DEFAULT_SYNTHETIC_BUBBLES =
+            List.of(new ReplyBubble("Got it, sounds good.", 20, false));
 
     // Mirror tg-cadence motor-only reading pause & typing bounds (ADR 0004 §3, ADR 0005 §1).
     private static final double READING_CHARS_PER_SEC_MIN = 15.0;
@@ -75,6 +76,109 @@ public final class OfflinePacingSimulator {
             Objects.requireNonNull(report, "report must not be null");
             Objects.requireNonNull(trace, "trace must not be null");
         }
+    }
+
+    public record PooledSimulationResult(
+            double[] replyDelaysSec,
+            int simulatedTurns,
+            double onlineDutyCycle,
+            int inChatTurns,
+            int warmTurns,
+            int coldTurns,
+            int quietClampedTurns,
+            QuantileStats humanBaselineReplySec) {
+
+        public PooledSimulationResult {
+            replyDelaysSec = replyDelaysSec == null ? new double[0] : replyDelaysSec;
+        }
+    }
+
+    /**
+     * Fast pooled multi-seed simulation across {@code seed..seed+poolSeeds-1} using an already-composed
+     * {@link PolicyCatalog} without building per-turn {@link SimulationTrace} objects (ADR 0008 §3).
+     */
+    public PooledSimulationResult simulatePooled(
+            TraceDataset dataset,
+            PolicyCatalog composedCatalog,
+            SimulationConfig baseConfig,
+            int poolSeeds) {
+        Objects.requireNonNull(dataset, "dataset must not be null");
+        Objects.requireNonNull(composedCatalog, "composedCatalog must not be null");
+        Objects.requireNonNull(baseConfig, "baseConfig must not be null");
+        if (poolSeeds <= 0) {
+            throw new IllegalArgumentException("poolSeeds must be positive: " + poolSeeds);
+        }
+
+        PolicyResolver resolver = new PolicyResolver(composedCatalog);
+        List<ResolvedContact> activeContacts = new ArrayList<>();
+        for (ContactTrace contact : dataset.contacts()) {
+            ResolvedPolicy policy = resolver.resolve(contact.chatId(), contact.tags());
+            if (baseConfig.includeNonAutonomous() || policy.mode() == PolicyMode.AUTONOMOUS) {
+                activeContacts.add(new ResolvedContact(contact, policy));
+            }
+        }
+        activeContacts.sort(Comparator.comparingLong(c -> c.contact().chatId()));
+
+        List<ContactTrace> baselineContacts = activeContacts.isEmpty()
+                ? dataset.contacts()
+                : activeContacts.stream().map(ResolvedContact::contact).toList();
+        QuantileStats humanBaseline = extractHumanBaseline(
+                baselineContacts, baseConfig.humanBaselineSessionCapSec(), baseConfig.sessionGapSec());
+
+        long baseMinTsMs = Long.MAX_VALUE;
+        long baseMaxTsMs = Long.MIN_VALUE;
+        for (ResolvedContact rc : activeContacts) {
+            for (TraceMessage msg : rc.contact().messages()) {
+                long ms = msg.timestampSec() * 1000L;
+                if (ms < baseMinTsMs) {
+                    baseMinTsMs = ms;
+                }
+                if (ms > baseMaxTsMs) {
+                    baseMaxTsMs = ms;
+                }
+            }
+        }
+
+        List<Double> pooledDelays = new ArrayList<>();
+        int totalTurns = 0;
+        double dutySum = 0.0;
+        int inChat = 0;
+        int warm = 0;
+        int cold = 0;
+        int quietClamped = 0;
+
+        for (int k = 0; k < poolSeeds; k++) {
+            SimulationConfig seedCfg = baseConfig.withSeed(baseConfig.seed() + k);
+            ScenarioExecution exec = runSingleScenario(
+                    activeContacts,
+                    composedCatalog,
+                    seedCfg,
+                    "pool-" + k,
+                    baseMinTsMs,
+                    baseMaxTsMs,
+                    false);
+            pooledDelays.addAll(exec.rawReplyDelaysSec());
+            totalTurns += exec.simulatedTurns();
+            dutySum += exec.onlineDutyCycle();
+            inChat += exec.inChatTurns();
+            warm += exec.warmTurns();
+            cold += exec.coldTurns();
+            quietClamped += exec.quietClampedTurns();
+        }
+
+        double[] delaysArr = new double[pooledDelays.size()];
+        for (int i = 0; i < pooledDelays.size(); i++) {
+            delaysArr[i] = pooledDelays.get(i);
+        }
+        return new PooledSimulationResult(
+                delaysArr,
+                totalTurns,
+                dutySum / poolSeeds,
+                inChat,
+                warm,
+                cold,
+                quietClamped,
+                humanBaseline);
     }
 
     public SimulationReport simulate(
@@ -144,7 +248,7 @@ public final class OfflinePacingSimulator {
         for (ContactTrace contact : dataset.contacts()) {
             // ADR 0007 §1: Resolve policy uniformly through the composed PolicyCatalog (including policy_overrides).
             ResolvedPolicy policy = resolver.resolve(contact.chatId(), contact.tags());
-            if (policy.mode() == PolicyMode.AUTONOMOUS) {
+            if (baseConfig.includeNonAutonomous() || policy.mode() == PolicyMode.AUTONOMOUS) {
                 activeContacts.add(new ResolvedContact(contact, policy));
             }
         }
@@ -153,7 +257,8 @@ public final class OfflinePacingSimulator {
         List<ContactTrace> baselineContacts = activeContacts.isEmpty()
                 ? dataset.contacts()
                 : activeContacts.stream().map(ResolvedContact::contact).toList();
-        QuantileStats humanBaseline = extractHumanBaseline(baselineContacts, baseConfig.humanBaselineSessionCapSec());
+        QuantileStats humanBaseline = extractHumanBaseline(
+                baselineContacts, baseConfig.humanBaselineSessionCapSec(), baseConfig.sessionGapSec());
 
         long baseMinTsMs = Long.MAX_VALUE;
         long baseMaxTsMs = Long.MIN_VALUE;
@@ -179,7 +284,8 @@ public final class OfflinePacingSimulator {
                     baseConfig.withDwellOverride(spec.dwellOverride()),
                     spec.label(),
                     baseMinTsMs,
-                    baseMaxTsMs);
+                    baseMaxTsMs,
+                    true);
             executions.add(exec);
             if (exec.spanMs() > maxObservedSpanMs) {
                 maxObservedSpanMs = exec.spanMs();
@@ -203,12 +309,11 @@ public final class OfflinePacingSimulator {
             List<PeerMessagePoint> peerPoints = new ArrayList<>();
             for (TraceMessage msg : contact.messages()) {
                 if (!msg.isOutgoing()) {
-                    int charLen = msg.text() == null ? 0 : msg.text().length();
-                    peerPoints.add(new PeerMessagePoint(msg.msgId(), msg.timestampSec() * 1000L, charLen));
+                    peerPoints.add(new PeerMessagePoint(msg.msgId(), msg.timestampSec() * 1000L, msg.charLen()));
                 }
             }
             List<HumanReplyPoint> humanReplies = extractHumanReplyPoints(
-                    contact, baseConfig.humanBaselineSessionCapSec());
+                    contact, baseConfig.humanBaselineSessionCapSec(), baseConfig.sessionGapSec());
             List<String> windows = policy.availabilityWindows().stream()
                     .map(AvailabilityWindow::toString)
                     .toList();
@@ -261,7 +366,8 @@ public final class OfflinePacingSimulator {
             SimulationConfig config,
             String label,
             long baseMinTsMs,
-            long baseMaxTsMs) {
+            long baseMaxTsMs,
+            boolean collectTrace) {
         Random rng = new Random(config.seed());
         PolicyCatalogProvider catalogProvider = PolicyCatalogProvider.staticCatalog(catalog);
         FocusPacingEngine focusEngine = new FocusPacingEngine(catalogProvider, rng::nextDouble);
@@ -275,7 +381,7 @@ public final class OfflinePacingSimulator {
         MetricAccumulator overall = new MetricAccumulator();
         Map<String, ProfileAccumulator> byProfile = new LinkedHashMap<>();
         List<OnlineInterval> onlineIntervals = new ArrayList<>();
-        List<ChatTrace> chatTraces = new ArrayList<>(activeContacts.size());
+        List<ChatTrace> chatTraces = collectTrace ? new ArrayList<>(activeContacts.size()) : List.of();
         long maxOnlineEndMs = baseMaxTsMs;
 
         for (ResolvedContact rc : activeContacts) {
@@ -285,20 +391,22 @@ public final class OfflinePacingSimulator {
                     policy.primaryTag(), k -> new ProfileAccumulator(k));
             profileAcc.chats++;
 
-            List<TurnTrace> chatTurns = new ArrayList<>();
-            List<FocusKnot> focusKnots = new ArrayList<>();
-            List<TimeInterval> chatInChatIntervals = new ArrayList<>();
-            List<TimeInterval> chatOnlineIntervals = new ArrayList<>();
+            List<TurnTrace> chatTurns = collectTrace ? new ArrayList<>() : List.of();
+            List<FocusKnot> focusKnots = collectTrace ? new ArrayList<>() : List.of();
+            List<TimeInterval> chatInChatIntervals = collectTrace ? new ArrayList<>() : List.of();
+            List<TimeInterval> chatOnlineIntervals = collectTrace ? new ArrayList<>() : List.of();
 
             List<PeerEvent> peerEvents = extractPeerEvents(contact.messages());
             if (peerEvents.isEmpty()) {
-                chatTraces.add(new ChatTrace(
-                        contact.chatId(),
-                        policy.primaryTag(),
-                        chatTurns,
-                        focusKnots,
-                        chatInChatIntervals,
-                        chatOnlineIntervals));
+                if (collectTrace) {
+                    chatTraces.add(new ChatTrace(
+                            contact.chatId(),
+                            policy.primaryTag(),
+                            chatTurns,
+                            focusKnots,
+                            chatInChatIntervals,
+                            chatOnlineIntervals));
+                }
                 continue;
             }
 
@@ -340,8 +448,10 @@ public final class OfflinePacingSimulator {
                     focusBeforeSettle = focusEngine.currentFocus(policy, contact.chatId(), settledAt);
                     focusAtSettle = focusEngine.recordPeerMessages(
                             policy, contact.chatId(), mergedEvents.size(), daemonInChatAtSettle, lastInChatSec, settledAt);
-                    focusKnots.add(new FocusKnot(
-                            settledAt.toEpochMilli(), focusBeforeSettle, focusAtSettle, "peer_message"));
+                    if (collectTrace) {
+                        focusKnots.add(new FocusKnot(
+                                settledAt.toEpochMilli(), focusBeforeSettle, focusAtSettle, "peer_message"));
+                    }
                     effectivePickupDelay = Duration.ZERO;
                     quietHoursClamped = false;
                     wakeAt = busyUntil;
@@ -351,8 +461,10 @@ public final class OfflinePacingSimulator {
                     focusBeforeSettle = focusEngine.currentFocus(policy, contact.chatId(), settledAt);
                     focusAtSettle = focusEngine.recordPeerMessages(
                             policy, contact.chatId(), mergedEvents.size(), daemonInChatAtSettle, lastInChatSec, settledAt);
-                    focusKnots.add(new FocusKnot(
-                            settledAt.toEpochMilli(), focusBeforeSettle, focusAtSettle, "peer_message"));
+                    if (collectTrace) {
+                        focusKnots.add(new FocusKnot(
+                                settledAt.toEpochMilli(), focusBeforeSettle, focusAtSettle, "peer_message"));
+                    }
                     effectivePickupDelay = focusEngine.samplePickupDelay(policy, focusAtSettle, daemonInChatAtSettle);
                     wakeAt = availabilityPlanner.planWake(policy, contact.chatId(), settledAt, effectivePickupDelay);
                     quietHoursClamped = wakeAt.isAfter(settledAt.plus(effectivePickupDelay));
@@ -385,8 +497,10 @@ public final class OfflinePacingSimulator {
                                 nextInChat,
                                 nextLastInChatSec,
                                 nextSettledAt);
-                        focusKnots.add(new FocusKnot(
-                                nextSettledAt.toEpochMilli(), nextFocusBefore, nextFocus, "peer_message"));
+                        if (collectTrace) {
+                            focusKnots.add(new FocusKnot(
+                                    nextSettledAt.toEpochMilli(), nextFocusBefore, nextFocus, "peer_message"));
+                        }
                         focusAtSettle = nextFocus;
                         Duration remaining = Duration.between(nextSettledAt, wakeAt);
                         Duration acceleratedDelay = focusEngine.acceleratePendingDelay(
@@ -407,7 +521,7 @@ public final class OfflinePacingSimulator {
                 double focusBeforeTurnStart = focusEngine.currentFocus(policy, contact.chatId(), turnStart);
                 double focusAtTurnStart = focusEngine.reconcileViewport(
                         policy, contact.chatId(), daemonInChatAtTurnStart, turnLastInChatSec, turnStart);
-                if (Math.abs(focusAtTurnStart - focusBeforeTurnStart) > 1e-9) {
+                if (collectTrace && Math.abs(focusAtTurnStart - focusBeforeTurnStart) > 1e-9) {
                     focusKnots.add(new FocusKnot(
                             turnStart.toEpochMilli(), focusBeforeTurnStart, focusAtTurnStart, "reconcile_turn_start"));
                 }
@@ -437,8 +551,8 @@ public final class OfflinePacingSimulator {
                     onlineStartAt = llmDoneAt;
                 }
 
-                List<String> outgoingBubbles = resolveOutgoingBubbles(mergedEvents);
-                Duration firstBubbleTyping = computeTypingDuration(outgoingBubbles.getFirst(), rng);
+                List<ReplyBubble> outgoingBubbles = resolveOutgoingBubbles(mergedEvents);
+                Duration firstBubbleTyping = computeTypingDuration(outgoingBubbles.getFirst().charLen(), rng);
                 Instant firstReplyAt;
                 if (config.overlapInChatTyping() && earlyReadEligible && daemonInChatAtTurnStart) {
                     long llmMs = llmLatency.toMillis();
@@ -456,10 +570,10 @@ public final class OfflinePacingSimulator {
                 }
                 Instant sendCompleteAt = firstReplyAt;
                 for (int b = 1; b < outgoingBubbles.size(); b++) {
-                    String bubble = outgoingBubbles.get(b);
+                    ReplyBubble bubble = outgoingBubbles.get(b);
                     sendCompleteAt = sendCompleteAt
-                            .plus(computeInterBubblePause(bubble, rng))
-                            .plus(computeTypingDuration(bubble, rng));
+                            .plus(computeInterBubblePause(bubble.charLen(), rng))
+                            .plus(computeTypingDuration(bubble.charLen(), rng));
                 }
 
                 appendTurnContext(rollingContext, mergedEvents, outgoingBubbles);
@@ -467,13 +581,15 @@ public final class OfflinePacingSimulator {
                 TurnPacingClassifier.PacingDecision decision = config.dwellOverride() != null
                         ? new TurnPacingClassifier.PacingDecision(
                                 config.dwellOverride(), TurnPacingClassifier.Level.NORMAL, false)
-                        : pacingClassifier.classify(contact.chatId(), rollingContext, outgoingBubbles);
+                        : classifyOutgoingBubbles(pacingClassifier, contact.chatId(), rollingContext, outgoingBubbles);
                 double dwellBoost = pacingClassifier.resolveDwellBoost(decision.dwell());
                 double patienceValue = pacingClassifier.resolvePatience(decision.patience(), policy.typingPatience());
                 double focusBeforeSend = focusEngine.currentFocus(policy, contact.chatId(), sendCompleteAt);
                 double nextFocus = focusEngine.recordOutboundSend(policy, contact.chatId(), dwellBoost, sendCompleteAt);
-                focusKnots.add(new FocusKnot(
-                        sendCompleteAt.toEpochMilli(), focusBeforeSend, nextFocus, "outbound_send"));
+                if (collectTrace) {
+                    focusKnots.add(new FocusKnot(
+                            sendCompleteAt.toEpochMilli(), focusBeforeSend, nextFocus, "outbound_send"));
+                }
                 double holdInChatSec = focusEngine.sampleHoldInChatSec(policy, nextFocus);
                 double offlineDelaySec = focusEngine.sampleOfflineDelaySec(policy, nextFocus);
 
@@ -495,7 +611,7 @@ public final class OfflinePacingSimulator {
                 lastInChatAt = viewportOpenUntil;
                 Instant onlineEndAt = viewportOpenUntil.plusMillis(Math.round(offlineDelaySec * 1000.0));
 
-                if (viewportOpenUntil.isAfter(sendCompleteAt)) {
+                if (collectTrace && viewportOpenUntil.isAfter(sendCompleteAt)) {
                     chatInChatIntervals.add(new TimeInterval(
                             sendCompleteAt.toEpochMilli(), viewportOpenUntil.toEpochMilli()));
                 }
@@ -504,64 +620,78 @@ public final class OfflinePacingSimulator {
                 long onlineEndMs = onlineEndAt.toEpochMilli();
                 if (onlineEndMs > onlineStartMs) {
                     onlineIntervals.add(new OnlineInterval(onlineStartMs, onlineEndMs));
-                    chatOnlineIntervals.add(new TimeInterval(onlineStartMs, onlineEndMs));
+                    if (collectTrace) {
+                        chatOnlineIntervals.add(new TimeInterval(onlineStartMs, onlineEndMs));
+                    }
                     if (onlineEndMs > maxOnlineEndMs) {
                         maxOnlineEndMs = onlineEndMs;
                     }
                 }
 
                 String regime = classifyRegime(quietHoursClamped, daemonInChatAtSettle, focusBeforeSettle);
-                chatTurns.add(new TurnTrace(
-                        chatTurns.size(),
-                        mergedEvents.size(),
-                        unreadChars,
-                        outgoingBubbles.size(),
-                        firstArrival.toEpochMilli(),
-                        lastArrival.toEpochMilli(),
-                        settledAt.toEpochMilli(),
-                        wakeAt.toEpochMilli(),
-                        turnStart.toEpochMilli(),
-                        effectivePickupDelay.toMillis() / 1000.0,
-                        quietHoursClamped,
-                        daemonInChatAtSettle,
-                        daemonInChatAtTurnStart,
-                        earlyReadEligible,
-                        readAt.toEpochMilli(),
-                        llmDoneAt.toEpochMilli(),
-                        typingStartAt.toEpochMilli(),
-                        firstReplyAt.toEpochMilli(),
-                        sendCompleteAt.toEpochMilli(),
-                        focusBeforeSettle,
-                        focusAtSettle,
-                        focusAtTurnStart,
-                        nextFocus,
-                        decision.dwell().name().toLowerCase(Locale.ROOT),
-                        dwellBoost,
-                        decision.patience().name().toLowerCase(Locale.ROOT),
-                        patienceValue,
-                        holdInChatSec,
-                        viewportOpenUntil.toEpochMilli(),
-                        offlineDelaySec,
-                        onlineStartMs,
-                        onlineEndMs,
-                        timeToReadSec,
-                        timeToFirstReplySec,
-                        regime));
+                switch (regime) {
+                    case "in_chat" -> overall.inChatTurns++;
+                    case "warm" -> overall.warmTurns++;
+                    case "cold" -> overall.coldTurns++;
+                    case "quiet_clamped" -> overall.quietClampedTurns++;
+                    default -> overall.coldTurns++;
+                }
+                if (collectTrace) {
+                    chatTurns.add(new TurnTrace(
+                            chatTurns.size(),
+                            mergedEvents.size(),
+                            unreadChars,
+                            outgoingBubbles.size(),
+                            firstArrival.toEpochMilli(),
+                            lastArrival.toEpochMilli(),
+                            settledAt.toEpochMilli(),
+                            wakeAt.toEpochMilli(),
+                            turnStart.toEpochMilli(),
+                            effectivePickupDelay.toMillis() / 1000.0,
+                            quietHoursClamped,
+                            daemonInChatAtSettle,
+                            daemonInChatAtTurnStart,
+                            earlyReadEligible,
+                            readAt.toEpochMilli(),
+                            llmDoneAt.toEpochMilli(),
+                            typingStartAt.toEpochMilli(),
+                            firstReplyAt.toEpochMilli(),
+                            sendCompleteAt.toEpochMilli(),
+                            focusBeforeSettle,
+                            focusAtSettle,
+                            focusAtTurnStart,
+                            nextFocus,
+                            decision.dwell().name().toLowerCase(Locale.ROOT),
+                            dwellBoost,
+                            decision.patience().name().toLowerCase(Locale.ROOT),
+                            patienceValue,
+                            holdInChatSec,
+                            viewportOpenUntil.toEpochMilli(),
+                            offlineDelaySec,
+                            onlineStartMs,
+                            onlineEndMs,
+                            timeToReadSec,
+                            timeToFirstReplySec,
+                            regime));
+                }
             }
 
-            chatTraces.add(new ChatTrace(
-                    contact.chatId(),
-                    policy.primaryTag(),
-                    chatTurns,
-                    focusKnots,
-                    chatInChatIntervals,
-                    chatOnlineIntervals));
+            if (collectTrace) {
+                chatTraces.add(new ChatTrace(
+                        contact.chatId(),
+                        policy.primaryTag(),
+                        chatTurns,
+                        focusKnots,
+                        chatInChatIntervals,
+                        chatOnlineIntervals));
+            }
         }
 
         long spanMs = (baseMinTsMs <= maxOnlineEndMs && baseMinTsMs != Long.MAX_VALUE)
                 ? (maxOnlineEndMs - baseMinTsMs)
                 : 0L;
-        double dutyCycle = computeMergedDutyCycle(onlineIntervals, baseMinTsMs, maxOnlineEndMs);
+        double dutyCycle = computeMergedDutyCycle(
+                onlineIntervals, baseMinTsMs, maxOnlineEndMs, config.excludedSpanMs());
 
         List<ProfileMetrics> profileMetrics = byProfile.values().stream()
                 .map(ProfileAccumulator::toMetrics)
@@ -577,6 +707,11 @@ public final class OfflinePacingSimulator {
                 QuantileStats.fromValues(overall.timeToReadSec),
                 QuantileStats.fromValues(overall.timeToFirstReplySec),
                 QuantileStats.fromValues(overall.inChatDwellSec),
+                overall.timeToFirstReplySec,
+                overall.inChatTurns,
+                overall.warmTurns,
+                overall.coldTurns,
+                overall.quietClampedTurns,
                 profileMetrics,
                 chatTraces);
     }
@@ -595,11 +730,17 @@ public final class OfflinePacingSimulator {
         return "cold";
     }
 
-    private static List<HumanReplyPoint> extractHumanReplyPoints(ContactTrace contact, long sessionCapSec) {
+    private static List<HumanReplyPoint> extractHumanReplyPoints(
+            ContactTrace contact, long sessionCapSec, long sessionGapSec) {
         List<HumanReplyPoint> replies = new ArrayList<>();
         boolean pendingPeerTurn = false;
         long lastPeerTs = 0L;
+        Long prevMsgTs = null;
         for (TraceMessage msg : contact.messages()) {
+            if (sessionGapSec > 0L && prevMsgTs != null && (msg.timestampSec() - prevMsgTs) >= sessionGapSec) {
+                pendingPeerTurn = false;
+            }
+            prevMsgTs = msg.timestampSec();
             if (!msg.isOutgoing()) {
                 lastPeerTs = msg.timestampSec();
                 pendingPeerTurn = true;
@@ -621,11 +762,21 @@ public final class OfflinePacingSimulator {
     }
 
     static QuantileStats extractHumanBaseline(List<ContactTrace> contacts, long sessionCapSec) {
+        return extractHumanBaseline(contacts, sessionCapSec, 0L);
+    }
+
+    static QuantileStats extractHumanBaseline(
+            List<ContactTrace> contacts, long sessionCapSec, long sessionGapSec) {
         List<Double> replyDelaysSec = new ArrayList<>();
         for (ContactTrace contact : contacts) {
             boolean pendingPeerTurn = false;
             long lastPeerTs = 0L;
+            Long prevMsgTs = null;
             for (TraceMessage msg : contact.messages()) {
+                if (sessionGapSec > 0L && prevMsgTs != null && (msg.timestampSec() - prevMsgTs) >= sessionGapSec) {
+                    pendingPeerTurn = false;
+                }
+                prevMsgTs = msg.timestampSec();
                 if (!msg.isOutgoing()) {
                     lastPeerTs = msg.timestampSec();
                     pendingPeerTurn = true;
@@ -650,7 +801,7 @@ public final class OfflinePacingSimulator {
             if (msg.isOutgoing()) {
                 continue;
             }
-            List<String> replyBubbles = new ArrayList<>();
+            List<ReplyBubble> replyBubbles = new ArrayList<>();
             Long lastReplyTs = null;
             for (int j = i + 1; j < messages.size(); j++) {
                 TraceMessage next = messages.get(j);
@@ -660,8 +811,16 @@ public final class OfflinePacingSimulator {
                 if (lastReplyTs != null && (next.timestampSec() - lastReplyTs) >= REPLY_TURN_GAP_SEC) {
                     break;
                 }
-                if (next.text() != null && !next.text().isBlank()) {
-                    replyBubbles.add(next.text().strip());
+                if (next.text() != null) {
+                    if (!next.text().isBlank()) {
+                        String stripped = next.text().strip();
+                        replyBubbles.add(new ReplyBubble(stripped, stripped.length(), next.endsWithQuestion()));
+                        lastReplyTs = next.timestampSec();
+                    } else if (lastReplyTs == null) {
+                        lastReplyTs = next.timestampSec();
+                    }
+                } else if (next.charLen() > 0 || next.endsWithQuestion()) {
+                    replyBubbles.add(new ReplyBubble(null, next.charLen(), next.endsWithQuestion()));
                     lastReplyTs = next.timestampSec();
                 } else if (lastReplyTs == null) {
                     lastReplyTs = next.timestampSec();
@@ -669,7 +828,8 @@ public final class OfflinePacingSimulator {
             }
             events.add(new PeerEvent(
                     Instant.ofEpochSecond(msg.timestampSec()),
-                    msg.text() == null ? "" : msg.text(),
+                    msg.text(),
+                    msg.charLen(),
                     replyBubbles));
         }
         return events;
@@ -720,9 +880,9 @@ public final class OfflinePacingSimulator {
         return Duration.ofMillis(Math.round(clamped * 1000.0));
     }
 
-    private static Duration computeTypingDuration(String bubbleText, Random rng) {
+    private static Duration computeTypingDuration(int bubbleCharLen, Random rng) {
         double charsPerMin = uniform(rng, TYPING_CHARS_PER_MIN_MIN, TYPING_CHARS_PER_MIN_MAX);
-        int len = bubbleText == null ? 0 : bubbleText.length();
+        int len = Math.max(0, bubbleCharLen);
         double base = len / (charsPerMin / 60.0);
         double sigma = Math.max(0.15, base * 0.1);
         double raw = base + rng.nextGaussian() * sigma;
@@ -730,8 +890,8 @@ public final class OfflinePacingSimulator {
         return Duration.ofMillis(Math.round(clamped * 1000.0));
     }
 
-    private static Duration computeInterBubblePause(String nextBubble, Random rng) {
-        int len = nextBubble == null ? 0 : nextBubble.length();
+    private static Duration computeInterBubblePause(int nextBubbleCharLen, Random rng) {
+        int len = Math.max(0, nextBubbleCharLen);
         double sec = len < INTER_BUBBLE_SHORT_THRESHOLD
                 ? uniform(rng, INTER_BUBBLE_SHORT_MIN_SEC, INTER_BUBBLE_SHORT_MAX_SEC)
                 : uniform(rng, INTER_BUBBLE_LONG_MIN_SEC, INTER_BUBBLE_LONG_MAX_SEC);
@@ -742,9 +902,9 @@ public final class OfflinePacingSimulator {
         return min + rng.nextDouble() * (max - min);
     }
 
-    private static List<String> resolveOutgoingBubbles(List<PeerEvent> burstEvents) {
+    private static List<ReplyBubble> resolveOutgoingBubbles(List<PeerEvent> burstEvents) {
         for (int i = burstEvents.size() - 1; i >= 0; i--) {
-            List<String> bubbles = burstEvents.get(i).followingReplyBubbles();
+            List<ReplyBubble> bubbles = burstEvents.get(i).followingReplyBubbles();
             if (!bubbles.isEmpty()) {
                 return bubbles;
             }
@@ -755,9 +915,7 @@ public final class OfflinePacingSimulator {
     private static int countChars(List<PeerEvent> events) {
         int sum = 0;
         for (PeerEvent e : events) {
-            if (e.text() != null) {
-                sum += e.text().length();
-            }
+            sum += e.charLen();
         }
         return sum;
     }
@@ -765,15 +923,15 @@ public final class OfflinePacingSimulator {
     private static void appendTurnContext(
             List<TurnPacingClassifier.TurnContextLine> rolling,
             List<PeerEvent> peerEvents,
-            List<String> outgoingBubbles) {
+            List<ReplyBubble> outgoingBubbles) {
         for (PeerEvent e : peerEvents) {
             if (e.text() != null && !e.text().isBlank()) {
                 rolling.add(new TurnPacingClassifier.TurnContextLine("peer", e.text().strip()));
             }
         }
-        for (String b : outgoingBubbles) {
-            if (b != null && !b.isBlank()) {
-                rolling.add(new TurnPacingClassifier.TurnContextLine("owner", b.strip()));
+        for (ReplyBubble b : outgoingBubbles) {
+            if (b.text() != null && !b.text().isBlank()) {
+                rolling.add(new TurnPacingClassifier.TurnContextLine("owner", b.text().strip()));
             }
         }
         while (rolling.size() > 6) {
@@ -781,8 +939,39 @@ public final class OfflinePacingSimulator {
         }
     }
 
+    private static TurnPacingClassifier.PacingDecision classifyOutgoingBubbles(
+            TurnPacingClassifier pacingClassifier,
+            long chatId,
+            List<TurnPacingClassifier.TurnContextLine> rollingContext,
+            List<ReplyBubble> outgoingBubbles) {
+        if (outgoingBubbles == null || outgoingBubbles.isEmpty()) {
+            return new TurnPacingClassifier.PacingDecision(
+                    TurnPacingClassifier.Level.NORMAL, TurnPacingClassifier.Level.NORMAL, false);
+        }
+        ReplyBubble last = outgoingBubbles.getLast();
+        if (last.text() != null) {
+            List<String> textBubbles = new ArrayList<>(outgoingBubbles.size());
+            for (ReplyBubble b : outgoingBubbles) {
+                if (b.text() != null) {
+                    textBubbles.add(b.text());
+                }
+            }
+            return pacingClassifier.classify(chatId, rollingContext, textBubbles);
+        }
+        // ADR 0008 §2: Metadata-only traces (text == null) classify HIGH dwell on trailing '?' and NORMAL otherwise.
+        TurnPacingClassifier.Level dwell = last.endsWithQuestion()
+                ? TurnPacingClassifier.Level.HIGH
+                : TurnPacingClassifier.Level.NORMAL;
+        return new TurnPacingClassifier.PacingDecision(dwell, TurnPacingClassifier.Level.NORMAL, false);
+    }
+
     static double computeMergedDutyCycle(
             List<OnlineInterval> intervals, long spanStartMs, long spanEndMs) {
+        return computeMergedDutyCycle(intervals, spanStartMs, spanEndMs, 0L);
+    }
+
+    static double computeMergedDutyCycle(
+            List<OnlineInterval> intervals, long spanStartMs, long spanEndMs, long excludedSpanMs) {
         if (intervals == null || intervals.isEmpty() || spanEndMs <= spanStartMs) {
             return 0.0;
         }
@@ -815,8 +1004,12 @@ public final class OfflinePacingSimulator {
             }
         }
         mergedMs += (curEnd - curStart);
-        double spanMs = (double) (spanEndMs - spanStartMs);
-        return Math.max(0.0, Math.min(1.0, mergedMs / spanMs));
+        long rawSpanMs = spanEndMs - spanStartMs;
+        long adjustedSpanMs = Math.max(0L, rawSpanMs - Math.max(0L, excludedSpanMs));
+        if (adjustedSpanMs <= 0L) {
+            return mergedMs > 0L ? 1.0 : 0.0;
+        }
+        return Math.max(0.0, Math.min(1.0, mergedMs / (double) adjustedSpanMs));
     }
 
     private static Long resolveLastInChatSec(boolean daemonInChat, Instant now, Instant lastInChatAt) {
@@ -840,7 +1033,10 @@ public final class OfflinePacingSimulator {
             ZoneId timezone,
             TurnPacingClassifier.Level dwellOverride,
             long humanBaselineSessionCapSec,
-            boolean overlapInChatTyping) {
+            boolean overlapInChatTyping,
+            boolean includeNonAutonomous,
+            long excludedSpanMs,
+            long sessionGapSec) {
 
         public SimulationConfig(
                 double llmLatencySec,
@@ -848,7 +1044,46 @@ public final class OfflinePacingSimulator {
                 ZoneId timezone,
                 TurnPacingClassifier.Level dwellOverride,
                 long humanBaselineSessionCapSec) {
-            this(llmLatencySec, seed, timezone, dwellOverride, humanBaselineSessionCapSec, true);
+            this(llmLatencySec, seed, timezone, dwellOverride, humanBaselineSessionCapSec, true, false, 0L, 0L);
+        }
+
+        public SimulationConfig(
+                double llmLatencySec,
+                long seed,
+                ZoneId timezone,
+                TurnPacingClassifier.Level dwellOverride,
+                long humanBaselineSessionCapSec,
+                boolean overlapInChatTyping) {
+            this(
+                    llmLatencySec,
+                    seed,
+                    timezone,
+                    dwellOverride,
+                    humanBaselineSessionCapSec,
+                    overlapInChatTyping,
+                    false,
+                    0L,
+                    0L);
+        }
+
+        public SimulationConfig(
+                double llmLatencySec,
+                long seed,
+                ZoneId timezone,
+                TurnPacingClassifier.Level dwellOverride,
+                long humanBaselineSessionCapSec,
+                boolean overlapInChatTyping,
+                boolean includeNonAutonomous) {
+            this(
+                    llmLatencySec,
+                    seed,
+                    timezone,
+                    dwellOverride,
+                    humanBaselineSessionCapSec,
+                    overlapInChatTyping,
+                    includeNonAutonomous,
+                    0L,
+                    0L);
         }
 
         public SimulationConfig {
@@ -859,16 +1094,43 @@ public final class OfflinePacingSimulator {
             if (humanBaselineSessionCapSec <= 0L) {
                 throw new IllegalArgumentException("humanBaselineSessionCapSec must be positive");
             }
+            if (excludedSpanMs < 0L) {
+                throw new IllegalArgumentException("excludedSpanMs must be non-negative");
+            }
+            if (sessionGapSec < 0L) {
+                throw new IllegalArgumentException("sessionGapSec must be non-negative");
+            }
         }
 
         public static SimulationConfig defaults() {
             return new SimulationConfig(
-                    3.0, 42L, ZoneId.of("+03:00"), null, DEFAULT_HUMAN_SESSION_CAP_SEC, true);
+                    3.0, 42L, ZoneId.of("+03:00"), null, DEFAULT_HUMAN_SESSION_CAP_SEC, true, false, 0L, 0L);
         }
 
         public SimulationConfig withDwellOverride(TurnPacingClassifier.Level nextOverride) {
             return new SimulationConfig(
-                    llmLatencySec, seed, timezone, nextOverride, humanBaselineSessionCapSec, overlapInChatTyping);
+                    llmLatencySec,
+                    seed,
+                    timezone,
+                    nextOverride,
+                    humanBaselineSessionCapSec,
+                    overlapInChatTyping,
+                    includeNonAutonomous,
+                    excludedSpanMs,
+                    sessionGapSec);
+        }
+
+        public SimulationConfig withSeed(long nextSeed) {
+            return new SimulationConfig(
+                    llmLatencySec,
+                    nextSeed,
+                    timezone,
+                    dwellOverride,
+                    humanBaselineSessionCapSec,
+                    overlapInChatTyping,
+                    includeNonAutonomous,
+                    excludedSpanMs,
+                    sessionGapSec);
         }
     }
 
@@ -883,7 +1145,10 @@ public final class OfflinePacingSimulator {
 
     private record ResolvedContact(ContactTrace contact, ResolvedPolicy policy) {}
 
-    private record PeerEvent(Instant arrival, String text, List<String> followingReplyBubbles) {}
+    private record ReplyBubble(String text, int charLen, boolean endsWithQuestion) {}
+
+    private record PeerEvent(
+            Instant arrival, String text, int charLen, List<ReplyBubble> followingReplyBubbles) {}
 
     private record SettledBurst(
             List<PeerEvent> events,
@@ -896,6 +1161,10 @@ public final class OfflinePacingSimulator {
 
     private static final class MetricAccumulator {
         int simulatedTurns;
+        int inChatTurns;
+        int warmTurns;
+        int coldTurns;
+        int quietClampedTurns;
         final List<Double> burstSettleLatencySec = new ArrayList<>();
         final List<Double> timeToReadSec = new ArrayList<>();
         final List<Double> timeToFirstReplySec = new ArrayList<>();
@@ -933,6 +1202,11 @@ public final class OfflinePacingSimulator {
             QuantileStats timeToReadSec,
             QuantileStats timeToFirstReplySec,
             QuantileStats inChatDwellSec,
+            List<Double> rawReplyDelaysSec,
+            int inChatTurns,
+            int warmTurns,
+            int coldTurns,
+            int quietClampedTurns,
             List<ProfileMetrics> perProfile,
             List<ChatTrace> chatTraces) {
 

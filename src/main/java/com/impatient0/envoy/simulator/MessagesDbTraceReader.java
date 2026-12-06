@@ -325,10 +325,54 @@ public final class MessagesDbTraceReader {
             boolean isOutgoing,
             String origin,
             String text,
-            long timestampSec) {
+            long timestampSec,
+            int charLen,
+            boolean endsWithQuestion) {
+
+        public TraceMessage {
+            charLen = Math.max(0, charLen);
+        }
+
+        public TraceMessage(
+                long chatId,
+                long msgId,
+                boolean isOutgoing,
+                String origin,
+                String text,
+                long timestampSec) {
+            this(
+                    chatId,
+                    msgId,
+                    isOutgoing,
+                    origin,
+                    text,
+                    timestampSec,
+                    text == null ? 0 : text.length(),
+                    detectEndsWithQuestion(text));
+        }
+
+        public static TraceMessage metadataOnly(
+                long chatId,
+                long msgId,
+                boolean isOutgoing,
+                String origin,
+                long timestampSec,
+                int charLen,
+                boolean endsWithQuestion) {
+            return new TraceMessage(chatId, msgId, isOutgoing, origin, null, timestampSec, charLen, endsWithQuestion);
+        }
 
         public boolean isAuthenticOwnerReply() {
-            return isOutgoing && ("human".equals(origin) || "unknown".equals(origin));
+            String normalized = normalizeOrigin(origin);
+            return isOutgoing && ("human".equals(normalized) || "unknown".equals(normalized));
+        }
+
+        private static boolean detectEndsWithQuestion(String text) {
+            if (text == null || text.isBlank()) {
+                return false;
+            }
+            String stripped = text.strip();
+            return stripped.endsWith("?") || stripped.endsWith("？");
         }
     }
 
