@@ -637,4 +637,114 @@ class PolicyResolverTest {
         assertThat(chat42.mode()).isEqualTo(PolicyMode.SHADOW_DRAFT);
         assertThat(chat42.chatOverrideApplied()).isTrue();
     }
+
+    @Test
+    void mergesThreeTierBehavioralFocusAcrossDefaultsPrimaryModifiersAndChat() {
+        String yaml = """
+                defaults:
+                  focus:
+                    half_life: 150s
+                    peer_message_boost: 0.10
+                    pickup_exponent: 1.0
+                    warm_min_delay: 1s
+                    warm_max_delay: 4s
+                    high_focus_mean_hold: 75s
+                    low_focus_mean_hold: 8s
+                    max_hold: 240s
+                toolpacks:
+                  none: { tools: [] }
+                  personal: { tools: [read_chat, send_message] }
+                primary_profiles:
+                  untagged:
+                    priority: 0
+                    mode: ignore
+                    honcho_sync: false
+                    allowed_honcho_scopes: []
+                    toolpack: none
+                    model: none
+                    reasoning_effort: none
+                    cache_ttl: 5m
+                    session_idle_ttl: 5m
+                    pickup_curve: { min_delay: 0s, max_delay: 0s, urgency_multiplier: 1.0 }
+                    media_rules:
+                      unknown_media_action: ignore
+                      photo: { action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      voice: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      audio: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video_note: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      gif: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      sticker: { static_action: ignore, animated_action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      document: { action: ignore, max_size_bytes: 0, allowed_extensions: [], allowed_mime_types: [], exceed_action: ignore, disallowed_action: ignore }
+                  friend:
+                    priority: 20
+                    mode: autonomous
+                    honcho_sync: true
+                    allowed_honcho_scopes: []
+                    toolpack: personal
+                    model: m1
+                    reasoning_effort: low
+                    cache_ttl: 5m
+                    session_idle_ttl: 5m
+                    focus:
+                      half_life: 5m
+                      warm_min_delay: 10s
+                      warm_max_delay: 20s
+                      high_focus_mean_hold: 150s
+                    pickup_curve: { min_delay: 30s, max_delay: 5m, urgency_multiplier: 0.5 }
+                    media_rules:
+                      unknown_media_action: ignore
+                      photo: { action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      voice: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      audio: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video_note: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      gif: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      sticker: { static_action: ignore, animated_action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      document: { action: ignore, max_size_bytes: 0, allowed_extensions: [], allowed_mime_types: [], exceed_action: ignore, disallowed_action: ignore }
+                modifiers:
+                  mod_low:
+                    priority: 10
+                    focus:
+                      peer_message_boost: 0.22
+                      pickup_exponent: 1.4
+                  mod_high:
+                    priority: 20
+                    focus:
+                      pickup_exponent: 2.1
+                      low_focus_mean_hold: 15s
+                chat_overrides:
+                  777:
+                    focus:
+                      warm_min_delay: 12s
+                """;
+        PolicyResolver customResolver = new PolicyResolver(loader.loadYaml(yaml));
+
+        // Untagged inherits defaults.focus cleanly
+        ResolvedPolicy untagged = customResolver.resolve(1L, List.of());
+        assertThat(untagged.focus().halfLife()).isEqualTo(Duration.ofSeconds(150));
+        assertThat(untagged.focus().warmMinDelay()).isEqualTo(Duration.ofSeconds(1));
+
+        // Friend overrides half_life, warm delays, high_focus_mean_hold while inheriting remaining defaults
+        ResolvedPolicy friendOnly = customResolver.resolve(2L, List.of("friend"));
+        assertThat(friendOnly.focus().halfLife()).isEqualTo(Duration.ofMinutes(5));
+        assertThat(friendOnly.focus().warmMinDelay()).isEqualTo(Duration.ofSeconds(10));
+        assertThat(friendOnly.focus().warmMaxDelay()).isEqualTo(Duration.ofSeconds(20));
+        assertThat(friendOnly.focus().highFocusMeanHold()).isEqualTo(Duration.ofSeconds(150));
+        assertThat(friendOnly.focus().lowFocusMeanHold()).isEqualTo(Duration.ofSeconds(8));
+        assertThat(friendOnly.focus().peerMessageBoost()).isEqualTo(0.10);
+
+        // Modifiers apply in ascending priority order (mod_high beats mod_low on pickup_exponent)
+        ResolvedPolicy withMods = customResolver.resolve(3L, List.of("friend", "mod_high", "mod_low"));
+        assertThat(withMods.focus().peerMessageBoost()).isEqualTo(0.22);
+        assertThat(withMods.focus().pickupExponent()).isEqualTo(2.1);
+        assertThat(withMods.focus().lowFocusMeanHold()).isEqualTo(Duration.ofSeconds(15));
+
+        // Chat override applies last and inherits friend's warm_max_delay=20s cleanly
+        ResolvedPolicy chat777 = customResolver.resolve(777L, List.of("friend", "mod_high", "mod_low"));
+        assertThat(chat777.focus().warmMinDelay()).isEqualTo(Duration.ofSeconds(12));
+        assertThat(chat777.focus().warmMaxDelay()).isEqualTo(Duration.ofSeconds(20));
+        assertThat(chat777.focus().pickupExponent()).isEqualTo(2.1);
+        assertThat(chat777.focus().maxHold()).isEqualTo(Duration.ofSeconds(240));
+    }
 }

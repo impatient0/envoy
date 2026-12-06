@@ -863,7 +863,7 @@ public final class DialogTurnRunner implements TurnHandler {
             int effectiveUnreadCount = readResponse.unreadCount() > 0 ? readResponse.unreadCount() : latest.unreadCount();
             boolean daemonInChat = readResponse.daemonInChat() || latest.daemonInChat();
             Long authoritativeLastInChat = maxNullable(readResponse.lastDaemonInChatAt(), latest.lastDaemonInChatAt());
-            focusPacingEngine.reconcileViewport(chatId, daemonInChat, authoritativeLastInChat, turnStart);
+            focusPacingEngine.reconcileViewport(policy, chatId, daemonInChat, authoritativeLastInChat, turnStart);
             boolean recentlyInChat = computeRecentlyInChat(chatId, latest, readResponse, session, turnStart);
             List<MessageRecord> activePeerMessages = selectActivePeerMessages(
                     readResponse, session, allBurstMessages, false, effectiveUnreadCount);
@@ -1141,7 +1141,7 @@ public final class DialogTurnRunner implements TurnHandler {
             double patience = policy.typingPatience();
 
             boolean daemonInChat = readResponse.daemonInChat();
-            focusPacingEngine.reconcileViewport(chatId, daemonInChat, readResponse.lastDaemonInChatAt(), turnStart);
+            focusPacingEngine.reconcileViewport(policy, chatId, daemonInChat, readResponse.lastDaemonInChatAt(), turnStart);
             boolean recentlyInChat = computeRecentlyInChat(chatId, null, readResponse, session, turnStart);
             List<MessageRecord> activePeerMessages = selectActivePeerMessages(
                     readResponse, session, burstMessages, proactive, effectiveUnreadCount);
@@ -1409,7 +1409,7 @@ public final class DialogTurnRunner implements TurnHandler {
             return EarlyReadResult.skipped();
         }
         double headroomSec = focusPacingEngine.earlyReadHeadroomSec();
-        double offlineSec = focusPacingEngine.sampleOfflineDelaySec(chatId, clock.instant());
+        double offlineSec = focusPacingEngine.sampleOfflineDelaySec(policy, chatId, clock.instant());
         // Cadence Protocol v1.3 / ADR 0005 §3: Overlap in-chat LLM latency with char-scaled read beat + pre-send typing.
         Boolean startTyping = daemonInChat ? Boolean.TRUE : null;
         Double typingDelaySec = daemonInChat
@@ -1433,8 +1433,8 @@ public final class DialogTurnRunner implements TurnHandler {
         }
     }
 
-    private void trimEarlyReadHoldSafely(long chatId, DialogClient dialogClient) {
-        double offlineSec = focusPacingEngine.sampleOfflineDelaySec(chatId, clock.instant());
+    private void trimEarlyReadHoldSafely(ResolvedPolicy policy, long chatId, DialogClient dialogClient) {
+        double offlineSec = focusPacingEngine.sampleOfflineDelaySec(policy, chatId, clock.instant());
         try {
             dialogClient.leaveChat(0.0, offlineSec);
         } catch (RuntimeException ex) {
@@ -2153,7 +2153,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 && "noop".equals(terminalAction)
                 && !abortedByTakeover
                 && !context.isCancelled()) {
-            trimEarlyReadHoldSafely(target.chatId(), dialogClient);
+            trimEarlyReadHoldSafely(policy, target.chatId(), dialogClient);
         }
 
         // Persist strictly append-only Block 3 additions into CacheSession (Block 4 volatile suffix is never persisted).
@@ -2183,7 +2183,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     jsonMapper));
         }
         session.recordTurnCompleted(completedAt, lastRoundInputTokens);
-        double focusAfter = focusPacingEngine.currentFocus(context.chatId(), completedAt);
+        double focusAfter = focusPacingEngine.currentFocus(policy, context.chatId(), completedAt);
 
         turnTelemetryRepository.insert(new TurnTelemetry(
                 null,
@@ -2320,9 +2320,9 @@ public final class DialogTurnRunner implements TurnHandler {
                     double effectivePatience =
                             turnPacingClassifier.resolvePatience(pacing.patience(), target.typingPatience());
                     double nextFocus = focusPacingEngine.recordOutboundSend(
-                            target.chatId(), dwellBoost, clock.instant());
-                    double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(nextFocus);
-                    double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(nextFocus);
+                            policy, target.chatId(), dwellBoost, clock.instant());
+                    double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(policy, nextFocus);
+                    double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(policy, nextFocus);
                     Double typingCreditSec = computeInChatTypingCreditSec(
                             earlyTypingStartedAt, earlyTypingDelaySec, clock.instant());
                     OutboundJobQueuedResponse queued = dialogClient.sendMessage(
@@ -2351,9 +2351,9 @@ public final class DialogTurnRunner implements TurnHandler {
                     }
                     String emoji = asString(args.get("emoji"));
                     Boolean markRead = asBoolean(args.get("mark_read"));
-                    double nextFocus = focusPacingEngine.recordOutboundAck(target.chatId(), clock.instant());
-                    double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(nextFocus);
-                    double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(nextFocus);
+                    double nextFocus = focusPacingEngine.recordOutboundAck(policy, target.chatId(), clock.instant());
+                    double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(policy, nextFocus);
+                    double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(policy, nextFocus);
                     OutboundJobQueuedResponse queued = dialogClient.sendReaction(
                             msgId, emoji, markRead, target.typingPatience(), holdInChatSec, offlineDelaySec);
                     lastVisibleActionByChat.put(target.chatId(), clock.instant());
@@ -2386,9 +2386,9 @@ public final class DialogTurnRunner implements TurnHandler {
                     if (upTo == null) {
                         yield ToolExecutionOutcome.error("{\"error\":\"up_to_msg_id is required\"}");
                     }
-                    double nextFocus = focusPacingEngine.recordOutboundAck(target.chatId(), clock.instant());
-                    double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(nextFocus);
-                    double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(nextFocus);
+                    double nextFocus = focusPacingEngine.recordOutboundAck(policy, target.chatId(), clock.instant());
+                    double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(policy, nextFocus);
+                    double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(policy, nextFocus);
                     OutboundJobQueuedResponse queued = dialogClient.markAsRead(upTo, holdInChatSec, offlineDelaySec);
                     lastVisibleActionByChat.put(target.chatId(), clock.instant());
                     yield ToolExecutionOutcome.terminal(

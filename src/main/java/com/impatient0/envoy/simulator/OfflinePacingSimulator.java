@@ -337,9 +337,9 @@ public final class OfflinePacingSimulator {
                 if (busyUntil != null && settledAt.isBefore(busyUntil)) {
                     daemonInChatAtSettle = viewportOpenUntil != null && settledAt.isBefore(viewportOpenUntil);
                     Long lastInChatSec = resolveLastInChatSec(daemonInChatAtSettle, settledAt, lastInChatAt);
-                    focusBeforeSettle = focusEngine.currentFocus(contact.chatId(), settledAt);
+                    focusBeforeSettle = focusEngine.currentFocus(policy, contact.chatId(), settledAt);
                     focusAtSettle = focusEngine.recordPeerMessages(
-                            contact.chatId(), mergedEvents.size(), daemonInChatAtSettle, lastInChatSec, settledAt);
+                            policy, contact.chatId(), mergedEvents.size(), daemonInChatAtSettle, lastInChatSec, settledAt);
                     focusKnots.add(new FocusKnot(
                             settledAt.toEpochMilli(), focusBeforeSettle, focusAtSettle, "peer_message"));
                     effectivePickupDelay = Duration.ZERO;
@@ -348,9 +348,9 @@ public final class OfflinePacingSimulator {
                 } else {
                     daemonInChatAtSettle = viewportOpenUntil != null && settledAt.isBefore(viewportOpenUntil);
                     Long lastInChatSec = resolveLastInChatSec(daemonInChatAtSettle, settledAt, lastInChatAt);
-                    focusBeforeSettle = focusEngine.currentFocus(contact.chatId(), settledAt);
+                    focusBeforeSettle = focusEngine.currentFocus(policy, contact.chatId(), settledAt);
                     focusAtSettle = focusEngine.recordPeerMessages(
-                            contact.chatId(), mergedEvents.size(), daemonInChatAtSettle, lastInChatSec, settledAt);
+                            policy, contact.chatId(), mergedEvents.size(), daemonInChatAtSettle, lastInChatSec, settledAt);
                     focusKnots.add(new FocusKnot(
                             settledAt.toEpochMilli(), focusBeforeSettle, focusAtSettle, "peer_message"));
                     effectivePickupDelay = focusEngine.samplePickupDelay(policy, focusAtSettle, daemonInChatAtSettle);
@@ -377,8 +377,9 @@ public final class OfflinePacingSimulator {
 
                         boolean nextInChat = viewportOpenUntil != null && nextSettledAt.isBefore(viewportOpenUntil);
                         Long nextLastInChatSec = resolveLastInChatSec(nextInChat, nextSettledAt, lastInChatAt);
-                        double nextFocusBefore = focusEngine.currentFocus(contact.chatId(), nextSettledAt);
+                        double nextFocusBefore = focusEngine.currentFocus(policy, contact.chatId(), nextSettledAt);
                         double nextFocus = focusEngine.recordPeerMessages(
+                                policy,
                                 contact.chatId(),
                                 nextBurst.events().size(),
                                 nextInChat,
@@ -403,9 +404,9 @@ public final class OfflinePacingSimulator {
                 Instant turnStart = (busyUntil != null && wakeAt.isBefore(busyUntil)) ? busyUntil : wakeAt;
                 boolean daemonInChatAtTurnStart = viewportOpenUntil != null && turnStart.isBefore(viewportOpenUntil);
                 Long turnLastInChatSec = resolveLastInChatSec(daemonInChatAtTurnStart, turnStart, lastInChatAt);
-                double focusBeforeTurnStart = focusEngine.currentFocus(contact.chatId(), turnStart);
+                double focusBeforeTurnStart = focusEngine.currentFocus(policy, contact.chatId(), turnStart);
                 double focusAtTurnStart = focusEngine.reconcileViewport(
-                        contact.chatId(), daemonInChatAtTurnStart, turnLastInChatSec, turnStart);
+                        policy, contact.chatId(), daemonInChatAtTurnStart, turnLastInChatSec, turnStart);
                 if (Math.abs(focusAtTurnStart - focusBeforeTurnStart) > 1e-9) {
                     focusKnots.add(new FocusKnot(
                             turnStart.toEpochMilli(), focusBeforeTurnStart, focusAtTurnStart, "reconcile_turn_start"));
@@ -469,12 +470,12 @@ public final class OfflinePacingSimulator {
                         : pacingClassifier.classify(contact.chatId(), rollingContext, outgoingBubbles);
                 double dwellBoost = pacingClassifier.resolveDwellBoost(decision.dwell());
                 double patienceValue = pacingClassifier.resolvePatience(decision.patience(), policy.typingPatience());
-                double focusBeforeSend = focusEngine.currentFocus(contact.chatId(), sendCompleteAt);
-                double nextFocus = focusEngine.recordOutboundSend(contact.chatId(), dwellBoost, sendCompleteAt);
+                double focusBeforeSend = focusEngine.currentFocus(policy, contact.chatId(), sendCompleteAt);
+                double nextFocus = focusEngine.recordOutboundSend(policy, contact.chatId(), dwellBoost, sendCompleteAt);
                 focusKnots.add(new FocusKnot(
                         sendCompleteAt.toEpochMilli(), focusBeforeSend, nextFocus, "outbound_send"));
-                double holdInChatSec = focusEngine.sampleHoldInChatSec(nextFocus);
-                double offlineDelaySec = focusEngine.sampleOfflineDelaySec(nextFocus);
+                double holdInChatSec = focusEngine.sampleHoldInChatSec(policy, nextFocus);
+                double offlineDelaySec = focusEngine.sampleOfflineDelaySec(policy, nextFocus);
 
                 double timeToReadSec = durationSec(lastArrival, readAt);
                 double timeToFirstReplySec = durationSec(lastArrival, firstReplyAt);

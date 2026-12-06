@@ -907,6 +907,18 @@ public class PolicyOverrideService {
         for (String fieldPath : PolicyOverrideSchema.allowedFieldPaths(scopeType)) {
             JsonNode effVal = PolicyOverrideSchema.readNestedLeaf(effectiveRoot, scopeType, canonicalKey, fieldPath);
             JsonNode baseVal = PolicyOverrideSchema.readNestedLeaf(baselineRoot, scopeType, canonicalKey, fieldPath);
+            if (scopeType == ScopeType.PRIMARY_PROFILE
+                    && PolicyOverrideSchema.fieldsFor(ScopeType.DEFAULTS).containsKey(fieldPath)) {
+                // ADR 0008 §1: Sparse primary-profile focus.* inherits defaults when unset in YAML/SQLite.
+                if (effVal == null) {
+                    effVal = PolicyOverrideSchema.readNestedLeaf(
+                            effectiveRoot, ScopeType.DEFAULTS, PolicyOverrideSchema.DEFAULTS_SCOPE_KEY, fieldPath);
+                }
+                if (baseVal == null) {
+                    baseVal = PolicyOverrideSchema.readNestedLeaf(
+                            baselineRoot, ScopeType.DEFAULTS, PolicyOverrideSchema.DEFAULTS_SCOPE_KEY, fieldPath);
+                }
+            }
             OverrideKey overrideKey = new OverrideKey(scopeType, canonicalKey, fieldPath);
             ActiveOverride active = snapshot.activeOverrides().get(overrideKey);
             QuarantineWarning warning = quarantined.get(overrideKey);
@@ -1142,7 +1154,15 @@ public class PolicyOverrideService {
                 policy.visionSummaryModel(),
                 policy.initialHistoryBudgetTokens(),
                 policy.dynamicContextBudgetTokens(),
-                policy.typingPatience());
+                policy.typingPatience(),
+                new PolicyCatalog.FocusPatch(
+                        policy.focus().halfLife(),
+                        policy.focus().peerMessageBoost(),
+                        policy.focus().pickupExponent(),
+                        policy.focus().warmMinDelay(),
+                        policy.focus().warmMaxDelay(),
+                        policy.focus().highFocusMeanHold(),
+                        policy.focus().lowFocusMeanHold()));
 
         PolicyCatalog singleChatCatalog = new PolicyCatalog(
                 catalogProvider.baselineCatalog().defaults(),

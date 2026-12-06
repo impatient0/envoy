@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildSectionsForScope } from '../api/policySections';
 import { DashboardApp } from '../App';
 import type { AdminStatusResponse, PoliciesOverviewResponse } from '../api/types';
 import {
@@ -1432,5 +1433,28 @@ describe('ContactDetailPage Prompt Inspector', () => {
     // Switching to Always show sets data-origin-show-all="true"
     await user.click(screen.getByRole('tab', { name: 'Always show' }));
     expect(rootWrapper).toHaveAttribute('data-origin-show-all', 'true');
+  });
+});
+
+describe('policySections', () => {
+  it('groups the 7 promoted behavioral focus.* fields under pickup across profile, modifier, and chat scopes', () => {
+    const promotedFocusFields = [
+      'focus.half_life',
+      'focus.peer_message_boost',
+      'focus.pickup_exponent',
+      'focus.warm_min_delay',
+      'focus.warm_max_delay',
+      'focus.high_focus_mean_hold',
+      'focus.low_focus_mean_hold',
+    ];
+    for (const scope of ['primary_profile', 'modifier', 'chat'] as const) {
+      const sections = buildSectionsForScope(scope, ['mode', 'typing_patience', 'pickup_curve.min_delay', ...promotedFocusFields]);
+      expect(sections.find((s) => s.id === 'other')).toBeUndefined();
+      const pickup = sections.find((s) => s.id === 'pickup');
+      expect(pickup).toBeDefined();
+      for (const path of promotedFocusFields) {
+        expect(pickup!.match(path)).toBe(true);
+      }
+    }
   });
 });
