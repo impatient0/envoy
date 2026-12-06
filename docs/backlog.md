@@ -10,66 +10,32 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **Pacing Workbench Wave 1a (`P1a`): 3-Tier Behavioral `focus.*` Inheritance** ([ADR 0008 §1](adr/0008-pacing-workbench-and-three-tier-focus.md), [ADR 0005](adr/0005-focus-pacing-and-cross-repo-delay-boundary.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
-  - **Gear & Wave:**
-    Gear 2 (`/dispatch`), Wave 1 (parallel with `P1b`).
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/policy/PolicyCatalog.java`](../src/main/java/com/impatient0/envoy/policy/PolicyCatalog.java), [`src/main/java/com/impatient0/envoy/policy/PolicyLoader.java`](../src/main/java/com/impatient0/envoy/policy/PolicyLoader.java), [`src/main/java/com/impatient0/envoy/policy/PolicyResolver.java`](../src/main/java/com/impatient0/envoy/policy/PolicyResolver.java), [`src/main/java/com/impatient0/envoy/policy/ResolvedPolicy.java`](../src/main/java/com/impatient0/envoy/policy/ResolvedPolicy.java), [`src/main/java/com/impatient0/envoy/policy/PolicyOverrideSchema.java`](../src/main/java/com/impatient0/envoy/policy/PolicyOverrideSchema.java), [`src/main/java/com/impatient0/envoy/policy/PolicyYamlSerializer.java`](../src/main/java/com/impatient0/envoy/policy/PolicyYamlSerializer.java), [`src/main/java/com/impatient0/envoy/scheduler/FocusPacingEngine.java`](../src/main/java/com/impatient0/envoy/scheduler/FocusPacingEngine.java), [`src/main/java/com/impatient0/envoy/scheduler/ScheduledWakeService.java`](../src/main/java/com/impatient0/envoy/scheduler/ScheduledWakeService.java), [`src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java`](../src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java), [`src/main/java/com/impatient0/envoy/simulator/OfflinePacingSimulator.java`](../src/main/java/com/impatient0/envoy/simulator/OfflinePacingSimulator.java), [`frontend/src/api/policySections.ts`](../frontend/src/api/policySections.ts).
-  - **Acceptance criteria:**
-    - Promote the 7 behavioral `focus.*` leaf fields (`focus.half_life`, `focus.peer_message_boost`, `focus.pickup_exponent`, `focus.warm_min_delay`, `focus.warm_max_delay`, `focus.high_focus_mean_hold`, `focus.low_focus_mean_hold`) to optional sparse overrides on `primary_profiles`, `modifiers`, and `chat_overrides` (and `PolicyOverrideSchema` `PRIMARY_PROFILE`, `MODIFIER`, `CHAT`), keeping the other 12 mechanical/offline/read-beat fields `defaults`-only.
-    - Merge `defaults.focus -> primary.focus -> modifiers.focus -> chat.focus` in `PolicyResolver` onto `ResolvedPolicy.focus()` with cross-field validation (`warm_min_delay <= warm_max_delay`, `low_focus_mean_hold <= high_focus_mean_hold`, `high_focus_mean_hold <= max_hold`), YAML round-trip serialization, and provenance inspection support.
-    - Wire `FocusPacingEngine` per-chat methods to accept `ResolvedPolicy` / resolved `Focus` (keeping legacy overloads delegating to `defaults().focus()`), update `ScheduledWakeService`, `DialogTurnRunner`, and `OfflinePacingSimulator` to pass `policy`, and match `focus.*` in `frontend/src/api/policySections.ts` under the `pickup` section for non-defaults scopes.
-  - **Verification:**
-    `./mvnw test && npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
-
-- **Pacing Workbench Wave 1b (`P1b`): `/mcp/ro` `get_pacing_history` Client & Loopback Interop** ([ADR 0008 §2](adr/0008-pacing-workbench-and-three-tier-focus.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
-  - **Gear & Wave:**
-    Gear 2 (`/dispatch`), Wave 1 (parallel with `P1a`).
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/mcp/TgCadenceReadOnlyOperations.java`](../src/main/java/com/impatient0/envoy/mcp/TgCadenceReadOnlyOperations.java), [`src/main/java/com/impatient0/envoy/mcp/TgCadenceReadOnlyClient.java`](../src/main/java/com/impatient0/envoy/mcp/TgCadenceReadOnlyClient.java), [`src/test/java/com/impatient0/envoy/mcp/TgCadenceCrossSdkLoopbackTest.java`](../src/test/java/com/impatient0/envoy/interop/TgCadenceCrossSdkLoopbackTest.java).
-  - **Acceptance criteria:**
-    - Add `PacingHistoryQuery` and `PacingHistoryResponse` (with nested chat and message records carrying `msg_id`, `is_outgoing`, `origin`, `timestamp`, `char_len`, `ends_with_question`, zero plaintext fields) matching Cadence Protocol `v1.4`.
-    - Implement `getPacingHistory(PacingHistoryQuery)` on `TgCadenceReadOnlyOperations` and `TgCadenceReadOnlyClient` over `/mcp/ro` (`TG_CADENCE_RO_TOKEN`) with client-side argument validation matching protocol bounds (`chat_ids` positive & `<= 100`, `since/until >= 0`, `until >= since`, `max_chats` in `[1, 100]`, `max_messages_per_chat` in `[1, 2000]`, `max_total_messages` in `[1, 25000]`).
-    - Add unit tests covering argument validation, serialization/deserialization, and stale-session retry plus a live interop test case in `TgCadenceCrossSdkLoopbackTest`.
-  - **Verification:**
-    `./mvnw test && rig check-docs && rig reflow-docs --check`.
-
-## Ready, unblocked
-<!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
-
-*(None — Wave 1 slices are queued in `Do next`, and Waves 2–3 are sequenced in `Gated on an in-flight milestone`.)*
-
-## Gated on an in-flight milestone
-<!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
-
-- **Pacing Workbench Wave 2 (`P2`): Session-Cleaned Pooled Simulator, Human-Concept Auto-Fit, & `/admin/api/pacing/**` REST API** ([ADR 0008 §2–§4](adr/0008-pacing-workbench-and-three-tier-focus.md)):
-  - **Unblocks when:**
-    Wave 1 (`P1a` + `P1b`) is merged to `main`.
-  - **Gear & Wave:**
-    Gear 2 (`/dispatch`), Wave 2.
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/simulator/MessagesDbTraceReader.java`](../src/main/java/com/impatient0/envoy/simulator/MessagesDbTraceReader.java), [`src/main/java/com/impatient0/envoy/simulator/OfflinePacingSimulator.java`](../src/main/java/com/impatient0/envoy/simulator/OfflinePacingSimulator.java), [`src/main/java/com/impatient0/envoy/admin/AdminPoliciesController.java`](../src/main/java/com/impatient0/envoy/admin/AdminPoliciesController.java), [`src/main/java/com/impatient0/envoy/admin/EnvoyAdminConfiguration.java`](../src/main/java/com/impatient0/envoy/admin/AdminConfiguration.java).
-  - **Acceptance criteria:**
-    - Extend `TraceMessage` with explicit `(charLen, endsWithQuestion)` and nullable `text`;
-      add `includeNonAutonomous` to `SimulationConfig` (default `false` for CLI);
-      implement session-level `origin == "daemon"` exclusion (`>= 1h` idle gaps, per-session `F_hist` extraction resetting `pendingPeerTurn` at session boundaries, subtracting excluded daemon-session span from `online_duty_cycle` denominator) plus pooled multi-seed ECDF runner (`K = 5` preview / `K = 8` autofit) and single-seed `SimulationTrace` extraction.
-    - Implement `PacingMacroMapper` (exact [ADR 0008 §3](adr/0008-pacing-workbench-and-three-tier-focus.md) mappings for `engagement` & `eagerness` plus custom-raw-mix detection), `PacingSufficiencyEvaluator` (2-level warning-only thresholds), `PacingAutoFitService` (deterministic grid/LHS + bounded Powell/coordinate search minimizing `ks + 0.15 * log10_w1 + 0.01 * anchor_l2`, 2D Global / 4D Profile / 2D or opt-in 4D Contact, `<= 5s` cap, preview-only), bounded in-memory LRU history cache (`5m` TTL, max `16` entries, `refresh_history` bypass), and `AdminPacingController` (`POST /admin/api/pacing/simulate`, `POST /admin/api/pacing/autofit`).
-    - Cover all invariants with deterministic unit and MockMvc tests (including auth enforcement, daemon-session exclusion, unbiased duty cycle, macro round-trip, sufficiency levels, and Auto-Fit convergence on synthetic traces).
-  - **Verification:**
-    `./mvnw test && rig check-docs && rig reflow-docs --check`.
-
 - **Pacing Workbench Wave 3 (`P3`): Frontend 3-Tier Pacing Workbench UI** ([ADR 0008 §3–§4](adr/0008-pacing-workbench-and-three-tier-focus.md)):
-  - **Unblocks when:**
-    Wave 2 (`P2`) is merged to `main`.
   - **Gear & Wave:**
-    Gear 1 (Interactive Pairing), Wave 3.
+    Gear 1 (Interactive Pairing), Wave 3 (unblocked — Waves 1–2 `P1a`, `P1b`, and `P2` merged to `main`).
   - **Core files:**
-    [`frontend/src/ui/primitives.tsx`](../frontend/src/ui/primitives/index.ts), [`frontend/src/features/policies/TierPages.tsx`](../frontend/src/features/policies/TierPages.tsx), [`frontend/src/features/contacts/ContactDetailPage.tsx`](../frontend/src/features/contacts/ContactDetailPage.tsx), [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts).
+    [`frontend/src/ui/primitives/index.ts`](../frontend/src/ui/primitives/index.ts), [`frontend/src/features/policies/TierPages.tsx`](../frontend/src/features/policies/TierPages.tsx), [`frontend/src/features/contacts/ContactDetailPage.tsx`](../frontend/src/features/contacts/ContactDetailPage.tsx), [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts).
   - **Acceptance criteria:**
     - Extract shared `UnderlineTabs` (`role="tablist"`) and mount `Pacing Workbench` consistently across Global Defaults (`Policy | Pacing Workbench`), Primary Profiles (below profile `SegmentedTabs`: `Policy | Pacing Workbench`), and Contact Detail (`Policy & Identity | Prompt Inspector | Pacing Workbench`).
     - Implement human-concept sliders (`Cold Pickup Range`, `Chat Engagement`, `Warm-Up Eagerness`, plus manual context controls and expandable Advanced/Raw Fields drawer), lookback selector (`30d | 90d | 180d | All`), Refresh History control, warning-only 2-level sufficiency banners with clean/excluded session counts, preview-only Auto-Fit with explicit leaf-diff Save modal (`PATCH /admin/api/policies/{scopeType}/{scopeKey}`), and zero-dependency theme-aware React SVG charts (Log-Scale ECDF, Quantile & Regime Strip, Single-Seed 3-Track Timeline Inspector with session jump and quiet-hours shading).
   - **Verification:**
     `npm --prefix frontend test && npm --prefix frontend run build && ./mvnw test && rig check-docs && rig reflow-docs --check`.
+
+## Ready, unblocked
+<!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
+
+- **Ignore symlinked `frontend/node_modules` in linked worktrees** ([`.gitignore`](../.gitignore)):
+  - **Core files:**
+    [`.gitignore`](../.gitignore).
+  - **Acceptance criteria:**
+    Change `.gitignore` line 10 from `frontend/node_modules/` (trailing slash matches directories only) to `frontend/node_modules` so symlinked `frontend/node_modules` inside linked worktrees does not appear as untracked in `git status`.
+  - **Verification:**
+    `rig check-docs && rig reflow-docs --check`.
+
+## Gated on an in-flight milestone
+<!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
+
+*(None — Waves 1–2 (`P1a`, `P1b`, `P2`) completed and merged to `main`, promoting Wave 3 (`P3`) to `Do next`.)*
 
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
