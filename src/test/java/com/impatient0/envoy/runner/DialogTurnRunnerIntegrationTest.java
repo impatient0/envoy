@@ -1211,6 +1211,52 @@ class DialogTurnRunnerIntegrationTest {
         assertThat(session.lastReconciledMsgId()).isEqualTo(3L);
     }
 
+    @Test
+    void sendMessageForwardsReplyToMsgIdHardensHashPrefixAndRejectsMalformedReplyId() throws Exception {
+        assertThat(DialogTurnRunner.asLong(null)).isNull();
+        assertThat(DialogTurnRunner.asLong(862297L)).isEqualTo(862297L);
+        assertThat(DialogTurnRunner.asLong(862297)).isEqualTo(862297L);
+        assertThat(DialogTurnRunner.asLong("862297")).isEqualTo(862297L);
+        assertThat(DialogTurnRunner.asLong("#862297")).isEqualTo(862297L);
+        assertThat(DialogTurnRunner.asLong(" # 862297 ")).isEqualTo(862297L);
+        assertThat(DialogTurnRunner.asLong("#")).isNull();
+        assertThat(DialogTurnRunner.asLong("not-a-number")).isNull();
+
+        long chatId = 6099L;
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        fakeDialog.nextReadChat = readChat(chatId, 2, null, List.of(
+                msg(chatId, 100L, "peer", "earlier question", 1_764_320_000L, null, List.of()),
+                msg(chatId, 101L, "peer", "unrelated follow-up", 1_764_320_010L, null, List.of())));
+
+        // Round 1 returns an invalid reply_to_msg_id -> runner returns tool error instead of silently dropping it.
+        // Round 2 retries with "#100" -> runner strips '#' and forwards replyToMsgId=100L to DialogClient.
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .inScenario("reply-to-hardening")
+                .whenScenarioStateIs(com.github.tomakehurst.wiremock.stubbing.Scenario.STARTED)
+                .willReturn(toolCallResponse(
+                        "send_message",
+                        "{\"text\":[\"retrying\"],\"reply_to_msg_id\":\"bad-id\"}",
+                        400, 15, 0, 0, null))
+                .willSetStateTo("round-2"));
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .inScenario("reply-to-hardening")
+                .whenScenarioStateIs("round-2")
+                .willReturn(toolCallResponse(
+                        "send_message",
+                        "{\"text\":[\"answering earlier question\"],\"reply_to_msg_id\":\"#100\"}",
+                        450, 18, 0, 0, null)));
+
+        IncomingBurstWebhookPayload burst = webhook(
+                chatId, List.of("friend"), true, 2, null, null,
+                List.of(
+                        new WebhookBurstMessage(100L, "earlier question", null, null, null, "2026-11-28T10:00:00Z", false, null),
+                        new WebhookBurstMessage(101L, "unrelated follow-up", null, null, null, "2026-11-28T10:00:10Z", false, null)));
+        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+
+        assertThat(fakeDialog.sentBubbles).containsExactly(List.of("answering earlier question"));
+        assertThat(fakeDialog.lastSendReplyToMsgId).isEqualTo(100L);
+    }
+
     private static com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder toolCallResponse(
             String toolName, String argsJson, int inTok, int outTok, int cacheCreate, int cacheRead, Double costRub) {
         String escapedArgs = argsJson.replace("\\", "\\\\").replace("\"", "\\\"");
@@ -1306,6 +1352,7 @@ class DialogTurnRunnerIntegrationTest {
         Integer lastReadLimit;
         Long lastReadAfterMsgId;
         Double lastSendPatience;
+        Long lastSendReplyToMsgId;
         boolean throwTakeoverOnSend;
         final List<List<String>> sentBubbles = new ArrayList<>();
         final List<String> sentReactions = new ArrayList<>();
@@ -1341,6 +1388,7 @@ class DialogTurnRunnerIntegrationTest {
                         "send_message", "[human_takeover_active] owner replied");
             }
             lastSendPatience = patience;
+            lastSendReplyToMsgId = replyToMsgId;
             sentBubbles.add(List.copyOf(bubbles));
             return new OutboundJobQueuedResponse("job-send-1", "queued", bubbles.size());
         }

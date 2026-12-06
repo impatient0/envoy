@@ -346,6 +346,10 @@ class TgCadenceMcpClientsWireMockTest {
         wireMock.verify(postRequestedFor(urlEqualTo("/mcp/dialog"))
                 .withHeader("Authorization", equalTo("Bearer " + dialogToken))
                 .withRequestBody(matchingJsonPath("$.params.name", equalTo("send_message")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.reply_to_msg_id", equalTo("100"))));
+        wireMock.verify(postRequestedFor(urlEqualTo("/mcp/dialog"))
+                .withHeader("Authorization", equalTo("Bearer " + dialogToken))
+                .withRequestBody(matchingJsonPath("$.params.name", equalTo("send_message")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.hold_in_chat_sec", equalTo("20.0")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.offline_delay_sec", equalTo("5.0"))));
         wireMock.verify(postRequestedFor(urlEqualTo("/mcp/dialog"))
