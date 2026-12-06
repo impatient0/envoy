@@ -57,8 +57,8 @@ concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative
 
 ## Operator UX & Policy Management
 
-- **Live Contact Monitor & Control Plane (`v1` + Cadence `v1.5` follow-ups)** ([ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
-  Adds an Envoy-only per-contact `Live Monitor` tab and control plane (`v1`: stealth `/mcp/ro` `read_chat` viewer with local media enrichment, live turn-phase/`noop`/error/scheduled-wake/focus/patience observability, inline Shadow Draft review, recent turn decision log, Force Wake with optional uncached Block 4 steering hint, granular abort and cache-session reset controls, `pauseChat` in-flight turn cancellation, and Envoy-local global live badges on `ContactsPage` and `OverviewPage`), followed post-`v1` by peer/Envoy typing status and clean `origin = "human"` brief manual takeover over Cadence Protocol `v1.5`.
+- **Live Contact Monitor Post-`v1` (SSE Push, Live Typing Status, & Brief Manual Takeover over Cadence Protocol `v1.5`)** ([ADR 0009 §4](adr/0009-live-contact-monitor-and-control-plane.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
+  Builds on the completed Live Contact Monitor `v1` by adding additive SSE live push (`GET /admin/api/contacts/{chatId}/live/stream`), peer `is_typing` and Cadence Protocol `v1.5` connector-side typing/motor sub-phases, and clean `origin = "human"` manual message sending without triggering `human_active_in_chat_recently` lockouts.
 - **Dashboard Post-Launch Extensions (Owner Profile Editor & Model Picker)** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
   Extends the embedded 3-Tier Behavioral Control Dashboard with editable Owner Profile (`config/owner-profile.md`) management with Block 1 cache-invalidation awareness and a provider-backed search-as-you-type model picker (Read-only 4-Block Prompt Inspector and 3-Tier Pacing Workbench completed).
 - **Full Dashboard CRUD for Structural `policies.yaml` Entities (Profiles, Modifiers, & Toolpacks)** ([ADR 0004](adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
@@ -67,6 +67,10 @@ concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative
   Both backend validation and the Dashboard UI must strictly prevent adding `ToolpackShaper.FORBIDDEN_LLM_TOOLS` (`get_job_status`, `get_message_media`, `leave_chat`, `cancel_outbound_jobs`) to any toolpack and keep toolpacks unreachable from `/mcp` (optional advisory UI warnings for empty or unusual toolpacks may be considered during grounding).
 
 ## Completed Milestones
+
+- **Live Contact Monitor & Control Plane (`v1`, Waves 1–3, `LM1`–`LM3`) & Immediate Wake Bypass** ([ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
+  Completed across three waves plus prerequisite fixes:
+  unconditional quiet-hours bypass for owner-initiated `"immediate"` proactive wakes, bounded in-memory `ChatActivityTracker`, `DialogActorCoordinator` inspection and granular `cancelChat` (also closing the `pauseChat` in-flight turn race), `IncomingBurstSettler` peek/flush, `LiveContactService`, authenticated `/admin/api/**` endpoints (`GET /admin/api/live/summary`, `GET /admin/api/contacts/{chatId}/{live,messages}`, `POST /admin/api/contacts/{chatId}/{wake,cancel-turn}`, `DELETE /admin/api/contacts/{chatId}/session`, `POST /admin/api/drafts/{draftId}/approve`, `DELETE /admin/api/drafts/{draftId}`, and `404`/`409` `{"error","code"}` handling), and the React `LiveMonitorTab` + `ContactsPage` live badges + `OverviewPage` clickable KPI drill-downs with disposable `/mcp/ro` preview stub.
 
 - **3-Tier GUI Pacing Curve Fitting & Auto-Fit Workbench (Waves 1–3, `P1a`–`P3`)** ([ADR 0008](adr/0008-pacing-workbench-and-three-tier-focus.md), [ADR 0005](adr/0005-focus-pacing-and-cross-repo-delay-boundary.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
   Completed across three waves:
