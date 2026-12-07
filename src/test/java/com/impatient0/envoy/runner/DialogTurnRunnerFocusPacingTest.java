@@ -123,6 +123,7 @@ class DialogTurnRunnerFocusPacingTest {
         contactSettingsService.updateSettings(9009L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(9010L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(9011L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(9012L, List.of("friend"), null, true, null, true);
         focusEngine = new FocusPacingEngine(catalog, () -> Math.exp(-1.0));
         fakeDialog = new RecordingDialogClient();
         fakeRo = new RecordingReadOnlyClient();
@@ -342,13 +343,27 @@ class DialogTurnRunnerFocusPacingTest {
                 .isCloseTo(1.9 - expectedShortBeat, within(1e-6));
 
         // 3. Very long unread peer message (200 chars) clamps typingDelaySec to read_beat_max (4.5s)
-        // Also verifies active_outbound_job surfaces in Block 4 <turn_state> sent to the LLM.
         wireMock.resetAll();
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("noop", "{\"reason\":\"done\"}")));
         String longText = "a".repeat(200);
+        fakeDialog.nextReadChat = readChat(chatClampedBeat, List.of("friend"), 1, true,
+                List.of(peerMsg(chatClampedBeat, 79L, longText)));
+        IncomingBurstWebhookPayload burstClamped = webhook(chatClampedBeat, List.of("friend"), 1, true,
+                List.of(new WebhookBurstMessage(79L, longText, null, null, null, "2026-12-01T12:00:00Z", false, null)));
+
+        liveClockRunner.handle(new DialogTurnContext(chatClampedBeat, burstClamped, List.of(burstClamped), () -> false));
+
+        assertThat(fakeDialog.markAsReadCalls).hasSize(3);
+        assertThat(fakeDialog.markAsReadCalls.get(2).typingDelaySec()).isCloseTo(4.5, within(1e-6));
+
+        // 4. Active non-send outbound job skips early_read_before_llm and surfaces active_outbound_job in Block 4
+        long chatActiveJob = 9012L;
+        wireMock.resetAll();
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(toolCallResponse("noop", "{\"reason\":\"done\"}")));
         fakeDialog.nextReadChat = new ReadChatResponse(
-                chatClampedBeat,
+                chatActiveJob,
                 "Peer",
                 "peer",
                 "online",
@@ -359,33 +374,32 @@ class DialogTurnRunnerFocusPacingTest {
                 null,
                 new OutboundJobRecord(
                         "job-inflight-1",
-                        chatClampedBeat,
-                        "send_message",
-                        List.of("one sec"),
+                        chatActiveJob,
+                        "mark_as_read",
                         null,
                         null,
+                        80L,
                         true,
-                        0.65,
+                        null,
                         null,
                         "in_progress",
-                        List.of(70L),
+                        List.of(),
                         null,
                         0L,
                         0L),
                 null,
-                List.of(peerMsg(chatClampedBeat, 79L, longText)),
+                List.of(peerMsg(chatActiveJob, 80L, "ping")),
                 false,
                 null,
                 null,
                 true,
                 null);
-        IncomingBurstWebhookPayload burstClamped = webhook(chatClampedBeat, List.of("friend"), 1, true,
-                List.of(new WebhookBurstMessage(79L, longText, null, null, null, "2026-12-01T12:00:00Z", false, null)));
+        IncomingBurstWebhookPayload burstActiveJob = webhook(chatActiveJob, List.of("friend"), 1, true,
+                List.of(new WebhookBurstMessage(80L, "ping", null, null, null, "2026-12-01T12:00:00Z", false, null)));
 
-        liveClockRunner.handle(new DialogTurnContext(chatClampedBeat, burstClamped, List.of(burstClamped), () -> false));
+        liveClockRunner.handle(new DialogTurnContext(chatActiveJob, burstActiveJob, List.of(burstActiveJob), () -> false));
 
         assertThat(fakeDialog.markAsReadCalls).hasSize(3);
-        assertThat(fakeDialog.markAsReadCalls.get(2).typingDelaySec()).isCloseTo(4.5, within(1e-6));
         wireMock.verify(postRequestedFor(urlEqualTo("/v1/chat/completions"))
                 .withRequestBody(containing("active_outbound_job:"))
                 .withRequestBody(containing("job-inflight-1"))

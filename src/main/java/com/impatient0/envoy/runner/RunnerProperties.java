@@ -30,6 +30,8 @@ public class RunnerProperties {
     private List<String> softStallAllowedReasons = DEFAULT_SOFT_STALL_ALLOWED_REASONS;
     private Duration softStallPollInterval = Duration.ofSeconds(1);
     private Duration softStallDrainTimeout = Duration.ofSeconds(60);
+    private Duration outboundSendWaitPollInterval = Duration.ofMillis(300);
+    private Duration outboundSendWaitTimeout = Duration.ofSeconds(90);
 
     public String getOwnerProfilePath() {
         return ownerProfilePath;
@@ -117,5 +119,28 @@ public class RunnerProperties {
                         || softStallDrainTimeout.isZero())
                 ? Duration.ofSeconds(60)
                 : softStallDrainTimeout;
+    }
+
+    public Duration getOutboundSendWaitPollInterval() {
+        return outboundSendWaitPollInterval;
+    }
+
+    public void setOutboundSendWaitPollInterval(Duration outboundSendWaitPollInterval) {
+        this.outboundSendWaitPollInterval = (outboundSendWaitPollInterval == null
+                        || outboundSendWaitPollInterval.isNegative())
+                ? Duration.ofMillis(300)
+                : outboundSendWaitPollInterval;
+    }
+
+    public Duration getOutboundSendWaitTimeout() {
+        return outboundSendWaitTimeout;
+    }
+
+    public void setOutboundSendWaitTimeout(Duration outboundSendWaitTimeout) {
+        this.outboundSendWaitTimeout = (outboundSendWaitTimeout == null
+                        || outboundSendWaitTimeout.isNegative()
+                        || outboundSendWaitTimeout.isZero())
+                ? Duration.ofSeconds(90)
+                : outboundSendWaitTimeout;
     }
 }
