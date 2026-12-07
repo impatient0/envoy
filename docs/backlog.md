@@ -15,7 +15,12 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
-*(None currently.)*
+- **Model `defaults.burst_settle.media_grace` and in-chat `settleElapsedSec` `read_beat` deduction in `OfflinePacingSimulator`** ([ADR 0005 §1, §3](adr/0005-focus-pacing-and-cross-repo-delay-boundary.md), [`src/main/java/com/impatient0/envoy/simulator/OfflinePacingSimulator.java`](../src/main/java/com/impatient0/envoy/simulator/OfflinePacingSimulator.java)):
+  Update `settleNextBurst` and `computeInChatReadBeatSec` in `OfflinePacingSimulator` to reflect `defaults.burst_settle.media_grace` (`photo`/`video`/`document`) and deduct in-chat settle elapsed time down to the `0.5s` floor;
+  verify with `./mvnw test`.
+- **Harden `ScheduledWakeServiceIntegrationTest` async urgency-acceleration polling window** ([`src/test/java/com/impatient0/envoy/scheduler/ScheduledWakeServiceIntegrationTest.java`](../src/test/java/com/impatient0/envoy/scheduler/ScheduledWakeServiceIntegrationTest.java)):
+  Replace or relax the tight `3s` polling deadline in `webhookReturns202ImmediatelyWhileAsyncUrgencyClassifierAcceleratesEmergencyWake` (which occasionally flakes under full-suite CPU load) with deterministic synchronization or a safer ceiling;
+  verify with `./mvnw test`.
 
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
@@ -32,6 +37,10 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
 
+- **Delayed burst wake (`handleScheduledWake`) `unread_count == 0` cancellation vs. live-viewport reactive ack race** ([ADR 0005 §3](adr/0005-focus-pacing-and-cross-repo-delay-boundary.md), [`src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java`](../src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java)):
+  - **Open decision:**
+    In `handleScheduledWake`, non-proactive delayed burst wakes currently cancel silently when `readResponse.unreadCount() == 0` before checking `active_outbound_job`;
+    decide whether a delayed burst wake that sees an active `send_message` job (or `burstMessages` newer than the last daemon reply) should wait and answer despite `unread_count == 0` (from reactive live-viewport ack) rather than cancelling, while preserving the existing manual-read suppression contract tested in `DialogTurnWakeIntegrationTest`.
 - **Peer & Envoy live typing status, SSE live push, and high-frequency signals in Dashboard Live Monitor** ([ADR 0009 §4](adr/0009-live-contact-monitor-and-control-plane.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
   - **Open decision:**
     Live Monitor `v1` has landed on `main`, unblocking Envoy-only SSE push (`GET /admin/api/contacts/{chatId}/live/stream`, async-aware `EnvoyAdminAuthFilter`, `X-Accel-Buffering: no`, heartbeats) paired with peer `is_typing`, inferred Envoy pre-typing/active-job status, and sub-second tool-phase transitions;
