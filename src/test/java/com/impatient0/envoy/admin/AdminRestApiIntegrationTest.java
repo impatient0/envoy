@@ -306,6 +306,13 @@ class AdminRestApiIntegrationTest {
                 .andExpect(jsonPath("$.favorite_chat_ids[1]").value(5501))
                 .andExpect(jsonPath("$.contacts[?(@.chat_id==9902)]").isEmpty());
 
+        // include_unconfigured=true on the admin endpoint degrades gracefully when tg-cadence is unavailable
+        mockMvc.perform(get("/admin/api/contacts")
+                        .param("include_unconfigured", "true")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.favorite_chat_ids[0]").value(9902));
+
         // Reorder favorites
         mockMvc.perform(put("/admin/api/contacts/favorites")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)

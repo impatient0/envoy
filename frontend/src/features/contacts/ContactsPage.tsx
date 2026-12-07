@@ -16,7 +16,15 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Activity, ChevronRight, GripVertical, Search, Star } from 'lucide-react';
+import {
+  Activity,
+  ArrowDownWideNarrow,
+  ChevronRight,
+  Filter,
+  GripVertical,
+  Search,
+  Star,
+} from 'lucide-react';
 import { adminApi, AdminApiError } from '../../api/client';
 import type {
   ActiveChatSummary,
@@ -51,6 +59,13 @@ import {
 } from './contactsSort';
 
 const SUMMARY_POLL_MS = 5000;
+const MODE_NON_IGNORED = '__non_ignored__';
+const MODE_ORDER: Record<string, number> = {
+  autonomous: 0,
+  shadow_draft: 1,
+  observe_only: 2,
+  ignore: 3,
+};
 
 function modeTone(mode: string): BadgeTone {
   switch (mode) {
@@ -119,29 +134,39 @@ function ContactRow({
       <div className="flex items-center gap-2 flex-1 min-w-[220px]">
         {dragHandle}
 
-        <button
-          type="button"
-          onClick={() => onToggleFavorite(contact.chat_id)}
-          aria-label={pinned ? `Unpin ${labelName}` : `Pin ${labelName}`}
-          aria-pressed={pinned}
-          title={pinned ? 'Unpin from favorites' : 'Pin to top'}
-          className={`p-1 rounded-md transition-colors cursor-pointer shrink-0 ${
-            pinned
-              ? 'text-amber-500 hover:text-amber-600'
-              : 'text-[var(--ink-muted)] hover:text-amber-500'
-          }`}
-        >
-          <Star className={`w-4 h-4 ${pinned ? 'fill-current' : ''}`} />
-        </button>
-
-        <button
-          type="button"
+        <div
           onClick={() => onOpenContact(contact.chat_id)}
           className="flex-1 min-w-0 text-left space-y-1.5 cursor-pointer"
         >
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-semibold text-[var(--ink-primary)]">
-              {contact.display_name || `Chat ${contact.chat_id}`}
+            <span className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenContact(contact.chat_id);
+                }}
+                className="text-sm font-semibold text-[var(--ink-primary)] hover:underline text-left cursor-pointer"
+              >
+                {contact.display_name || `Chat ${contact.chat_id}`}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleFavorite(contact.chat_id);
+                }}
+                aria-label={pinned ? `Unpin ${labelName}` : `Pin ${labelName}`}
+                aria-pressed={pinned}
+                title={pinned ? 'Unpin from favorites' : 'Pin to top'}
+                className={`p-0.5 rounded transition-colors cursor-pointer shrink-0 ${
+                  pinned
+                    ? 'text-amber-500 hover:text-amber-600'
+                    : 'text-[var(--ink-muted)] hover:text-amber-500'
+                }`}
+              >
+                <Star className={`w-3.5 h-3.5 ${pinned ? 'fill-current' : ''}`} />
+              </button>
             </span>
             <span className="text-xs font-mono text-[var(--ink-muted)]">
               {contact.username ? `@${contact.username} · ` : ''}
@@ -198,7 +223,7 @@ function ContactRow({
               </Badge>
             ) : null}
           </div>
-        </button>
+        </div>
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
@@ -278,11 +303,9 @@ export function ContactsPage({
 
   const [search, setSearch] = useState('');
   const [tagFilter, setTagFilter] = useState('');
-  const [modeFilter, setModeFilter] = useState('');
+  const [modeFilter, setModeFilter] = useState(MODE_NON_IGNORED);
   const [sortMode, setSortMode] = useState<ContactSortMode>(loadStoredContactSort);
-  const [pausedOnly, setPausedOnly] = useState(false);
   const [liveOnly, setLiveOnly] = useState(false);
-  const [includeUnconfigured, setIncludeUnconfigured] = useState(false);
   const [liveByChatId, setLiveByChatId] = useState<Map<number, ActiveChatSummary>>(new Map());
 
   const [pauseTarget, setPauseTarget] = useState<ContactSummary | null>(null);
@@ -298,7 +321,7 @@ export function ContactsPage({
     setLoading(true);
     setError(null);
     try {
-      const resp = await adminApi.listContacts({ includeUnconfigured });
+      const resp = await adminApi.listContacts({ includeUnconfigured: true });
       setContacts(resp.contacts);
       if (Array.isArray(resp.favorite_chat_ids)) {
         setFavoriteChatIds(resp.favorite_chat_ids);
@@ -308,7 +331,7 @@ export function ContactsPage({
     } finally {
       setLoading(false);
     }
-  }, [includeUnconfigured]);
+  }, []);
 
   useEffect(() => {
     void loadContacts();
@@ -333,36 +356,59 @@ export function ContactsPage({
 
   useVisibilityInterval(loadLiveSummary, SUMMARY_POLL_MS, true);
 
+  const matchesMode = useCallback(
+    (c: ContactSummary, activeMode: string) => {
+      if (activeMode === MODE_NON_IGNORED) return c.policy_mode !== 'ignore';
+      if (!activeMode) return true;
+      return c.policy_mode === activeMode;
+    },
+    [],
+  );
+
+  const modeScopedContacts = useMemo(
+    () => contacts.filter((c) => matchesMode(c, modeFilter)),
+    [contacts, modeFilter, matchesMode],
+  );
+
   // Dynamically derive non-empty tag & mode filter options (with live counts) from loaded contacts.
   const tagOptions = useMemo<SelectOption[]>(() => {
     const counts = new Map<string, number>();
-    for (const c of contacts) {
+    for (const c of modeScopedContacts) {
       for (const tag of c.tags) {
         counts.set(tag, (counts.get(tag) ?? 0) + 1);
       }
     }
     const sorted = Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
     return [
-      { value: '', label: 'All tags', count: contacts.length },
+      { value: '', label: 'All tags', count: modeScopedContacts.length },
       ...sorted.map(([tag, count]) => ({ value: tag, label: tag, count })),
     ];
-  }, [contacts]);
+  }, [modeScopedContacts]);
 
   const modeOptions = useMemo<SelectOption[]>(() => {
     const counts = new Map<string, number>();
+    let nonIgnoredCount = 0;
     for (const c of contacts) {
       if (c.policy_mode) {
         counts.set(c.policy_mode, (counts.get(c.policy_mode) ?? 0) + 1);
+        if (c.policy_mode !== 'ignore') {
+          nonIgnoredCount += 1;
+        }
       }
     }
-    const sorted = Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+    const sorted = Array.from(counts.entries()).sort((a, b) => {
+      const rankA = MODE_ORDER[a[0]] ?? 99;
+      const rankB = MODE_ORDER[b[0]] ?? 99;
+      return rankA !== rankB ? rankA - rankB : a[0].localeCompare(b[0]);
+    });
     return [
+      { value: MODE_NON_IGNORED, label: 'Non-ignored', count: nonIgnoredCount },
       { value: '', label: 'All modes', count: contacts.length },
       ...sorted.map(([mode, count]) => ({ value: mode, label: mode, count })),
     ];
   }, [contacts]);
 
-  // Clear stale filter selections if the underlying contact list changes (e.g. toggling includeUnconfigured).
+  // Clear stale filter selections if the underlying contact list changes.
   useEffect(() => {
     if (tagFilter && !tagOptions.some((o) => o.value === tagFilter)) {
       setTagFilter('');
@@ -370,8 +416,12 @@ export function ContactsPage({
   }, [tagFilter, tagOptions]);
 
   useEffect(() => {
-    if (modeFilter && !modeOptions.some((o) => o.value === modeFilter)) {
-      setModeFilter('');
+    if (
+      modeFilter &&
+      modeFilter !== MODE_NON_IGNORED &&
+      !modeOptions.some((o) => o.value === modeFilter)
+    ) {
+      setModeFilter(MODE_NON_IGNORED);
     }
   }, [modeFilter, modeOptions]);
 
@@ -382,20 +432,31 @@ export function ContactsPage({
     }
   };
 
-  const filteredContacts = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return contacts.filter((c) => {
+  const matchesSearchAndFacets = useCallback(
+    (c: ContactSummary, query: string) => {
       if (tagFilter && !c.tags.includes(tagFilter)) return false;
-      if (modeFilter && c.policy_mode !== modeFilter) return false;
-      if (pausedOnly && !c.autonomy_paused) return false;
       if (liveOnly && !liveByChatId.has(c.chat_id)) return false;
-      if (!q) return true;
+      if (!query) return true;
       const idStr = String(c.chat_id);
       const name = (c.display_name ?? '').toLowerCase();
       const user = (c.username ?? '').toLowerCase();
-      return idStr.includes(q) || name.includes(q) || user.includes(q);
-    });
-  }, [contacts, search, tagFilter, modeFilter, pausedOnly, liveOnly, liveByChatId]);
+      return idStr.includes(query) || name.includes(query) || user.includes(query);
+    },
+    [tagFilter, liveOnly, liveByChatId],
+  );
+
+  const filteredContacts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return contacts.filter((c) => matchesMode(c, modeFilter) && matchesSearchAndFacets(c, q));
+  }, [contacts, search, modeFilter, matchesMode, matchesSearchAndFacets]);
+
+  const hiddenIgnoredSearchMatches = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (modeFilter !== MODE_NON_IGNORED || !q) {
+      return 0;
+    }
+    return contacts.filter((c) => c.policy_mode === 'ignore' && matchesSearchAndFacets(c, q)).length;
+  }, [contacts, search, modeFilter, matchesSearchAndFacets]);
 
   const { pinned: pinnedContacts, unpinned: unpinnedContacts } = useMemo(
     () => partitionAndSortContacts(filteredContacts, favoriteChatIds, sortMode),
@@ -502,12 +563,12 @@ export function ContactsPage({
 
         <CardBody className="space-y-4 pb-4">
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative flex-1 min-w-[200px] max-w-xs">
+            <div className="relative flex-1 min-w-[215px] max-w-xs">
               <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <TextInput
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search name, @username, or chat_id…"
+                placeholder="Name, @username, or chat_id…"
                 aria-label="Search contacts"
                 className="pl-8 h-8 text-xs"
               />
@@ -516,6 +577,7 @@ export function ContactsPage({
             <Select
               ariaLabel="Filter by tag"
               size="sm"
+              icon={<Filter className="w-3.5 h-3.5" />}
               value={tagFilter}
               options={tagOptions}
               onChange={setTagFilter}
@@ -525,6 +587,7 @@ export function ContactsPage({
             <Select
               ariaLabel="Filter by mode"
               size="sm"
+              icon={<Filter className="w-3.5 h-3.5" />}
               value={modeFilter}
               options={modeOptions}
               onChange={setModeFilter}
@@ -534,10 +597,11 @@ export function ContactsPage({
             <Select
               ariaLabel="Sort contacts"
               size="sm"
+              icon={<ArrowDownWideNarrow className="w-3.5 h-3.5" />}
               value={sortMode}
               options={CONTACT_SORT_OPTIONS}
               onChange={handleSortChange}
-              className="min-w-[164px]"
+              className="min-w-[148px]"
             />
 
             <Button
@@ -549,24 +613,6 @@ export function ContactsPage({
             >
               Live / Active
               {liveByChatId.size > 0 ? ` (${liveByChatId.size})` : ''}
-            </Button>
-
-            <Button
-              variant={pausedOnly ? 'primary' : 'secondary'}
-              size="sm"
-              aria-pressed={pausedOnly}
-              onClick={() => setPausedOnly((v) => !v)}
-            >
-              Paused only
-            </Button>
-
-            <Button
-              variant={includeUnconfigured ? 'primary' : 'secondary'}
-              size="sm"
-              aria-pressed={includeUnconfigured}
-              onClick={() => setIncludeUnconfigured((v) => !v)}
-            >
-              Include unconfigured
             </Button>
           </div>
 
@@ -580,10 +626,24 @@ export function ContactsPage({
             </div>
           ) : filteredContacts.length === 0 ? (
             <div className="p-5">
-              <EmptyState
-                title="No matching contacts"
-                description="Try adjusting your search query or enabling 'Include unconfigured' to view untagged Telegram dialogs."
-              />
+              {hiddenIgnoredSearchMatches > 0 ? (
+                <EmptyState
+                  title={`No non-ignored contacts match "${search.trim()}"`}
+                  description={`${hiddenIgnoredSearchMatches} ignored contact${
+                    hiddenIgnoredSearchMatches === 1 ? ' matches' : 's match'
+                  } "${search.trim()}".`}
+                  action={
+                    <Button variant="secondary" size="sm" onClick={() => setModeFilter('')}>
+                      Show ignored
+                    </Button>
+                  }
+                />
+              ) : (
+                <EmptyState
+                  title="No matching contacts"
+                  description="Try adjusting your search query or switching the mode filter to 'All modes' or 'ignore' to view hidden Telegram dialogs."
+                />
+              )}
             </div>
           ) : (
             <div>
@@ -645,6 +705,18 @@ export function ContactsPage({
                       />
                     ))}
                   </div>
+                </div>
+              ) : null}
+
+              {hiddenIgnoredSearchMatches > 0 ? (
+                <div className="border-t border-[var(--border-subtle)] bg-[var(--surface-subtle)]/40 px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
+                  <span>
+                    {hiddenIgnoredSearchMatches} ignored contact
+                    {hiddenIgnoredSearchMatches === 1 ? ' also matches' : 's also match'} &ldquo;{search.trim()}&rdquo;
+                  </span>
+                  <Button variant="ghost" size="sm" onClick={() => setModeFilter('')}>
+                    Show ignored
+                  </Button>
                 </div>
               ) : null}
             </div>

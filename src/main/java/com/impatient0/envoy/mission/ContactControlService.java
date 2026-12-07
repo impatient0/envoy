@@ -120,10 +120,10 @@ public class ContactControlService {
         PolicyMode filterMode = (mode == null || mode.isBlank()) ? null : PolicyMode.fromYaml(mode);
 
         Map<Long, InboxDialogSummary> dialogsByChatId = Map.of();
-        if (includeUnconfigured) {
-            dialogsByChatId = fetchVisibleDialogsAndReconcile();
-        } else if (enrichMetadata) {
+        if (enrichMetadata) {
             dialogsByChatId = fetchVisibleDialogsBestEffort();
+        } else if (includeUnconfigured) {
+            dialogsByChatId = fetchVisibleDialogsAndReconcile();
         }
 
         // Load chat_settings after reconciliation so any auto-unpaused chat is reflected immediately.

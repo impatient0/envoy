@@ -147,7 +147,7 @@ describe('ContactsPage sorting and favorites', () => {
 
     // Switch sort to Chat ID -> 1003 stays pinned, unpinned become 1001, 1002.
     await user.click(screen.getByRole('button', { name: 'Sort contacts' }));
-    await user.click(screen.getByRole('option', { name: 'Sort: Chat ID' }));
+    await user.click(screen.getByRole('option', { name: 'Chat ID' }));
     expect(getRenderedRowChatIds()).toEqual([1003, 1001, 1002]);
     expect(window.localStorage.getItem(CONTACTS_SORT_STORAGE_KEY)).toBe('id');
 
@@ -172,5 +172,83 @@ describe('ContactsPage sorting and favorites', () => {
         headers: expect.objectContaining({ 'X-Envoy-Admin-Request': '1' }),
       }),
     );
+  });
+
+  it('defaults to Non-ignored mode and surfaces ignored search matches with a one-click Show ignored action', async () => {
+    const user = userEvent.setup();
+    const contactsWithIgnored: ContactSummary[] = [
+      ...SAMPLE_CONTACTS,
+      {
+        chat_id: 1004,
+        configured: false,
+        tags: [],
+        policy_profile: 'default',
+        policy_mode: 'ignore',
+        autonomy_paused: false,
+        display_name: 'Alexey (Gym)',
+        username: 'alexey_fit',
+        last_message_at: 1795980000,
+        availability_windows: [],
+        allow_emergency_quiet_hours_bypass: false,
+      },
+      {
+        chat_id: 1005,
+        configured: false,
+        tags: [],
+        policy_profile: 'default',
+        policy_mode: 'ignore',
+        autonomy_paused: false,
+        display_name: 'Dmitry (Courier)',
+        username: 'dmitry_delivery',
+        last_message_at: 1795975000,
+        availability_windows: [],
+        allow_emergency_quiet_hours_bypass: false,
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.startsWith('/admin/api/contacts')) {
+        return new Response(
+          JSON.stringify({ contacts: contactsWithIgnored, favorite_chat_ids: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.startsWith('/admin/api/live/summary')) {
+        return new Response(
+          JSON.stringify({
+            timestamp: '2026-12-07T00:00:00Z',
+            active_chats: [],
+            pending_wakes: [],
+            pending_drafts: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    render(
+      <MemoryRouter>
+        <ContactsPage policies={null} onPoliciesRefresh={async () => {}} />
+      </MemoryRouter>,
+    );
+
+    // Ignored contacts (1004, 1005) are hidden by default under Non-ignored mode.
+    await waitFor(() => {
+      expect(getRenderedRowChatIds()).toEqual([1002, 1001, 1003]);
+    });
+    expect(screen.queryByText('Alexey (Gym)')).not.toBeInTheDocument();
+
+    // Searching "al" matches Alice (visible) plus 1 hidden ignored contact (Alexey).
+    const searchInput = screen.getByRole('textbox', { name: 'Search contacts' });
+    await user.type(searchInput, 'al');
+    expect(getRenderedRowChatIds()).toEqual([1002]);
+    expect(screen.getByText(/1 ignored contact also matches/i)).toBeInTheDocument();
+
+    // Clicking Show ignored switches to All modes and reveals Alexey (1004) alongside Alice (1002).
+    await user.click(screen.getByRole('button', { name: 'Show ignored' }));
+    expect(getRenderedRowChatIds()).toEqual([1004, 1002]);
+    expect(screen.queryByText(/ignored contact/i)).not.toBeInTheDocument();
   });
 });

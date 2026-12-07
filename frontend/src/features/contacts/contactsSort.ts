@@ -5,9 +5,9 @@ export type ContactSortMode = 'recent' | 'name' | 'id';
 export const CONTACTS_SORT_STORAGE_KEY = 'envoy.admin.contacts.sort';
 
 export const CONTACT_SORT_OPTIONS: { value: ContactSortMode; label: string }[] = [
-  { value: 'recent', label: 'Sort: Most recent' },
-  { value: 'name', label: 'Sort: Name (A–Z)' },
-  { value: 'id', label: 'Sort: Chat ID' },
+  { value: 'recent', label: 'Most recent' },
+  { value: 'name', label: 'Name (A–Z)' },
+  { value: 'id', label: 'Chat ID' },
 ];
 
 export function loadStoredContactSort(): ContactSortMode {

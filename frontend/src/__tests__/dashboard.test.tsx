@@ -382,7 +382,7 @@ describe('DashboardApp', () => {
       if (url === '/admin/api/policies') {
         return jsonResponse(MOCK_POLICIES);
       }
-      if (url === '/admin/api/contacts') {
+      if (url === '/admin/api/contacts' || url === '/admin/api/contacts?include_unconfigured=true') {
         return jsonResponse({
           contacts: [
             {
@@ -681,7 +681,7 @@ describe('DashboardApp', () => {
       if (url === '/admin/api/policies') {
         return jsonResponse(policiesWithOverridesAndQuarantine);
       }
-      if (url === '/admin/api/contacts') {
+      if (url === '/admin/api/contacts' || url === '/admin/api/contacts?include_unconfigured=true') {
         return jsonResponse({ contacts: [] });
       }
       return jsonResponse({ error: `Unhandled ${url}` }, 404);

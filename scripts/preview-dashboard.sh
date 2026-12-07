@@ -114,6 +114,28 @@ DIALOGS = {
             {"chat_id": 100255, "msg_id": 881, "sender_id": 100255, "is_outgoing": False, "origin": "peer", "text": "No rush if tomorrow is easier.", "timestamp": now - 390, "ingested_at": now - 390},
         ],
     },
+    100512: {
+        "display_name": "Alexey (Gym)",
+        "username": "alexey_fit",
+        "online_status": "recently",
+        "unread_count": 0,
+        "daemon_in_chat": False,
+        "human_active_in_chat_recently": False,
+        "messages": [
+            {"chat_id": 100512, "msg_id": 910, "sender_id": 100512, "is_outgoing": False, "origin": "peer", "text": "Training moved to 7pm tomorrow", "timestamp": now - 3600, "ingested_at": now - 3600},
+        ],
+    },
+    100618: {
+        "display_name": "Dmitry (Courier)",
+        "username": "dmitry_delivery",
+        "online_status": "offline",
+        "unread_count": 0,
+        "daemon_in_chat": False,
+        "human_active_in_chat_recently": False,
+        "messages": [
+            {"chat_id": 100618, "msg_id": 920, "sender_id": 100618, "is_outgoing": False, "origin": "peer", "text": "Package left at reception", "timestamp": now - 14400, "ingested_at": now - 14400},
+        ],
+    },
 }
 
 class Handler(BaseHTTPRequestHandler):
@@ -149,6 +171,7 @@ class Handler(BaseHTTPRequestHandler):
                         "display_name": d["display_name"],
                         "username": d["username"],
                         "unread_count": d["unread_count"],
+                        "last_message_at": d["messages"][-1]["timestamp"] if d["messages"] else None,
                     }
                     for cid, d in DIALOGS.items()
                 ]
