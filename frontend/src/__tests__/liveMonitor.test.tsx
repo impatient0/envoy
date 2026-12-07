@@ -447,7 +447,7 @@ describe('LiveMonitorTab', () => {
     render(<LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />);
 
     expect(await screen.findByText('Stealth Chat Stream')).toBeTruthy();
-    expect(screen.getByText('SSE')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Live' })).toBeTruthy();
     expect(MockEventSource.instances).toHaveLength(1);
     const es = MockEventSource.instances[0]!;
     expect(es.url).toBe('/admin/api/contacts/100042/live/stream');
@@ -505,6 +505,121 @@ describe('LiveMonitorTab', () => {
     });
     expect(es2.closed).toBe(true);
     expect(await screen.findByText('Polling fallback')).toBeTruthy();
+  });
+
+  it('acquires composing hold on focus, supports quote-reply, and sends origin=human via Enter', async () => {
+    delete (globalThis as { EventSource?: unknown }).EventSource;
+
+    const holdCalls: Array<{ active: boolean }> = [];
+    const sendCalls: Array<Record<string, unknown>> = [];
+    let messagesAfterSend = false;
+
+    const pausedLive: ContactLiveSnapshot = {
+      ...SAMPLE_LIVE,
+      autonomy_paused: true,
+      state: 'paused',
+    };
+
+    const onContactChanged = vi.fn();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/admin/api/contacts/100042/live')) {
+        return jsonResponse(
+          messagesAfterSend ? { ...pausedLive, autonomy_paused: false, state: 'idle' } : pausedLive,
+        );
+      }
+      if (url.includes('/admin/api/contacts/100042/messages')) {
+        const sentMsg = {
+          msg_id: 502,
+          is_outgoing: true,
+          origin: 'human',
+          text: 'Jumping in briefly!',
+          reply_to_msg_id: 501,
+          timestamp: 1796580500,
+        };
+        if (messagesAfterSend && url.includes('after_msg_id=501')) {
+          return jsonResponse({
+            ...SAMPLE_MESSAGES,
+            messages: [sentMsg],
+            next_after_msg_id: 502,
+          });
+        }
+        return jsonResponse(
+          messagesAfterSend
+            ? {
+                ...SAMPLE_MESSAGES,
+                messages: [...SAMPLE_MESSAGES.messages, sentMsg],
+                next_after_msg_id: 502,
+              }
+            : SAMPLE_MESSAGES,
+        );
+      }
+      if (url.endsWith('/admin/api/contacts/100042/compose-hold')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { active: boolean };
+        holdCalls.push(body);
+        return jsonResponse({
+          chat_id: 100042,
+          active: body.active,
+          expires_at: body.active ? new Date(Date.now() + 30_000).toISOString() : null,
+          ttl_sec: 30,
+          cancelled_in_flight_turn: false,
+        });
+      }
+      if (url.endsWith('/admin/api/contacts/100042/send-human')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        sendCalls.push(body);
+        messagesAfterSend = true;
+        return jsonResponse({
+          chat_id: 100042,
+          msg_id: 502,
+          timestamp: 1796580500,
+          origin: 'human',
+          cancelled_jobs: 0,
+          cancelled_burst: true,
+          cancelled_wakes: 1,
+          auto_unpaused: true,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <LiveMonitorTab
+        chatId={100042}
+        onJumpToPrompt={() => {}}
+        onContactChanged={onContactChanged}
+      />,
+    );
+
+    const textarea = (await screen.findByLabelText('Manual owner message')) as HTMLTextAreaElement;
+    expect(screen.getByText(/Sending will auto-unpause this contact/i)).toBeTruthy();
+
+    // Click Reply on message #501 -> sets quote preview and focuses composer -> acquires composing hold.
+    const replyBtn = screen.getByRole('button', { name: 'Reply to message #501' });
+    fireEvent.click(replyBtn);
+
+    expect(await screen.findByText(/Replying to #501/i)).toBeTruthy();
+    await waitFor(() => {
+      expect(holdCalls.some((c) => c.active === true)).toBe(true);
+    });
+    expect(await screen.findByText(/Composing hold active/i)).toBeTruthy();
+
+    // Type message and press Enter to send.
+    fireEvent.change(textarea, { target: { value: 'Jumping in briefly!' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false });
+
+    await waitFor(() => {
+      expect(sendCalls).toHaveLength(1);
+    });
+    expect(sendCalls[0]).toEqual({
+      text: 'Jumping in briefly!',
+      reply_to_msg_id: 501,
+      mark_read: true,
+    });
+    expect(await screen.findByText(/Sent manual reply #502/i)).toBeTruthy();
+    expect(await screen.findByText('Jumping in briefly!')).toBeTruthy();
+    expect(onContactChanged).toHaveBeenCalled();
   });
 });
 

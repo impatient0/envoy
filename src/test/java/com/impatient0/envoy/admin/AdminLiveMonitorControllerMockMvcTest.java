@@ -653,6 +653,101 @@ class AdminLiveMonitorControllerMockMvcTest {
         assertThat(liveMonitorSseHub.subscriberCount(201L)).isZero();
     }
 
+    @Test
+    void handlesComposeHoldAndSendHumanEndpointsWithAuthCsrfAndValidation() throws Exception {
+        // Unauthenticated -> 401
+        mockMvc.perform(post("/admin/api/contacts/201/compose-hold")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"active\":true}"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/admin/api/contacts/201/send-human")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"text\":\"hello\"}"))
+                .andExpect(status().isUnauthorized());
+
+        MvcResult login = mockMvc.perform(post("/admin/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"token\":\"" + ADMIN_TOKEN + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        Cookie cookie = login.getResponse().getCookie(AdminSessionSigner.COOKIE_NAME);
+        assertThat(cookie).isNotNull();
+
+        // Cookie auth without CSRF -> 403
+        mockMvc.perform(post("/admin/api/contacts/201/compose-hold")
+                        .cookie(cookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"active\":true}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/admin/api/contacts/201/send-human")
+                        .cookie(cookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"text\":\"hello\"}"))
+                .andExpect(status().isForbidden());
+
+        // Validation errors -> 400
+        mockMvc.perform(post("/admin/api/contacts/201/compose-hold")
+                        .cookie(cookie)
+                        .header(EnvoyAdminAuthFilter.CSRF_HEADER_NAME, EnvoyAdminAuthFilter.CSRF_HEADER_VALUE)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"active\":\"yes\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post("/admin/api/contacts/201/send-human")
+                        .cookie(cookie)
+                        .header(EnvoyAdminAuthFilter.CSRF_HEADER_NAME, EnvoyAdminAuthFilter.CSRF_HEADER_VALUE)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"text\":\"   \"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post("/admin/api/contacts/201/send-human")
+                        .cookie(cookie)
+                        .header(EnvoyAdminAuthFilter.CSRF_HEADER_NAME, EnvoyAdminAuthFilter.CSRF_HEADER_VALUE)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"text\":\"hi\",\"reply_to_msg_id\":0}"))
+                .andExpect(status().isBadRequest());
+
+        // Valid compose-hold -> 200
+        when(liveContactService.setComposeHold(201L, true))
+                .thenReturn(new LiveContactService.ComposeHoldResult(201L, true, NOW.plusSeconds(30), 30L, true));
+        mockMvc.perform(post("/admin/api/contacts/201/compose-hold")
+                        .cookie(cookie)
+                        .header(EnvoyAdminAuthFilter.CSRF_HEADER_NAME, EnvoyAdminAuthFilter.CSRF_HEADER_VALUE)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"active\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_id").value(201))
+                .andExpect(jsonPath("$.active").value(true))
+                .andExpect(jsonPath("$.ttl_sec").value(30))
+                .andExpect(jsonPath("$.cancelled_in_flight_turn").value(true));
+
+        // Force Wake while composing hold active -> 409 composing_hold_active
+        doThrow(new LiveContactService.LiveControlConflictException(
+                        LiveContactService.CODE_COMPOSING_HOLD_ACTIVE,
+                        "Cannot wake chat_id=201: a Dashboard composing hold is active"))
+                .when(liveContactService)
+                .forceWake(201L, null);
+        mockMvc.perform(post("/admin/api/contacts/201/wake")
+                        .cookie(cookie)
+                        .header(EnvoyAdminAuthFilter.CSRF_HEADER_NAME, EnvoyAdminAuthFilter.CSRF_HEADER_VALUE))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("composing_hold_active"));
+
+        // Valid send-human -> 200
+        when(liveContactService.sendHumanMessage(201L, "Jumping in!", 42L, false))
+                .thenReturn(new LiveContactService.SendHumanMessageResult(
+                        201L, 99L, 1795975950L, "human", 1, true, 1, true));
+        mockMvc.perform(post("/admin/api/contacts/201/send-human")
+                        .cookie(cookie)
+                        .header(EnvoyAdminAuthFilter.CSRF_HEADER_NAME, EnvoyAdminAuthFilter.CSRF_HEADER_VALUE)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"text\":\"Jumping in!\",\"reply_to_msg_id\":42,\"mark_read\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.msg_id").value(99))
+                .andExpect(jsonPath("$.origin").value("human"))
+                .andExpect(jsonPath("$.cancelled_jobs").value(1))
+                .andExpect(jsonPath("$.auto_unpaused").value(true));
+        verify(liveContactService).sendHumanMessage(201L, "Jumping in!", 42L, false);
+    }
+
     private static LiveContactService.ContactLiveSnapshot sampleLiveSnapshot(
             long chatId, String state, LiveContactService.ConnectorLiveState connector) {
         return new LiveContactService.ContactLiveSnapshot(

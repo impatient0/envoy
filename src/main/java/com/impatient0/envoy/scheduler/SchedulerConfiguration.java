@@ -9,6 +9,7 @@ import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.runner.CacheSessionStore;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.runner.RunnerProperties;
+import com.impatient0.envoy.state.ComposingHoldRegistry;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
@@ -80,6 +81,7 @@ public class SchedulerConfiguration {
             ObjectProvider<ContactSettingsService> contactSettingsServiceProvider,
             ObjectProvider<EnvoyMetrics> envoyMetricsProvider,
             ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider,
+            ObjectProvider<ComposingHoldRegistry> composingHoldRegistryProvider,
             JsonMapper jsonMapper,
             Clock clock) {
         return new ScheduledWakeService(
@@ -96,7 +98,8 @@ public class SchedulerConfiguration {
                 clock,
                 contactSettingsServiceProvider.getIfAvailable(),
                 envoyMetricsProvider.getIfAvailable(EnvoyMetrics::noop),
-                liveMonitorEventBusProvider.getIfAvailable());
+                liveMonitorEventBusProvider.getIfAvailable(),
+                composingHoldRegistryProvider.getIfAvailable());
     }
 
     /**

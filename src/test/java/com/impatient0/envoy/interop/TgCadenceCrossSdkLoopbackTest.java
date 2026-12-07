@@ -18,6 +18,7 @@ import com.impatient0.envoy.mcp.PacingHistoryQuery;
 import com.impatient0.envoy.mcp.PacingHistoryResponse;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.SearchChatHistoryResponse;
+import com.impatient0.envoy.mcp.SendHumanMessageResponse;
 import com.impatient0.envoy.mcp.StyleProfile;
 import com.impatient0.envoy.mcp.TgCadenceControlClient;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyClient;
@@ -353,6 +354,31 @@ class TgCadenceCrossSdkLoopbackTest {
                     controlClient.cancelOutboundJobs(101L, "control loopback check");
             assertThat(controlCancelled.status()).isEqualTo("cancelled");
             assertThat(controlCancelled.chatId()).isEqualTo(101L);
+
+            // Cadence Protocol v1.5 §4.1: control-surface send_human_message sends synchronously with
+            // origin="human", updates last_human_message_at, suppresses takeover cooldown when requested,
+            // and emits daemon_activity with latest_msg_id.
+            SendHumanMessageResponse humanSent = controlClient.sendHumanMessage(
+                    101L, "Quick manual note from Dashboard", 12L, true, true);
+            assertThat(humanSent.status()).isEqualTo("sent");
+            assertThat(humanSent.chatId()).isEqualTo(101L);
+            assertThat(humanSent.msgId()).isPositive();
+            assertThat(humanSent.origin()).isEqualTo("human");
+            ReadChatResponse afterManualSend = readOnlyClient.readChat(101L, 10, null, null, null);
+            assertThat(afterManualSend.humanActiveInChatRecently()).isFalse();
+            assertThat(afterManualSend.lastHumanMessageAt()).isNotNull();
+            assertThat(afterManualSend.messages())
+                    .anySatisfy(m -> {
+                        assertThat(m.msgId()).isEqualTo(humanSent.msgId());
+                        assertThat(m.origin()).isEqualTo("human");
+                        assertThat(m.text()).isEqualTo("Quick manual note from Dashboard");
+                        assertThat(m.replyToMsgId()).isEqualTo(12L);
+                    });
+            awaitCondition(
+                    () -> connectorActivityCache.findByChatId(101L)
+                            .map(c -> c.latestMsgId() != null && c.latestMsgId() >= humanSent.msgId())
+                            .orElse(false),
+                    "Expected daemon_activity webhook carrying send_human_message latest_msg_id");
 
             // Static READ_ONLY_MODE fuse rejects write tools with [read_only_mode].
             harness.setReadOnlyMode(true);

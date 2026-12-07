@@ -11,6 +11,7 @@ import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.simulator.OfflinePacingSimulator;
+import com.impatient0.envoy.state.ComposingHoldRegistry;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
 import jakarta.servlet.DispatcherType;
@@ -91,6 +92,18 @@ public class AdminConfiguration {
     @ConditionalOnMissingBean(LiveMonitorEventBus.class)
     public LiveMonitorEventBus liveMonitorEventBus() {
         return new LiveMonitorEventBus();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ComposingHoldRegistry.class)
+    public ComposingHoldRegistry composingHoldRegistry(
+            EnvoyAdminProperties properties,
+            ObjectProvider<Clock> clockProvider,
+            ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider) {
+        return new ComposingHoldRegistry(
+                properties.composingHoldTtl(),
+                clockProvider.getIfAvailable(Clock::systemUTC),
+                liveMonitorEventBusProvider.getIfAvailable());
     }
 
     @Bean

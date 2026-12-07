@@ -136,11 +136,22 @@ public class DialogActorCoordinator implements AutoCloseable {
      * @return {@code true} if an active pre-commit turn was cancelled.
      */
     public boolean cancelIfPreemptible(long chatId) {
+        return cancelIfPreemptible(chatId, DialogTurnContext.CancelReason.PEER_PREEMPTED);
+    }
+
+    /**
+     * Cancels any active pre-commit in-flight turn for {@code chatId} with an explicit typed
+     * {@link DialogTurnContext.CancelReason}, preserving queued triggers (ADR 0010 §2, §4).
+     *
+     * @return {@code true} if an active pre-commit turn was cancelled.
+     */
+    public boolean cancelIfPreemptible(long chatId, DialogTurnContext.CancelReason reason) {
+        Objects.requireNonNull(reason, "reason must not be null");
         ChatActor actor = actors.get(chatId);
         if (actor == null) {
             return false;
         }
-        return actor.cancelActiveIfPreemptible();
+        return actor.cancelActiveIfPreemptible(reason);
     }
 
     private void startActorThread(ChatActor actor) {
@@ -278,9 +289,8 @@ public class DialogActorCoordinator implements AutoCloseable {
             return EnqueueOutcome.ENQUEUED;
         }
 
-        synchronized boolean cancelActiveIfPreemptible() {
-            return activeTurn != null
-                    && activeTurn.cancelIfPreemptible(DialogTurnContext.CancelReason.PEER_PREEMPTED);
+        synchronized boolean cancelActiveIfPreemptible(DialogTurnContext.CancelReason reason) {
+            return activeTurn != null && activeTurn.cancelIfPreemptible(reason);
         }
 
         synchronized boolean isRunningSnapshot() {

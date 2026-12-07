@@ -12,6 +12,7 @@ ENVOY_PORT="${ENVOY_PREVIEW_PORT:-8770}"
 MOCK_CADENCE_PORT="${ENVOY_PREVIEW_CADENCE_PORT:-8771}"
 VITE_PORT="${VITE_PREVIEW_PORT:-5173}"
 ADMIN_TOKEN="${ENVOY_ADMIN_TOKEN:-preview-token}"
+CONTROL_TOKEN="${ENVOY_PREVIEW_CONTROL_TOKEN:-preview-control-token}"
 RO_TOKEN="${ENVOY_PREVIEW_RO_TOKEN:-preview-ro-token}"
 DB_PATH="${ENVOY_PREVIEW_DB:-/tmp/envoy-ui-preview.db}"
 REBUILD=false
@@ -204,6 +205,38 @@ class Handler(BaseHTTPRequestHandler):
                     "next_before_msg_id": msgs[0]["msg_id"] if msgs else None,
                     "next_after_msg_id": msgs[-1]["msg_id"] if msgs else None,
                 }
+            elif name == "send_human_message":
+                cid = int(args.get("chat_id", 0))
+                text = str(args.get("text") or "").strip()
+                reply_to = args.get("reply_to_msg_id")
+                mark_read = bool(args.get("mark_read", True))
+                d = DIALOGS.setdefault(cid, {"display_name": f"Chat {cid}", "username": None, "unread_count": 0, "daemon_in_chat": False, "human_active_in_chat_recently": False, "messages": []})
+                ts = int(time.time())
+                next_id = max((m["msg_id"] for m in d["messages"]), default=1000) + 1
+                cancelled_jobs = 1 if d.get("active_outbound_job") else 0
+                d["active_outbound_job"] = None
+                if mark_read:
+                    d["unread_count"] = 0
+                d["last_human_message_at"] = ts
+                d["messages"].append({
+                    "chat_id": cid,
+                    "msg_id": next_id,
+                    "sender_id": 1,
+                    "is_outgoing": True,
+                    "origin": "human",
+                    "text": text,
+                    "reply_to_msg_id": int(reply_to) if reply_to is not None else None,
+                    "timestamp": ts,
+                    "ingested_at": ts,
+                })
+                payload = {
+                    "status": "sent",
+                    "chat_id": cid,
+                    "msg_id": next_id,
+                    "timestamp": ts,
+                    "origin": "human",
+                    "cancelled_jobs": cancelled_jobs,
+                }
             else:
                 payload = {}
             result = {"content": [{"type": "text", "text": json.dumps(payload)}], "isError": False}
@@ -228,6 +261,7 @@ java --enable-native-access=ALL-UNNAMED -jar "${JAR_PATH}" \
   --envoy.admin.token="${ADMIN_TOKEN}" \
   --envoy.admin.cookie-secure=false \
   --envoy.tg-cadence.base-url="http://127.0.0.1:${MOCK_CADENCE_PORT}" \
+  --envoy.tg-cadence.control-token="${CONTROL_TOKEN}" \
   --envoy.tg-cadence.ro-token="${RO_TOKEN}" \
   --envoy.scheduler.enabled=false \
   --envoy.missions.deadline-sweep-enabled=false \

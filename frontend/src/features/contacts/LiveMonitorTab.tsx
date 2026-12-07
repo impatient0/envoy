@@ -4,9 +4,11 @@ import {
   ArrowUpRight,
   Check,
   Clock,
+  CornerUpLeft,
   Eye,
   EyeOff,
   Flame,
+  Lock,
   Pause,
   Play,
   Plus,
@@ -331,6 +333,17 @@ export function LiveMonitorTab({
     code?: string | null;
   } | null>(null);
 
+  // Brief manual takeover composer state (ADR 0010 §4)
+  const [composerText, setComposerText] = useState('');
+  const [replyToMsg, setReplyToMsg] = useState<LiveChatMessage | null>(null);
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [sendingHuman, setSendingHuman] = useState(false);
+  const [localHoldExpiresAt, setLocalHoldExpiresAt] = useState<string | null>(null);
+  const holdTtlSecRef = useRef<number>(30);
+  const holdActiveLocallyRef = useRef<boolean>(false);
+  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerBoxRef = useRef<HTMLDivElement | null>(null);
+
   const loadAll = useCallback(
     async (mode: 'initial' | 'poll' | 'manual') => {
       if (mode === 'initial') {
@@ -362,6 +375,11 @@ export function LiveMonitorTab({
         snapshotReceivedAtRef.current = Date.now();
         setNowMs(snapshotReceivedAtRef.current);
         setLive(liveRes.value);
+        if (!liveRes.value.composing_hold_active) {
+          setLocalHoldExpiresAt(null);
+        } else if (liveRes.value.composing_hold_expires_at) {
+          setLocalHoldExpiresAt(liveRes.value.composing_hold_expires_at);
+        }
         setLiveError(null);
       } else {
         const err = liveRes.reason;
@@ -473,11 +491,22 @@ export function LiveMonitorTab({
     setHasMoreOlder(false);
     setNextBeforeMsgId(null);
     setActionFeedback(null);
+    setComposerText('');
+    setReplyToMsg(null);
+    setComposerFocused(false);
+    setLocalHoldExpiresAt(null);
+    holdActiveLocallyRef.current = false;
     setSseFallback(false);
     setSseConnected(false);
     setPollCycle((c) => c + 1);
     void loadAll('initial');
-  }, [loadAll]);
+    return () => {
+      if (holdActiveLocallyRef.current) {
+        holdActiveLocallyRef.current = false;
+        void adminApi.setComposeHold(chatId, false).catch(() => {});
+      }
+    };
+  }, [chatId, loadAll]);
 
   useEffect(() => {
     if (!didInitialScrollRef.current && messages.length > 0 && chatScrollRef.current) {
@@ -526,6 +555,11 @@ export function LiveMonitorTab({
         setNowMs(snapshotReceivedAtRef.current);
         connectorReachableRef.current = snapshot.connector.reachable;
         setLive(snapshot);
+        if (!snapshot.composing_hold_active) {
+          setLocalHoldExpiresAt(null);
+        } else if (snapshot.composing_hold_expires_at) {
+          setLocalHoldExpiresAt(snapshot.composing_hold_expires_at);
+        }
         setLiveError(null);
         setLoading(false);
         setSseConnected(true);
@@ -589,6 +623,46 @@ export function LiveMonitorTab({
     },
     POLL_INTERVAL_MS,
     pollingFallbackActive,
+  );
+
+  const acquireComposeHold = useCallback(async () => {
+    try {
+      const res = await adminApi.setComposeHold(chatId, true);
+      holdActiveLocallyRef.current = res.active;
+      if (res.ttl_sec > 0) {
+        holdTtlSecRef.current = res.ttl_sec;
+      }
+      setLocalHoldExpiresAt(res.expires_at ?? null);
+      setNowMs(Date.now());
+    } catch {
+      // Best-effort composing hold; do not disrupt typing.
+    }
+  }, [chatId]);
+
+  const releaseComposeHold = useCallback(async () => {
+    holdActiveLocallyRef.current = false;
+    setLocalHoldExpiresAt(null);
+    try {
+      await adminApi.setComposeHold(chatId, false);
+    } catch {
+      // Best-effort release; server TTL will auto-expire if unreachable.
+    }
+  }, [chatId]);
+
+  useEffect(() => {
+    if (!composerFocused) {
+      return;
+    }
+    void acquireComposeHold();
+    const intervalMs = Math.max(5000, Math.floor((holdTtlSecRef.current * 1000) / 2));
+    const timer = window.setInterval(() => {
+      void acquireComposeHold();
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [composerFocused, acquireComposeHold]);
+
+  const isComposingHoldActive = Boolean(
+    live?.composing_hold_active || localHoldExpiresAt !== null,
   );
 
   const hasActiveCountdown = Boolean(
@@ -753,6 +827,53 @@ export function LiveMonitorTab({
     }
   };
 
+  const handleSendHuman = async () => {
+    const trimmed = composerText.trim();
+    if (!trimmed || sendingHuman) return;
+    setSendingHuman(true);
+    setActionFeedback(null);
+    try {
+      const res = await adminApi.sendHumanMessage(chatId, {
+        text: trimmed,
+        replyToMsgId: replyToMsg?.msg_id ?? null,
+        markRead: true,
+      });
+      setComposerText('');
+      setReplyToMsg(null);
+      holdActiveLocallyRef.current = false;
+      setLocalHoldExpiresAt(null);
+
+      const extras: string[] = [];
+      if (res.auto_unpaused) extras.push('chat auto-unpaused');
+      if (res.cancelled_jobs > 0) extras.push(`cancelled ${res.cancelled_jobs} outbound job(s)`);
+      if (res.cancelled_burst || res.cancelled_wakes > 0) extras.push('cleared stale burst/wake');
+      setActionFeedback({
+        tone: 'ok',
+        message: `Sent manual reply #${res.msg_id} (origin = ${res.origin})${extras.length > 0 ? ` · ${extras.join(' · ')}` : ''}.`,
+      });
+
+      await fetchIncrementalMessages();
+      if (chatScrollRef.current) {
+        chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+      }
+      if (!usingSse) {
+        await loadAll('manual');
+      }
+      if (res.auto_unpaused) {
+        await onContactChanged?.();
+      }
+    } catch (err) {
+      setActionFeedback({
+        tone: err instanceof AdminApiError && err.status === 409 ? 'warn' : 'danger',
+        message:
+          err instanceof AdminApiError ? err.message : 'Failed to send manual owner message.',
+        code: err instanceof AdminApiError ? err.code : null,
+      });
+    } finally {
+      setSendingHuman(false);
+    }
+  };
+
   const timelineEntries = useMemo(
     () => buildTurnTimeline(live?.recent_decisions ?? [], live?.recent_events ?? []),
     [live?.recent_decisions, live?.recent_events],
@@ -813,9 +934,11 @@ export function LiveMonitorTab({
           ? 'Autonomy is paused'
           : live.active_turn
             ? 'Turn already running — cancel first'
-            : live.connector.reachable && live.connector.human_active_in_chat_recently
-              ? 'Owner active in chat recently'
-              : null;
+            : isComposingHoldActive
+              ? 'Composing hold active — release or send first'
+              : live.connector.reachable && live.connector.human_active_in_chat_recently
+                ? 'Owner active in chat recently'
+                : null;
 
   const hasCancelableWork = Boolean(
     live &&
@@ -874,6 +997,9 @@ export function LiveMonitorTab({
                 {isPeerTyping ? (
                   <Badge tone="accent">Peer is typing…</Badge>
                 ) : null}
+                {isComposingHoldActive && live.state !== 'composing_hold' ? (
+                  <Badge tone="warn">Composing hold</Badge>
+                ) : null}
                 {isDaemonTyping ? (
                   <Badge tone="ok">Daemon typing…</Badge>
                 ) : null}
@@ -903,18 +1029,23 @@ export function LiveMonitorTab({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {usingSse ? (
-                  <Badge tone={sseConnected ? 'ok' : 'accent'}>SSE</Badge>
-                ) : autoPoll ? (
+                {autoPoll && (!supportsEventSource || sseFallback) ? (
                   <Badge tone="warn">Polling fallback</Badge>
-                ) : (
-                  <Badge tone="neutral">Paused</Badge>
-                )}
+                ) : null}
                 <Button
                   variant={autoPoll ? 'secondary' : 'ghost'}
                   size="sm"
                   className="relative overflow-hidden"
                   icon={autoPoll ? <Pause className="w-3.5 h-3.5 relative z-10" /> : <Play className="w-3.5 h-3.5 relative z-10" />}
+                  title={
+                    usingSse
+                      ? sseConnected
+                        ? 'Live updates active'
+                        : 'Connecting live stream…'
+                      : autoPoll
+                        ? 'Live updates active (3s polling fallback)'
+                        : 'Live updates paused'
+                  }
                   onClick={() => {
                     setAutoPoll((v) => {
                       const next = !v;
@@ -934,7 +1065,7 @@ export function LiveMonitorTab({
                     />
                   ) : null}
                   <span className="relative z-10">
-                    {usingSse ? 'Live · SSE' : autoPoll ? 'Live · 3s' : 'Polling paused'}
+                    {autoPoll ? 'Live' : 'Paused'}
                   </span>
                 </Button>
                 <Button
@@ -1175,6 +1306,18 @@ export function LiveMonitorTab({
                             {msg.edited_at ? <span>edited</span> : null}
                             {msg.deleted_at ? <span>deleted</span> : null}
                             <span>{formatUnixTime(msg.timestamp)}</span>
+                            <button
+                              type="button"
+                              aria-label={`Reply to message #${msg.msg_id}`}
+                              title={`Reply to #${msg.msg_id}`}
+                              onClick={() => {
+                                setReplyToMsg(msg);
+                                composerTextareaRef.current?.focus();
+                              }}
+                              className="inline-flex items-center rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-subtle)] cursor-pointer transition"
+                            >
+                              <CornerUpLeft className="w-3 h-3" />
+                            </button>
                           </div>
                         </div>
 
@@ -1313,6 +1456,130 @@ export function LiveMonitorTab({
                   </div>
                 </Banner>
               ) : null}
+
+              {/* Brief manual takeover composer (ADR 0010 §4) */}
+              <div
+                ref={composerBoxRef}
+                onBlur={(e) => {
+                  const nextTarget = e.relatedTarget as Node | null;
+                  if (nextTarget && e.currentTarget.contains(nextTarget)) {
+                    return;
+                  }
+                  setComposerFocused(false);
+                  if (holdActiveLocallyRef.current) {
+                    void releaseComposeHold();
+                  }
+                }}
+                className="pt-3 border-t border-[var(--border-subtle)]"
+              >
+                <div
+                  aria-hidden={!isComposingHoldActive}
+                  className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out ${
+                    isComposingHoldActive
+                      ? 'grid-rows-[1fr] opacity-100 mb-2'
+                      : 'grid-rows-[0fr] opacity-0 mb-0 pointer-events-none'
+                  }`}
+                >
+                  <div className="overflow-hidden">
+                    <div className="flex items-center gap-1.5 rounded-md border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--warn-ink)]">
+                      <Lock className="w-3 h-3 shrink-0" />
+                      <span>Composing hold active — Envoy replies deferred while focused</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  aria-hidden={!replyToMsg}
+                  className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out ${
+                    replyToMsg
+                      ? 'grid-rows-[1fr] opacity-100 mb-2'
+                      : 'grid-rows-[0fr] opacity-0 mb-0 pointer-events-none'
+                  }`}
+                >
+                  <div className="overflow-hidden">
+                    {replyToMsg ? (
+                      <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-[11px]">
+                        <div className="min-w-0 flex items-center gap-1.5">
+                          <CornerUpLeft className="w-3 h-3 shrink-0 text-[var(--ink-muted)]" />
+                          <span className="font-mono text-[var(--ink-muted)] shrink-0">
+                            Replying to #{replyToMsg.msg_id} ({originLabel(replyToMsg.origin)})
+                          </span>
+                          <span
+                            className={`truncate text-[var(--ink-primary)] ${
+                              masked ? 'blur-sm select-none' : ''
+                            }`}
+                          >
+                            {replyToMsg.text && replyToMsg.text.trim().length > 0
+                              ? replyToMsg.text
+                              : replyToMsg.media_type
+                                ? `[${replyToMsg.media_type}]`
+                                : '(empty message)'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="Clear reply target"
+                          onClick={() => setReplyToMsg(null)}
+                          className="p-0.5 rounded text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <textarea
+                    ref={composerTextareaRef}
+                    aria-label="Manual owner message"
+                    rows={2}
+                    value={composerText}
+                    disabled={sendingHuman || live?.connector.reachable === false}
+                    onFocus={() => setComposerFocused(true)}
+                    onChange={(e) => setComposerText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void handleSendHuman();
+                      }
+                    }}
+                    placeholder={
+                      live?.connector.reachable === false
+                        ? 'Connector offline — manual send unavailable'
+                        : 'Send a brief manual reply as Owner (origin = "human")… Enter to send, Shift+Enter for newline'
+                    }
+                    className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface-card)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] disabled:opacity-50 resize-y"
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] text-[var(--ink-muted)]">
+                      {live?.autonomy_paused ? (
+                        <span className="text-[var(--warn-ink)]">
+                          Sending will auto-unpause this contact
+                        </span>
+                      ) : (
+                        <span>Bypasses takeover cooldown</span>
+                      )}
+                    </div>
+
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon={<Send className="w-3.5 h-3.5" />}
+                      loading={sendingHuman}
+                      disabled={
+                        sendingHuman ||
+                        composerText.trim().length === 0 ||
+                        live?.connector.reachable === false
+                      }
+                      onClick={() => void handleSendHuman()}
+                    >
+                      Send as Owner
+                    </Button>
+                  </div>
+                </div>
+              </div>
             </CardBody>
           </Card>
 

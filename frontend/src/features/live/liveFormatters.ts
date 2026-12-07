@@ -33,6 +33,8 @@ export function formatLiveState(
   switch (state) {
     case 'active_turn':
       return { label: formatTurnPhase(activePhase) ?? 'Thinking', tone: 'accent' };
+    case 'composing_hold':
+      return { label: 'Composing hold', tone: 'warn' };
     case 'sending_outbound':
       return { label: 'Sending', tone: 'ok' };
     case 'in_chat_hold':

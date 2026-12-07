@@ -15,6 +15,7 @@ import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.MacroAvailabilityPlanner;
 import com.impatient0.envoy.scheduler.ScheduledWakeService;
+import com.impatient0.envoy.state.ComposingHoldRegistry;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
@@ -213,6 +214,7 @@ public class EnvoyMcpServerConfiguration {
             ObjectProvider<TgCadenceControlClient> controlClientProvider,
             ObjectProvider<ConnectorActivityCache> connectorActivityCacheProvider,
             ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider,
+            ObjectProvider<ComposingHoldRegistry> composingHoldRegistryProvider,
             ObjectProvider<RunnerProperties> runnerPropertiesProvider,
             JsonMapper jsonMapper,
             Clock clock) {
@@ -235,6 +237,7 @@ public class EnvoyMcpServerConfiguration {
                 controlClientProvider.getIfAvailable(),
                 connectorActivityCacheProvider.getIfAvailable(),
                 liveMonitorEventBusProvider.getIfAvailable(),
+                composingHoldRegistryProvider.getIfAvailable(),
                 runnerPropertiesProvider.getIfAvailable(RunnerProperties::new),
                 jsonMapper,
                 clock);
