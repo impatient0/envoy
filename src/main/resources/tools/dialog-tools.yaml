@@ -200,7 +200,7 @@ tools:
           description: "Ordered list of short message bubbles to send naturally."
         reply_to_msg_id:
           type: integer
-          description: "Optional message ID to quote-reply to. Set when answering a specific earlier message in fast/interleaved threads (especially when active_outbound_job is mid-delivery or a burst covers multiple topics), or when an active standing directive explicitly asks to reply to a specific message or media item. Never set when the target message is directly before your reply with zero messages in between."
+          description: "Optional message ID to quote-reply to. You MUST set reply_to_msg_id whenever your reply specifically answers an earlier peer message that is not the immediately preceding (very last) message in the chat (i.e., at least one peer or owner message sits after it—for example, returning to an earlier point in fast or interleaved threads, especially when active_outbound_job is mid-delivery, or answering one specific message from a multi-topic burst), unless you are naturally responding to the entire latest burst as a single unit, OR whenever an active standing directive explicitly asks to quote-reply to a specific message or media item. NEVER set reply_to_msg_id when replying directly to the immediately preceding (very last) message in the chat with zero messages after it."
         mark_read:
           type: boolean
           description: "Whether to mark incoming messages read before sending (defaults to true)."

@@ -85,6 +85,19 @@ class DialogToolCatalogTest {
                 .contains("[media_gate: escalate ...]")
                 .contains("recently_in_chat: true")
                 .contains("OMIT completely");
+
+        LlmToolDefinition sendMessage = catalog.resolve(List.of("send_message")).getFirst();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> sendMessageProps = (Map<String, Object>) sendMessage.inputSchema().get("properties");
+        assertThat(sendMessageProps).containsOnlyKeys("text", "reply_to_msg_id", "mark_read");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> replyToProp = (Map<String, Object>) sendMessageProps.get("reply_to_msg_id");
+        assertThat(String.valueOf(replyToProp.get("description")))
+                .contains("You MUST set reply_to_msg_id")
+                .contains("not the immediately preceding (very last) message")
+                .contains("entire latest burst as a single unit")
+                .contains("NEVER set reply_to_msg_id")
+                .doesNotContain("quote-replying is fine");
     }
 
     @Test
