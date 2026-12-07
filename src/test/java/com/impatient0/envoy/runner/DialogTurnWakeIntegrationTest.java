@@ -47,7 +47,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -172,6 +174,8 @@ class DialogTurnWakeIntegrationTest {
                     "fresh-token-" + chatId + "-" + mode + "-" + n);
         };
 
+        RunnerProperties runnerProps = new RunnerProperties();
+        runnerProps.setOutboundSendWaitPollInterval(Duration.ofMillis(10));
         runner = new DialogTurnRunner(
                 policyResolver,
                 new ToolpackShaper(catalog),
@@ -191,7 +195,7 @@ class DialogTurnWakeIntegrationTest {
                 abortRepo,
                 draftRepo,
                 telemetryRepo,
-                new RunnerProperties(),
+                runnerProps,
                 JailedDocumentStore.disabled(),
                 WebSearchClient.disabled(),
                 minter,
@@ -418,6 +422,239 @@ class DialogTurnWakeIntegrationTest {
         assertThat(fakeDialog.sentBubbles).containsExactly(List.of("back now!"));
     }
 
+    @Test
+    void delayedBurstWithZeroUnreadWaitsForActiveOutboundSendAndProceedsWhenNoNewerHumanReply() throws Exception {
+        long chatId = 4401L;
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
+        long burstTs = NOW.minusSeconds(20).getEpochSecond();
+        OutboundJobRecord activeJob = new OutboundJobRecord(
+                "job-out-1", chatId, "send_message", List.of("one sec"), null, null, true, null, null,
+                "in_progress", List.of(), null, NOW.minusSeconds(15).getEpochSecond(), NOW.minusSeconds(15).getEpochSecond());
+
+        fakeDialog.readChatQueue.add(new ReadChatResponse(
+                chatId, "Carol", "carol", "online", null, false, 0, false,
+                NOW.minusSeconds(120).getEpochSecond(), activeJob, null,
+                List.of(
+                        msg(chatId, 90L, true, "human", "earlier reply", NOW.minusSeconds(120).getEpochSecond()),
+                        msg(chatId, 100L, false, "peer", "hey u there?", burstTs)),
+                false, null, null, false, null));
+        fakeDialog.readChatQueue.add(new ReadChatResponse(
+                chatId, "Carol", "carol", "offline", null, false, 0, false,
+                NOW.minusSeconds(120).getEpochSecond(), null, null,
+                List.of(
+                        msg(chatId, 90L, true, "human", "earlier reply", NOW.minusSeconds(120).getEpochSecond()),
+                        msg(chatId, 100L, false, "peer", "hey u there?", burstTs),
+                        msg(chatId, 101L, true, "daemon", "one sec", NOW.minusSeconds(5).getEpochSecond())),
+                false, null, null, false, null));
+        fakeDialog.jobStatusQueue.add(new OutboundJobRecord(
+                "job-out-1", chatId, "send_message", List.of("one sec"), null, null, true, null, null,
+                "in_progress", List.of(), null, NOW.minusSeconds(15).getEpochSecond(), NOW.minusSeconds(10).getEpochSecond()));
+        fakeDialog.jobStatusQueue.add(new OutboundJobRecord(
+                "job-out-1", chatId, "send_message", List.of("one sec"), null, null, true, null, null,
+                "sent", List.of(101L), null, NOW.minusSeconds(15).getEpochSecond(), NOW.minusSeconds(5).getEpochSecond()));
+
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(toolCallResponse("send_message", "{\"text\":[\"back now, what's up?\"]}")));
+
+        var trigger = new DialogTurnTrigger.DelayedBurstTrigger(
+                30L,
+                chatId,
+                "http://tg-cadence:8765/mcp/dialog",
+                "cached-valid-token",
+                NOW.plusSeconds(300),
+                List.of(new WebhookBurstMessage(
+                        100L, "hey u there?", null, null, null, NOW.minusSeconds(20).toString(), false, null)),
+                null);
+        DialogTurnContext ctx = new DialogTurnContext(trigger, List.of(), () -> false);
+        runner.handle(ctx);
+
+        assertThat(fakeDialog.readChatCalls).isEqualTo(2);
+        assertThat(fakeDialog.polledJobIds).containsExactly("job-out-1", "job-out-1");
+        assertThat(ctx.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+        assertThat(fakeDialog.sentBubbles).containsExactly(List.of("back now, what's up?"));
+        assertThat(telemetryRepo.findRecentByChatId(chatId, 5)).hasSize(1);
+    }
+
+    @Test
+    void delayedBurstWithZeroUnreadProceedsOnLiveViewportAckAndRespectsBurstTimestampBoundary() throws Exception {
+        // 1. daemon_in_chat == true with no newer human reply -> proceeds
+        long inChatId = 4402L;
+        contactSettingsService.updateSettings(inChatId, List.of("friend"), null, false, null, false);
+        long burstTs1 = NOW.minusSeconds(10).getEpochSecond();
+        fakeDialog.nextReadChat = new ReadChatResponse(
+                inChatId, "Dave", "dave", "online", null, false, 0, false,
+                NOW.minusSeconds(60).getEpochSecond(), null, null,
+                List.of(
+                        msg(inChatId, 190L, true, "human", "earlier", NOW.minusSeconds(60).getEpochSecond()),
+                        msg(inChatId, 200L, false, "peer", "quick question", burstTs1)),
+                false, null, null, true, null);
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(toolCallResponse("send_message", "{\"text\":[\"sure, shoot\"]}")));
+
+        var inChatTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+                31L,
+                inChatId,
+                "http://tg-cadence:8765/mcp/dialog",
+                "cached-valid-token",
+                NOW.plusSeconds(300),
+                List.of(new WebhookBurstMessage(
+                        200L, "quick question", null, null, null, NOW.minusSeconds(10).toString(), false, null)),
+                null);
+        DialogTurnContext ctxInChat = new DialogTurnContext(inChatTrigger, List.of(), () -> false);
+        runner.handle(ctxInChat);
+
+        assertThat(ctxInChat.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+        assertThat(fakeDialog.sentBubbles).containsExactly(List.of("sure, shoot"));
+
+        // 2. daemon_in_chat == false, last_daemon_in_chat_at == newest burst timestamp -> proceeds
+        long recentViewportId = 4403L;
+        contactSettingsService.updateSettings(recentViewportId, List.of("friend"), null, false, null, false);
+        long olderBurstTs = NOW.minusSeconds(15).getEpochSecond();
+        long newestBurstTs = NOW.minusSeconds(10).getEpochSecond();
+        fakeDialog.nextReadChat = new ReadChatResponse(
+                recentViewportId, "Erin", "erin", "offline", null, false, 0, false,
+                null, null, null,
+                List.of(
+                        msg(recentViewportId, 300L, false, "peer", "part 1", olderBurstTs),
+                        msg(recentViewportId, 301L, false, "peer", "part 2", newestBurstTs)),
+                false, null, null, false, newestBurstTs);
+
+        var recentViewportTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+                32L,
+                recentViewportId,
+                "http://tg-cadence:8765/mcp/dialog",
+                "cached-valid-token",
+                NOW.plusSeconds(300),
+                List.of(
+                        new WebhookBurstMessage(
+                                300L, "part 1", null, null, null, NOW.minusSeconds(15).toString(), false, null),
+                        new WebhookBurstMessage(
+                                301L, "part 2", null, null, null, NOW.minusSeconds(10).toString(), false, null)),
+                null);
+        DialogTurnContext ctxRecentViewport = new DialogTurnContext(recentViewportTrigger, List.of(), () -> false);
+        runner.handle(ctxRecentViewport);
+
+        assertThat(ctxRecentViewport.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+        assertThat(fakeDialog.sentBubbles).hasSize(2);
+
+        // 3. daemon_in_chat == false, last_daemon_in_chat_at < newest burst timestamp -> phone read it, cancels
+        long staleViewportId = 4404L;
+        contactSettingsService.updateSettings(staleViewportId, List.of("friend"), null, false, null, false);
+        fakeDialog.nextReadChat = new ReadChatResponse(
+                staleViewportId, "Frank", "frank", "offline", null, false, 0, false,
+                null, null, null,
+                List.of(msg(staleViewportId, 302L, false, "peer", "you saw this?", newestBurstTs)),
+                false, null, null, false, newestBurstTs - 1);
+
+        var staleViewportTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+                33L,
+                staleViewportId,
+                "http://tg-cadence:8765/mcp/dialog",
+                "cached-valid-token",
+                NOW.plusSeconds(300),
+                List.of(new WebhookBurstMessage(
+                        302L, "you saw this?", null, null, null, NOW.minusSeconds(10).toString(), false, null)),
+                null);
+        DialogTurnContext ctxStaleViewport = new DialogTurnContext(staleViewportTrigger, List.of(), () -> false);
+        runner.handle(ctxStaleViewport);
+
+        assertThat(ctxStaleViewport.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+        assertThat(wireMock.getAllServeEvents()).hasSize(2);
+        assertThat(telemetryRepo.findRecentByChatId(staleViewportId, 5)).isEmpty();
+    }
+
+    @Test
+    void delayedBurstWithZeroUnreadCancelsWhenNewerHumanReplyPostdatesBurst() throws Exception {
+        // 1. daemon_in_chat == true, but outgoing origin=="human" message postdates the burst -> cancels
+        long viewportChatId = 4405L;
+        contactSettingsService.updateSettings(viewportChatId, List.of("friend"), null, false, null, false);
+        long burstTs = NOW.minusSeconds(20).getEpochSecond();
+        fakeDialog.nextReadChat = new ReadChatResponse(
+                viewportChatId, "Gina", "gina", "online", null, false, 0, false,
+                NOW.minusSeconds(5).getEpochSecond(), null, null,
+                List.of(
+                        msg(viewportChatId, 400L, false, "peer", "still on for 5?", burstTs),
+                        msg(viewportChatId, 401L, true, "human", "yep see u at 5", NOW.minusSeconds(5).getEpochSecond())),
+                false, null, null, true, null);
+
+        var viewportTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+                34L,
+                viewportChatId,
+                "http://tg-cadence:8765/mcp/dialog",
+                "cached-valid-token",
+                NOW.plusSeconds(300),
+                List.of(new WebhookBurstMessage(
+                        400L, "still on for 5?", null, null, null, NOW.minusSeconds(20).toString(), false, null)),
+                null);
+        DialogTurnContext ctxViewport = new DialogTurnContext(viewportTrigger, List.of(), () -> false);
+        runner.handle(ctxViewport);
+
+        assertThat(ctxViewport.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+        assertThat(wireMock.getAllServeEvents()).isEmpty();
+        assertThat(telemetryRepo.findRecentByChatId(viewportChatId, 5)).isEmpty();
+
+        // 2. outboundWait.waited() == true, but refreshed read has outgoing origin=="human" newer than burst -> cancels
+        long outboundChatId = 4406L;
+        contactSettingsService.updateSettings(outboundChatId, List.of("friend"), null, false, null, false);
+        OutboundJobRecord activeJob = new OutboundJobRecord(
+                "job-out-2", outboundChatId, "send_message", List.of("checking"), null, null, true, null, null,
+                "in_progress", List.of(), null, NOW.minusSeconds(18).getEpochSecond(), NOW.minusSeconds(18).getEpochSecond());
+
+        fakeDialog.readChatQueue.add(new ReadChatResponse(
+                outboundChatId, "Hank", "hank", "offline", null, false, 0, false,
+                null, activeJob, null,
+                List.of(msg(outboundChatId, 410L, false, "peer", "nvm figured it out?", burstTs)),
+                false, null, null, false, null));
+        fakeDialog.readChatQueue.add(new ReadChatResponse(
+                outboundChatId, "Hank", "hank", "offline", null, false, 0, false,
+                NOW.minusSeconds(2).getEpochSecond(), null, null,
+                List.of(
+                        msg(outboundChatId, 410L, false, "peer", "nvm figured it out?", burstTs),
+                        msg(outboundChatId, 411L, true, "daemon", "checking", NOW.minusSeconds(15).getEpochSecond()),
+                        msg(outboundChatId, 412L, true, "human", "handled manually", NOW.minusSeconds(2).getEpochSecond())),
+                false, null, null, false, null));
+        fakeDialog.jobStatusQueue.add(new OutboundJobRecord(
+                "job-out-2", outboundChatId, "send_message", List.of("checking"), null, null, true, null, null,
+                "sent", List.of(411L), null, NOW.minusSeconds(18).getEpochSecond(), NOW.minusSeconds(15).getEpochSecond()));
+
+        var outboundTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+                35L,
+                outboundChatId,
+                "http://tg-cadence:8765/mcp/dialog",
+                "cached-valid-token",
+                NOW.plusSeconds(300),
+                List.of(new WebhookBurstMessage(
+                        410L, "nvm figured it out?", null, null, null, NOW.minusSeconds(20).toString(), false, null)),
+                null);
+        DialogTurnContext ctxOutbound = new DialogTurnContext(outboundTrigger, List.of(), () -> false);
+        runner.handle(ctxOutbound);
+
+        assertThat(fakeDialog.readChatCalls).isEqualTo(3);
+        assertThat(fakeDialog.polledJobIds).containsExactly("job-out-2");
+        assertThat(ctxOutbound.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+        assertThat(wireMock.getAllServeEvents()).isEmpty();
+        assertThat(telemetryRepo.findRecentByChatId(outboundChatId, 5)).isEmpty();
+    }
+
+    private static MessageRecord msg(
+            long chatId, long msgId, boolean outgoing, String origin, String text, long timestampSec) {
+        return new MessageRecord(
+                chatId,
+                msgId,
+                outgoing ? 1L : chatId,
+                outgoing,
+                origin,
+                text,
+                null,
+                null,
+                null,
+                timestampSec,
+                null,
+                null,
+                List.of(),
+                timestampSec);
+    }
+
     private static com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder toolCallResponse(
             String toolName, String argsJson) {
         String escapedArgs = argsJson.replace("\\", "\\\\").replace("\"", "\\\"");
@@ -446,19 +683,22 @@ class DialogTurnWakeIntegrationTest {
 
     private static final class FakeDialogClient implements DialogClient {
         ReadChatResponse nextReadChat;
+        final Deque<ReadChatResponse> readChatQueue = new ArrayDeque<>();
+        final Deque<OutboundJobRecord> jobStatusQueue = new ArrayDeque<>();
+        final List<String> polledJobIds = new ArrayList<>();
         int readChatCalls;
         final List<List<String>> sentBubbles = new ArrayList<>();
 
         @Override
         public ReadChatResponse readChat() {
             readChatCalls++;
-            return nextReadChat;
+            return readChatQueue.isEmpty() ? nextReadChat : readChatQueue.removeFirst();
         }
 
         @Override
         public ReadChatResponse readChat(Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
             readChatCalls++;
-            return nextReadChat;
+            return readChatQueue.isEmpty() ? nextReadChat : readChatQueue.removeFirst();
         }
 
         @Override
@@ -501,6 +741,10 @@ class DialogTurnWakeIntegrationTest {
 
         @Override
         public OutboundJobRecord getJobStatus(String jobId) {
+            polledJobIds.add(jobId);
+            if (!jobStatusQueue.isEmpty()) {
+                return jobStatusQueue.removeFirst();
+            }
             return new OutboundJobRecord(
                     jobId, 0L, "send_message", List.of(), null, null, true, null, null,
                     "sent", List.of(), null, 0L, 0L);

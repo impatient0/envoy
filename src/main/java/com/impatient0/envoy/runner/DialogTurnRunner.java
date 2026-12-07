@@ -54,7 +54,9 @@ import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -1294,13 +1296,6 @@ public final class DialogTurnRunner implements TurnHandler {
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
                 return;
             }
-            if (!proactive
-                    && (proactivePayloadJson == null || proactivePayloadJson.isBlank())
-                    && readResponse.unreadCount() == 0) {
-                log.info("Silently cancelling delayed burst wake for chat_id={}: unread_count == 0", chatId);
-                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                return;
-            }
 
             ContactSettings settings = resolveSettings(chatId);
             if (settings.autonomyPaused()) {
@@ -1386,6 +1381,17 @@ public final class DialogTurnRunner implements TurnHandler {
                 log.info(
                         "Silently cancelling scheduled wake after outbound wait for chat_id={}: human active in chat recently",
                         chatId);
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                return;
+            }
+            // ADR 0010 §1: Check zero-unread delayed burst cancellation only after awaitActiveOutboundSendAndRefreshRead
+            // drains any in-flight send_message job and refreshes readResponse, so reactive live-viewport or outbound
+            // send read acks are not misclassified as manual phone reads.
+            if (!proactive
+                    && (proactivePayloadJson == null || proactivePayloadJson.isBlank())
+                    && readResponse.unreadCount() == 0
+                    && !shouldProceedOnZeroUnreadDelayedBurst(readResponse, burstMessages, outboundWait.waited())) {
+                log.info("Silently cancelling delayed burst wake for chat_id={}: unread_count == 0", chatId);
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
                 return;
             }
@@ -2051,6 +2057,120 @@ public final class DialogTurnRunner implements TurnHandler {
             return a;
         }
         return a.compareTo(b) >= 0 ? a : b;
+    }
+
+    private static boolean shouldProceedOnZeroUnreadDelayedBurst(
+            ReadChatResponse readResponse,
+            List<WebhookBurstMessage> burstMessages,
+            boolean waitedForOutbound) {
+        if (readResponse == null) {
+            return false;
+        }
+        Map<Long, MessageRecord> readMessagesById = new LinkedHashMap<>();
+        Long maxReadPeerMsgId = null;
+        Long maxReadPeerTimestampSec = null;
+        Long maxHumanMsgId = null;
+        Long maxHumanTimestampSec = null;
+        if (readResponse.messages() != null) {
+            for (MessageRecord m : readResponse.messages()) {
+                if (m == null || m.deletedAt() != null) {
+                    continue;
+                }
+                readMessagesById.put(m.msgId(), m);
+                String origin = resolveOrigin(m);
+                if ("peer".equals(origin)) {
+                    if (maxReadPeerMsgId == null || m.msgId() > maxReadPeerMsgId) {
+                        maxReadPeerMsgId = m.msgId();
+                        maxReadPeerTimestampSec = m.timestamp();
+                    }
+                } else if ("human".equals(origin)) {
+                    maxHumanMsgId = maxNullable(maxHumanMsgId, m.msgId());
+                    maxHumanTimestampSec = maxNullable(maxHumanTimestampSec, m.timestamp());
+                }
+            }
+        }
+
+        Long maxBurstMsgId = null;
+        Long maxBurstTimestampSec = null;
+        if (burstMessages != null) {
+            for (WebhookBurstMessage bm : burstMessages) {
+                if (bm == null) {
+                    continue;
+                }
+                maxBurstMsgId = maxNullable(maxBurstMsgId, bm.msgId());
+                Long tsSec = parseBurstTimestampSec(bm.timestamp());
+                if (tsSec == null) {
+                    MessageRecord matched = readMessagesById.get(bm.msgId());
+                    if (matched != null) {
+                        tsSec = matched.timestamp();
+                    }
+                }
+                maxBurstTimestampSec = maxNullable(maxBurstTimestampSec, tsSec);
+            }
+        }
+
+        boolean hasPeerMessage = maxBurstMsgId != null || maxReadPeerMsgId != null;
+        Long newestPeerMsgId;
+        Long newestPeerTimestampSec;
+        if (maxBurstMsgId != null && (maxReadPeerMsgId == null || maxBurstMsgId >= maxReadPeerMsgId)) {
+            newestPeerMsgId = maxBurstMsgId;
+            newestPeerTimestampSec = maxBurstTimestampSec;
+        } else {
+            newestPeerMsgId = maxReadPeerMsgId;
+            newestPeerTimestampSec = maxReadPeerTimestampSec;
+        }
+
+        boolean humanSuperseded = isHumanNewerThan(
+                maxHumanMsgId,
+                maxHumanTimestampSec,
+                readResponse.lastHumanMessageAt(),
+                newestPeerMsgId,
+                newestPeerTimestampSec);
+
+        // ADR 0010 §1: (1) An active daemon send_message job just completed (which marks the chat read),
+        // and a peer message in readResponse or burstMessages remains unanswered by any newer human message.
+        if (waitedForOutbound && hasPeerMessage && !humanSuperseded) {
+            return true;
+        }
+
+        // ADR 0010 §1: (2) Envoy's own live viewport emitted the reactive read ack (daemon_in_chat == true or
+        // last_daemon_in_chat_at >= newest burst timestamp) and no outgoing origin=="human" message postdates it.
+        boolean viewportAcked = readResponse.daemonInChat()
+                || (readResponse.lastDaemonInChatAt() != null
+                        && maxBurstTimestampSec != null
+                        && readResponse.lastDaemonInChatAt() >= maxBurstTimestampSec);
+        return viewportAcked && !humanSuperseded;
+    }
+
+    private static boolean isHumanNewerThan(
+            Long maxHumanMsgId,
+            Long maxHumanTimestampSec,
+            Long lastHumanMessageAt,
+            Long referenceMsgId,
+            Long referenceTimestampSec) {
+        if (maxHumanMsgId != null && referenceMsgId != null && maxHumanMsgId > referenceMsgId) {
+            return true;
+        }
+        if (maxHumanTimestampSec != null && referenceTimestampSec != null && maxHumanTimestampSec > referenceTimestampSec) {
+            return true;
+        }
+        if (lastHumanMessageAt != null && referenceTimestampSec != null && lastHumanMessageAt > referenceTimestampSec) {
+            return true;
+        }
+        return referenceMsgId == null
+                && referenceTimestampSec == null
+                && (maxHumanMsgId != null || lastHumanMessageAt != null);
+    }
+
+    private static Long parseBurstTimestampSec(String rawTimestamp) {
+        if (rawTimestamp == null || rawTimestamp.isBlank()) {
+            return null;
+        }
+        try {
+            return OffsetDateTime.parse(rawTimestamp.strip()).toInstant().getEpochSecond();
+        } catch (DateTimeParseException ex) {
+            return null;
+        }
     }
 
     private static String resolveOrigin(MessageRecord m) {
