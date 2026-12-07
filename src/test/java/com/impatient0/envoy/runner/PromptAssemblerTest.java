@@ -136,6 +136,11 @@ class PromptAssemblerTest {
                 .contains("omit `soft_stall_bubbles`")
                 .contains("[ONE-SHOT]")
                 .contains("reply_to_msg_id")
+                .contains("You MUST set `send_message.reply_to_msg_id`")
+                .contains("not the immediately preceding (very last) message")
+                .contains("entire latest burst as a single unit")
+                .contains("NEVER set `reply_to_msg_id`")
+                .doesNotContain("quote-replying is fine")
                 .contains("active_outbound_job")
                 .contains("driving agent")
                 .contains("third person")
@@ -145,6 +150,9 @@ class PromptAssemblerTest {
         assertThat(toolsYaml)
                 .contains("active_outbound_job")
                 .contains("interleaved threads")
+                .contains("You MUST set reply_to_msg_id")
+                .contains("entire latest burst as a single unit")
+                .contains("NEVER set reply_to_msg_id")
                 .doesNotContain("typing_delay_sec");
     }
 
