@@ -685,12 +685,8 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             }
             claimed = current;
             final long claimedWakeId = current.id();
-            java.util.function.Consumer<DialogTurnTrigger.WakeTerminalStatus> completionCallback = status -> {
-                wakeRepository.updateStatus(claimedWakeId, status.dbValue(), clock.instant());
-                if (status == DialogTurnTrigger.WakeTerminalStatus.CANCELLED) {
-                    metrics.recordWakeLifecycle("cancelled");
-                }
-            };
+            java.util.function.Consumer<DialogTurnTrigger.WakeTerminalStatus> completionCallback =
+                    buildWakeCompletionCallback(claimedWakeId, current.chatId());
             if (REASON_INCOMING_BURST.equals(current.reason())) {
                 DelayedBurstWakePayload delayed = deserializeDelayedPayload(current.payloadJson());
                 trigger = new DialogTurnTrigger.DelayedBurstTrigger(
@@ -861,12 +857,8 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                         continue;
                     }
                     final long claimedWakeId = current.id();
-                    java.util.function.Consumer<DialogTurnTrigger.WakeTerminalStatus> completionCallback = status -> {
-                        wakeRepository.updateStatus(claimedWakeId, status.dbValue(), clock.instant());
-                        if (status == DialogTurnTrigger.WakeTerminalStatus.CANCELLED) {
-                            metrics.recordWakeLifecycle("cancelled");
-                        }
-                    };
+                    java.util.function.Consumer<DialogTurnTrigger.WakeTerminalStatus> completionCallback =
+                            buildWakeCompletionCallback(claimedWakeId, current.chatId());
                     if (REASON_INCOMING_BURST.equals(current.reason())) {
                         DelayedBurstWakePayload delayed = deserializeDelayedPayload(current.payloadJson());
                         trigger = new DialogTurnTrigger.DelayedBurstTrigger(
@@ -954,6 +946,65 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                     effectiveWakeAt);
         }
         scheduleWakeupIfSoon(effectiveWakeAt, acceleratedAt);
+    }
+
+    private java.util.function.Consumer<DialogTurnTrigger.WakeTerminalStatus> buildWakeCompletionCallback(
+            long wakeId, long chatId) {
+        return status -> {
+            if (status == DialogTurnTrigger.WakeTerminalStatus.DEFERRED) {
+                deferDispatchedWake(wakeId, chatId);
+                return;
+            }
+            wakeRepository.updateStatus(wakeId, status.dbValue(), clock.instant());
+            if (status == DialogTurnTrigger.WakeTerminalStatus.CANCELLED) {
+                metrics.recordWakeLifecycle("cancelled");
+            }
+        };
+    }
+
+    /**
+     * Reschedules a dispatched proactive wake back to {@code pending} after a transient
+     * {@code human_active_in_chat_recently} guard so active missions/directives are not orphaned
+     * (ADR 0004 §3, ADR 0009 §1).
+     */
+    private void deferDispatchedWake(long wakeId, long chatId) {
+        if (closed.get()) {
+            return;
+        }
+        Instant scheduledWakeAt = null;
+        Instant scheduledNow = null;
+        synchronized (lockFor(chatId)) {
+            ScheduledWake current = wakeRepository.findById(wakeId).orElse(null);
+            if (current == null || !"dispatched".equals(current.status())) {
+                return;
+            }
+            Instant now = clock.instant();
+            Instant nextRawWakeAt = now.plus(properties.getProactiveTakeoverDeferDelay());
+            ContactSettings settings = contactSettingsService != null
+                    ? contactSettingsService.getOrDefault(chatId)
+                    : ContactSettings.defaultFor(chatId);
+            ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
+            WakeUrgency urgency = WakeUrgency.fromDbValue(current.urgency());
+            Instant nextWakeAt = shouldBypassQuietHours(current.reason(), urgency, policy)
+                    ? nextRawWakeAt
+                    : availabilityPlanner.clampToAvailability(policy, chatId, nextRawWakeAt);
+            if (wakeRepository.rescheduleDispatchedToPending(wakeId, nextWakeAt, nextRawWakeAt, now) > 0) {
+                metrics.recordWakeLifecycle("deferred");
+                log.info(
+                        "Deferred proactive wake chat_id={} wake_id={} reason={} delay_sec={} wake_at={} urgency={}",
+                        chatId,
+                        wakeId,
+                        current.reason(),
+                        formatDelaySec(now, nextWakeAt),
+                        nextWakeAt,
+                        urgency.dbValue());
+                scheduledWakeAt = nextWakeAt;
+                scheduledNow = now;
+            }
+        }
+        if (scheduledWakeAt != null) {
+            scheduleWakeupIfSoon(scheduledWakeAt, scheduledNow);
+        }
     }
 
     private static boolean shouldBypassQuietHours(

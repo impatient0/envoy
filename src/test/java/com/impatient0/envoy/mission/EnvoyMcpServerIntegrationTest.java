@@ -287,6 +287,16 @@ class EnvoyMcpServerIntegrationTest {
             assertThat(toolsByName.get("set_chat_directive").inputSchema().get("required"))
                     .asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.list(String.class))
                     .containsExactlyInAnyOrder("chat_id", "instruction", "definition_of_done");
+            for (String toolName : List.of("dispatch_outreach", "continue_mission", "set_chat_directive")) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> props =
+                        (Map<String, Object>) toolsByName.get(toolName).inputSchema().get("properties");
+                @SuppressWarnings("unchecked")
+                Map<String, Object> urgencyProp = (Map<String, Object>) props.get("urgency");
+                assertThat((String) urgencyProp.get("description"))
+                        .contains("availability_windows")
+                        .contains("bypasses quiet hours");
+            }
 
             McpSchema.CallToolResult missingDodDispatch = client.callTool(McpSchema.CallToolRequest.builder("dispatch_outreach")
                     .arguments(Map.of(

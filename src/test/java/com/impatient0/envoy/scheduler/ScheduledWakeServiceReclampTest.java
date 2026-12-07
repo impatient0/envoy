@@ -87,6 +87,7 @@ class ScheduledWakeServiceReclampTest {
     private ContactSettingsService contactSettingsService;
     private MacroAvailabilityPlanner availabilityPlanner;
     private RecordingWakeupScheduler recordingScheduler;
+    private AtomicReference<DialogTurnTrigger.WakeTerminalStatus> nextTurnOutcome;
     private BlockingQueue<DialogTurnContext> dispatchedTurns;
     private DialogActorCoordinator coordinator;
     private AtomicReference<Double> randomValue;
@@ -146,11 +147,12 @@ class ScheduledWakeServiceReclampTest {
 
         randomValue = new AtomicReference<>(0.0);
         stubUrgency = new AtomicReference<>(WakeUrgency.NORMAL);
+        nextTurnOutcome = new AtomicReference<>(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
         recordingScheduler = new RecordingWakeupScheduler();
         dispatchedTurns = new LinkedBlockingQueue<>();
         coordinator = new DialogActorCoordinator(ctx -> {
+            ctx.markWakeOutcome(nextTurnOutcome.get());
             dispatchedTurns.add(ctx);
-            ctx.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
         });
 
         availabilityPlanner = new MacroAvailabilityPlanner(
@@ -511,6 +513,73 @@ class ScheduledWakeServiceReclampTest {
         ScheduledWake guarded = wakeRepo.findById(dueWakeId).orElseThrow();
         assertThat(guarded.status()).isEqualTo("pending");
         assertThat(guarded.wakeAt()).isEqualTo(Instant.parse("2026-11-28T05:30:00Z")); // 08:30 +03:00
+    }
+
+    @Test
+    void deferredProactiveWakeReschedulesToPendingRespectingQuietHoursBoundary() throws Exception {
+        // 1. Immediate proactive wake during quiet hours (03:30 +03:00, colleague window 08:30-19:30, bypass=false):
+        //    on DEFERRED outcome, reschedules to now + 2m unclamped (bypassing quiet hours).
+        long immediateChatId = 8110L;
+        contactSettingsService.updateSettings(immediateChatId, List.of("colleague"), null, true, null, true);
+        Instant t0 = clock.instant();
+        long immediateWakeId = wakeService.scheduleProactiveWake(
+                immediateChatId,
+                "mission:m-defer-imm",
+                t0,
+                t0,
+                WakeUrgency.EMERGENCY.dbValue(),
+                null,
+                null,
+                "{\"mission_id\":\"m-defer-imm\"}");
+
+        nextTurnOutcome.set(DialogTurnTrigger.WakeTerminalStatus.DEFERRED);
+        assertThat(wakeService.pollDueWakes()).isEqualTo(1);
+        DialogTurnContext immTurn = dispatchedTurns.poll(3, TimeUnit.SECONDS);
+        assertThat(immTurn).isNotNull();
+        assertThat(immTurn.trigger()).isInstanceOf(DialogTurnTrigger.ProactiveWakeTrigger.class);
+
+        // Wait briefly for DialogActorCoordinator finally block to invoke completionCallback.
+        ScheduledWake deferredImm = awaitWakeStatus(immediateWakeId, "pending");
+        assertThat(deferredImm.status()).isEqualTo("pending");
+        assertThat(deferredImm.rawWakeAt()).isEqualTo(t0.plus(Duration.ofMinutes(2)));
+        assertThat(deferredImm.wakeAt()).isEqualTo(t0.plus(Duration.ofMinutes(2)));
+
+        // Cancelling the mission while deferred cleanly cancels the pending wake.
+        assertThat(wakeService.cancelPendingByReason(immediateChatId, "mission:m-defer-imm")).isEqualTo(1);
+        assertThat(wakeRepo.findById(immediateWakeId).orElseThrow().status()).isEqualTo("cancelled");
+
+        // 2. Normal proactive wake force-dispatched during quiet hours:
+        //    on DEFERRED outcome, reschedules to raw_wake_at = now + 2m and clamps wake_at to 08:30 +03:00 (05:30Z).
+        long normalChatId = 8111L;
+        contactSettingsService.updateSettings(normalChatId, List.of("colleague"), null, true, null, true);
+        long normalWakeId = wakeService.scheduleProactiveWake(
+                normalChatId,
+                "mission:m-defer-norm",
+                Instant.parse("2026-11-28T05:30:00Z"),
+                t0.plusSeconds(30),
+                WakeUrgency.NORMAL.dbValue(),
+                null,
+                null,
+                "{\"mission_id\":\"m-defer-norm\"}");
+
+        assertThat(wakeService.forceDispatchPendingWake(normalChatId, null)).contains(normalWakeId);
+        DialogTurnContext normTurn = dispatchedTurns.poll(3, TimeUnit.SECONDS);
+        assertThat(normTurn).isNotNull();
+
+        ScheduledWake deferredNorm = awaitWakeStatus(normalWakeId, "pending");
+        assertThat(deferredNorm.status()).isEqualTo("pending");
+        assertThat(deferredNorm.rawWakeAt()).isEqualTo(t0.plus(Duration.ofMinutes(2)));
+        assertThat(deferredNorm.wakeAt()).isEqualTo(Instant.parse("2026-11-28T05:30:00Z")); // 08:30 +03:00
+    }
+
+    private ScheduledWake awaitWakeStatus(long wakeId, String expectedStatus) throws InterruptedException {
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        ScheduledWake latest = wakeRepo.findById(wakeId).orElseThrow();
+        while (!expectedStatus.equals(latest.status()) && System.nanoTime() < deadlineNanos) {
+            Thread.sleep(10);
+            latest = wakeRepo.findById(wakeId).orElseThrow();
+        }
+        return latest;
     }
 
     private MissionService createMissionService(long chatId, String displayName, String username) {

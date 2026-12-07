@@ -98,6 +98,20 @@ public interface ScheduledWakeRepository {
 
     @SqlUpdate("""
             UPDATE scheduled_wakes
+            SET status = 'pending',
+                wake_at = :wakeAt,
+                raw_wake_at = :rawWakeAt,
+                updated_at = :updatedAt
+            WHERE id = :id AND status = 'dispatched'
+            """)
+    int rescheduleDispatchedToPending(
+            @Bind("id") long id,
+            @Bind("wakeAt") Instant wakeAt,
+            @Bind("rawWakeAt") Instant rawWakeAt,
+            @Bind("updatedAt") Instant updatedAt);
+
+    @SqlUpdate("""
+            UPDATE scheduled_wakes
             SET status = 'cancelled', updated_at = :updatedAt
             WHERE chat_id = :chatId AND reason = :reason AND status = 'pending'
             """)

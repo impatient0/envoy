@@ -21,7 +21,12 @@ public sealed interface DialogTurnTrigger permits
     enum WakeTerminalStatus {
         COMPLETED("completed"),
         CANCELLED("cancelled"),
-        FAILED("failed");
+        FAILED("failed"),
+        /**
+         * In-memory signal to reschedule a dispatched proactive wake back to {@code pending}
+         * after a transient {@code human_active_in_chat_recently} guard (ADR 0004 §3).
+         */
+        DEFERRED("pending");
 
         private final String dbValue;
 

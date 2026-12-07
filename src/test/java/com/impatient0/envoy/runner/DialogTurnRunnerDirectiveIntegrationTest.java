@@ -610,6 +610,61 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         assertThat(directiveRepo.findById("dir-normal").orElseThrow().status()).isEqualTo("active");
     }
 
+    @Test
+    void proactiveWakeDefersOnHumanActiveWhenDirectiveActiveAndCancelsOtherwise() throws Exception {
+        long chatId = 6010L;
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        Instant t0 = clock.instant();
+        directiveRepo.insert(new Directive(
+                "dir-defer-1",
+                null,
+                chatId,
+                "Dave",
+                "Ask Dave how the event went",
+                "Dave replies about the event",
+                false,
+                "active",
+                null,
+                null,
+                null,
+                false,
+                null,
+                t0,
+                t0,
+                null));
+
+        fakeDialog.nextReadChat = new ReadChatResponse(
+                chatId, "Dave", "dave", "offline", null, false, 0, true, null, null,
+                List.of(msg(chatId, 600L, "peer", "hey", t0.getEpochSecond() - 60)),
+                false, null, null);
+
+        // 1. Proactive wake with active directive + humanActiveInChatRecently -> DEFERRED (no LLM call).
+        var proactiveTrigger = new DialogTurnTrigger.ProactiveWakeTrigger(
+                10L, chatId, "directive:dir-defer-1", "{\"directive_id\":\"dir-defer-1\"}",
+                "http://127.0.0.1:8765/mcp/dialog", "tok-defer-1", t0.plusSeconds(900));
+        DialogTurnContext proactiveCtx = new DialogTurnContext(proactiveTrigger, List.of(), () -> false);
+        runner.handle(proactiveCtx);
+        assertThat(proactiveCtx.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.DEFERRED);
+        assertThat(wireMock.getAllServeEvents()).isEmpty();
+
+        // 2. Non-proactive DelayedBurstTrigger with active directive + humanActiveInChatRecently -> CANCELLED.
+        var burstTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+                11L, chatId, "http://127.0.0.1:8765/mcp/dialog", "tok-defer-2", t0.plusSeconds(900),
+                List.of(new WebhookBurstMessage(
+                        601L, "ping", null, null, null, t0.toString(), false, null)),
+                null);
+        DialogTurnContext burstCtx = new DialogTurnContext(burstTrigger, List.of(), () -> false);
+        runner.handle(burstCtx);
+        assertThat(burstCtx.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+
+        // 3. Proactive wake when no active directives remain + humanActiveInChatRecently -> CANCELLED.
+        directiveRepo.resolveWithEvidence(
+                "dir-defer-1", "cancelled", "Cleared by owner", null, null, t0, t0);
+        DialogTurnContext orphanCtx = new DialogTurnContext(proactiveTrigger, List.of(), () -> false);
+        runner.handle(orphanCtx);
+        assertThat(orphanCtx.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+    }
+
     private static MessageRecord msg(long chatId, long msgId, String origin, String text, long ts) {
         return new MessageRecord(
                 chatId, msgId, "peer".equals(origin) ? chatId : 1L,

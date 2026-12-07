@@ -1280,8 +1280,16 @@ public final class DialogTurnRunner implements TurnHandler {
             // ADR 0006 §4: Reconcile factual last_human_message_at BEFORE checking autonomyPaused.
             reconcileHumanMessageSafely(chatId, readResponse.lastHumanMessageAt());
 
-            // ADR 0004 §3: Silently cancel scheduled wakes when owner is active or (for delayed bursts) already replied.
+            // ADR 0004 §3: Silently cancel delayed incoming_burst wakes when owner is active; defer proactive
+            // mission/directive wakes while active directives remain so they retry after human activity subsides.
             if (readResponse.humanActiveInChatRecently()) {
+                if (proactive && !directiveRepository.findActiveByChatId(chatId).isEmpty()) {
+                    log.info(
+                            "Deferring proactive wake for chat_id={}: human active in chat recently",
+                            chatId);
+                    context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.DEFERRED);
+                    return;
+                }
                 log.info("Silently cancelling scheduled wake for chat_id={}: human active in chat recently", chatId);
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
                 return;
@@ -1368,6 +1376,13 @@ public final class DialogTurnRunner implements TurnHandler {
             }
             readResponse = outboundWait.readResponse();
             if (outboundWait.waited() && readResponse.humanActiveInChatRecently()) {
+                if (proactive && !directiveRepository.findActiveByChatId(chatId).isEmpty()) {
+                    log.info(
+                            "Deferring proactive wake after outbound wait for chat_id={}: human active in chat recently",
+                            chatId);
+                    context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.DEFERRED);
+                    return;
+                }
                 log.info(
                         "Silently cancelling scheduled wake after outbound wait for chat_id={}: human active in chat recently",
                         chatId);

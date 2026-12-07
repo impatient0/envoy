@@ -346,7 +346,8 @@ Every tool's `inputSchema` is an `object` with `additionalProperties: false` and
   - `quorum_count` (`integer | null`, opt):
     required confirmation count when `completion_mode == "quorum_confirmed"` (defaults to `1`, must be in `1..targets.size()`).
   - `urgency` (`string | null`, opt):
-    `"immediate"` (0s base + 5s/target stagger, `EMERGENCY` wake bypassing quiet hours), `"urgent"` (10s base + 20s/target stagger, clamped to availability windows), or `"normal"` (default; 30s base + 120s/target stagger, clamped to availability windows).
+    `"immediate"` (0s base + 5s/target stagger, `EMERGENCY` wake bypassing quiet hours — use only when the owner explicitly wants to message right now during quiet hours), `"urgent"` (10s base + 20s/target stagger, clamped to availability windows), or `"normal"` (default; 30s base + 120s/target stagger, clamped to availability windows).
+    If a proactive wake fires while `human_active_in_chat_recently` is `true` and active directives remain on that chat, Envoy defers and reschedules the wake (`envoy.scheduler.proactive-takeover-defer-delay`, default `2m`, preserving quiet-hours clamping for non-`immediate` urgencies) instead of silently dropping it.
   - `allow_shadow_drafts` (`boolean | null`, opt, default `false`):
     allow targets whose eligibility is `shadow_draft_eligible` without `outreach_eligible`.
   - `notify_on_progress` (`boolean | null`, opt, default `false`):
