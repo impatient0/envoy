@@ -24,6 +24,10 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
   - **Unblocking condition:**
     Live Monitor `v1` has landed on `main`;
     remains gated until Cadence Protocol `v1.5` (plus `tg-cadence`) provides an explicit `origin = "human"` manual-send path that does not trigger `human_active_in_chat_recently` lockout, paired with a short composing-hold lock in Envoy so autonomous replies cannot race the operator mid-message.
+- **Dashboard Contacts sort by chat volume (7-day text + STT transcript character count)** ([`docs/cadence-protocol.md`](cadence-protocol.md), [`src/main/java/com/impatient0/envoy/state/MediaArtifactRepository.java`](../src/main/java/com/impatient0/envoy/state/MediaArtifactRepository.java), [`frontend/src/features/contacts/ContactsPage.tsx`](../frontend/src/features/contacts/ContactsPage.tsx)):
+  - **Unblocking condition:**
+    Gated on Cadence Protocol `v1.5` (plus `tg-cadence`) exposing per-chat rolling-window text character sums (e.g., 7-day `SUM(LENGTH(COALESCE(text, '')))` and optional window `min_msg_id`) rather than bubble counts;
+    Envoy will add local `SUM(LENGTH(transcript))` from `media_artifacts` for chats with STT enabled so voice-heavy dialogs are ranked alongside text dialogs.
 
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
@@ -45,7 +49,7 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 - **Provider-backed search-as-you-type model picker for Dashboard model fields** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`src/main/resources/application.yaml`](../src/main/resources/application.yaml), [`src/main/java/com/impatient0/envoy/admin/AdminPoliciesController.java`](../src/main/java/com/impatient0/envoy/admin/AdminPoliciesController.java), [`frontend/src/features/policies/PolicyFieldEditor.tsx`](../frontend/src/features/policies/PolicyFieldEditor.tsx)):
   - **Open decision:**
     Hand-roll provider catalog fetchers for `openrouter`, `google`, and `anthropic` (plus configured `model-routes` aliases), cache fetched model lists in SQLite, and expose a search-as-you-type admin query endpoint backing a Dashboard combobox for `model`, `stt_model`, `vision_summary_model`, and `semantic_classifier.model` that still accepts arbitrary free-text input and per-field sentinel values (`"none"`, `"same"`, blank `""`);
-    decide the Flyway `V7` cache table schema, refresh cadence (startup + TTL vs. manual refresh button), and whether per-field capability filtering (STT / vision vs. full catalog search) is needed.
+    decide the Flyway `V8` cache table schema, refresh cadence (startup + TTL vs. manual refresh button), and whether per-field capability filtering (STT / vision vs. full catalog search) is needed.
 - **Dashboard Owner Profile (`config/owner-profile.md`) Editor** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`src/main/java/com/impatient0/envoy/runner/PromptResourceLoader.java`](../src/main/java/com/impatient0/envoy/runner/PromptResourceLoader.java), [`docs/deployment.md`](deployment.md)):
   - **Open decision:**
     `PromptResourceLoader` currently loads `config/owner-profile.md` once at startup from read-only `/app/config` into prompt-cache Block 1;
