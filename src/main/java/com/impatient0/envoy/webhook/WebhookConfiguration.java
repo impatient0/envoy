@@ -3,6 +3,7 @@ package com.impatient0.envoy.webhook;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
+import com.impatient0.envoy.state.ComposingHoldRegistry;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
 import java.net.http.HttpClient;
@@ -53,6 +54,7 @@ public class WebhookConfiguration {
             ObjectProvider<DialogActorCoordinator> actorCoordinatorProvider,
             ObjectProvider<ConnectorActivityCache> connectorActivityCacheProvider,
             ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider,
+            ObjectProvider<ComposingHoldRegistry> composingHoldRegistryProvider,
             Clock clock) {
         // ADR 0005 §1: Read hot-reloadable burst_settle bounds from config/policies.yaml unless
         // an explicit envoy.webhook.burst-settle override is configured (e.g., fast loopback tests).
@@ -82,7 +84,8 @@ public class WebhookConfiguration {
                     }
                 },
                 connectorActivityCacheProvider.getIfAvailable(),
-                liveMonitorEventBusProvider.getIfAvailable());
+                liveMonitorEventBusProvider.getIfAvailable(),
+                composingHoldRegistryProvider.getIfAvailable());
     }
 
     @Bean

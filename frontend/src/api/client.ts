@@ -2,6 +2,7 @@ import type {
   AdminStatusResponse,
   ApproveDraftResult,
   CancelTurnResult,
+  ComposeHoldResult,
   ContactDetailResponse,
   ContactListResponse,
   ContactLiveSnapshot,
@@ -22,6 +23,7 @@ import type {
   PolicyReloadResponse,
   ScopeProvenance,
   ScopeType,
+  SendHumanMessageResult,
   SessionEvictResult,
   SessionResponse,
 } from './types';
@@ -295,6 +297,30 @@ export const adminApi = {
   evictContactSession(chatId: number): Promise<SessionEvictResult> {
     return requestJson<SessionEvictResult>(`/admin/api/contacts/${chatId}/session`, {
       method: 'DELETE',
+    });
+  },
+
+  setComposeHold(chatId: number, active: boolean): Promise<ComposeHoldResult> {
+    return requestJson<ComposeHoldResult>(`/admin/api/contacts/${chatId}/compose-hold`, {
+      method: 'POST',
+      body: { active },
+    });
+  },
+
+  sendHumanMessage(
+    chatId: number,
+    payload: { text: string; replyToMsgId?: number | null; markRead?: boolean },
+  ): Promise<SendHumanMessageResult> {
+    const body: Record<string, unknown> = {
+      text: payload.text,
+      mark_read: payload.markRead ?? true,
+    };
+    if (payload.replyToMsgId !== undefined && payload.replyToMsgId !== null) {
+      body.reply_to_msg_id = payload.replyToMsgId;
+    }
+    return requestJson<SendHumanMessageResult>(`/admin/api/contacts/${chatId}/send-human`, {
+      method: 'POST',
+      body,
     });
   },
 

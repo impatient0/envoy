@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.state.ComposingHoldRegistry;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
@@ -54,6 +55,8 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
     private final LongConsumer peerMessagePreemptor;
     private final ConnectorActivityCache connectorActivityCache;
     private final LiveMonitorEventBus liveMonitorEventBus;
+    private final ComposingHoldRegistry composingHoldRegistry;
+    private final LongConsumer composingHoldReleaseListener = this::onComposingHoldReleased;
     private final ConcurrentHashMap<Long, ChatSettleState> chatStates = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
@@ -107,7 +110,30 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
                 contactSettingsService,
                 peerMessagePreemptor,
                 connectorActivityCache,
-                liveMonitorEventBus);
+                liveMonitorEventBus,
+                null);
+    }
+
+    public IncomingBurstSettler(
+            IncomingBurstDispatcher burstDispatcher,
+            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
+            Clock clock,
+            ContactSettingsService contactSettingsService,
+            LongConsumer peerMessagePreemptor,
+            ConnectorActivityCache connectorActivityCache,
+            LiveMonitorEventBus liveMonitorEventBus,
+            ComposingHoldRegistry composingHoldRegistry) {
+        this(
+                burstDispatcher,
+                configSupplier,
+                clock,
+                () -> ThreadLocalRandom.current().nextDouble(),
+                new DefaultSettleScheduler(),
+                contactSettingsService,
+                peerMessagePreemptor,
+                connectorActivityCache,
+                liveMonitorEventBus,
+                composingHoldRegistry);
     }
 
     IncomingBurstSettler(
@@ -168,6 +194,30 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             LongConsumer peerMessagePreemptor,
             ConnectorActivityCache connectorActivityCache,
             LiveMonitorEventBus liveMonitorEventBus) {
+        this(
+                burstDispatcher,
+                configSupplier,
+                clock,
+                randomDouble,
+                settleScheduler,
+                contactSettingsService,
+                peerMessagePreemptor,
+                connectorActivityCache,
+                liveMonitorEventBus,
+                null);
+    }
+
+    IncomingBurstSettler(
+            IncomingBurstDispatcher burstDispatcher,
+            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
+            Clock clock,
+            DoubleSupplier randomDouble,
+            SettleScheduler settleScheduler,
+            ContactSettingsService contactSettingsService,
+            LongConsumer peerMessagePreemptor,
+            ConnectorActivityCache connectorActivityCache,
+            LiveMonitorEventBus liveMonitorEventBus,
+            ComposingHoldRegistry composingHoldRegistry) {
         this.burstDispatcher = Objects.requireNonNull(burstDispatcher, "burstDispatcher must not be null");
         this.configSupplier = Objects.requireNonNull(configSupplier, "configSupplier must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
@@ -177,6 +227,10 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
         this.peerMessagePreemptor = peerMessagePreemptor;
         this.connectorActivityCache = connectorActivityCache;
         this.liveMonitorEventBus = liveMonitorEventBus;
+        this.composingHoldRegistry = composingHoldRegistry;
+        if (this.composingHoldRegistry != null) {
+            this.composingHoldRegistry.addReleaseListener(composingHoldReleaseListener);
+        }
     }
 
     @Override
@@ -378,6 +432,66 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
     }
 
     /**
+     * Cancels buffered messages with {@code msg_id <= maxMsgId} for {@code chatId} (used by manual
+     * Dashboard sends so pre-send peer bursts are suppressed while newer peer messages arriving
+     * concurrently during the send RPC are preserved; ADR 0010 §4).
+     *
+     * @return {@code true} if at least one buffered message was removed or the burst was cleared.
+     */
+    public boolean cancelPendingBurstUpTo(long chatId, long maxMsgId) {
+        if (maxMsgId <= 0) {
+            return cancelPendingBurstIfPresent(chatId);
+        }
+        ChatSettleState state = chatStates.get(chatId);
+        if (state == null) {
+            return false;
+        }
+        boolean modified = false;
+        synchronized (state) {
+            PendingBurst burst = state.activeBurst;
+            if (burst == null) {
+                return false;
+            }
+            modified = burst.messagesById.keySet().removeIf(msgId -> msgId <= maxMsgId);
+            if (burst.messagesById.isEmpty()) {
+                state.generation++;
+                state.activeBurst = null;
+                state.typingExpiresAt = null;
+                cancelTimerLocked(state);
+                modified = true;
+            }
+        }
+        if (modified) {
+            publishSnapshotChanged(chatId);
+        }
+        return modified;
+    }
+
+    /**
+     * Resumes any burst whose settlement was deferred while a composing hold was active (ADR 0010 §4).
+     */
+    public void onComposingHoldReleased(long chatId) {
+        if (closed.get() || chatId <= 0) {
+            return;
+        }
+        ChatSettleState state = chatStates.get(chatId);
+        if (state == null) {
+            return;
+        }
+        Instant now = clock.instant();
+        synchronized (state) {
+            if (closed.get() || state.activeBurst == null) {
+                return;
+            }
+            PendingBurst burst = state.activeBurst;
+            Instant targetAt = maxInstant(now, burst.effectiveTargetAt);
+            long gen = ++state.generation;
+            burst.generation = gen;
+            rescheduleLocked(state, chatId, now, targetAt, gen);
+        }
+    }
+
+    /**
      * Returns {@code true} if {@code chatId} currently holds an unsettled pending burst in the settle buffer
      * (ADR 0002 §3, ADR 0005 §1).
      */
@@ -564,6 +678,9 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
     @Override
     public void close() {
         if (closed.compareAndSet(false, true)) {
+            if (composingHoldRegistry != null) {
+                composingHoldRegistry.removeReleaseListener(composingHoldReleaseListener);
+            }
             for (ChatSettleState state : chatStates.values()) {
                 synchronized (state) {
                     state.generation++;
@@ -592,6 +709,18 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             }
             PendingBurst burst = state.activeBurst;
             if (burst == null || burst.generation != expectedGeneration) {
+                return;
+            }
+            // ADR 0010 §4: Defer burst settlement while a Dashboard composing hold is active on chat_id.
+            Optional<Instant> holdUntil = composingHoldRegistry != null
+                    ? composingHoldRegistry.activeExpiresAt(chatId)
+                    : Optional.empty();
+            if (holdUntil.isPresent()) {
+                Instant now = clock.instant();
+                Instant deferredTarget = maxInstant(now.plusMillis(50), holdUntil.get());
+                long gen = ++state.generation;
+                burst.generation = gen;
+                rescheduleLocked(state, chatId, now, deferredTarget, gen);
                 return;
             }
             state.activeBurst = null;

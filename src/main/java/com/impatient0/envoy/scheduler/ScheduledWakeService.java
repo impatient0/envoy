@@ -13,6 +13,7 @@ import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.CacheSessionStore;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.runner.DialogTurnTrigger;
+import com.impatient0.envoy.state.ComposingHoldRegistry;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
@@ -84,6 +85,8 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
     private final ContactSettingsService contactSettingsService;
     private final EnvoyMetrics metrics;
     private final LiveMonitorEventBus liveMonitorEventBus;
+    private final ComposingHoldRegistry composingHoldRegistry;
+    private final java.util.function.LongConsumer composingHoldReleaseListener = this::onComposingHoldReleased;
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final ConcurrentHashMap<Long, Object> chatLocks = new ConcurrentHashMap<>();
 
@@ -208,7 +211,43 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                 new DefaultWakeupScheduler(),
                 contactSettingsService,
                 metrics,
-                liveMonitorEventBus);
+                liveMonitorEventBus,
+                null);
+    }
+
+    public ScheduledWakeService(
+            SchedulerProperties properties,
+            PolicyResolver policyResolver,
+            CacheSessionStore sessionStore,
+            ScheduledWakeRepository wakeRepository,
+            DialogActorCoordinator coordinator,
+            FocusPacingEngine focusPacingEngine,
+            MacroAvailabilityPlanner availabilityPlanner,
+            LlmUrgencyClassifier urgencyClassifier,
+            TgCadenceMcpProperties mcpProperties,
+            JsonMapper jsonMapper,
+            Clock clock,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics metrics,
+            LiveMonitorEventBus liveMonitorEventBus,
+            ComposingHoldRegistry composingHoldRegistry) {
+        this(
+                properties,
+                policyResolver,
+                sessionStore,
+                wakeRepository,
+                coordinator,
+                focusPacingEngine,
+                availabilityPlanner,
+                urgencyClassifier,
+                mcpProperties,
+                jsonMapper,
+                clock,
+                new DefaultWakeupScheduler(),
+                contactSettingsService,
+                metrics,
+                liveMonitorEventBus,
+                composingHoldRegistry);
     }
 
     public ScheduledWakeService(
@@ -323,6 +362,42 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             ContactSettingsService contactSettingsService,
             EnvoyMetrics metrics,
             LiveMonitorEventBus liveMonitorEventBus) {
+        this(
+                properties,
+                policyResolver,
+                sessionStore,
+                wakeRepository,
+                coordinator,
+                focusPacingEngine,
+                availabilityPlanner,
+                urgencyClassifier,
+                mcpProperties,
+                jsonMapper,
+                clock,
+                wakeupScheduler,
+                contactSettingsService,
+                metrics,
+                liveMonitorEventBus,
+                null);
+    }
+
+    public ScheduledWakeService(
+            SchedulerProperties properties,
+            PolicyResolver policyResolver,
+            CacheSessionStore sessionStore,
+            ScheduledWakeRepository wakeRepository,
+            DialogActorCoordinator coordinator,
+            FocusPacingEngine focusPacingEngine,
+            MacroAvailabilityPlanner availabilityPlanner,
+            LlmUrgencyClassifier urgencyClassifier,
+            TgCadenceMcpProperties mcpProperties,
+            JsonMapper jsonMapper,
+            Clock clock,
+            WakeupScheduler wakeupScheduler,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics metrics,
+            LiveMonitorEventBus liveMonitorEventBus,
+            ComposingHoldRegistry composingHoldRegistry) {
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
         this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore must not be null");
@@ -338,6 +413,10 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
         this.contactSettingsService = contactSettingsService;
         this.metrics = metrics == null ? EnvoyMetrics.noop() : metrics;
         this.liveMonitorEventBus = liveMonitorEventBus;
+        this.composingHoldRegistry = composingHoldRegistry;
+        if (this.composingHoldRegistry != null) {
+            this.composingHoldRegistry.addReleaseListener(composingHoldReleaseListener);
+        }
     }
 
     @Override
@@ -383,8 +462,11 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             boolean immediateZeroDelay = policy.pickupCurve().minDelay().isZero()
                     && policy.pickupCurve().maxDelay().isZero()
                     && availabilityPlanner.isInsideAvailability(policy, chatId, now);
+            // ADR 0010 §4: Never take the immediate bypass while a Dashboard composing hold is active;
+            // persist/coalesce into scheduled_wakes so pollDueWakes holds it until release/expiry.
+            boolean composingHoldActive = composingHoldRegistry != null && composingHoldRegistry.isHeld(chatId);
 
-            if (immediateInChat || immediateZeroDelay) {
+            if (!composingHoldActive && (immediateInChat || immediateZeroDelay)) {
                 int cancelled = wakeRepository.cancelPendingByChatIdAndReason(chatId, REASON_INCOMING_BURST, now);
                 metrics.recordWakeLifecycle("cancelled", cancelled);
                 log.info(
@@ -752,6 +834,56 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
     }
 
     /**
+     * Cancels pending {@code incoming_burst} wakes for {@code chatId} whose buffered peer messages
+     * all have {@code msg_id <= maxMsgId}, preserving any newer concurrent peer bursts and leaving
+     * unrelated proactive mission wakes untouched (ADR 0010 §4).
+     */
+    public int cancelPendingIncomingBurstWakesUpTo(long chatId, long maxMsgId) {
+        if (chatId <= 0) {
+            return 0;
+        }
+        if (maxMsgId <= 0) {
+            return cancelPendingByReason(chatId, REASON_INCOMING_BURST);
+        }
+        int cancelled = 0;
+        synchronized (lockFor(chatId)) {
+            Instant now = clock.instant();
+            List<ScheduledWake> pending = wakeRepository.findPendingByChatIdAndReason(chatId, REASON_INCOMING_BURST);
+            for (ScheduledWake wake : pending) {
+                DelayedBurstWakePayload payload = deserializeDelayedPayload(wake.payloadJson());
+                boolean hasNewerMessage = payload.burstMessages().stream()
+                        .anyMatch(msg -> msg != null && msg.msgId() > maxMsgId);
+                if (!hasNewerMessage) {
+                    if (wakeRepository.updateStatus(wake.id(), "cancelled", now) > 0) {
+                        cancelled++;
+                    }
+                }
+            }
+            metrics.recordWakeLifecycle("cancelled", cancelled);
+        }
+        if (cancelled > 0) {
+            publishSnapshotChanged(chatId);
+        }
+        return cancelled;
+    }
+
+    /**
+     * Kicks a fast-path due-wake poll whenever a composing hold releases or expires and {@code chatId}
+     * has due pending wakes waiting (ADR 0010 §4).
+     */
+    public void onComposingHoldReleased(long chatId) {
+        if (closed.get() || chatId <= 0) {
+            return;
+        }
+        Instant now = clock.instant();
+        List<ScheduledWake> pending = wakeRepository.findPendingByChatId(chatId);
+        boolean hasDue = pending.stream().anyMatch(wake -> wake.wakeAt() != null && !wake.wakeAt().isAfter(now));
+        if (hasDue) {
+            wakeupScheduler.kickNow(this::runPollDueWakesSafely);
+        }
+    }
+
+    /**
      * Immediately claims and dispatches the earliest pending wake for {@code chatId}, bypassing
      * quiet-hours clamping (ADR 0009 §1, §3).
      *
@@ -907,6 +1039,8 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             DialogTurnTrigger trigger;
             Instant reclampedWakeAt = null;
             Instant reclampNow = null;
+            Instant deferredHoldUntil = null;
+            Instant deferredNow = null;
             synchronized (lockFor(wake.chatId())) {
                 ScheduledWake current = wakeRepository.findById(wake.id()).orElse(null);
                 if (current == null || !"pending".equals(current.status())) {
@@ -916,6 +1050,15 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                 if (current.wakeAt().isAfter(claimTime)) {
                     continue;
                 }
+                // ADR 0010 §4: Defer claiming due wakes while a Dashboard composing hold is active on chat_id.
+                Optional<Instant> holdUntil = composingHoldRegistry != null
+                        ? composingHoldRegistry.activeExpiresAt(current.chatId())
+                        : Optional.empty();
+                if (holdUntil.isPresent()) {
+                    deferredHoldUntil = holdUntil.get();
+                    deferredNow = claimTime;
+                    trigger = null;
+                } else {
                 // Dispatch-time availability guard: direct policies.yaml mtime edits tightening
                 // quiet hours re-clamp non-bypass wakes instead of firing during quiet hours (ADR 0007 §3, ADR 0009 §1).
                 ContactSettings settings = contactSettingsService != null
@@ -973,6 +1116,12 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                                 completionCallback);
                     }
                 }
+                }
+            }
+
+            if (deferredHoldUntil != null) {
+                scheduleWakeupIfSoon(deferredHoldUntil, deferredNow);
+                continue;
             }
 
             if (reclampedWakeAt != null) {
@@ -1134,6 +1283,9 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
     @Override
     public void close() {
         if (closed.compareAndSet(false, true)) {
+            if (composingHoldRegistry != null) {
+                composingHoldRegistry.removeReleaseListener(composingHoldReleaseListener);
+            }
             wakeupScheduler.close();
         }
     }

@@ -1,5 +1,6 @@
 package com.impatient0.envoy.admin;
 
+import com.impatient0.envoy.state.ComposingHoldRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Duration;
 import java.util.Locale;
@@ -9,7 +10,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
  * Configuration properties for Envoy's authenticated Admin REST API and embedded Dashboard GUI
- * under {@code envoy.admin.*} (ADR 0007 §5–§6, ADR 0010 §3). Redacts {@code token} in {@link #toString()}.
+ * under {@code envoy.admin.*} (ADR 0007 §5–§6, ADR 0010 §3–§4). Redacts {@code token} in {@link #toString()}.
  */
 @ConfigurationProperties(prefix = "envoy.admin")
 public record EnvoyAdminProperties(
@@ -17,10 +18,13 @@ public record EnvoyAdminProperties(
         boolean uiEnabled,
         CookieSecureMode cookieSecure,
         Duration sessionTtl,
-        Duration liveStreamHeartbeatInterval) {
+        Duration liveStreamHeartbeatInterval,
+        Duration composingHoldTtl) {
 
     public static final Duration DEFAULT_SESSION_TTL = Duration.ofHours(24);
     public static final Duration DEFAULT_LIVE_STREAM_HEARTBEAT_INTERVAL = Duration.ofSeconds(15);
+    public static final Duration DEFAULT_COMPOSING_HOLD_TTL = ComposingHoldRegistry.DEFAULT_TTL;
+    public static final Duration MAX_COMPOSING_HOLD_TTL = ComposingHoldRegistry.MAX_TTL;
 
     @ConstructorBinding
     public EnvoyAdminProperties(
@@ -28,7 +32,8 @@ public record EnvoyAdminProperties(
             @DefaultValue("true") boolean uiEnabled,
             @DefaultValue("auto") CookieSecureMode cookieSecure,
             @DefaultValue("24h") Duration sessionTtl,
-            @DefaultValue("15s") Duration liveStreamHeartbeatInterval) {
+            @DefaultValue("15s") Duration liveStreamHeartbeatInterval,
+            @DefaultValue("30s") Duration composingHoldTtl) {
         this.token = token == null ? "" : token.strip();
         this.uiEnabled = uiEnabled;
         this.cookieSecure = cookieSecure == null ? CookieSecureMode.AUTO : cookieSecure;
@@ -36,11 +41,21 @@ public record EnvoyAdminProperties(
         this.liveStreamHeartbeatInterval = liveStreamHeartbeatInterval == null
                 ? DEFAULT_LIVE_STREAM_HEARTBEAT_INTERVAL
                 : liveStreamHeartbeatInterval;
+        this.composingHoldTtl = composingHoldTtl == null
+                ? DEFAULT_COMPOSING_HOLD_TTL
+                : composingHoldTtl;
         if (this.sessionTtl.isZero() || this.sessionTtl.isNegative()) {
             throw new IllegalArgumentException("envoy.admin.session-ttl must be positive");
         }
         if (this.liveStreamHeartbeatInterval.isZero() || this.liveStreamHeartbeatInterval.isNegative()) {
             throw new IllegalArgumentException("envoy.admin.live-stream-heartbeat-interval must be positive");
+        }
+        if (this.composingHoldTtl.isZero()
+                || this.composingHoldTtl.isNegative()
+                || this.composingHoldTtl.compareTo(MAX_COMPOSING_HOLD_TTL) > 0) {
+            throw new IllegalArgumentException(
+                    "envoy.admin.composing-hold-ttl must be positive and at most "
+                            + MAX_COMPOSING_HOLD_TTL.toSeconds() + "s");
         }
     }
 
@@ -48,8 +63,29 @@ public record EnvoyAdminProperties(
             String token,
             boolean uiEnabled,
             CookieSecureMode cookieSecure,
+            Duration sessionTtl,
+            Duration liveStreamHeartbeatInterval) {
+        this(
+                token,
+                uiEnabled,
+                cookieSecure,
+                sessionTtl,
+                liveStreamHeartbeatInterval,
+                DEFAULT_COMPOSING_HOLD_TTL);
+    }
+
+    public EnvoyAdminProperties(
+            String token,
+            boolean uiEnabled,
+            CookieSecureMode cookieSecure,
             Duration sessionTtl) {
-        this(token, uiEnabled, cookieSecure, sessionTtl, DEFAULT_LIVE_STREAM_HEARTBEAT_INTERVAL);
+        this(
+                token,
+                uiEnabled,
+                cookieSecure,
+                sessionTtl,
+                DEFAULT_LIVE_STREAM_HEARTBEAT_INTERVAL,
+                DEFAULT_COMPOSING_HOLD_TTL);
     }
 
     public EnvoyAdminProperties(String token) {
@@ -58,7 +94,8 @@ public record EnvoyAdminProperties(
                 true,
                 CookieSecureMode.AUTO,
                 DEFAULT_SESSION_TTL,
-                DEFAULT_LIVE_STREAM_HEARTBEAT_INTERVAL);
+                DEFAULT_LIVE_STREAM_HEARTBEAT_INTERVAL,
+                DEFAULT_COMPOSING_HOLD_TTL);
     }
 
     public boolean hasToken() {
@@ -95,6 +132,7 @@ public record EnvoyAdminProperties(
                 + ", cookieSecure=" + cookieSecure.wireValue()
                 + ", sessionTtl=" + sessionTtl
                 + ", liveStreamHeartbeatInterval=" + liveStreamHeartbeatInterval
+                + ", composingHoldTtl=" + composingHoldTtl
                 + "]";
     }
 

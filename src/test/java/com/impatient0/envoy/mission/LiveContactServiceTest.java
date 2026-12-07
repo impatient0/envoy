@@ -15,6 +15,7 @@ import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
+import com.impatient0.envoy.mcp.SendHumanMessageResponse;
 import com.impatient0.envoy.mcp.TgCadenceControlClient;
 import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
@@ -40,9 +41,11 @@ import com.impatient0.envoy.scheduler.MacroAvailabilityPlanner;
 import com.impatient0.envoy.scheduler.ScheduledWakeService;
 import com.impatient0.envoy.scheduler.SchedulerProperties;
 import com.impatient0.envoy.state.ChatSettingsRepository;
+import com.impatient0.envoy.state.ComposingHoldRegistry;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.DirectiveRepository;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.ScheduledWake;
@@ -766,6 +769,296 @@ class LiveContactServiceTest {
             assertThat(reconciled.connector().motorPhase()).isEqualTo("viewport_hold");
             assertThat(reconciled.connector().viewportHoldRemainingSec()).isEqualTo(19.0);
             assertThat(cache.findByChatId(701L)).get().satisfies(c -> assertThat(c.daemonTyping()).isFalse());
+        }
+    }
+
+    @Test
+    void composeHoldCancelsPreCommitTurnDefersBurstAndWakeAndBlocksForceWake() throws Exception {
+        contactSettingsService.updateSettings(801L, List.of("friend"), null, false, null, false);
+        LiveMonitorEventBus bus = new LiveMonitorEventBus();
+        List<Long> snapshotEvents = new CopyOnWriteArrayList<>();
+        bus.addListener(new LiveMonitorEventBus.Listener() {
+            @Override
+            public void onSnapshotChanged(long chatId) {
+                snapshotEvents.add(chatId);
+            }
+        });
+
+        CountDownLatch turnStarted = new CountDownLatch(1);
+        AtomicReference<com.impatient0.envoy.runner.DialogTurnContext.CancelReason> observedCancelReason =
+                new AtomicReference<>();
+        List<DialogTurnTrigger> dispatchedTriggers = new CopyOnWriteArrayList<>();
+
+        try (ComposingHoldRegistry holdRegistry = new ComposingHoldRegistry(Duration.ofSeconds(30), clock, bus);
+                DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+                    dispatchedTriggers.add(ctx.trigger());
+                    turnStarted.countDown();
+                    try {
+                        Thread.sleep(5_000);
+                    } catch (InterruptedException ex) {
+                        observedCancelReason.set(ctx.cancelReason());
+                        throw ex;
+                    }
+                });
+                ScheduledWakeService wakeService = new ScheduledWakeService(
+                        new SchedulerProperties(),
+                        policyResolver,
+                        sessionStore,
+                        wakeRepository,
+                        coordinator,
+                        focusPacingEngine,
+                        new MacroAvailabilityPlanner(policyResolver.catalogProvider(), runnerProperties),
+                        new LlmUrgencyClassifier(
+                                new com.impatient0.envoy.llm.LlmRouter(
+                                        new com.impatient0.envoy.llm.LlmProperties(),
+                                        new com.impatient0.envoy.llm.OpenAiCompletionsLlmClient(
+                                                java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1)),
+                                        new com.impatient0.envoy.llm.AnthropicMessagesLlmClient(
+                                                java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1))),
+                                policyResolver.catalogProvider()),
+                        mcpProperties,
+                        JSON_MAPPER,
+                        clock,
+                        contactSettingsService,
+                        com.impatient0.envoy.observability.EnvoyMetrics.noop(),
+                        bus,
+                        holdRegistry);
+                IncomingBurstSettler settler = new IncomingBurstSettler(
+                        wakeService,
+                        () -> new WebhookProperties.BurstSettleConfig(
+                                Duration.ofMillis(40),
+                                Duration.ofMillis(40),
+                                Duration.ofMillis(100),
+                                Duration.ofSeconds(2)),
+                        clock,
+                        contactSettingsService,
+                        null,
+                        null,
+                        bus,
+                        holdRegistry)) {
+            LiveContactService service = new LiveContactService(
+                    contactSettingsService,
+                    policyResolver,
+                    coordinator,
+                    activityTracker,
+                    settler,
+                    sessionStore,
+                    promptSnapshotStore,
+                    focusPacingEngine,
+                    wakeService,
+                    wakeRepository,
+                    shadowDraftRepository,
+                    directiveRepository,
+                    telemetryRepository,
+                    mediaArtifactRepository,
+                    null,
+                    null,
+                    null,
+                    bus,
+                    holdRegistry,
+                    runnerProperties,
+                    JSON_MAPPER,
+                    clock);
+
+            // Start an active pre-commit turn.
+            assertThat(wakeService.dispatchImmediateProactiveTurn(801L, "test_turn", null)).isTrue();
+            assertThat(turnStarted.await(3, TimeUnit.SECONDS)).isTrue();
+
+            // Acquire composing hold -> cancels pre-commit turn with OPERATOR_CANCELLED, does not pause chat.
+            LiveContactService.ComposeHoldResult held = service.setComposeHold(801L, true);
+            assertThat(held.active()).isTrue();
+            assertThat(held.ttlSec()).isEqualTo(30L);
+            assertThat(held.cancelledInFlightTurn()).isTrue();
+            assertThat(contactSettingsService.getOrDefault(801L).autonomyPaused()).isFalse();
+
+            // Wait briefly for interrupted actor to exit.
+            long deadline = System.currentTimeMillis() + 3000;
+            while (coordinator.isRunning(801L) && System.currentTimeMillis() < deadline) {
+                Thread.sleep(15);
+            }
+            assertThat(observedCancelReason.get())
+                    .isEqualTo(com.impatient0.envoy.runner.DialogTurnContext.CancelReason.OPERATOR_CANCELLED);
+
+            // Snapshot & global summary reflect composing_hold_active.
+            LiveContactService.ContactLiveSnapshot snap = service.getContactLive(801L);
+            assertThat(snap.composingHoldActive()).isTrue();
+            assertThat(snap.composingHoldExpiresAt()).isEqualTo(T0.plusSeconds(30));
+            assertThat(snap.state()).isEqualTo("composing_hold");
+            assertThat(service.getGlobalLiveSummary().activeChats())
+                    .anySatisfy(c -> {
+                        assertThat(c.chatId()).isEqualTo(801L);
+                        assertThat(c.composingHoldActive()).isTrue();
+                    });
+
+            // Force Wake rejects with 409 composing_hold_active while held.
+            assertConflictCode(
+                    () -> service.forceWake(801L, null),
+                    LiveContactService.CODE_COMPOSING_HOLD_ACTIVE);
+
+            // Due wake and incoming burst stay deferred while hold is active.
+            wakeService.scheduleProactiveWake(801L, "mission_check", T0.minusSeconds(1), "normal", null, null, null);
+            assertThat(wakeService.pollDueWakes()).isZero();
+            settler.submitPeerMessage(peerMessage(801L, 50L, "still there?"));
+            Thread.sleep(120);
+            assertThat(settler.hasPendingBurst(801L)).isTrue();
+
+            // Releasing the hold unblocks due wakes immediately.
+            LiveContactService.ComposeHoldResult released = service.setComposeHold(801L, false);
+            assertThat(released.active()).isFalse();
+            assertThat(wakeService.pollDueWakes()).isGreaterThanOrEqualTo(0);
+            assertThat(snapshotEvents).contains(801L);
+        }
+    }
+
+    @Test
+    void sendHumanMessageCancelsStalePreSendStatePreservesNewerBurstAutoUnpausesAndEmitsSseHints() throws Exception {
+        contactSettingsService.updateSettings(802L, List.of("friend"), null, false, null, false);
+        // Pause at T0 + 750ms to verify sub-second epoch precision auto-unpause when connector returns whole epoch sec.
+        clock.current = T0.plusMillis(750);
+        contactSettingsService.pauseChat(802L, "Escalated to owner");
+        assertThat(contactSettingsService.getOrDefault(802L).autonomyPaused()).isTrue();
+        clock.current = T0.plusMillis(900);
+
+        LiveMonitorEventBus bus = new LiveMonitorEventBus();
+        List<Long> hintedMsgIds = new CopyOnWriteArrayList<>();
+        List<Long> snapshotChats = new CopyOnWriteArrayList<>();
+        bus.addListener(new LiveMonitorEventBus.Listener() {
+            @Override
+            public void onSnapshotChanged(long chatId) {
+                snapshotChats.add(chatId);
+            }
+
+            @Override
+            public void onMessagesHint(long chatId, long latestMsgId) {
+                hintedMsgIds.add(latestMsgId);
+            }
+        });
+
+        AtomicReference<Boolean> recordedSuppressCooldown = new AtomicReference<>();
+        AtomicReference<Long> recordedReplyTo = new AtomicReference<>();
+        TgCadenceControlClient stubControl = new TgCadenceControlClient(mcpProperties, JSON_MAPPER) {
+            @Override
+            public SendHumanMessageResponse sendHumanMessage(
+                    long chatId,
+                    String text,
+                    Long replyToMsgId,
+                    Boolean markRead,
+                    Boolean suppressTakeoverCooldown) {
+                recordedSuppressCooldown.set(suppressTakeoverCooldown);
+                recordedReplyTo.set(replyToMsgId);
+                return new SendHumanMessageResponse("sent", chatId, 500L, T0.getEpochSecond(), "human", 1);
+            }
+        };
+
+        try (ComposingHoldRegistry holdRegistry = new ComposingHoldRegistry(Duration.ofSeconds(30), clock, bus);
+                DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {});
+                ScheduledWakeService wakeService = new ScheduledWakeService(
+                        new SchedulerProperties(),
+                        policyResolver,
+                        sessionStore,
+                        wakeRepository,
+                        coordinator,
+                        focusPacingEngine,
+                        new MacroAvailabilityPlanner(policyResolver.catalogProvider(), runnerProperties),
+                        new LlmUrgencyClassifier(
+                                new com.impatient0.envoy.llm.LlmRouter(
+                                        new com.impatient0.envoy.llm.LlmProperties(),
+                                        new com.impatient0.envoy.llm.OpenAiCompletionsLlmClient(
+                                                java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1)),
+                                        new com.impatient0.envoy.llm.AnthropicMessagesLlmClient(
+                                                java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1))),
+                                policyResolver.catalogProvider()),
+                        mcpProperties,
+                        JSON_MAPPER,
+                        clock,
+                        contactSettingsService,
+                        com.impatient0.envoy.observability.EnvoyMetrics.noop(),
+                        bus,
+                        holdRegistry);
+                IncomingBurstSettler settler = new IncomingBurstSettler(
+                        new NoopDispatcher(),
+                        () -> new WebhookProperties.BurstSettleConfig(
+                                Duration.ofSeconds(10),
+                                Duration.ofSeconds(10),
+                                Duration.ofSeconds(10),
+                                Duration.ofSeconds(30)),
+                        clock,
+                        null,
+                        null,
+                        null,
+                        bus,
+                        holdRegistry)) {
+            LiveContactService service = new LiveContactService(
+                    contactSettingsService,
+                    policyResolver,
+                    coordinator,
+                    activityTracker,
+                    settler,
+                    sessionStore,
+                    promptSnapshotStore,
+                    focusPacingEngine,
+                    wakeService,
+                    wakeRepository,
+                    shadowDraftRepository,
+                    directiveRepository,
+                    telemetryRepository,
+                    mediaArtifactRepository,
+                    null,
+                    stubControl,
+                    null,
+                    bus,
+                    holdRegistry,
+                    runnerProperties,
+                    JSON_MAPPER,
+                    clock);
+
+            // Seed a stale pre-send burst (msg 499 <= 500), a newer concurrent peer message (msg 501 > 500),
+            // a stale incoming_burst wake (msg 498 <= 500), and an unrelated proactive mission wake.
+            settler.submitPeerMessage(peerMessage(802L, 499L, "stale before send"));
+            settler.submitPeerMessage(peerMessage(802L, 501L, "newer concurrent peer msg"));
+            wakeRepository.insert(new ScheduledWake(
+                    null,
+                    802L,
+                    ScheduledWakeService.REASON_INCOMING_BURST,
+                    T0.plusSeconds(60),
+                    T0.plusSeconds(60),
+                    "pending",
+                    "normal",
+                    null,
+                    null,
+                    "{\"dialog_mcp_url\":\"http://127.0.0.1:8765/mcp/dialog\",\"burst_messages\":[{\"msg_id\":498,\"text\":\"old\"}]}",
+                    T0,
+                    T0));
+            wakeService.scheduleProactiveWake(
+                    802L, "mission_followup", T0.plusSeconds(300), "normal", null, null, "{\"note\":\"keep\"}");
+
+            service.setComposeHold(802L, true);
+            assertThat(holdRegistry.isHeld(802L)).isTrue();
+
+            LiveContactService.SendHumanMessageResult result =
+                    service.sendHumanMessage(802L, "On it personally!", 499L, true);
+
+            assertThat(recordedSuppressCooldown.get()).isTrue();
+            assertThat(recordedReplyTo.get()).isEqualTo(499L);
+            assertThat(result.msgId()).isEqualTo(500L);
+            assertThat(result.origin()).isEqualTo("human");
+            assertThat(result.cancelledJobs()).isEqualTo(1);
+            assertThat(result.cancelledBurst()).isTrue();
+            assertThat(result.cancelledWakes()).isEqualTo(1);
+            assertThat(result.autoUnpaused()).isTrue();
+
+            // Chat is auto-unpaused, hold is released, newer msg 501 survived in burst, proactive wake survived.
+            assertThat(contactSettingsService.getOrDefault(802L).autonomyPaused()).isFalse();
+            assertThat(holdRegistry.isHeld(802L)).isFalse();
+            assertThat(settler.peekPendingBurst(802L))
+                    .isPresent()
+                    .get()
+                    .satisfies(b -> assertThat(b.messageCount()).isEqualTo(1));
+            assertThat(wakeRepository.findPendingByChatId(802L))
+                    .extracting(ScheduledWake::reason)
+                    .containsExactly("mission_followup");
+            assertThat(hintedMsgIds).contains(500L);
+            assertThat(snapshotChats).contains(802L);
         }
     }
 

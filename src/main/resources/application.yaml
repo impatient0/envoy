@@ -113,6 +113,7 @@ envoy:
     cookie-secure: ${ENVOY_ADMIN_COOKIE_SECURE:auto}
     session-ttl: ${ENVOY_ADMIN_SESSION_TTL:24h}
     live-stream-heartbeat-interval: ${ENVOY_ADMIN_LIVE_STREAM_HEARTBEAT_INTERVAL:15s}
+    composing-hold-ttl: ${ENVOY_ADMIN_COMPOSING_HOLD_TTL:30s}
   missions:
     deadline-sweep-enabled: ${ENVOY_MISSION_DEADLINE_SWEEP_ENABLED:true}
     deadline-sweep-interval: 15s

@@ -10,8 +10,9 @@ import java.util.function.Supplier;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Static {@code /mcp} control client scoped strictly to {@code mint_dialog_token(chat_id, mode, ttl_sec)}
- * and {@code cancel_outbound_jobs(chat_id, reason)} (Cadence Protocol v1.2 §4.1, ADR 0006 §1).
+ * Static {@code /mcp} control client scoped strictly to {@code mint_dialog_token(chat_id, mode, ttl_sec)},
+ * {@code cancel_outbound_jobs(chat_id, reason)}, and {@code send_human_message(...)}
+ * (Cadence Protocol v1.2–v1.5 §4.1, ADR 0006 §1, ADR 0010 §4).
  * Lazily initializes on first use so tests and Spring contexts without live {@code tg-cadence} boot cleanly.
  */
 public class TgCadenceControlClient implements AutoCloseable {
@@ -77,6 +78,40 @@ public class TgCadenceControlClient implements AutoCloseable {
                 "cancel_outbound_jobs",
                 client -> McpTransportSupport.callTool(
                         client, jsonMapper, "cancel_outbound_jobs", args, CancelOutboundJobsResponse.class));
+    }
+
+    /**
+     * Synchronously sends a manual owner message ({@code origin = "human"}) via {@code /mcp}
+     * {@code send_human_message} without exposing human-origin writes to {@code /mcp/dialog}
+     * (Cadence Protocol v1.5 §4.1, ADR 0010 §4).
+     */
+    public SendHumanMessageResponse sendHumanMessage(
+            long chatId,
+            String text,
+            Long replyToMsgId,
+            Boolean markRead,
+            Boolean suppressTakeoverCooldown) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chatId must be positive");
+        }
+        if (text == null || text.isBlank()) {
+            throw new IllegalArgumentException("text must not be blank");
+        }
+        if (replyToMsgId != null && replyToMsgId <= 0) {
+            throw new IllegalArgumentException("replyToMsgId must be positive when provided");
+        }
+        Map<String, Object> args = new HashMap<>();
+        args.put("chat_id", chatId);
+        args.put("text", text.strip());
+        if (replyToMsgId != null) {
+            args.put("reply_to_msg_id", replyToMsgId);
+        }
+        args.put("mark_read", markRead == null || markRead);
+        args.put("suppress_takeover_cooldown", suppressTakeoverCooldown == null || suppressTakeoverCooldown);
+        return session.executeWithStaleSessionRetry(
+                "send_human_message",
+                client -> McpTransportSupport.callTool(
+                        client, jsonMapper, "send_human_message", args, SendHumanMessageResponse.class));
     }
 
     private static McpSyncClient openControlClient(TgCadenceMcpProperties properties, JsonMapper jsonMapper) {

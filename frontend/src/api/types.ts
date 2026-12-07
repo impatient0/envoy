@@ -676,6 +676,7 @@ export interface ActiveChatSummary {
   motor_phase?: string | null;
   sending_outbound?: boolean;
   viewport_hold_remaining_sec?: number | null;
+  composing_hold_active?: boolean;
 }
 
 export interface GlobalLiveSummaryResponse {
@@ -706,6 +707,8 @@ export interface ContactLiveSnapshot {
   pending_burst?: PendingBurstSnapshot | null;
   peer_typing?: boolean;
   peer_typing_expires_at?: string | null;
+  composing_hold_active?: boolean;
+  composing_hold_expires_at?: string | null;
   pending_wakes: PendingWakeSummary[];
   warm_session?: WarmSessionSummary | null;
   pending_drafts: PendingDraftSummary[];
@@ -800,6 +803,25 @@ export interface CancelTurnResult {
 export interface SessionEvictResult {
   chat_id: number;
   evicted: boolean;
+}
+
+export interface ComposeHoldResult {
+  chat_id: number;
+  active: boolean;
+  expires_at?: string | null;
+  ttl_sec: number;
+  cancelled_in_flight_turn: boolean;
+}
+
+export interface SendHumanMessageResult {
+  chat_id: number;
+  msg_id: number;
+  timestamp: number;
+  origin: string;
+  cancelled_jobs: number;
+  cancelled_burst: boolean;
+  cancelled_wakes: number;
+  auto_unpaused: boolean;
 }
 
 export interface ApproveDraftResult {

@@ -29,6 +29,8 @@ public class AdminLiveMonitorController {
 
     private static final Set<String> WAKE_FIELDS = Set.of("steering_hint");
     private static final Set<String> CANCEL_TURN_FIELDS = Set.of("cancel_outbound_job");
+    private static final Set<String> COMPOSE_HOLD_FIELDS = Set.of("active");
+    private static final Set<String> SEND_HUMAN_FIELDS = Set.of("text", "reply_to_msg_id", "mark_read");
 
     private final LiveContactService liveContactService;
     private final LiveMonitorSseHub sseHub;
@@ -123,6 +125,33 @@ public class AdminLiveMonitorController {
     }
 
     /**
+     * Acquires/refreshes or releases the in-memory composing hold for {@code chatId} without
+     * latching {@code autonomy_paused} (ADR 0010 §4).
+     */
+    @PostMapping("/contacts/{chatId}/compose-hold")
+    public LiveContactService.ComposeHoldResult setComposeHold(
+            @PathVariable("chatId") long chatId,
+            @RequestBody(required = false) JsonNode body) {
+        boolean active = parseComposeHoldActive(body);
+        return liveContactService.setComposeHold(chatId, active);
+    }
+
+    /**
+     * Synchronously sends a brief manual takeover message as {@code origin = "human"} via
+     * {@code tg-cadence} {@code /mcp send_human_message(suppress_takeover_cooldown = true)},
+     * releasing the composing hold, cancelling stale pre-send bursts/wakes, and auto-unpausing
+     * paused chats per ADR 0006 §4 (ADR 0010 §4).
+     */
+    @PostMapping("/contacts/{chatId}/send-human")
+    public LiveContactService.SendHumanMessageResult sendHumanMessage(
+            @PathVariable("chatId") long chatId,
+            @RequestBody(required = false) JsonNode body) {
+        SendHumanPayload parsed = parseSendHumanPayload(body);
+        return liveContactService.sendHumanMessage(
+                chatId, parsed.text(), parsed.replyToMsgId(), parsed.markRead());
+    }
+
+    /**
      * Evicts any warm {@code CacheSession} for {@code chatId} (ADR 0009 §3).
      */
     @DeleteMapping("/contacts/{chatId}/session")
@@ -159,6 +188,56 @@ public class AdminLiveMonitorController {
         }
         return val.asBoolean();
     }
+
+    private static boolean parseComposeHoldActive(JsonNode body) {
+        JsonNode obj = validateOptionalObject(body, COMPOSE_HOLD_FIELDS);
+        if (obj == null || !obj.has("active")) {
+            throw new IllegalArgumentException("active is required and must be a boolean");
+        }
+        JsonNode val = obj.get("active");
+        if (val == null || val.isNull() || !val.isBoolean()) {
+            throw new IllegalArgumentException("active must be a boolean");
+        }
+        return val.asBoolean();
+    }
+
+    private static SendHumanPayload parseSendHumanPayload(JsonNode body) {
+        JsonNode obj = validateOptionalObject(body, SEND_HUMAN_FIELDS);
+        if (obj == null || !obj.has("text")) {
+            throw new IllegalArgumentException("text is required and must be a non-blank string");
+        }
+        JsonNode textNode = obj.get("text");
+        if (textNode == null || textNode.isNull() || !textNode.isString() || textNode.asString().isBlank()) {
+            throw new IllegalArgumentException("text must be a non-blank string");
+        }
+        Long replyToMsgId = null;
+        if (obj.has("reply_to_msg_id")) {
+            JsonNode replyNode = obj.get("reply_to_msg_id");
+            if (replyNode != null && !replyNode.isNull()) {
+                if (!replyNode.isIntegralNumber()) {
+                    throw new IllegalArgumentException("reply_to_msg_id must be a positive integer");
+                }
+                long parsed = replyNode.asLong();
+                if (parsed <= 0) {
+                    throw new IllegalArgumentException("reply_to_msg_id must be a positive integer");
+                }
+                replyToMsgId = parsed;
+            }
+        }
+        boolean markRead = true;
+        if (obj.has("mark_read")) {
+            JsonNode markReadNode = obj.get("mark_read");
+            if (markReadNode != null && !markReadNode.isNull()) {
+                if (!markReadNode.isBoolean()) {
+                    throw new IllegalArgumentException("mark_read must be a boolean");
+                }
+                markRead = markReadNode.asBoolean();
+            }
+        }
+        return new SendHumanPayload(textNode.asString(), replyToMsgId, markRead);
+    }
+
+    private record SendHumanPayload(String text, Long replyToMsgId, boolean markRead) {}
 
     static JsonNode validateOptionalObject(JsonNode body, Set<String> allowedFields) {
         if (body == null || body.isNull()) {
