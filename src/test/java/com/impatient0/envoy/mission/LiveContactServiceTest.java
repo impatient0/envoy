@@ -249,6 +249,8 @@ class LiveContactServiceTest {
         focusPacingEngine.recordPeerMessages(
                 contactSettingsService.resolvePolicy(201L), 201L, 1, false, null, T0.minusSeconds(150));
         activityTracker.recordNoop(201L, "nothing_to_add", T0.minusSeconds(20));
+        activityTracker.recordInterruption(
+                201L, "peer_preempted", "Preempted by newer peer message", T0.minusSeconds(10));
         for (int i = 0; i < 12; i++) {
             telemetryRepository.insert(new TurnTelemetry(
                     null, 201L, "s-201", "friend", "openai:gpt-4o", "1h", "send_message",
@@ -289,6 +291,14 @@ class LiveContactServiceTest {
             assertThat(live.warmSession()).isNotNull();
             assertThat(live.warmSession().sessionKey()).isEqualTo("s-201");
             assertThat(live.lastNoopReason()).isEqualTo("nothing_to_add");
+            assertThat(live.lastInterruption()).isEqualTo("Preempted by newer peer message");
+            assertThat(live.lastInterruptionAt()).isEqualTo(T0.minusSeconds(10));
+            assertThat(live.recentEvents()).containsExactly(
+                    new ChatActivityTracker.TurnEvent(
+                            ChatActivityTracker.TurnEventKind.INTERRUPTION,
+                            "peer_preempted",
+                            "Preempted by newer peer message",
+                            T0.minusSeconds(10)));
             // Read-only viewport floor applied without mutating internal focus state:
             assertThat(live.focus().focus()).isCloseTo(0.75, within(1e-9));
             assertThat(focusPacingEngine.currentFocus(contactSettingsService.resolvePolicy(201L), 201L, T0))

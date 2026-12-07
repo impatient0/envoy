@@ -318,5 +318,384 @@ class DialogTurnRunnerActivityTrackerTest {
         assertThat(afterTurn2.lastError()).contains("IllegalStateException: upstream 500");
         assertThat(afterTurn2.lastErrorAt()).isEqualTo(T0);
         assertThat(afterTurn2.lastNoopReason()).isEqualTo("peer_sleeping");
+        assertThat(afterTurn2.recentEvents()).hasSize(1);
+        assertThat(afterTurn2.recentEvents().getFirst().kind())
+                .isEqualTo(ChatActivityTracker.TurnEventKind.ERROR);
+
+        // Turn 3: Typed PEER_PREEMPTED cancellation routes to recordInterruption without touching turn_telemetry or lastError.
+        int telemetryBefore = stateConfig.turnTelemetryRepository(jdbi).findRecentByChatId(701L, 20).size();
+        DialogTurnTrigger trigger3 = new DialogTurnTrigger.ProactiveWakeTrigger(
+                0L, 701L, "admin_force_wake", null, "http://127.0.0.1:8765/mcp/dialog", "tok-1", T0.plusSeconds(300));
+        runner.handle(new DialogTurnContext(
+                trigger3,
+                List.of(),
+                () -> true,
+                null,
+                null,
+                () -> DialogTurnContext.CancelReason.PEER_PREEMPTED));
+
+        ChatActivityTracker.ChatActivity afterTurn3 = activityTracker.findByChatId(701L).orElseThrow();
+        assertThat(afterTurn3.lastInterruption()).isEqualTo("Preempted by newer peer message");
+        assertThat(afterTurn3.lastInterruptionAt()).isEqualTo(T0);
+        assertThat(afterTurn3.lastError()).contains("IllegalStateException: upstream 500");
+        assertThat(afterTurn3.recentEvents()).hasSize(2);
+        assertThat(afterTurn3.recentEvents().get(0).kind())
+                .isEqualTo(ChatActivityTracker.TurnEventKind.INTERRUPTION);
+        assertThat(afterTurn3.recentEvents().get(0).code()).isEqualTo("peer_preempted");
+        assertThat(stateConfig.turnTelemetryRepository(jdbi).findRecentByChatId(701L, 20))
+                .hasSize(telemetryBefore);
+
+        // Turn 4: Subsequent clean completion clears both unresolved banners while preserving recent_events.
+        throwInLlm.set(false);
+        runner.handle(new DialogTurnContext(trigger1, List.of(), () -> false));
+        ChatActivityTracker.ChatActivity afterTurn4 = activityTracker.findByChatId(701L).orElseThrow();
+        assertThat(afterTurn4.lastError()).isNull();
+        assertThat(afterTurn4.lastErrorAt()).isNull();
+        assertThat(afterTurn4.lastInterruption()).isNull();
+        assertThat(afterTurn4.lastInterruptionAt()).isNull();
+        assertThat(afterTurn4.lastNoopReason()).isEqualTo("peer_sleeping");
+        assertThat(afterTurn4.recentEvents()).hasSize(2);
+    }
+
+    @Test
+    void routesOperatorCancelledShutdownAndHumanTakeoverToInterruptionsInsteadOfErrors() throws Exception {
+        AtomicBoolean operatorCancelled = new AtomicBoolean(false);
+        LlmRouter stubRouter = new LlmRouter(
+                new LlmProperties(),
+                new OpenAiCompletionsLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, java.time.Duration.ofSeconds(5)),
+                new AnthropicMessagesLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, java.time.Duration.ofSeconds(5))) {
+            @Override
+            public ResolvedLlmRoute resolveRoute(String requestedModel) {
+                return new ResolvedLlmRoute(
+                        "stub", new LlmProperties.ProviderConfig(), requestedModel, null, false);
+            }
+
+            @Override
+            public LlmResponse complete(LlmRequest request) throws InterruptedException {
+                operatorCancelled.set(true);
+                throw new InterruptedException("sleep interrupted");
+            }
+        };
+
+        DialogClient stubDialogClient = new DialogClient() {
+            @Override
+            public ReadChatResponse readChat() {
+                return readChat(null, null, null, null);
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                return new ReadChatResponse(
+                        701L,
+                        "Alice",
+                        "alice",
+                        "offline",
+                        null,
+                        false,
+                        0,
+                        false,
+                        null,
+                        null,
+                        List.of(new MessageRecord(
+                                701L, 10L, 701L, false, "peer", "hi", null, null,
+                                null, T0.minusSeconds(60).getEpochSecond(), null, null, List.of(), T0.getEpochSecond())),
+                        false,
+                        null,
+                        null);
+            }
+
+            @Override
+            public SearchChatHistoryResponse searchChatHistory(String query, Integer limit) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public OutboundJobQueuedResponse sendMessage(
+                    String text, Boolean markRead, Double patience, Long replyToMsgId) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public OutboundJobQueuedResponse sendMessage(
+                    List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public OutboundJobQueuedResponse sendReaction(
+                    long msgId, String emoji, Boolean markRead, Double patience) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public OutboundJobQueuedResponse editMessage(long msgId, String text) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public OutboundJobQueuedResponse deleteMessage(long msgId) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public OutboundJobQueuedResponse markAsRead(long upToMsgId) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public LeaveChatResponse leaveChat(Double holdInChatSec, Double offlineDelaySec) {
+                return new LeaveChatResponse("ok", 701L, false);
+            }
+
+            @Override
+            public com.impatient0.envoy.mcp.CancelOutboundJobsResponse cancelOutboundJobs(String reason) {
+                return new com.impatient0.envoy.mcp.CancelOutboundJobsResponse("ok", 701L, 0, false);
+            }
+
+            @Override
+            public com.impatient0.envoy.mcp.OutboundJobRecord getJobStatus(String jobId) {
+                return null;
+            }
+
+            @Override
+            public void close() {}
+        };
+
+        DialogTurnRunner runner = new DialogTurnRunner(
+                policyResolver,
+                new ToolpackShaper(policyResolver.catalogProvider().current()),
+                new DialogToolCatalog(),
+                (url, token) -> stubDialogClient,
+                stubRouter,
+                new PromptAssembler(),
+                new PromptResourceLoader("rules", "owner"),
+                sessionStore,
+                ContactMemoryProvider.noop(),
+                (req, client) -> {},
+                (draft, pol, name) -> {},
+                stateConfig.directiveRepository(jdbi),
+                stateConfig.surfacedAbortRepository(jdbi),
+                stateConfig.shadowDraftRepository(jdbi),
+                stateConfig.turnTelemetryRepository(jdbi),
+                new RunnerProperties(),
+                JailedDocumentStore.disabled(),
+                WebSearchClient.disabled(),
+                (chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
+                        chatId, mode, T0.plusSeconds(300).getEpochSecond(), "http://127.0.0.1:8765/mcp/dialog", "tok"),
+                null,
+                "http://127.0.0.1:8765",
+                java.time.Duration.ofSeconds(60),
+                900,
+                null,
+                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
+                stateConfig.mediaArtifactRepository(jdbi),
+                new FocusPacingEngine(policyResolver.catalogProvider()),
+                TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
+                contactSettingsService,
+                EnvoyMetrics.noop(),
+                promptSnapshotStore,
+                null,
+                activityTracker,
+                JSON_MAPPER,
+                clock);
+
+        DialogTurnTrigger trigger = new DialogTurnTrigger.ProactiveWakeTrigger(
+                0L, 701L, "admin_force_wake", null, "http://127.0.0.1:8765/mcp/dialog", "tok-1", T0.plusSeconds(300));
+
+        assertThatThrownBy(() -> runner.handle(new DialogTurnContext(
+                trigger,
+                List.of(),
+                operatorCancelled::get,
+                null,
+                null,
+                () -> operatorCancelled.get() ? DialogTurnContext.CancelReason.OPERATOR_CANCELLED : null)))
+                .isInstanceOf(InterruptedException.class);
+
+        // Pre-start SHUTDOWN cancellation also routes to interruption, never error.
+        runner.handle(new DialogTurnContext(
+                trigger,
+                List.of(),
+                () -> true,
+                null,
+                null,
+                () -> DialogTurnContext.CancelReason.SHUTDOWN));
+
+        ChatActivityTracker.ChatActivity activity = activityTracker.findByChatId(701L).orElseThrow();
+        assertThat(activity.lastError()).isNull();
+        assertThat(activity.lastInterruption()).isEqualTo("Interrupted by coordinator shutdown");
+        assertThat(activity.recentEvents())
+                .extracting(ChatActivityTracker.TurnEvent::code)
+                .containsExactly("shutdown", "operator_cancelled");
+        assertThat(stateConfig.turnTelemetryRepository(jdbi).findRecentByChatId(701L, 10)).isEmpty();
+    }
+
+    @Test
+    void routesHumanTakeoverAbortToInterruptionAndClearsBannerOnSubsequentCleanSend() throws Exception {
+        AtomicBoolean triggerTakeover = new AtomicBoolean(true);
+        LlmRouter stubRouter = new LlmRouter(
+                new LlmProperties(),
+                new OpenAiCompletionsLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, java.time.Duration.ofSeconds(5)),
+                new AnthropicMessagesLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, java.time.Duration.ofSeconds(5))) {
+            @Override
+            public ResolvedLlmRoute resolveRoute(String requestedModel) {
+                return new ResolvedLlmRoute(
+                        "stub", new LlmProperties.ProviderConfig(), requestedModel, null, false);
+            }
+
+            @Override
+            public LlmResponse complete(LlmRequest request) {
+                return new LlmResponse(
+                        "resp-1",
+                        request.model(),
+                        null,
+                        null,
+                        List.of(new LlmToolCall("tc-1", "send_message", Map.of("text", List.of("hey")))),
+                        "tool_use",
+                        new LlmUsage(100, 10, 0, 0, null, null, 0),
+                        10L);
+            }
+        };
+
+        DialogClient stubDialogClient = new DialogClient() {
+            @Override
+            public ReadChatResponse readChat() {
+                return readChat(null, null, null, null);
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                return new ReadChatResponse(
+                        701L, "Alice", "alice", "offline", null, false, 1, false, null, null,
+                        List.of(new MessageRecord(
+                                701L, 11L, 701L, false, "peer", "hello", null, null,
+                                null, T0.minusSeconds(30).getEpochSecond(), null, null, List.of(), T0.getEpochSecond())),
+                        false, null, null);
+            }
+
+            @Override
+            public SearchChatHistoryResponse searchChatHistory(String query, Integer limit) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public OutboundJobQueuedResponse sendMessage(
+                    String text, Boolean markRead, Double patience, Long replyToMsgId) {
+                return sendMessage(List.of(text), markRead, patience, replyToMsgId);
+            }
+
+            @Override
+            public OutboundJobQueuedResponse sendMessage(
+                    List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
+                if (triggerTakeover.get()) {
+                    throw new com.impatient0.envoy.mcp.TgCadenceToolException(
+                            "send_message",
+                            com.impatient0.envoy.mcp.WritePolicyReason.HUMAN_TAKEOVER_ACTIVE,
+                            "human_takeover_active",
+                            "owner active",
+                            "owner active");
+                }
+                return new OutboundJobQueuedResponse("queued", "job-1", 1);
+            }
+
+            @Override
+            public OutboundJobQueuedResponse sendReaction(
+                    long msgId, String emoji, Boolean markRead, Double patience) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public OutboundJobQueuedResponse editMessage(long msgId, String text) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public OutboundJobQueuedResponse deleteMessage(long msgId) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public OutboundJobQueuedResponse markAsRead(long upToMsgId) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public LeaveChatResponse leaveChat(Double holdInChatSec, Double offlineDelaySec) {
+                return new LeaveChatResponse("ok", 701L, false);
+            }
+
+            @Override
+            public com.impatient0.envoy.mcp.CancelOutboundJobsResponse cancelOutboundJobs(String reason) {
+                return new com.impatient0.envoy.mcp.CancelOutboundJobsResponse("ok", 701L, 0, false);
+            }
+
+            @Override
+            public com.impatient0.envoy.mcp.OutboundJobRecord getJobStatus(String jobId) {
+                return null;
+            }
+
+            @Override
+            public void close() {}
+        };
+
+        DialogTurnRunner runner = new DialogTurnRunner(
+                policyResolver,
+                new ToolpackShaper(policyResolver.catalogProvider().current()),
+                new DialogToolCatalog(),
+                (url, token) -> stubDialogClient,
+                stubRouter,
+                new PromptAssembler(),
+                new PromptResourceLoader("rules", "owner"),
+                sessionStore,
+                ContactMemoryProvider.noop(),
+                (req, client) -> {},
+                (draft, pol, name) -> {},
+                stateConfig.directiveRepository(jdbi),
+                stateConfig.surfacedAbortRepository(jdbi),
+                stateConfig.shadowDraftRepository(jdbi),
+                stateConfig.turnTelemetryRepository(jdbi),
+                new RunnerProperties(),
+                JailedDocumentStore.disabled(),
+                WebSearchClient.disabled(),
+                (chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
+                        chatId, mode, T0.plusSeconds(300).getEpochSecond(), "http://127.0.0.1:8765/mcp/dialog", "tok"),
+                null,
+                "http://127.0.0.1:8765",
+                java.time.Duration.ofSeconds(60),
+                900,
+                null,
+                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
+                stateConfig.mediaArtifactRepository(jdbi),
+                new FocusPacingEngine(policyResolver.catalogProvider()),
+                TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
+                contactSettingsService,
+                EnvoyMetrics.noop(),
+                promptSnapshotStore,
+                null,
+                activityTracker,
+                JSON_MAPPER,
+                clock);
+
+        DialogTurnTrigger trigger = new DialogTurnTrigger.ProactiveWakeTrigger(
+                0L, 701L, "admin_force_wake", null, "http://127.0.0.1:8765/mcp/dialog", "tok-1", T0.plusSeconds(300));
+        runner.handle(new DialogTurnContext(trigger, List.of(), () -> false));
+
+        ChatActivityTracker.ChatActivity afterTakeover = activityTracker.findByChatId(701L).orElseThrow();
+        assertThat(afterTakeover.lastError()).isNull();
+        assertThat(afterTakeover.lastInterruption()).contains("human takeover");
+        assertThat(afterTakeover.recentEvents())
+                .extracting(ChatActivityTracker.TurnEvent::code)
+                .containsExactly("human_takeover");
+
+        // Subsequent clean send clears the interruption banner while keeping recent_events intact.
+        triggerTakeover.set(false);
+        runner.handle(new DialogTurnContext(trigger, List.of(), () -> false));
+
+        ChatActivityTracker.ChatActivity afterSend = activityTracker.findByChatId(701L).orElseThrow();
+        assertThat(afterSend.lastError()).isNull();
+        assertThat(afterSend.lastInterruption()).isNull();
+        assertThat(afterSend.lastInterruptionAt()).isNull();
+        assertThat(afterSend.recentEvents()).hasSize(1);
     }
 }

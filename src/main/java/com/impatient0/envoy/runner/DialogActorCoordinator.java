@@ -197,22 +197,31 @@ public class DialogActorCoordinator implements AutoCloseable {
     private static final class TurnExecution {
         private final Thread thread;
         private boolean cancelled;
+        private DialogTurnContext.CancelReason cancelReason;
         private boolean committed;
 
         TurnExecution(Thread thread) {
             this.thread = thread;
         }
 
-        synchronized void cancel() {
-            cancelled = true;
+        synchronized void cancel(DialogTurnContext.CancelReason reason) {
+            Objects.requireNonNull(reason, "reason must not be null");
+            if (!cancelled) {
+                cancelled = true;
+                cancelReason = reason;
+            }
             thread.interrupt();
         }
 
-        synchronized boolean cancelIfPreemptible() {
+        synchronized boolean cancelIfPreemptible(DialogTurnContext.CancelReason reason) {
+            Objects.requireNonNull(reason, "reason must not be null");
             if (committed) {
                 return false;
             }
-            cancelled = true;
+            if (!cancelled) {
+                cancelled = true;
+                cancelReason = reason;
+            }
             thread.interrupt();
             return true;
         }
@@ -227,6 +236,10 @@ public class DialogActorCoordinator implements AutoCloseable {
 
         synchronized boolean isCancelled() {
             return cancelled;
+        }
+
+        synchronized DialogTurnContext.CancelReason cancelReason() {
+            return cancelReason;
         }
 
         synchronized boolean isCommitted() {
@@ -255,8 +268,8 @@ public class DialogActorCoordinator implements AutoCloseable {
             pending.add(trigger);
             if (activeTurn != null && !(trigger instanceof DialogTurnTrigger.ProactiveWakeTrigger)) {
                 // Supersede the in-flight turn on the same chat_id immediately when new peer input arrives,
-                // unless it has already entered terminal write commitment (ADR 0002 §3, ADR 0005 §1).
-                activeTurn.cancelIfPreemptible();
+                // unless it has already entered terminal write commitment (ADR 0002 §3, ADR 0005 §1, ADR 0010 §2).
+                activeTurn.cancelIfPreemptible(DialogTurnContext.CancelReason.PEER_PREEMPTED);
             }
             if (!running) {
                 running = true;
@@ -266,7 +279,8 @@ public class DialogActorCoordinator implements AutoCloseable {
         }
 
         synchronized boolean cancelActiveIfPreemptible() {
-            return activeTurn != null && activeTurn.cancelIfPreemptible();
+            return activeTurn != null
+                    && activeTurn.cancelIfPreemptible(DialogTurnContext.CancelReason.PEER_PREEMPTED);
         }
 
         synchronized boolean isRunningSnapshot() {
@@ -285,7 +299,7 @@ public class DialogActorCoordinator implements AutoCloseable {
                 pending.clear();
                 hadActive = activeTurn != null;
                 if (activeTurn != null) {
-                    activeTurn.cancel();
+                    activeTurn.cancel(DialogTurnContext.CancelReason.OPERATOR_CANCELLED);
                 }
             }
             for (DialogTurnTrigger trigger : dropped) {
@@ -302,7 +316,7 @@ public class DialogActorCoordinator implements AutoCloseable {
                 notifyWakeOutcome(trigger, DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
             }
             if (activeTurn != null) {
-                activeTurn.cancel();
+                activeTurn.cancel(DialogTurnContext.CancelReason.SHUTDOWN);
             }
         }
 
@@ -343,7 +357,8 @@ public class DialogActorCoordinator implements AutoCloseable {
                             coalescedBursts,
                             turn::isCancelled,
                             turn::markCommitted,
-                            turn::isCommitted);
+                            turn::isCommitted,
+                            turn::cancelReason);
                     DialogTurnTrigger.WakeTerminalStatus finalWakeStatus =
                             DialogTurnTrigger.WakeTerminalStatus.COMPLETED;
                     try {

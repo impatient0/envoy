@@ -6,11 +6,21 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * Execution context passed to {@link TurnHandler} on a per-{@code chat_id} virtual thread.
  */
 public final class DialogTurnContext {
+
+    /**
+     * Typed reason for an in-flight turn cancellation (ADR 0010 §2).
+     */
+    public enum CancelReason {
+        PEER_PREEMPTED,
+        OPERATOR_CANCELLED,
+        SHUTDOWN
+    }
 
     private final long chatId;
     private final DialogTurnTrigger trigger;
@@ -19,6 +29,7 @@ public final class DialogTurnContext {
     private final BooleanSupplier cancelledSignal;
     private final BooleanSupplier markCommittedSignal;
     private final BooleanSupplier committedSignal;
+    private final Supplier<CancelReason> cancelReasonSignal;
     private final AtomicBoolean fallbackCommitted = new AtomicBoolean(false);
     private final AtomicReference<DialogTurnTrigger.WakeTerminalStatus> wakeOutcome = new AtomicReference<>();
 
@@ -50,6 +61,16 @@ public final class DialogTurnContext {
             BooleanSupplier cancelledSignal,
             BooleanSupplier markCommittedSignal,
             BooleanSupplier committedSignal) {
+        this(trigger, coalescedBursts, cancelledSignal, markCommittedSignal, committedSignal, null);
+    }
+
+    public DialogTurnContext(
+            DialogTurnTrigger trigger,
+            List<IncomingBurstWebhookPayload> coalescedBursts,
+            BooleanSupplier cancelledSignal,
+            BooleanSupplier markCommittedSignal,
+            BooleanSupplier committedSignal,
+            Supplier<CancelReason> cancelReasonSignal) {
         this.trigger = Objects.requireNonNull(trigger, "trigger must not be null");
         this.chatId = trigger.chatId();
         this.latestBurst = trigger instanceof DialogTurnTrigger.IncomingBurstTrigger incoming
@@ -59,6 +80,7 @@ public final class DialogTurnContext {
         this.cancelledSignal = Objects.requireNonNull(cancelledSignal, "cancelledSignal must not be null");
         this.markCommittedSignal = markCommittedSignal;
         this.committedSignal = committedSignal;
+        this.cancelReasonSignal = cancelReasonSignal;
     }
 
     public long chatId() {
@@ -85,10 +107,18 @@ public final class DialogTurnContext {
     }
 
     /**
-     * Returns {@code true} if this turn was superseded by a newer burst or coordinator shutdown.
+     * Returns {@code true} if this turn was superseded by a newer burst, operator cancel, or coordinator shutdown.
      */
     public boolean isCancelled() {
         return cancelledSignal.getAsBoolean() || Thread.currentThread().isInterrupted();
+    }
+
+    /**
+     * Returns the typed {@link CancelReason} when supplied by {@link DialogActorCoordinator}, or {@code null}
+     * if the turn has not been cancelled with a typed reason.
+     */
+    public CancelReason cancelReason() {
+        return cancelReasonSignal != null ? cancelReasonSignal.get() : null;
     }
 
     /**

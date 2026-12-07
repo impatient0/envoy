@@ -298,11 +298,14 @@ public class LiveContactService {
                 pendingDrafts,
                 activeDirectives,
                 recentDecisions,
+                activity == null ? List.of() : activity.recentEvents(),
                 promptSnapshotAvailable,
                 activity == null ? null : activity.lastNoopReason(),
                 activity == null ? null : activity.lastNoopAt(),
                 activity == null ? null : activity.lastError(),
                 activity == null ? null : activity.lastErrorAt(),
+                activity == null ? null : activity.lastInterruption(),
+                activity == null ? null : activity.lastInterruptionAt(),
                 connector);
     }
 
@@ -622,7 +625,9 @@ public class LiveContactService {
                 activity == null ? null : activity.lastNoopReason(),
                 activity == null ? null : activity.lastNoopAt(),
                 activity == null ? null : activity.lastError(),
-                activity == null ? null : activity.lastErrorAt());
+                activity == null ? null : activity.lastErrorAt(),
+                activity == null ? null : activity.lastInterruption(),
+                activity == null ? null : activity.lastInterruptionAt());
     }
 
     private ConnectorLiveState fetchConnectorLiveStateBestEffort(long chatId, boolean reconcileHumanMessage) {
@@ -899,7 +904,60 @@ public class LiveContactService {
             @JsonProperty("last_noop_reason") String lastNoopReason,
             @JsonProperty("last_noop_at") Instant lastNoopAt,
             @JsonProperty("last_error") String lastError,
-            @JsonProperty("last_error_at") Instant lastErrorAt) {}
+            @JsonProperty("last_error_at") Instant lastErrorAt,
+            @JsonProperty("last_interruption") String lastInterruption,
+            @JsonProperty("last_interruption_at") Instant lastInterruptionAt) {
+
+        public ActiveChatSummary(
+                long chatId,
+                List<String> tags,
+                String policyProfile,
+                String policyMode,
+                boolean autonomyPaused,
+                String autonomyPausedReason,
+                String state,
+                boolean activeTurn,
+                int pendingCoordinatorCount,
+                ChatActivityTracker.ActiveTurnPhase activePhase,
+                IncomingBurstSettler.PendingBurstSnapshot pendingBurst,
+                Instant nextPendingWakeAt,
+                boolean nextWakeQuietHoursClamped,
+                int pendingWakeCount,
+                int pendingDraftCount,
+                int activeDirectiveCount,
+                boolean warmSession,
+                double focus,
+                String lastNoopReason,
+                Instant lastNoopAt,
+                String lastError,
+                Instant lastErrorAt) {
+            this(
+                    chatId,
+                    tags,
+                    policyProfile,
+                    policyMode,
+                    autonomyPaused,
+                    autonomyPausedReason,
+                    state,
+                    activeTurn,
+                    pendingCoordinatorCount,
+                    activePhase,
+                    pendingBurst,
+                    nextPendingWakeAt,
+                    nextWakeQuietHoursClamped,
+                    pendingWakeCount,
+                    pendingDraftCount,
+                    activeDirectiveCount,
+                    warmSession,
+                    focus,
+                    lastNoopReason,
+                    lastNoopAt,
+                    lastError,
+                    lastErrorAt,
+                    null,
+                    null);
+        }
+    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ContactLiveSnapshot(
@@ -926,12 +984,85 @@ public class LiveContactService {
             @JsonProperty("pending_drafts") List<PendingDraftSummary> pendingDrafts,
             @JsonProperty("active_directives") List<ActiveDirectiveSummary> activeDirectives,
             @JsonProperty("recent_decisions") List<TurnDecisionSummary> recentDecisions,
+            @JsonProperty("recent_events") List<ChatActivityTracker.TurnEvent> recentEvents,
             @JsonProperty("prompt_snapshot_available") boolean promptSnapshotAvailable,
             @JsonProperty("last_noop_reason") String lastNoopReason,
             @JsonProperty("last_noop_at") Instant lastNoopAt,
             @JsonProperty("last_error") String lastError,
             @JsonProperty("last_error_at") Instant lastErrorAt,
-            @JsonProperty("connector") ConnectorLiveState connector) {}
+            @JsonProperty("last_interruption") String lastInterruption,
+            @JsonProperty("last_interruption_at") Instant lastInterruptionAt,
+            @JsonProperty("connector") ConnectorLiveState connector) {
+
+        public ContactLiveSnapshot {
+            recentEvents = recentEvents == null ? List.of() : List.copyOf(recentEvents);
+        }
+
+        public ContactLiveSnapshot(
+                long chatId,
+                Instant timestamp,
+                boolean configured,
+                List<String> tags,
+                String policyProfile,
+                String policyMode,
+                String modeOverride,
+                String externalPeerId,
+                boolean autonomyPaused,
+                String autonomyPausedReason,
+                Instant pausedAt,
+                double typingPatienceBaseline,
+                String state,
+                boolean activeTurn,
+                int pendingCoordinatorCount,
+                ChatActivityTracker.ActiveTurnPhase activePhase,
+                FocusPacingEngine.FocusSnapshot focus,
+                IncomingBurstSettler.PendingBurstSnapshot pendingBurst,
+                List<PendingWakeSummary> pendingWakes,
+                WarmSessionSummary warmSession,
+                List<PendingDraftSummary> pendingDrafts,
+                List<ActiveDirectiveSummary> activeDirectives,
+                List<TurnDecisionSummary> recentDecisions,
+                boolean promptSnapshotAvailable,
+                String lastNoopReason,
+                Instant lastNoopAt,
+                String lastError,
+                Instant lastErrorAt,
+                ConnectorLiveState connector) {
+            this(
+                    chatId,
+                    timestamp,
+                    configured,
+                    tags,
+                    policyProfile,
+                    policyMode,
+                    modeOverride,
+                    externalPeerId,
+                    autonomyPaused,
+                    autonomyPausedReason,
+                    pausedAt,
+                    typingPatienceBaseline,
+                    state,
+                    activeTurn,
+                    pendingCoordinatorCount,
+                    activePhase,
+                    focus,
+                    pendingBurst,
+                    pendingWakes,
+                    warmSession,
+                    pendingDrafts,
+                    activeDirectives,
+                    recentDecisions,
+                    List.of(),
+                    promptSnapshotAvailable,
+                    lastNoopReason,
+                    lastNoopAt,
+                    lastError,
+                    lastErrorAt,
+                    null,
+                    null,
+                    connector);
+        }
+    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ConnectorLiveState(

@@ -299,6 +299,7 @@ class DialogActorCoordinatorTest {
                 } catch (InterruptedException ex) {
                     assertThat(ctx.isCancelled()).isTrue();
                     markCommittedAfterCancel.set(ctx.markCommitted());
+                    assertThat(ctx.cancelReason()).isEqualTo(DialogTurnContext.CancelReason.PEER_PREEMPTED);
                     preCommitInterrupted.countDown();
                     throw ex;
                 }
@@ -347,5 +348,75 @@ class DialogActorCoordinatorTest {
             assertThat(committedSawInterrupt.get()).isFalse();
             assertThat(followUpBurstDone.await(3, TimeUnit.SECONDS)).isTrue();
         }
+    }
+
+    @Test
+    void exposesTypedCancelReasonForPeerPreemptionOperatorCancelAndShutdown() throws Exception {
+        CountDownLatch enqueueStarted = new CountDownLatch(1);
+        CountDownLatch enqueueCancelled = new CountDownLatch(1);
+        AtomicReference<DialogTurnContext.CancelReason> enqueueReason = new AtomicReference<>();
+
+        CountDownLatch operatorStarted = new CountDownLatch(1);
+        CountDownLatch operatorCancelled = new CountDownLatch(1);
+        AtomicReference<DialogTurnContext.CancelReason> operatorReason = new AtomicReference<>();
+
+        CountDownLatch shutdownStarted = new CountDownLatch(1);
+        CountDownLatch shutdownCancelled = new CountDownLatch(1);
+        AtomicReference<DialogTurnContext.CancelReason> shutdownReason = new AtomicReference<>();
+
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+            long chatId = ctx.chatId();
+            if (chatId == 950L) {
+                if (ctx.latestBurst() != null && ctx.latestBurst().burstMessages().getFirst().msgId() == 1L) {
+                    enqueueStarted.countDown();
+                    try {
+                        Thread.sleep(5_000);
+                    } catch (InterruptedException ex) {
+                        enqueueReason.set(ctx.cancelReason());
+                        enqueueCancelled.countDown();
+                        throw ex;
+                    }
+                }
+            } else if (chatId == 951L) {
+                operatorStarted.countDown();
+                try {
+                    Thread.sleep(5_000);
+                } catch (InterruptedException ex) {
+                    operatorReason.set(ctx.cancelReason());
+                    operatorCancelled.countDown();
+                    throw ex;
+                }
+            } else if (chatId == 952L) {
+                shutdownStarted.countDown();
+                try {
+                    Thread.sleep(5_000);
+                } catch (InterruptedException ex) {
+                    shutdownReason.set(ctx.cancelReason());
+                    shutdownCancelled.countDown();
+                    throw ex;
+                }
+            }
+        })) {
+            // 1. Incoming peer burst preempts pre-commit turn with PEER_PREEMPTED.
+            coordinator.submit(burst(950L, 1L, "first"));
+            assertThat(enqueueStarted.await(3, TimeUnit.SECONDS)).isTrue();
+            coordinator.submit(burst(950L, 2L, "second"));
+            assertThat(enqueueCancelled.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(enqueueReason.get()).isEqualTo(DialogTurnContext.CancelReason.PEER_PREEMPTED);
+
+            // 2. cancelChat sets OPERATOR_CANCELLED.
+            coordinator.submit(burst(951L, 1L, "operator"));
+            assertThat(operatorStarted.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(coordinator.cancelChat(951L)).isTrue();
+            assertThat(operatorCancelled.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(operatorReason.get()).isEqualTo(DialogTurnContext.CancelReason.OPERATOR_CANCELLED);
+
+            // 3. close() sets SHUTDOWN.
+            coordinator.submit(burst(952L, 1L, "shutdown"));
+            assertThat(shutdownStarted.await(3, TimeUnit.SECONDS)).isTrue();
+        }
+
+        assertThat(shutdownCancelled.await(3, TimeUnit.SECONDS)).isTrue();
+        assertThat(shutdownReason.get()).isEqualTo(DialogTurnContext.CancelReason.SHUTDOWN);
     }
 }

@@ -929,7 +929,7 @@ public final class DialogTurnRunner implements TurnHandler {
         long chatId = context.chatId();
         if (context.isCancelled()) {
             context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-            recordTurnError(chatId, "Turn cancelled before start", clock.instant());
+            recordContextCancellation(context, clock.instant(), "Turn cancelled before start");
             return;
         }
 
@@ -963,14 +963,24 @@ public final class DialogTurnRunner implements TurnHandler {
                                 proactive.payloadJson());
             }
         } catch (InterruptedException ex) {
-            recordTurnError(chatId, "Turn cancelled (interrupted)", clock.instant());
+            recordContextCancellation(context, clock.instant(), "Turn cancelled (interrupted)");
             throw ex;
         } catch (RuntimeException | Error ex) {
+            if (ex instanceof RuntimeException
+                    && context.isCancelled()
+                    && (Thread.currentThread().isInterrupted() || hasInterruptedCause(ex))) {
+                // ADR 0010 §2: Transport/MCP runtime exceptions caused by active cancellation are benign interruptions.
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                recordContextCancellation(context, clock.instant(), "Turn cancelled (interrupted)");
+                InterruptedException interrupted = new InterruptedException("Turn cancelled (interrupted)");
+                interrupted.initCause(ex);
+                throw interrupted;
+            }
             String msg = ex.getMessage();
             String errorText = (msg == null || msg.isBlank())
                     ? ex.getClass().getSimpleName()
                     : ex.getClass().getSimpleName() + ": " + msg;
-            recordTurnError(chatId, errorText, clock.instant());
+            recordTurnError(chatId, "turn_error", errorText, clock.instant());
             throw ex;
         } finally {
             // ADR 0009 §3: Always clear live active phase when turn exits.
@@ -1012,7 +1022,7 @@ public final class DialogTurnRunner implements TurnHandler {
 
         try (DialogClient dialogClient = dialogClientOpener.open(endpoint.url(), endpoint.token())) {
             if (context.isCancelled()) {
-                recordTurnError(chatId, "Turn cancelled", clock.instant());
+                recordContextCancellation(context, clock.instant(), "Turn cancelled");
                 return;
             }
 
@@ -1039,7 +1049,7 @@ public final class DialogTurnRunner implements TurnHandler {
             }
 
             if (context.isCancelled()) {
-                recordTurnError(chatId, "Turn cancelled", clock.instant());
+                recordContextCancellation(context, clock.instant(), "Turn cancelled");
                 return;
             }
 
@@ -1050,11 +1060,15 @@ public final class DialogTurnRunner implements TurnHandler {
             OutboundWaitResult outboundWait = awaitActiveOutboundSendAndRefreshRead(
                     context, chatId, dialogClient, readResponse, session);
             if (outboundWait.outcome() == OutboundWaitOutcome.TAKEOVER_ABORT) {
-                recordTurnError(chatId, "Aborted: human_takeover_active", clock.instant());
+                recordTurnInterruption(
+                        chatId,
+                        "human_takeover",
+                        "Aborted: owner active in chat (human takeover)",
+                        clock.instant());
                 return;
             }
             if (outboundWait.outcome() == OutboundWaitOutcome.CANCELLED) {
-                recordTurnError(chatId, "Turn cancelled", clock.instant());
+                recordContextCancellation(context, clock.instant(), "Turn cancelled");
                 return;
             }
             readResponse = outboundWait.readResponse();
@@ -1088,7 +1102,7 @@ public final class DialogTurnRunner implements TurnHandler {
                             effectiveUnreadCount));
 
             if (context.isCancelled()) {
-                recordTurnError(chatId, "Turn cancelled", clock.instant());
+                recordContextCancellation(context, clock.instant(), "Turn cancelled");
                 return;
             }
 
@@ -1122,7 +1136,11 @@ public final class DialogTurnRunner implements TurnHandler {
                     allBurstMessages,
                     dialogClient);
             if (earlyReadResult.outcome() == EarlyReadOutcome.TAKEOVER_ABORT) {
-                recordTurnError(chatId, "Aborted: human_takeover_active", clock.instant());
+                recordTurnInterruption(
+                        chatId,
+                        "human_takeover",
+                        "Aborted: owner active in chat (human takeover)",
+                        clock.instant());
                 return;
             }
             if (earlyReadResult.outcome() == EarlyReadOutcome.SENT) {
@@ -1172,7 +1190,7 @@ public final class DialogTurnRunner implements TurnHandler {
             }
 
             if (context.isCancelled()) {
-                recordTurnError(chatId, "Turn cancelled", clock.instant());
+                recordContextCancellation(context, clock.instant(), "Turn cancelled");
                 return;
             }
 
@@ -1253,7 +1271,7 @@ public final class DialogTurnRunner implements TurnHandler {
             DialogClient activeClient = preCheckClient;
             if (context.isCancelled()) {
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                recordTurnError(chatId, "Turn cancelled", clock.instant());
+                recordContextCancellation(context, clock.instant(), "Turn cancelled");
                 return;
             }
 
@@ -1275,7 +1293,7 @@ public final class DialogTurnRunner implements TurnHandler {
 
             if (context.isCancelled()) {
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                recordTurnError(chatId, "Turn cancelled", clock.instant());
+                recordContextCancellation(context, clock.instant(), "Turn cancelled");
                 return;
             }
 
@@ -1319,6 +1337,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 activeClient = upgradedClient;
                 if (context.isCancelled()) {
                     context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                    recordContextCancellation(context, clock.instant(), "Turn cancelled");
                     return;
                 }
             }
@@ -1350,7 +1369,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 readResponse = activeClient.readChat(runnerProperties.getMaxInitialHistoryMessages(), null, null, null);
                 if (context.isCancelled()) {
                     context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                    recordTurnError(chatId, "Turn cancelled", clock.instant());
+                    recordContextCancellation(context, clock.instant(), "Turn cancelled");
                     return;
                 }
             }
@@ -1361,12 +1380,16 @@ public final class DialogTurnRunner implements TurnHandler {
                     context, chatId, activeClient, readResponse, session);
             if (outboundWait.outcome() == OutboundWaitOutcome.TAKEOVER_ABORT) {
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                recordTurnError(chatId, "Aborted: human_takeover_active", clock.instant());
+                recordTurnInterruption(
+                        chatId,
+                        "human_takeover",
+                        "Aborted: owner active in chat (human takeover)",
+                        clock.instant());
                 return;
             }
             if (outboundWait.outcome() == OutboundWaitOutcome.CANCELLED) {
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                recordTurnError(chatId, "Turn cancelled", clock.instant());
+                recordContextCancellation(context, clock.instant(), "Turn cancelled");
                 return;
             }
             readResponse = outboundWait.readResponse();
@@ -1425,7 +1448,7 @@ public final class DialogTurnRunner implements TurnHandler {
 
             if (context.isCancelled()) {
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                recordTurnError(chatId, "Turn cancelled", clock.instant());
+                recordContextCancellation(context, clock.instant(), "Turn cancelled");
                 return;
             }
 
@@ -1464,7 +1487,11 @@ public final class DialogTurnRunner implements TurnHandler {
                     activeClient);
             if (earlyReadResult.outcome() == EarlyReadOutcome.TAKEOVER_ABORT) {
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                recordTurnError(chatId, "Aborted: human_takeover_active", clock.instant());
+                recordTurnInterruption(
+                        chatId,
+                        "human_takeover",
+                        "Aborted: owner active in chat (human takeover)",
+                        clock.instant());
                 return;
             }
             if (earlyReadResult.outcome() == EarlyReadOutcome.SENT) {
@@ -1515,7 +1542,7 @@ public final class DialogTurnRunner implements TurnHandler {
 
             if (context.isCancelled()) {
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                recordTurnError(chatId, "Turn cancelled", clock.instant());
+                recordContextCancellation(context, clock.instant(), "Turn cancelled");
                 return;
             }
 
@@ -2273,7 +2300,7 @@ public final class DialogTurnRunner implements TurnHandler {
             throws InterruptedException {
         if (context.isCancelled() || !context.markCommitted()) {
             context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-            recordTurnError(chatId, "Turn cancelled", clock.instant());
+            recordContextCancellation(context, clock.instant(), "Turn cancelled");
             return false;
         }
         EscalationRequest req = new EscalationRequest(
@@ -2291,6 +2318,7 @@ public final class DialogTurnRunner implements TurnHandler {
         startPhaseEscalating(chatId);
         escalationHandler.handle(req, dialogClient);
         Instant now = clock.instant();
+        clearUnresolvedAlerts(chatId);
         String sessionKey = existingSession != null
                 ? existingSession.sessionKey()
                 : "pre-llm-" + chatId + "-" + UUID.randomUUID().toString().substring(0, 8);
@@ -2610,7 +2638,7 @@ public final class DialogTurnRunner implements TurnHandler {
         for (int round = 0; round < maxRounds; round++) {
             if (context.isCancelled()) {
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                recordTurnError(context.chatId(), "Turn cancelled", clock.instant());
+                recordContextCancellation(context, clock.instant(), "Turn cancelled");
                 return;
             }
             lastRoundBlock3History = List.copyOf(workingHistory);
@@ -2637,7 +2665,7 @@ public final class DialogTurnRunner implements TurnHandler {
 
             if (context.isCancelled()) {
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                recordTurnError(context.chatId(), "Turn cancelled", clock.instant());
+                recordContextCancellation(context, clock.instant(), "Turn cancelled");
                 return;
             }
 
@@ -2678,7 +2706,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     // ADR 0002 §3, ADR 0005 §1: Abort cleanly without appending assistant/tool deltas to
                     // CacheSession and without calling leave_chat so the viewport stays open for the new burst.
                     context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                    recordTurnError(context.chatId(), "Turn cancelled", clock.instant());
+                    recordContextCancellation(context, clock.instant(), "Turn cancelled");
                     return;
                 }
                 if ("send_message".equals(call.name())) {
@@ -2730,7 +2758,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 && !abortedByTakeover) {
             if (context.isCancelled() || !context.markCommitted()) {
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                recordTurnError(context.chatId(), "Turn cancelled", clock.instant());
+                recordContextCancellation(context, clock.instant(), "Turn cancelled");
                 return;
             }
             InboundMediaPipeline.PendingSoftStallEscalation pending = target.pendingEscalation();
@@ -2755,7 +2783,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 && (context.isCancelled() || hasPendingBurst(target.chatId()))) {
             // ADR 0005 §1: Preserve viewport and CacheSession if preempted before any terminal commit.
             context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-            recordTurnError(context.chatId(), "Turn cancelled", clock.instant());
+            recordContextCancellation(context, clock.instant(), "Turn cancelled");
             return;
         }
 
@@ -2796,12 +2824,32 @@ public final class DialogTurnRunner implements TurnHandler {
         }
         session.recordTurnCompleted(completedAt, lastRoundInputTokens);
         if (abortedByTakeover) {
-            recordTurnError(context.chatId(), "Aborted: " + terminalAction, completedAt);
-        } else if ("noop".equals(terminalAction)) {
-            String effectiveNoopReason = noopReason != null
-                    ? noopReason
-                    : (toolRounds >= maxRounds ? "max_tool_rounds_exhausted" : "unspecified");
-            recordTurnNoop(context.chatId(), effectiveNoopReason, completedAt);
+            if ("aborted_human_takeover".equals(terminalAction)) {
+                // ADR 0010 §2: Benign human takeover abort routes to interruption, not error.
+                recordTurnInterruption(
+                        context.chatId(),
+                        "human_takeover",
+                        "Aborted: owner active in chat (human takeover)",
+                        completedAt);
+            } else if ("aborted_new_message".equals(terminalAction)) {
+                recordTurnInterruption(
+                        context.chatId(),
+                        "aborted_new_message",
+                        "Aborted: newer peer message arrived",
+                        completedAt);
+            } else {
+                recordTurnError(context.chatId(), terminalAction, "Aborted: " + terminalAction, completedAt);
+            }
+        } else {
+            // ADR 0010 §2: Clean turn completion (sent, noop, shadow_draft, escalated) clears unresolved
+            // top-level banners while keeping recent_events history intact.
+            clearUnresolvedAlerts(context.chatId());
+            if ("noop".equals(terminalAction)) {
+                String effectiveNoopReason = noopReason != null
+                        ? noopReason
+                        : (toolRounds >= maxRounds ? "max_tool_rounds_exhausted" : "unspecified");
+                recordTurnNoop(context.chatId(), effectiveNoopReason, completedAt);
+            }
         }
         double focusAfter = focusPacingEngine.currentFocus(policy, context.chatId(), completedAt);
 
@@ -3385,10 +3433,64 @@ public final class DialogTurnRunner implements TurnHandler {
         return pendingBurstChecker.test(chatId);
     }
 
-    private void recordTurnError(long chatId, String message, Instant at) {
+    private void recordTurnError(long chatId, String code, String message, Instant at) {
         if (activityTracker != null) {
-            activityTracker.recordError(chatId, message, at);
+            activityTracker.recordError(chatId, code, message, at);
         }
+    }
+
+    private void recordTurnInterruption(long chatId, String code, String message, Instant at) {
+        if (activityTracker != null) {
+            activityTracker.recordInterruption(chatId, code, message, at);
+        }
+    }
+
+    private void clearUnresolvedAlerts(long chatId) {
+        if (activityTracker != null) {
+            activityTracker.clearUnresolvedAlerts(chatId);
+        }
+    }
+
+    private void recordContextCancellation(
+            DialogTurnContext context, Instant at, String fallbackMessage) {
+        if (activityTracker == null) {
+            return;
+        }
+        DialogTurnContext.CancelReason reason = context.cancelReason();
+        if (reason == null && hasPendingBurst(context.chatId())) {
+            reason = DialogTurnContext.CancelReason.PEER_PREEMPTED;
+        }
+        String code;
+        String message;
+        if (reason == null) {
+            code = "turn_cancelled";
+            message = (fallbackMessage == null || fallbackMessage.isBlank())
+                    ? "Turn cancelled"
+                    : fallbackMessage;
+        } else {
+            code = switch (reason) {
+                case PEER_PREEMPTED -> "peer_preempted";
+                case OPERATOR_CANCELLED -> "operator_cancelled";
+                case SHUTDOWN -> "shutdown";
+            };
+            message = switch (reason) {
+                case PEER_PREEMPTED -> "Preempted by newer peer message";
+                case OPERATOR_CANCELLED -> "Cancelled by operator";
+                case SHUTDOWN -> "Interrupted by coordinator shutdown";
+            };
+        }
+        // ADR 0010 §2: Route typed cancellations to recordInterruption rather than recordError.
+        activityTracker.recordInterruption(context.chatId(), code, message, at);
+    }
+
+    private static boolean hasInterruptedCause(Throwable ex) {
+        for (Throwable t = ex; t != null; t = t.getCause()) {
+            if (t instanceof InterruptedException
+                    || t instanceof java.nio.channels.ClosedByInterruptException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private record PacingTelemetry(
