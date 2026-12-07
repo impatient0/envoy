@@ -164,6 +164,8 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
   [`docs/adr/0008-pacing-workbench-and-three-tier-focus.md`](docs/adr/0008-pacing-workbench-and-three-tier-focus.md).
 - Envoy-only Live Contact Monitor & Control Plane (stealth `/mcp/ro` `read_chat` viewer, live per-contact status/turn-phase/focus/patience/decision-log observability, inline shadow-draft review, Force Wake with optional Block 4 steering hint, granular abort/evict controls, `pauseChat` in-flight turn cancel fix) and unconditional quiet-hours bypass for owner-initiated `"immediate"` wakes:
   [`docs/adr/0009-live-contact-monitor-and-control-plane.md`](docs/adr/0009-live-contact-monitor-and-control-plane.md).
+- Cadence Protocol `v1.5` (`daemon_activity` push webhooks, `ReadChatResponse` motor telemetry, control-surface `send_human_message` with `origin = "human"` and `suppress_takeover_cooldown`, opt-in `get_inbox_status(volume_window_days)`), delayed-burst reactive-ack guard, typed turn interruptions merged into `Recent Turn Events`, snapshot-based SSE Live Monitor stream, Envoy composing-hold lock, and 7-day Contacts volume sort:
+  [`docs/adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md`](docs/adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md).
 
 ## Domain & Java 25 Engineering Invariants
 
