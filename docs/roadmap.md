@@ -57,9 +57,6 @@ concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative
 
 ## Operator UX & Policy Management
 
-- **Live Contact Monitor Post-`v1` (SSE Push, Live Typing Status, & Brief Manual Takeover over Cadence Protocol `v1.5`)** ([ADR 0009 §4](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0010](adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
-  Grounded in [ADR 0010](adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md) and [`docs/backlog.md`](backlog.md) (`S2a`–`S2c`, gated on `tg-cadence` implementing Cadence Protocol `v1.5`);
-  Stage 1 runner/observability fixes (`S1a` delayed-burst reactive-ack guard, `S1b` typed turn interruptions) have landed on `main`, and the remaining scope adds additive SSE live push (`GET /admin/api/contacts/{chatId}/live/stream`) powered by Cadence Protocol `v1.5` `daemon_activity` push webhooks and `ReadChatResponse` motor telemetry, 7-day Contacts volume sorting, and clean `/mcp` `send_human_message` (`origin = "human"`, `suppress_takeover_cooldown = true`) brief manual takeover with Envoy composing-hold protection.
 - **Dashboard Post-Launch Extensions (Owner Profile Editor & Model Picker)** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
   Extends the embedded 3-Tier Behavioral Control Dashboard with editable Owner Profile (`config/owner-profile.md`) management with Block 1 cache-invalidation awareness and a provider-backed search-as-you-type model picker (Read-only 4-Block Prompt Inspector and 3-Tier Pacing Workbench completed).
 - **Full Dashboard CRUD for Structural `policies.yaml` Entities (Profiles, Modifiers, & Toolpacks)** ([ADR 0004](adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
@@ -68,6 +65,10 @@ concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative
   Both backend validation and the Dashboard UI must strictly prevent adding `ToolpackShaper.FORBIDDEN_LLM_TOOLS` (`get_job_status`, `get_message_media`, `leave_chat`, `cancel_outbound_jobs`) to any toolpack and keep toolpacks unreachable from `/mcp` (optional advisory UI warnings for empty or unusual toolpacks may be considered during grounding).
 
 ## Completed Milestones
+
+- **Live Contact Monitor Post-`v1` (SSE Push, Live Typing Status, Brief Manual Takeover, & 7-Day Volume Sort over Cadence Protocol `v1.5`, Waves 1–3, `S1a`–`S2c`)** ([ADR 0010](adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md), [ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0006 §4](adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
+  Completed across three waves:
+  delayed-burst reactive-ack guard (`S1a`), typed `CancelReason` turn interruptions with auto-clearing banners and interleaved `Recent Turn Events` timeline (`S1b`), Cadence Protocol `v1.5` `daemon_activity` push webhooks + `ConnectorActivityCache` + pre-ingress `peer_typing` observability + snapshot-based SSE stream (`GET /admin/api/contacts/{chatId}/live/stream`) with automatic 3s polling fallback (`S2a`), opt-in 7-day `volume_window_days` + SQLite `media_artifacts` STT transcript join and Contacts 7-day volume sort (`S2b`), and brief manual takeover (`TgCadenceControlClient.sendHumanMessage`, in-memory `ComposingHoldRegistry`, `POST /admin/api/contacts/{chatId}/{compose-hold,send-human}`, `409 composing_hold_active` Force Wake guard, same-second-safe `reconcileHumanMessage` auto-unpause, and focus-bound `LiveMonitorTab` manual composer with quote-reply and smooth collapse/expand animation) verified against live `tg-cadence` (`S2c`).
 
 - **Live Contact Monitor & Control Plane (`v1`, Waves 1–3, `LM1`–`LM3`) & Immediate Wake Bypass** ([ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
   Completed across three waves plus prerequisite fixes:
