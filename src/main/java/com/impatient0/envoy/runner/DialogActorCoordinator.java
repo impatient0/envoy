@@ -10,7 +10,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -130,6 +129,20 @@ public class DialogActorCoordinator implements AutoCloseable {
         return actor.cancelPendingAndActive();
     }
 
+    /**
+     * Cancels any active in-flight turn for {@code chatId} only if it has not yet entered terminal
+     * write commitment, preserving queued triggers (ADR 0002 §3, ADR 0005 §1).
+     *
+     * @return {@code true} if an active pre-commit turn was cancelled.
+     */
+    public boolean cancelIfPreemptible(long chatId) {
+        ChatActor actor = actors.get(chatId);
+        if (actor == null) {
+            return false;
+        }
+        return actor.cancelActiveIfPreemptible();
+    }
+
     private void startActorThread(ChatActor actor) {
         Thread thread = Thread.ofVirtual()
                 .name("envoy-chat-" + actor.chatId + "-actor")
@@ -183,19 +196,41 @@ public class DialogActorCoordinator implements AutoCloseable {
 
     private static final class TurnExecution {
         private final Thread thread;
-        private final AtomicBoolean cancelled = new AtomicBoolean(false);
+        private boolean cancelled;
+        private boolean committed;
 
         TurnExecution(Thread thread) {
             this.thread = thread;
         }
 
-        void cancel() {
-            cancelled.set(true);
+        synchronized void cancel() {
+            cancelled = true;
             thread.interrupt();
         }
 
-        boolean isCancelled() {
-            return cancelled.get();
+        synchronized boolean cancelIfPreemptible() {
+            if (committed) {
+                return false;
+            }
+            cancelled = true;
+            thread.interrupt();
+            return true;
+        }
+
+        synchronized boolean markCommitted() {
+            if (cancelled || (!committed && Thread.currentThread().isInterrupted())) {
+                return false;
+            }
+            committed = true;
+            return true;
+        }
+
+        synchronized boolean isCancelled() {
+            return cancelled;
+        }
+
+        synchronized boolean isCommitted() {
+            return committed;
         }
     }
 
@@ -219,14 +254,19 @@ public class DialogActorCoordinator implements AutoCloseable {
             }
             pending.add(trigger);
             if (activeTurn != null && !(trigger instanceof DialogTurnTrigger.ProactiveWakeTrigger)) {
-                // Supersede the in-flight turn on the same chat_id immediately when new peer input arrives (ADR 0002 §3).
-                activeTurn.cancel();
+                // Supersede the in-flight turn on the same chat_id immediately when new peer input arrives,
+                // unless it has already entered terminal write commitment (ADR 0002 §3, ADR 0005 §1).
+                activeTurn.cancelIfPreemptible();
             }
             if (!running) {
                 running = true;
                 return EnqueueOutcome.START_NEW;
             }
             return EnqueueOutcome.ENQUEUED;
+        }
+
+        synchronized boolean cancelActiveIfPreemptible() {
+            return activeTurn != null && activeTurn.cancelIfPreemptible();
         }
 
         synchronized boolean isRunningSnapshot() {
@@ -301,7 +341,9 @@ public class DialogActorCoordinator implements AutoCloseable {
                     DialogTurnContext context = new DialogTurnContext(
                             trigger,
                             coalescedBursts,
-                            turn::isCancelled);
+                            turn::isCancelled,
+                            turn::markCommitted,
+                            turn::isCommitted);
                     DialogTurnTrigger.WakeTerminalStatus finalWakeStatus =
                             DialogTurnTrigger.WakeTerminalStatus.COMPLETED;
                     try {

@@ -27,6 +27,7 @@ import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.function.LongPredicate;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -157,6 +158,7 @@ public class RunnerConfiguration {
             ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
             ObjectProvider<PolicyOverrideService> policyOverrideServiceProvider,
             ObjectProvider<ChatActivityTracker> activityTrackerProvider,
+            ObjectProvider<IncomingBurstSettler> burstSettlerProvider,
             @Value("${envoy.scheduler.token-refresh-margin:60s}") Duration tokenRefreshMargin,
             @Value("${envoy.scheduler.token-ttl-sec:900}") int tokenTtlSec,
             JsonMapper jsonMapper,
@@ -181,6 +183,11 @@ public class RunnerConfiguration {
         };
         InboundMediaPipeline mediaPipeline = inboundMediaPipelineProvider.getIfAvailable(
                 () -> InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock));
+        // Resolve IncomingBurstSettler lazily during pre-commit freshness checks to avoid Spring constructor cycles.
+        LongPredicate pendingBurstChecker = chatId -> {
+            IncomingBurstSettler settler = burstSettlerProvider.getIfAvailable();
+            return settler != null && settler.hasPendingBurst(chatId);
+        };
         return new DialogTurnRunner(
                 policyResolver,
                 toolpackShaper,
@@ -215,6 +222,7 @@ public class RunnerConfiguration {
                 promptSnapshotStoreProvider.getIfAvailable(),
                 policyOverrideServiceProvider.getIfAvailable(),
                 activityTrackerProvider.getIfAvailable(),
+                pendingBurstChecker,
                 jsonMapper,
                 clock);
     }

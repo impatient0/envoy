@@ -66,6 +66,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongPredicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
@@ -115,6 +116,7 @@ public final class DialogTurnRunner implements TurnHandler {
     private final LastPromptSnapshotStore promptSnapshotStore;
     private final PolicyOverrideService policyOverrideService;
     private final ChatActivityTracker activityTracker;
+    private final LongPredicate pendingBurstChecker;
     private final ConcurrentHashMap<Long, Instant> lastVisibleActionByChat = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, CachedDialogEndpoint> cachedEndpointsByChat = new ConcurrentHashMap<>();
     private final JsonMapper jsonMapper;
@@ -776,6 +778,82 @@ public final class DialogTurnRunner implements TurnHandler {
             ChatActivityTracker activityTracker,
             JsonMapper jsonMapper,
             Clock clock) {
+        this(
+                policyResolver,
+                toolpackShaper,
+                toolCatalog,
+                dialogClientOpener,
+                llmRouter,
+                promptAssembler,
+                promptResources,
+                sessionStore,
+                memoryProvider,
+                escalationHandler,
+                shadowDraftNotifier,
+                directiveRepository,
+                surfacedAbortRepository,
+                shadowDraftRepository,
+                turnTelemetryRepository,
+                runnerProperties,
+                jailedDocumentStore,
+                webSearchClient,
+                tokenMinter,
+                tgCadenceReadOnly,
+                defaultDialogMcpBaseUrl,
+                tokenRefreshMargin,
+                tokenTtlSec,
+                directiveOutcomeRecorder,
+                inboundMediaPipeline,
+                mediaArtifactRepository,
+                focusPacingEngine,
+                turnPacingClassifier,
+                contactSettingsService,
+                metrics,
+                promptSnapshotStore,
+                policyOverrideService,
+                activityTracker,
+                null,
+                jsonMapper,
+                clock);
+    }
+
+    public DialogTurnRunner(
+            PolicyResolver policyResolver,
+            ToolpackShaper toolpackShaper,
+            DialogToolCatalog toolCatalog,
+            DialogClientOpener dialogClientOpener,
+            LlmRouter llmRouter,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            CacheSessionStore sessionStore,
+            ContactMemoryProvider memoryProvider,
+            EscalationHandler escalationHandler,
+            ShadowDraftNotifier shadowDraftNotifier,
+            DirectiveRepository directiveRepository,
+            SurfacedAbortRepository surfacedAbortRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            RunnerProperties runnerProperties,
+            JailedDocumentStore jailedDocumentStore,
+            WebSearchClient webSearchClient,
+            DialogTokenMinter tokenMinter,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            String defaultDialogMcpBaseUrl,
+            Duration tokenRefreshMargin,
+            int tokenTtlSec,
+            DirectiveOutcomeRecorder directiveOutcomeRecorder,
+            InboundMediaPipeline inboundMediaPipeline,
+            MediaArtifactRepository mediaArtifactRepository,
+            FocusPacingEngine focusPacingEngine,
+            TurnPacingClassifier turnPacingClassifier,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics metrics,
+            LastPromptSnapshotStore promptSnapshotStore,
+            PolicyOverrideService policyOverrideService,
+            ChatActivityTracker activityTracker,
+            LongPredicate pendingBurstChecker,
+            JsonMapper jsonMapper,
+            Clock clock) {
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
         this.toolpackShaper = Objects.requireNonNull(toolpackShaper, "toolpackShaper must not be null");
         this.toolCatalog = Objects.requireNonNull(toolCatalog, "toolCatalog must not be null");
@@ -817,6 +895,7 @@ public final class DialogTurnRunner implements TurnHandler {
         this.promptSnapshotStore = promptSnapshotStore;
         this.policyOverrideService = policyOverrideService;
         this.activityTracker = activityTracker;
+        this.pendingBurstChecker = pendingBurstChecker != null ? pendingBurstChecker : ignored -> false;
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.directiveOutcomeRecorder = directiveOutcomeRecorder != null
@@ -986,6 +1065,7 @@ public final class DialogTurnRunner implements TurnHandler {
 
             if (mediaPlan.shouldShortCircuitPreLlm()) {
                 handlePreLlmEscalationShortCircuit(
+                        context,
                         chatId,
                         latest.displayName(),
                         policy,
@@ -1275,7 +1355,8 @@ public final class DialogTurnRunner implements TurnHandler {
             }
 
             if (mediaPlan.shouldShortCircuitPreLlm()) {
-                handlePreLlmEscalationShortCircuit(
+                boolean escalated = handlePreLlmEscalationShortCircuit(
+                        context,
                         chatId,
                         displayName,
                         policy,
@@ -1285,7 +1366,10 @@ public final class DialogTurnRunner implements TurnHandler {
                         session,
                         mediaPlan.preLlmSilentEscalation(),
                         activeClient);
-                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+                context.markWakeOutcome(
+                        escalated
+                                ? DialogTurnTrigger.WakeTerminalStatus.COMPLETED
+                                : DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
                 return;
             }
 
@@ -1802,7 +1886,8 @@ public final class DialogTurnRunner implements TurnHandler {
         return images;
     }
 
-    private void handlePreLlmEscalationShortCircuit(
+    private boolean handlePreLlmEscalationShortCircuit(
+            DialogTurnContext context,
             long chatId,
             String displayName,
             ResolvedPolicy policy,
@@ -1813,6 +1898,11 @@ public final class DialogTurnRunner implements TurnHandler {
             InboundMediaPipeline.PreLlmEscalation preLlm,
             DialogClient dialogClient)
             throws InterruptedException {
+        if (context.isCancelled() || !context.markCommitted()) {
+            context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+            recordTurnError(chatId, "Turn cancelled", clock.instant());
+            return false;
+        }
         EscalationRequest req = new EscalationRequest(
                 chatId,
                 displayName,
@@ -1866,6 +1956,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 policy.primaryTag(),
                 policy.model(),
                 preLlm.reason());
+        return true;
     }
 
     private CacheSession wakeNewSession(
@@ -2144,6 +2235,7 @@ public final class DialogTurnRunner implements TurnHandler {
         List<LlmMessage> lastRoundBlock3History = null;
         for (int round = 0; round < maxRounds; round++) {
             if (context.isCancelled()) {
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
                 recordTurnError(context.chatId(), "Turn cancelled", clock.instant());
                 return;
             }
@@ -2170,6 +2262,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     + response.usage().cacheReadInputTokens();
 
             if (context.isCancelled()) {
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
                 recordTurnError(context.chatId(), "Turn cancelled", clock.instant());
                 return;
             }
@@ -2197,6 +2290,7 @@ public final class DialogTurnRunner implements TurnHandler {
             for (LlmToolCall call : response.toolCalls()) {
                 startPhaseExecutingTool(context.chatId(), call.name());
                 ToolExecutionOutcome outcome = executeToolCall(
+                        context,
                         call,
                         session,
                         policy,
@@ -2206,6 +2300,13 @@ public final class DialogTurnRunner implements TurnHandler {
                         remainingEarlyTypingStartedAt,
                         remainingEarlyTypingDelaySec,
                         dialogClient);
+                if (outcome.abortedByPreemption()) {
+                    // ADR 0002 §3, ADR 0005 §1: Abort cleanly without appending assistant/tool deltas to
+                    // CacheSession and without calling leave_chat so the viewport stays open for the new burst.
+                    context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                    recordTurnError(context.chatId(), "Turn cancelled", clock.instant());
+                    return;
+                }
                 if ("send_message".equals(call.name())) {
                     remainingEarlyTypingStartedAt = null;
                     remainingEarlyTypingDelaySec = null;
@@ -2252,8 +2353,12 @@ public final class DialogTurnRunner implements TurnHandler {
         // ADR 0004 §2, §4: Hard runner fallback into Mode 1 Silent Escalation if LLM failed to call escalate_to_owner.
         if (target.pendingEscalation() != null
                 && !escalationCalled
-                && !abortedByTakeover
-                && !context.isCancelled()) {
+                && !abortedByTakeover) {
+            if (context.isCancelled() || !context.markCommitted()) {
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                recordTurnError(context.chatId(), "Turn cancelled", clock.instant());
+                return;
+            }
             InboundMediaPipeline.PendingSoftStallEscalation pending = target.pendingEscalation();
             EscalationRequest fallbackReq = new EscalationRequest(
                     target.chatId(),
@@ -2272,11 +2377,20 @@ public final class DialogTurnRunner implements TurnHandler {
             terminalAction = "escalate_to_owner";
         }
 
+        if (!context.isCommitted()
+                && (context.isCancelled() || hasPendingBurst(target.chatId()))) {
+            // ADR 0005 §1: Preserve viewport and CacheSession if preempted before any terminal commit.
+            context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+            recordTurnError(context.chatId(), "Turn cancelled", clock.instant());
+            return;
+        }
+
         // ADR 0005 §1, §3: Trim pre-LLM mark_as_read headroom hold immediately if the turn resolved to noop.
         if (earlyReadSent
                 && "noop".equals(terminalAction)
                 && !abortedByTakeover
-                && !context.isCancelled()) {
+                && !context.isCancelled()
+                && !hasPendingBurst(target.chatId())) {
             trimEarlyReadHoldSafely(policy, target.chatId(), dialogClient);
         }
 
@@ -2390,6 +2504,7 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private ToolExecutionOutcome executeToolCall(
+            DialogTurnContext context,
             LlmToolCall call,
             CacheSession session,
             ResolvedPolicy policy,
@@ -2444,10 +2559,21 @@ public final class DialogTurnRunner implements TurnHandler {
                         yield ToolExecutionOutcome.error(
                                 "{\"error\":\"reply_to_msg_id must be a positive integer message ID\"}");
                     }
+                    // ADR 0002 §3, ADR 0005 §1: Pre-commit freshness guard before pacing classification & send_message.
+                    if (context.isCancelled() || hasPendingBurst(target.chatId())) {
+                        yield ToolExecutionOutcome.preemptedOutcome();
+                    }
                     // ADR 0005 §2, §4: Classify post-send pacing outside the persona LLM and inject
                     // survival-sampled viewport hold & offline linger durations into /mcp/dialog.
                     TurnPacingClassifier.PacingDecision pacing = turnPacingClassifier.classify(
                             target.chatId(), recentContextLines(session), bubbles);
+                    // Re-check freshness and atomically enter terminal write commitment right before committing send_message.
+                    if (context.isCancelled()
+                            || hasPendingBurst(target.chatId())
+                            || !context.markCommitted()
+                            || hasPendingBurst(target.chatId())) {
+                        yield ToolExecutionOutcome.preemptedOutcome();
+                    }
                     double dwellBoost = turnPacingClassifier.resolveDwellBoost(pacing.dwell());
                     double effectivePatience =
                             turnPacingClassifier.resolvePatience(pacing.patience(), target.typingPatience());
@@ -2483,6 +2609,13 @@ public final class DialogTurnRunner implements TurnHandler {
                     }
                     String emoji = asString(args.get("emoji"));
                     Boolean markRead = asBoolean(args.get("mark_read"));
+                    // ADR 0002 §3, ADR 0005 §1: Pre-commit freshness guard and terminal commit lock before send_reaction.
+                    if (context.isCancelled()
+                            || hasPendingBurst(target.chatId())
+                            || !context.markCommitted()
+                            || hasPendingBurst(target.chatId())) {
+                        yield ToolExecutionOutcome.preemptedOutcome();
+                    }
                     double nextFocus = focusPacingEngine.recordOutboundAck(policy, target.chatId(), clock.instant());
                     double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(policy, nextFocus);
                     double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(policy, nextFocus);
@@ -2500,6 +2633,9 @@ public final class DialogTurnRunner implements TurnHandler {
                     if (msgId == null || text == null || text.isBlank()) {
                         yield ToolExecutionOutcome.error("{\"error\":\"msg_id and text are required\"}");
                     }
+                    if (context.isCancelled() || !context.markCommitted()) {
+                        yield ToolExecutionOutcome.preemptedOutcome();
+                    }
                     OutboundJobQueuedResponse queued = dialogClient.editMessage(msgId, text);
                     lastVisibleActionByChat.put(target.chatId(), clock.instant());
                     yield ToolExecutionOutcome.terminal("edit_message", toJson(queued));
@@ -2509,6 +2645,9 @@ public final class DialogTurnRunner implements TurnHandler {
                     if (msgId == null) {
                         yield ToolExecutionOutcome.error("{\"error\":\"msg_id is required\"}");
                     }
+                    if (context.isCancelled() || !context.markCommitted()) {
+                        yield ToolExecutionOutcome.preemptedOutcome();
+                    }
                     OutboundJobQueuedResponse queued = dialogClient.deleteMessage(msgId);
                     lastVisibleActionByChat.put(target.chatId(), clock.instant());
                     yield ToolExecutionOutcome.terminal("delete_message", toJson(queued));
@@ -2517,6 +2656,9 @@ public final class DialogTurnRunner implements TurnHandler {
                     Long upTo = asLong(args.get("up_to_msg_id"));
                     if (upTo == null) {
                         yield ToolExecutionOutcome.error("{\"error\":\"up_to_msg_id is required\"}");
+                    }
+                    if (context.isCancelled() || !context.markCommitted()) {
+                        yield ToolExecutionOutcome.preemptedOutcome();
                     }
                     double nextFocus = focusPacingEngine.recordOutboundAck(policy, target.chatId(), clock.instant());
                     double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(policy, nextFocus);
@@ -2532,6 +2674,9 @@ public final class DialogTurnRunner implements TurnHandler {
                     List<String> bubbles = extractBubbles(args.get("bubbles"));
                     if (bubbles.isEmpty()) {
                         yield ToolExecutionOutcome.error("{\"error\":\"bubbles must contain at least one non-blank string\"}");
+                    }
+                    if (context.isCancelled() || !context.markCommitted()) {
+                        yield ToolExecutionOutcome.preemptedOutcome();
                     }
                     String notes = asString(args.get("notes"));
                     Long triggerMsgId = burstMessages.isEmpty() ? null : burstMessages.getLast().msgId();
@@ -2556,6 +2701,9 @@ public final class DialogTurnRunner implements TurnHandler {
                         reason = target.pendingEscalation() != null
                                 ? target.pendingEscalation().reason()
                                 : "unspecified";
+                    }
+                    if (context.isCancelled() || !context.markCommitted()) {
+                        yield ToolExecutionOutcome.preemptedOutcome();
                     }
                     EscalationRequest.MediaThumbnail thumbnail = target.pendingEscalation() != null
                             ? target.pendingEscalation().thumbnail()
@@ -2859,6 +3007,10 @@ public final class DialogTurnRunner implements TurnHandler {
         }
     }
 
+    private boolean hasPendingBurst(long chatId) {
+        return pendingBurstChecker.test(chatId);
+    }
+
     private void recordTurnError(long chatId, String message, Instant at) {
         if (activityTracker != null) {
             activityTracker.recordError(chatId, message, at);
@@ -2874,6 +3026,7 @@ public final class DialogTurnRunner implements TurnHandler {
     private record ToolExecutionOutcome(
             boolean terminal,
             boolean abortedByTakeover,
+            boolean abortedByPreemption,
             boolean isError,
             String terminalAction,
             String resultJson,
@@ -2881,27 +3034,31 @@ public final class DialogTurnRunner implements TurnHandler {
             String noopReason) {
 
         static ToolExecutionOutcome nonTerminal(String json) {
-            return new ToolExecutionOutcome(false, false, false, null, json, null, null);
+            return new ToolExecutionOutcome(false, false, false, false, null, json, null, null);
         }
 
         static ToolExecutionOutcome terminal(String action, String json) {
-            return new ToolExecutionOutcome(true, false, false, action, json, null, null);
+            return new ToolExecutionOutcome(true, false, false, false, action, json, null, null);
         }
 
         static ToolExecutionOutcome terminal(String action, String json, PacingTelemetry pacing) {
-            return new ToolExecutionOutcome(true, false, false, action, json, pacing, null);
+            return new ToolExecutionOutcome(true, false, false, false, action, json, pacing, null);
         }
 
         static ToolExecutionOutcome noop(String json, String noopReason) {
-            return new ToolExecutionOutcome(true, false, false, "noop", json, null, noopReason);
+            return new ToolExecutionOutcome(true, false, false, false, "noop", json, null, noopReason);
         }
 
         static ToolExecutionOutcome takeoverAbort(String action, String json) {
-            return new ToolExecutionOutcome(true, true, true, action, json, null, null);
+            return new ToolExecutionOutcome(true, true, false, true, action, json, null, null);
+        }
+
+        static ToolExecutionOutcome preemptedOutcome() {
+            return new ToolExecutionOutcome(true, false, true, false, "preempted", "{}", null, null);
         }
 
         static ToolExecutionOutcome error(String json) {
-            return new ToolExecutionOutcome(false, false, true, null, json, null, null);
+            return new ToolExecutionOutcome(false, false, false, true, null, json, null, null);
         }
     }
 }
