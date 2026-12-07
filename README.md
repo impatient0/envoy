@@ -17,7 +17,7 @@ Telegram MTProto <──> tg-cadence (transport & micro-cadence)
                        Hermes Agent <──> Owner Telegram Bot
 ```
 
-Canonical port bindings, HTTP/MCP surfaces, and V2 HMAC signing contracts are specified in [ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md#3-end-to-end-system-topology--bidirectional-control-plane), [ADR 0007](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md), [ADR 0008](docs/adr/0008-pacing-workbench-and-three-tier-focus.md), [ADR 0009](docs/adr/0009-live-contact-monitor-and-control-plane.md), the Cadence Protocol specification ([`docs/cadence-protocol.md`](docs/cadence-protocol.md), `v1.4`, with `tg-cadence` as the reference connector), and the Owner Control Protocol specification ([`docs/owner-control-protocol.md`](docs/owner-control-protocol.md), `v1.3`, with Hermes Agent as the reference consumer).
+Canonical port bindings, HTTP/MCP surfaces, and V2 HMAC signing contracts are specified in [ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md#3-end-to-end-system-topology--bidirectional-control-plane), [ADR 0007](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md), [ADR 0008](docs/adr/0008-pacing-workbench-and-three-tier-focus.md), [ADR 0009](docs/adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0010](docs/adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md), the Cadence Protocol specification ([`docs/cadence-protocol.md`](docs/cadence-protocol.md), `v1.5`, with `tg-cadence` as the reference connector), and the Owner Control Protocol specification ([`docs/owner-control-protocol.md`](docs/owner-control-protocol.md), `v1.3`, with Hermes Agent as the reference consumer).
 
 1. **`tg-cadence` (Transport & Micro-Cadence Layer):**
    Mirrors DMs without implicit read receipts, emits raw replay-protected V2-signed webhooks, enforces static transport fuses (`DENYLISTED_CHAT_IDS`, `ALLOWED_CHAT_IDS`, `READ_ONLY_MODE`), `human_takeover` aborts, and OTP-denylist guards, and paces typing, read acks, reactions, self-edits, and single-focus chat switching.
@@ -90,9 +90,9 @@ envoy/
 │   └── test/java/com/impatient0/envoy/  # JUnit 5, AssertJ, WireMock & loopback suites
 ├── data/                                # Git-ignored runtime state: envoy.db (SQLite WAL)
 └── docs/
-    ├── adr/                             # Architecture Decision Records (0001–0009)
+    ├── adr/                             # Architecture Decision Records (0001–0010)
     ├── backlog.md                       # Actionability-tiered slice-level engineering backlog
-    ├── cadence-protocol.md              # Canonical Cadence Protocol v1.4 wire specification
+    ├── cadence-protocol.md              # Canonical Cadence Protocol v1.5 wire specification
     ├── deployment.md                    # Deployment-tool-agnostic production deployment guide
     ├── owner-control-protocol.md        # Canonical Owner Control Protocol v1.3 wire specification
     ├── replay-eval.md                   # Offline historical replay evaluation guide (ReplayEvalCli)
@@ -118,7 +118,7 @@ Envoy splits configuration across a declarative baseline, sparse runtime overrid
 
 - [`AGENTS.md`](AGENTS.md) — Universal `agent-rig` engineering rules, Java 25 stack caveats, domain invariants, and verification gates.
 - [`docs/adr/README.md`](docs/adr/README.md) — Architecture Decision Records covering the Java 25 stack, 4-block prompt caching, Honcho 3-peer/Scope isolation, policy engine, media pipeline, probabilistic focus pacing, Envoy-owned contact settings, sparse SQLite policy overrides, 3-tier Dashboard GUI, Pacing Workbench, Live Contact Monitor, and Hermes missions.
-- [`docs/cadence-protocol.md`](docs/cadence-protocol.md) — Canonical Cadence Protocol `v1.4` wire specification between Envoy and messenger transport connectors.
+- [`docs/cadence-protocol.md`](docs/cadence-protocol.md) — Canonical Cadence Protocol `v1.5` wire specification between Envoy and messenger transport connectors.
 - [`docs/owner-control-protocol.md`](docs/owner-control-protocol.md) — Canonical Owner Control Protocol `v1.3` wire specification between Envoy and owner control-plane consumers.
 - [`docs/deployment.md`](docs/deployment.md) — Deployment-tool-agnostic production guide covering companion services, configuration reference, secret pairing, connector and owner control-plane wiring, storage, and backups.
 - [`docs/replay-eval.md`](docs/replay-eval.md) — Guide for running `ReplayEvalCli` offline historical replay benchmarks across models, reasoning levels, and prompt revisions.
