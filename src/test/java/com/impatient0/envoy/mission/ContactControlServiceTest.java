@@ -16,6 +16,8 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.state.ChatSettingsRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.MediaArtifact;
+import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -47,6 +49,7 @@ class ContactControlServiceTest {
 
     private HikariDataSource dataSource;
     private ContactSettingsService contactSettingsService;
+    private MediaArtifactRepository mediaArtifactRepository;
     private PolicyResolver policyResolver;
 
     @BeforeEach
@@ -61,6 +64,7 @@ class ContactControlServiceTest {
         StateConfiguration stateConfig = new StateConfiguration();
         Jdbi jdbi = stateConfig.jdbi(dataSource);
         ChatSettingsRepository repo = stateConfig.chatSettingsRepository(jdbi);
+        mediaArtifactRepository = stateConfig.mediaArtifactRepository(jdbi);
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         policyResolver = new PolicyResolver(catalog);
         contactSettingsService = new ContactSettingsService(
@@ -304,5 +308,118 @@ class ContactControlServiceTest {
             assertThat(cancelledTimerChats).containsExactly(601L);
             assertThat(cancelledOutboundReasons).containsExactly("601:operator_pause");
         }
+    }
+
+    @Test
+    void computesSevenDayVolumeFromConnectorTextAndLocalTranscriptsAndOmitsWhenUnavailable() {
+        contactSettingsService.updateSettings(10L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(20L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(30L, List.of("friend"), null, false, null, false);
+
+        // Chat 10: volume_min_msg_id=100 (msg 99 excluded even though recent; msg 100 included).
+        mediaArtifactRepository.upsert(new MediaArtifact(
+                10L, 99L, "voice", "audio/ogg", 100L, 1.0, "excluded old", null, null, null, "stt",
+                NOW.minusSeconds(3600), NOW.minusSeconds(3600)));
+        mediaArtifactRepository.upsert(new MediaArtifact(
+                10L, 100L, "voice", "audio/ogg", 100L, 1.0, "voice1", null, null, null, "stt",
+                NOW.minus(Duration.ofDays(8)), NOW.minus(Duration.ofDays(8))));
+
+        // Chat 20: voice-only (volume_chars=0, volume_min_msg_id=null -> falls back to created_at >= NOW - 7d).
+        mediaArtifactRepository.upsert(new MediaArtifact(
+                20L, 9L, "voice", "audio/ogg", 100L, 1.0, "expired", null, null, null, "stt",
+                NOW.minus(Duration.ofDays(9)), NOW.minus(Duration.ofDays(9))));
+        mediaArtifactRepository.upsert(new MediaArtifact(
+                20L, 10L, "voice", "audio/ogg", 100L, 1.0, "voice only", null, null, null, "stt",
+                NOW.minus(Duration.ofDays(2)), NOW.minus(Duration.ofDays(2))));
+
+        List<Integer> observedWindows = new ArrayList<>();
+        TgCadenceReadOnlyOperations ro = new TgCadenceReadOnlyOperations() {
+            @Override
+            public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                observedWindows.add(query.volumeWindowDays());
+                if (query.volumeWindowDays() == null) {
+                    return new InboxStatusResponse(
+                            "offline",
+                            false,
+                            null,
+                            List.of(new InboxDialogSummary(
+                                    10L, "Alice", "alice", "offline", null, false, 0,
+                                    false, false, null, NOW.minusSeconds(60).getEpochSecond(), null, null, null)),
+                            null);
+                }
+                return new InboxStatusResponse(
+                        "offline",
+                        false,
+                        null,
+                        List.of(
+                                new InboxDialogSummary(
+                                        10L, "Alice", "alice", "offline", null, false, 0,
+                                        false, false, null, NOW.minusSeconds(60).getEpochSecond(),
+                                        null, null, null, 500L, 100L),
+                                new InboxDialogSummary(
+                                        20L, "Voice", "voice", "offline", null, false, 0,
+                                        false, false, null, NOW.minusSeconds(120).getEpochSecond(),
+                                        null, null, null, 0L, null),
+                                new InboxDialogSummary(
+                                        30L, "Legacy", "legacy", "offline", null, false, 0,
+                                        false, false, null, NOW.minusSeconds(180).getEpochSecond(),
+                                        null, null, null, null, null)),
+                        null);
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                throw new UnsupportedOperationException();
+            }
+        };
+
+        ContactControlService service = new ContactControlService(
+                contactSettingsService,
+                policyResolver,
+                null,
+                ro,
+                null,
+                null,
+                null,
+                mediaArtifactRepository,
+                Clock.fixed(NOW, ZoneOffset.UTC));
+
+        // Non-admin /mcp list_contacts path omits volume_window_days and leaves volume_7d_* null.
+        List<ContactControlService.ContactSummary> mcpSummaries = service.listContacts(null, null, false, false);
+        assertThat(observedWindows).isEmpty();
+        assertThat(mcpSummaries).allSatisfy(s -> {
+            assertThat(s.volume7dChars()).isNull();
+            assertThat(s.volume7dTextChars()).isNull();
+            assertThat(s.volume7dTranscriptChars()).isNull();
+        });
+
+        // Non-admin listContacts with includeUnconfigured=true omits volume_window_days.
+        service.listContacts(null, null, false, true);
+        assertThat(observedWindows).containsExactly((Integer) null);
+
+        // Admin Dashboard path requests volume_window_days=7 and joins STT transcripts.
+        List<ContactControlService.ContactSummary> adminSummaries =
+                service.listContacts(null, null, false, false, true, 7);
+        assertThat(observedWindows).containsExactly(null, 7);
+        assertThat(adminSummaries).hasSize(3);
+
+        ContactControlService.ContactSummary alice = adminSummaries.get(0);
+        assertThat(alice.chatId()).isEqualTo(10L);
+        assertThat(alice.volume7dTextChars()).isEqualTo(500L);
+        assertThat(alice.volume7dTranscriptChars()).isEqualTo(6L);
+        assertThat(alice.volume7dChars()).isEqualTo(506L);
+
+        ContactControlService.ContactSummary voice = adminSummaries.get(1);
+        assertThat(voice.chatId()).isEqualTo(20L);
+        assertThat(voice.volume7dTextChars()).isZero();
+        assertThat(voice.volume7dTranscriptChars()).isEqualTo(10L);
+        assertThat(voice.volume7dChars()).isEqualTo(10L);
+
+        ContactControlService.ContactSummary legacy = adminSummaries.get(2);
+        assertThat(legacy.chatId()).isEqualTo(30L);
+        assertThat(legacy.volume7dChars()).isNull();
+        assertThat(legacy.volume7dTextChars()).isNull();
+        assertThat(legacy.volume7dTranscriptChars()).isNull();
     }
 }

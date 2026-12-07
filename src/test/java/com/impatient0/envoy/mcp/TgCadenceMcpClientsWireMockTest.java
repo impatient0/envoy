@@ -5,6 +5,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.delete;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
+import static com.github.tomakehurst.wiremock.client.WireMock.notMatching;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
@@ -495,12 +496,66 @@ class TgCadenceMcpClientsWireMockTest {
 
         wireMock.verify(postRequestedFor(urlEqualTo("/mcp/ro"))
                 .withHeader("Authorization", equalTo("Bearer " + roToken))
-                .withRequestBody(matchingJsonPath("$.params.name", equalTo("get_inbox_status"))));
+                .withRequestBody(matchingJsonPath("$.params.name", equalTo("get_inbox_status")))
+                .withRequestBody(notMatching(".*volume_window_days.*")));
         wireMock.verify(postRequestedFor(urlEqualTo("/mcp/ro"))
                 .withHeader("Authorization", equalTo("Bearer " + roToken))
                 .withRequestBody(matchingJsonPath("$.params.name", equalTo("get_style_profile")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.chat_id", equalTo("88")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.max_samples", equalTo("6"))));
+    }
+
+    @Test
+    void getInboxStatusPassesOptInVolumeWindowDaysAndValidatesBounds() {
+        String roToken = "ro-secret-token";
+        stubMcpSession("/mcp/ro", roToken, "sess-ro-vol");
+        stubToolResult("/mcp/ro", roToken, "get_inbox_status", """
+                {
+                  "owner_status": "offline",
+                  "owner_active_recently": false,
+                  "dialogs": [
+                    {
+                      "chat_id": 88,
+                      "display_name": "Bob",
+                      "unread_count": 2,
+                      "volume_chars": 8420,
+                      "volume_min_msg_id": 310
+                    },
+                    {
+                      "chat_id": 89,
+                      "display_name": "VoiceOnly",
+                      "unread_count": 1,
+                      "volume_chars": 0,
+                      "volume_min_msg_id": null
+                    }
+                  ]
+                }
+                """, false);
+
+        TgCadenceMcpProperties props = new TgCadenceMcpProperties(
+                wireMock.baseUrl(), "ctrl", roToken, Duration.ofSeconds(5), Duration.ofSeconds(5));
+
+        assertThatThrownBy(() -> new InboxStatusQuery(null, null, null, null, null, null, null, 0))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("volumeWindowDays");
+        assertThatThrownBy(() -> new InboxStatusQuery(null, null, null, null, null, null, null, 91))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("volumeWindowDays");
+
+        try (TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(props, JSON_MAPPER)) {
+            InboxStatusResponse response = ro.getInboxStatus(
+                    new InboxStatusQuery(50, null, null, null, null, false, null, 7));
+            assertThat(response.dialogs()).hasSize(2);
+            assertThat(response.dialogs().get(0).volumeChars()).isEqualTo(8420L);
+            assertThat(response.dialogs().get(0).volumeMinMsgId()).isEqualTo(310L);
+            assertThat(response.dialogs().get(1).volumeChars()).isZero();
+            assertThat(response.dialogs().get(1).volumeMinMsgId()).isNull();
+        }
+
+        wireMock.verify(postRequestedFor(urlEqualTo("/mcp/ro"))
+                .withHeader("Authorization", equalTo("Bearer " + roToken))
+                .withRequestBody(matchingJsonPath("$.params.name", equalTo("get_inbox_status")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.volume_window_days", equalTo("7"))));
     }
 
     @Test

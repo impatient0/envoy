@@ -1,19 +1,24 @@
 import type { ContactSummary } from '../../api/types';
 
-export type ContactSortMode = 'recent' | 'name' | 'id';
+export type ContactSortMode = 'recent' | 'volume' | 'name' | 'id';
 
 export const CONTACTS_SORT_STORAGE_KEY = 'envoy.admin.contacts.sort';
 
 export const CONTACT_SORT_OPTIONS: { value: ContactSortMode; label: string }[] = [
   { value: 'recent', label: 'Most recent' },
+  { value: 'volume', label: '7d volume' },
   { value: 'name', label: 'Name (A–Z)' },
   { value: 'id', label: 'Chat ID' },
 ];
 
+export function isContactSortMode(value: string | null | undefined): value is ContactSortMode {
+  return value === 'recent' || value === 'volume' || value === 'name' || value === 'id';
+}
+
 export function loadStoredContactSort(): ContactSortMode {
   try {
     const raw = window.localStorage.getItem(CONTACTS_SORT_STORAGE_KEY);
-    if (raw === 'recent' || raw === 'name' || raw === 'id') {
+    if (isContactSortMode(raw)) {
       return raw;
     }
   } catch {
@@ -34,20 +39,35 @@ function contactSortName(contact: ContactSummary): string {
   return (contact.display_name || contact.username || `Chat ${contact.chat_id}`).trim();
 }
 
+function compareRecent(a: ContactSummary, b: ContactSummary): number {
+  const aTime = a.last_message_at ?? null;
+  const bTime = b.last_message_at ?? null;
+  if (aTime !== null && bTime !== null && aTime !== bTime) {
+    return bTime - aTime;
+  }
+  if (aTime !== null && bTime === null) return -1;
+  if (aTime === null && bTime !== null) return 1;
+  return a.chat_id - b.chat_id;
+}
+
 export function compareContacts(
   a: ContactSummary,
   b: ContactSummary,
   mode: ContactSortMode,
 ): number {
   if (mode === 'recent') {
-    const aTime = a.last_message_at ?? null;
-    const bTime = b.last_message_at ?? null;
-    if (aTime !== null && bTime !== null && aTime !== bTime) {
-      return bTime - aTime;
+    return compareRecent(a, b);
+  }
+  if (mode === 'volume') {
+    // ADR 0010 §5: Sort descending by 7d char volume (nulls last), tie-breaking by recency then chat_id.
+    const aVol = a.volume_7d_chars ?? null;
+    const bVol = b.volume_7d_chars ?? null;
+    if (aVol !== null && bVol !== null && aVol !== bVol) {
+      return bVol - aVol;
     }
-    if (aTime !== null && bTime === null) return -1;
-    if (aTime === null && bTime !== null) return 1;
-    return a.chat_id - b.chat_id;
+    if (aVol !== null && bVol === null) return -1;
+    if (aVol === null && bVol !== null) return 1;
+    return compareRecent(a, b);
   }
   if (mode === 'name') {
     const cmp = contactSortName(a).localeCompare(contactSortName(b), undefined, {
@@ -128,4 +148,33 @@ export function formatRelativeInteraction(
   const date = new Date(unixSec * 1000);
   if (Number.isNaN(date.getTime())) return null;
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+export function formatVolumeChars(chars: number | null | undefined): string | null {
+  if (chars === null || chars === undefined || !Number.isFinite(chars) || chars <= 0) {
+    return null;
+  }
+  if (chars < 1000) {
+    return `${Math.round(chars)} chars · 7d`;
+  }
+  if (chars < 1_000_000) {
+    return `${(chars / 1000).toFixed(1)}k chars · 7d`;
+  }
+  return `${(chars / 1_000_000).toFixed(1)}M chars · 7d`;
+}
+
+export function formatVolumeTooltip(
+  totalChars: number | null | undefined,
+  textChars: number | null | undefined,
+  transcriptChars: number | null | undefined,
+): string | undefined {
+  if (totalChars === null || totalChars === undefined || !Number.isFinite(totalChars) || totalChars <= 0) {
+    return undefined;
+  }
+  const transcript = transcriptChars != null && Number.isFinite(transcriptChars) ? transcriptChars : 0;
+  if (transcript <= 0) {
+    return undefined;
+  }
+  const text = textChars != null && Number.isFinite(textChars) ? textChars : 0;
+  return `7d volume: ${Math.round(totalChars).toLocaleString()} chars (${Math.round(text).toLocaleString()} text + ${Math.round(transcript).toLocaleString()} voice transcripts)`;
 }

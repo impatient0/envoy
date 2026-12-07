@@ -37,6 +37,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminContactsController {
 
     private static final String ADMIN_ACTOR = "admin";
+    private static final int CONTACTS_VOLUME_WINDOW_DAYS = 7;
 
     private final ContactControlService contactControlService;
     private final ContactSettingsService contactSettingsService;
@@ -83,8 +84,10 @@ public class AdminContactsController {
         List<Long> favoriteChatIds = favoriteRepository == null
                 ? List.of()
                 : favoriteRepository.findAllChatIdsOrdered();
+        // ADR 0010 §5: Request 7-day rolling volume metadata for Dashboard sorting/badges (omitted on /mcp list_contacts).
         return new ContactListResponse(
-                contactControlService.listContacts(tags, mode, pausedOnly, includeUnconfigured, true),
+                contactControlService.listContacts(
+                        tags, mode, pausedOnly, includeUnconfigured, true, CONTACTS_VOLUME_WINDOW_DAYS),
                 favoriteChatIds);
     }
 
