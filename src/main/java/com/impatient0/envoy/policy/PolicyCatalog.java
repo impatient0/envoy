@@ -330,18 +330,22 @@ public record PolicyCatalog(
                 Duration baseMin,
                 Duration baseMax,
                 Duration typingExtend,
-                Duration maxWait) {
+                Duration maxWait,
+                Duration mediaGrace) {
 
             public static final Duration DEFAULT_BASE_MIN = Duration.ofSeconds(2);
             public static final Duration DEFAULT_BASE_MAX = Duration.ofSeconds(4);
             public static final Duration DEFAULT_TYPING_EXTEND = Duration.ofSeconds(4);
             public static final Duration DEFAULT_MAX_WAIT = Duration.ofSeconds(20);
+            // ADR 0005 §1: Extra settle grace added for caption-prone media (photo/video/document) before turn dispatch.
+            public static final Duration DEFAULT_MEDIA_GRACE = Duration.ofMillis(2500);
 
             public BurstSettle {
                 Objects.requireNonNull(baseMin, "defaults.burst_settle.base_min must not be null");
                 Objects.requireNonNull(baseMax, "defaults.burst_settle.base_max must not be null");
                 Objects.requireNonNull(typingExtend, "defaults.burst_settle.typing_extend must not be null");
                 Objects.requireNonNull(maxWait, "defaults.burst_settle.max_wait must not be null");
+                Objects.requireNonNull(mediaGrace, "defaults.burst_settle.media_grace must not be null");
                 if (baseMin.isNegative()) {
                     throw new PolicyValidationException("defaults.burst_settle.base_min must not be negative");
                 }
@@ -354,10 +358,26 @@ public record PolicyCatalog(
                 if (maxWait.compareTo(baseMax) < 0) {
                     throw new PolicyValidationException("defaults.burst_settle.max_wait must be >= base_max");
                 }
+                if (mediaGrace.isNegative()) {
+                    throw new PolicyValidationException("defaults.burst_settle.media_grace must not be negative");
+                }
+            }
+
+            public BurstSettle(
+                    Duration baseMin,
+                    Duration baseMax,
+                    Duration typingExtend,
+                    Duration maxWait) {
+                this(baseMin, baseMax, typingExtend, maxWait, DEFAULT_MEDIA_GRACE);
             }
 
             public static BurstSettle standard() {
-                return new BurstSettle(DEFAULT_BASE_MIN, DEFAULT_BASE_MAX, DEFAULT_TYPING_EXTEND, DEFAULT_MAX_WAIT);
+                return new BurstSettle(
+                        DEFAULT_BASE_MIN,
+                        DEFAULT_BASE_MAX,
+                        DEFAULT_TYPING_EXTEND,
+                        DEFAULT_MAX_WAIT,
+                        DEFAULT_MEDIA_GRACE);
             }
         }
 

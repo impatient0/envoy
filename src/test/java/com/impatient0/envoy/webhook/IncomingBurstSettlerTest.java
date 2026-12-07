@@ -531,6 +531,128 @@ class IncomingBurstSettlerTest {
         }
     }
 
+    @Test
+    void addsMediaGraceOnlyForCaptionMediaTypesClampedToMaxWaitAndRecordsSettleElapsedSec() throws Exception {
+        MutableClock clock = new MutableClock(T0);
+        FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
+        RecordingDispatcher dispatcher = new RecordingDispatcher();
+        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+                Duration.ofSeconds(2),
+                Duration.ofSeconds(2),
+                Duration.ofSeconds(4),
+                Duration.ofSeconds(6),
+                Duration.ofMillis(2500));
+
+        // 4-arg constructor preserves default 2500ms mediaGrace; negative mediaGrace is rejected.
+        assertThat(new WebhookProperties.BurstSettleConfig(
+                Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(20))
+                .mediaGrace()).isEqualTo(Duration.ofMillis(2500));
+        assertThatThrownBy(() -> new WebhookProperties.BurstSettleConfig(
+                Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(4),
+                Duration.ofSeconds(20), Duration.ofMillis(-1)))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        try (IncomingBurstSettler settler = new IncomingBurstSettler(
+                dispatcher, () -> cfg, clock, () -> 0.0, scheduler)) {
+            // 1. Caption media ("photo", "VIDEO", "document") adds 2500ms -> 4500ms total wait.
+            settler.submitPeerMessage(peerMediaMessage(801L, 1L, "photo"));
+            settler.submitPeerMessage(peerMediaMessage(802L, 1L, "VIDEO"));
+            settler.submitPeerMessage(peerMediaMessage(803L, 1L, "document"));
+
+            // Non-caption media & plain text use base 2000ms without mediaGrace.
+            settler.submitPeerMessage(peerMediaMessage(804L, 1L, null));
+            settler.submitPeerMessage(peerMediaMessage(805L, 1L, "sticker"));
+            settler.submitPeerMessage(peerMediaMessage(806L, 1L, "voice"));
+            settler.submitPeerMessage(peerMediaMessage(807L, 1L, "audio"));
+            settler.submitPeerMessage(peerMediaMessage(808L, 1L, "gif"));
+            settler.submitPeerMessage(peerMediaMessage(809L, 1L, "video_note"));
+
+            clock.advance(Duration.ofSeconds(2)); // T0 + 2s
+            scheduler.runDue();
+            assertThat(dispatcher.bursts)
+                    .extracting(IncomingBurstWebhookPayload::chatId)
+                    .containsExactlyInAnyOrder(804L, 805L, 806L, 807L, 808L, 809L);
+            for (IncomingBurstWebhookPayload settled : dispatcher.bursts) {
+                assertThat(settled.settleElapsedSec()).isEqualTo(2.0);
+            }
+            dispatcher.bursts.clear();
+
+            clock.advance(Duration.ofSeconds(2)); // T0 + 4s (before 4.5s)
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).isEmpty();
+
+            clock.advance(Duration.ofMillis(500)); // T0 + 4.5s
+            scheduler.runDue();
+            assertThat(dispatcher.bursts)
+                    .extracting(IncomingBurstWebhookPayload::chatId)
+                    .containsExactlyInAnyOrder(801L, 802L, 803L);
+            for (IncomingBurstWebhookPayload settled : dispatcher.bursts) {
+                assertThat(settled.settleElapsedSec()).isEqualTo(4.5);
+            }
+            dispatcher.bursts.clear();
+
+            // 2. Plain-text follow-up after a photo in the same burst cancels remaining mediaGrace and uses normal 2s base.
+            Instant burstStart = clock.instant();
+            settler.submitPeerMessage(peerMediaMessage(810L, 1L, "photo"));
+            clock.advance(Duration.ofSeconds(1)); // burstStart + 1s
+            settler.submitPeerMessage(peerMediaMessage(810L, 2L, null)); // follow-up caption text
+
+            clock.advance(Duration.ofMillis(1999)); // burstStart + 2.999s
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).isEmpty();
+
+            clock.advance(Duration.ofMillis(1)); // burstStart + 3.0s (2.0s after follow-up)
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).hasSize(1);
+            IncomingBurstWebhookPayload followUpSettled = dispatcher.bursts.getFirst();
+            assertThat(followUpSettled.chatId()).isEqualTo(810L);
+            assertThat(followUpSettled.burstMessages()).extracting(WebhookBurstMessage::msgId).containsExactly(1L, 2L);
+            assertThat(followUpSettled.settleElapsedSec()).isEqualTo(2.0);
+            dispatcher.bursts.clear();
+
+            // 3. Caption media arriving late in a burst still clamps to maxWait = 6s from firstArrival.
+            settler.submitPeerMessage(peerMediaMessage(811L, 1L, null));
+            clock.advance(Duration.ofSeconds(4)); // +4s
+            settler.submitPeerMessage(peerMediaMessage(811L, 2L, "photo")); // +4.5s would be +8.5s, clamped to +6s
+            clock.advance(Duration.ofSeconds(2)); // +6s == maxWait (2.0s after latestArrival)
+            scheduler.runDue();
+            assertThat(dispatcher.bursts).hasSize(1);
+            assertThat(dispatcher.bursts.getFirst().chatId()).isEqualTo(811L);
+            assertThat(dispatcher.bursts.getFirst().settleElapsedSec()).isEqualTo(2.0);
+
+            // 4. JSON compatibility: settle_elapsed_sec round-trips and defaults to null when omitted.
+            JsonMapper mapper = JsonMapper.builder().build();
+            String jsonWithElapsed = mapper.writeValueAsString(dispatcher.bursts.getFirst());
+            assertThat(jsonWithElapsed).contains("\"settle_elapsed_sec\":2.0");
+            IncomingBurstWebhookPayload roundTripped = mapper.readValue(jsonWithElapsed, IncomingBurstWebhookPayload.class);
+            assertThat(roundTripped.settleElapsedSec()).isEqualTo(2.0);
+            String jsonWithoutElapsed = jsonWithElapsed.replace(",\"settle_elapsed_sec\":2.0", "");
+            IncomingBurstWebhookPayload legacyParsed = mapper.readValue(jsonWithoutElapsed, IncomingBurstWebhookPayload.class);
+            assertThat(legacyParsed.settleElapsedSec()).isNull();
+        }
+    }
+
+    private static PeerMessageWebhookPayload peerMediaMessage(long chatId, long msgId, String mediaType) {
+        return new PeerMessageWebhookPayload(
+                "peer_message",
+                chatId,
+                "Peer " + chatId,
+                "peer" + chatId,
+                1,
+                false,
+                null,
+                new WebhookBurstMessage(
+                        msgId,
+                        mediaType == null ? "hello" : null,
+                        null,
+                        mediaType,
+                        null,
+                        "2026-12-01T12:00:00Z",
+                        false,
+                        null),
+                null);
+    }
+
     private static PeerMessageWebhookPayload peerMessage(
             long chatId,
             long msgId,

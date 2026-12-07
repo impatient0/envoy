@@ -13,6 +13,7 @@ defaults:
     base_max: 2500ms
     typing_extend: 4s
     max_wait: 20s
+    media_grace: 2500ms
   focus:
     half_life: 150s
     peer_message_boost: 0.10

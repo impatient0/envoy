@@ -53,22 +53,27 @@ public record WebhookProperties(
             Duration baseMin,
             Duration baseMax,
             Duration typingExtend,
-            Duration maxWait) {
+            Duration maxWait,
+            Duration mediaGrace) {
 
         public static final Duration DEFAULT_BASE_MIN = Duration.ofSeconds(2);
         public static final Duration DEFAULT_BASE_MAX = Duration.ofSeconds(4);
         public static final Duration DEFAULT_TYPING_EXTEND = Duration.ofSeconds(4);
         public static final Duration DEFAULT_MAX_WAIT = Duration.ofSeconds(20);
+        public static final Duration DEFAULT_MEDIA_GRACE = Duration.ofMillis(2500);
 
+        @ConstructorBinding
         public BurstSettleConfig {
             baseMin = baseMin == null ? DEFAULT_BASE_MIN : baseMin;
             baseMax = baseMax == null ? DEFAULT_BASE_MAX : baseMax;
             typingExtend = typingExtend == null ? DEFAULT_TYPING_EXTEND : typingExtend;
             maxWait = maxWait == null ? DEFAULT_MAX_WAIT : maxWait;
+            mediaGrace = mediaGrace == null ? DEFAULT_MEDIA_GRACE : mediaGrace;
             if (baseMin.isNegative()
                     || baseMax.isNegative()
                     || typingExtend.isNegative()
-                    || maxWait.isNegative()) {
+                    || maxWait.isNegative()
+                    || mediaGrace.isNegative()) {
                 throw new IllegalArgumentException("envoy.webhook.burst-settle durations must be non-negative");
             }
             if (baseMax.compareTo(baseMin) < 0) {
@@ -79,12 +84,21 @@ public record WebhookProperties(
             }
         }
 
+        public BurstSettleConfig(
+                Duration baseMin,
+                Duration baseMax,
+                Duration typingExtend,
+                Duration maxWait) {
+            this(baseMin, baseMax, typingExtend, maxWait, DEFAULT_MEDIA_GRACE);
+        }
+
         public static BurstSettleConfig defaults() {
             return new BurstSettleConfig(
                     DEFAULT_BASE_MIN,
                     DEFAULT_BASE_MAX,
                     DEFAULT_TYPING_EXTEND,
-                    DEFAULT_MAX_WAIT);
+                    DEFAULT_MAX_WAIT,
+                    DEFAULT_MEDIA_GRACE);
         }
     }
 }

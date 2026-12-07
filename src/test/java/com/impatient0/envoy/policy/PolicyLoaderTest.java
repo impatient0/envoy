@@ -58,6 +58,7 @@ class PolicyLoaderTest {
         assertThat(defaults.burstSettle().baseMax()).isEqualTo(Duration.ofMillis(2500));
         assertThat(defaults.burstSettle().typingExtend()).isEqualTo(Duration.ofSeconds(4));
         assertThat(defaults.burstSettle().maxWait()).isEqualTo(Duration.ofSeconds(20));
+        assertThat(defaults.burstSettle().mediaGrace()).isEqualTo(Duration.ofMillis(2500));
         assertThat(defaults.focus().halfLife()).isEqualTo(Duration.ofSeconds(150));
         assertThat(defaults.focus().peerMessageBoost()).isEqualTo(0.10);
         assertThat(defaults.focus().ackBoost()).isEqualTo(0.15);
@@ -112,6 +113,7 @@ class PolicyLoaderTest {
                     base_max: 3s
                     typing_extend: 5s
                     max_wait: 15s
+                    media_grace: 4s
                   focus:
                     half_life: 3m
                     peer_message_boost: 0.3
@@ -161,6 +163,16 @@ class PolicyLoaderTest {
         assertThat(d.burstSettle().baseMax()).isEqualTo(Duration.ofSeconds(3));
         assertThat(d.burstSettle().typingExtend()).isEqualTo(Duration.ofSeconds(5));
         assertThat(d.burstSettle().maxWait()).isEqualTo(Duration.ofSeconds(15));
+        assertThat(d.burstSettle().mediaGrace()).isEqualTo(Duration.ofSeconds(4));
+
+        // Round-trip serialized YAML preserves burst_settle.media_grace, and omitted media_grace defaults to 2500ms.
+        PolicyCatalog roundTrippedDefaults = loader.loadYaml(new PolicyYamlSerializer().toYaml(catalog));
+        assertThat(roundTrippedDefaults.defaults().burstSettle().mediaGrace()).isEqualTo(Duration.ofSeconds(4));
+        assertThat(loader.loadYaml(baselineYaml()).defaults().burstSettle().mediaGrace())
+                .isEqualTo(Duration.ofMillis(2500));
+        assertThat(loader.loadYaml("defaults:\n  burst_settle:\n    base_min: 1s\n" + baselineYaml())
+                .defaults().burstSettle().mediaGrace())
+                .isEqualTo(Duration.ofMillis(2500));
         assertThat(d.focus().halfLife()).isEqualTo(Duration.ofMinutes(3));
         assertThat(d.focus().peerMessageBoost()).isEqualTo(0.3);
         assertThat(d.focus().holdShape()).isEqualTo(2.2);
@@ -736,6 +748,15 @@ class PolicyLoaderTest {
                         baselineYaml() + "\nchat_overrides:\n  42:\n    focus:\n      high_focus_mean_hold: 300s\n"))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_hold");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  burst_settle:\n    media_grace: -PT1S\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("media_grace");
+        assertThatThrownBy(() -> new PolicyCatalog.Defaults.BurstSettle(
+                        Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(4),
+                        Duration.ofSeconds(20), Duration.ofMillis(-1)))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("media_grace");
     }
 
     private static String baselineYaml() {
