@@ -6,7 +6,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
 
 /**
- * Response payload for {@code read_chat} across {@code /mcp/ro} and {@code /mcp/dialog} (Cadence Protocol v1.2 §5).
+ * Response payload for {@code read_chat} across {@code /mcp/ro} and {@code /mcp/dialog}
+ * (Cadence Protocol v1.2–v1.5 §5, ADR 0010 §3).
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record ReadChatResponse(
@@ -26,7 +27,10 @@ public record ReadChatResponse(
         @JsonProperty("next_before_msg_id") Long nextBeforeMsgId,
         @JsonProperty("next_after_msg_id") Long nextAfterMsgId,
         @JsonProperty("daemon_in_chat") boolean daemonInChat,
-        @JsonProperty("last_daemon_in_chat_at") Long lastDaemonInChatAt) {
+        @JsonProperty("last_daemon_in_chat_at") Long lastDaemonInChatAt,
+        @JsonProperty("daemon_typing") boolean daemonTyping,
+        @JsonProperty("motor_phase") String motorPhase,
+        @JsonProperty("viewport_hold_remaining_sec") Double viewportHoldRemainingSec) {
 
     public ReadChatResponse {
         messages = messages == null ? List.of() : List.copyOf(messages);
@@ -50,7 +54,10 @@ public record ReadChatResponse(
             @JsonProperty("next_before_msg_id") Long nextBeforeMsgId,
             @JsonProperty("next_after_msg_id") Long nextAfterMsgId,
             @JsonProperty("daemon_in_chat") Boolean daemonInChat,
-            @JsonProperty("last_daemon_in_chat_at") Long lastDaemonInChatAt) {
+            @JsonProperty("last_daemon_in_chat_at") Long lastDaemonInChatAt,
+            @JsonProperty("daemon_typing") Boolean daemonTyping,
+            @JsonProperty("motor_phase") String motorPhase,
+            @JsonProperty("viewport_hold_remaining_sec") Double viewportHoldRemainingSec) {
         return new ReadChatResponse(
                 chatId,
                 displayName,
@@ -68,7 +75,51 @@ public record ReadChatResponse(
                 nextBeforeMsgId,
                 nextAfterMsgId,
                 Boolean.TRUE.equals(daemonInChat),
-                lastDaemonInChatAt);
+                lastDaemonInChatAt,
+                Boolean.TRUE.equals(daemonTyping),
+                motorPhase,
+                viewportHoldRemainingSec);
+    }
+
+    public ReadChatResponse(
+            long chatId,
+            String displayName,
+            String username,
+            String onlineStatus,
+            Long lastSeen,
+            boolean isTyping,
+            int unreadCount,
+            boolean humanActiveInChatRecently,
+            Long lastHumanMessageAt,
+            OutboundJobRecord activeOutboundJob,
+            AbortedDraftSummary lastAbortedDraft,
+            List<MessageRecord> messages,
+            boolean hasMore,
+            Long nextBeforeMsgId,
+            Long nextAfterMsgId,
+            boolean daemonInChat,
+            Long lastDaemonInChatAt) {
+        this(
+                chatId,
+                displayName,
+                username,
+                onlineStatus,
+                lastSeen,
+                isTyping,
+                unreadCount,
+                humanActiveInChatRecently,
+                lastHumanMessageAt,
+                activeOutboundJob,
+                lastAbortedDraft,
+                messages,
+                hasMore,
+                nextBeforeMsgId,
+                nextAfterMsgId,
+                daemonInChat,
+                lastDaemonInChatAt,
+                false,
+                null,
+                null);
     }
 
     public ReadChatResponse(
@@ -103,6 +154,9 @@ public record ReadChatResponse(
                 nextBeforeMsgId,
                 nextAfterMsgId,
                 false,
+                null,
+                false,
+                null,
                 null);
     }
 }

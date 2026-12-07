@@ -2,6 +2,7 @@ package com.impatient0.envoy.admin;
 
 import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
+import com.impatient0.envoy.mission.LiveContactService;
 import com.impatient0.envoy.pacing.PacingAutoFitService;
 import com.impatient0.envoy.pacing.PacingSessionCleaner;
 import com.impatient0.envoy.pacing.PacingSufficiencyEvaluator;
@@ -11,10 +12,12 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.simulator.OfflinePacingSimulator;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import jakarta.servlet.DispatcherType;
 import java.time.Clock;
 import java.util.EnumSet;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -85,13 +88,36 @@ public class AdminConfiguration {
     }
 
     @Bean
+    @ConditionalOnMissingBean(LiveMonitorEventBus.class)
+    public LiveMonitorEventBus liveMonitorEventBus() {
+        return new LiveMonitorEventBus();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(LiveMonitorSseHub.class)
+    public LiveMonitorSseHub liveMonitorSseHub(
+            ObjectProvider<LiveContactService> liveContactServiceProvider,
+            ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider,
+            EnvoyAdminProperties properties,
+            ObjectProvider<JsonMapper> jsonMapperProvider,
+            ObjectProvider<Clock> clockProvider) {
+        return new LiveMonitorSseHub(
+                liveContactServiceProvider,
+                liveMonitorEventBusProvider.getIfAvailable(),
+                properties,
+                jsonMapperProvider.getIfAvailable(() -> JsonMapper.builder().build()),
+                clockProvider.getIfAvailable(Clock::systemUTC));
+    }
+
+    @Bean
     public FilterRegistrationBean<EnvoyAdminAuthFilter> envoyAdminAuthFilterRegistration(
             EnvoyAdminProperties properties, AdminSessionSigner sessionSigner) {
         FilterRegistrationBean<EnvoyAdminAuthFilter> reg =
                 new FilterRegistrationBean<>(new EnvoyAdminAuthFilter(properties, sessionSigner));
         reg.setName("envoyAdminAuthFilter");
         reg.addUrlPatterns("/admin/api", "/admin/api/*");
-        reg.setDispatcherTypes(EnumSet.of(DispatcherType.REQUEST));
+        // ADR 0010 §3: Include DispatcherType.ASYNC for SseEmitter stream completion dispatches.
+        reg.setDispatcherTypes(EnumSet.of(DispatcherType.REQUEST, DispatcherType.ASYNC));
         reg.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);
         return reg;
     }

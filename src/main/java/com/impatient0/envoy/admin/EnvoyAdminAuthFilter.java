@@ -1,6 +1,7 @@
 package com.impatient0.envoy.admin;
 
 import com.fasterxml.jackson.annotation.JsonValue;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.Cookie;
@@ -40,6 +41,12 @@ public class EnvoyAdminAuthFilter extends HttpFilter {
     @Override
     protected void doFilter(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws IOException, ServletException {
+        if (request.getDispatcherType() == DispatcherType.ASYNC) {
+            // ADR 0010 §3: REQUEST already authenticated SSE stream initiation; ASYNC completion
+            // dispatches pass through without re-writing headers or error bodies.
+            chain.doFilter(request, response);
+            return;
+        }
         applySecurityHeaders(response);
 
         if (!properties.hasToken()) {

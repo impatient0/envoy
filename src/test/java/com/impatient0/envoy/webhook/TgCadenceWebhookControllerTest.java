@@ -8,12 +8,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.runner.DialogTurnContext;
 import com.impatient0.envoy.runner.TurnHandler;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -53,8 +56,19 @@ class TgCadenceWebhookControllerTest {
     @Autowired
     private IncomingBurstSettler burstSettler;
 
+    @Autowired
+    private ConnectorActivityCache connectorActivityCache;
+
+    @Autowired
+    private LiveMonitorEventBus liveMonitorEventBus;
+
     @TestConfiguration
     static class TestSupportConfig {
+
+        @Bean
+        LiveMonitorEventBus liveMonitorEventBus() {
+            return new LiveMonitorEventBus();
+        }
 
         @Bean
         @Primary
@@ -349,6 +363,116 @@ class TgCadenceWebhookControllerTest {
     }
 
     @Test
+    void acceptsValidDaemonActivityUpdatesCachePublishesSseHintsAndValidatesFields() throws Exception {
+        String ts = String.valueOf(NOW.getEpochSecond());
+        List<Long> snapshotChats = new CopyOnWriteArrayList<>();
+        List<String> messageHints = new CopyOnWriteArrayList<>();
+        LiveMonitorEventBus.Listener listener = new LiveMonitorEventBus.Listener() {
+            @Override
+            public void onSnapshotChanged(long chatId) {
+                snapshotChats.add(chatId);
+            }
+
+            @Override
+            public void onMessagesHint(long chatId, long latestMsgId) {
+                messageHints.add(chatId + ":" + latestMsgId);
+            }
+        };
+        liveMonitorEventBus.addListener(listener);
+        try {
+            byte[] validDaemonActivity = """
+                    {
+                      "event": "daemon_activity",
+                      "chat_id": 555,
+                      "daemon_in_chat": true,
+                      "daemon_typing": true,
+                      "motor_phase": "typing",
+                      "viewport_hold_remaining_sec": 18.5,
+                      "last_daemon_in_chat_at": 1732560000,
+                      "active_outbound_job": {
+                        "job_id": "job-555",
+                        "chat_id": 555,
+                        "job_type": "send_message",
+                        "bubbles": ["sec"],
+                        "mark_read": true,
+                        "status": "in_progress",
+                        "sent_msg_ids": [],
+                        "created_at": 1732559998,
+                        "updated_at": 1732560000
+                      },
+                      "latest_msg_id": 912,
+                      "timestamp": 1732560000
+                    }
+                    """.getBytes(StandardCharsets.UTF_8);
+
+            postSigned(ts, validDaemonActivity)
+                    .andExpect(status().isAccepted())
+                    .andExpect(jsonPath("$.status").value("accepted"))
+                    .andExpect(jsonPath("$.chat_id").value(555));
+
+            ConnectorActivityCache.CachedConnectorState cached =
+                    connectorActivityCache.findByChatId(555L).orElseThrow();
+            assertThat(cached.daemonInChat()).isTrue();
+            assertThat(cached.daemonTyping()).isTrue();
+            assertThat(cached.motorPhase()).isEqualTo("typing");
+            assertThat(cached.viewportHoldRemainingSec()).isEqualTo(18.5);
+            assertThat(cached.activeOutboundJob().jobId()).isEqualTo("job-555");
+            assertThat(cached.latestMsgId()).isEqualTo(912L);
+            assertThat(snapshotChats).contains(555L);
+            assertThat(messageHints).containsExactly("555:912");
+
+            // Invalid daemon_activity payloads -> 400
+            postSigned(ts, """
+                    {
+                      "event": "daemon_activity",
+                      "chat_id": 555,
+                      "daemon_in_chat": "yes",
+                      "daemon_typing": false,
+                      "motor_phase": "idle",
+                      "timestamp": 1732560000
+                    }
+                    """.getBytes(StandardCharsets.UTF_8)).andExpect(status().isBadRequest());
+
+            postSigned(ts, """
+                    {
+                      "event": "daemon_activity",
+                      "chat_id": 555,
+                      "daemon_in_chat": false,
+                      "daemon_typing": false,
+                      "motor_phase": "  ",
+                      "timestamp": 1732560000
+                    }
+                    """.getBytes(StandardCharsets.UTF_8)).andExpect(status().isBadRequest());
+
+            postSigned(ts, """
+                    {
+                      "event": "daemon_activity",
+                      "chat_id": 555,
+                      "daemon_in_chat": true,
+                      "daemon_typing": false,
+                      "motor_phase": "viewport_hold",
+                      "viewport_hold_remaining_sec": -0.5,
+                      "timestamp": 1732560000
+                    }
+                    """.getBytes(StandardCharsets.UTF_8)).andExpect(status().isBadRequest());
+
+            postSigned(ts, """
+                    {
+                      "event": "daemon_activity",
+                      "chat_id": 555,
+                      "daemon_in_chat": false,
+                      "daemon_typing": false,
+                      "motor_phase": "idle",
+                      "latest_msg_id": 0,
+                      "timestamp": 1732560000
+                    }
+                    """.getBytes(StandardCharsets.UTF_8)).andExpect(status().isBadRequest());
+        } finally {
+            liveMonitorEventBus.removeListener(listener);
+        }
+    }
+
+    @Test
     @DirtiesContext(methodMode = DirtiesContext.MethodMode.AFTER_METHOD)
     void returns503WhenHandlerIsShuttingDown() throws Exception {
         burstSettler.close();
@@ -362,6 +486,20 @@ class TgCadenceWebhookControllerTest {
                 }
                 """.getBytes(StandardCharsets.UTF_8);
         postSigned(ts, peerTyping)
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error").value("shutting_down"));
+
+        byte[] daemonActivity = """
+                {
+                  "event": "daemon_activity",
+                  "chat_id": 888,
+                  "daemon_in_chat": false,
+                  "daemon_typing": false,
+                  "motor_phase": "idle",
+                  "timestamp": 1732560000
+                }
+                """.getBytes(StandardCharsets.UTF_8);
+        postSigned(ts, daemonActivity)
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.error").value("shutting_down"));
     }

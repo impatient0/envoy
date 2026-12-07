@@ -638,6 +638,9 @@ export interface ConnectorLiveState {
   last_human_message_at?: number | null;
   active_outbound_job?: OutboundJobRecord | null;
   last_aborted_draft?: AbortedDraftSummary | null;
+  daemon_typing?: boolean;
+  motor_phase?: string | null;
+  viewport_hold_remaining_sec?: number | null;
 }
 
 export interface ActiveChatSummary {
@@ -665,6 +668,11 @@ export interface ActiveChatSummary {
   last_error_at?: string | null;
   last_interruption?: string | null;
   last_interruption_at?: string | null;
+  daemon_in_chat?: boolean;
+  daemon_typing?: boolean;
+  motor_phase?: string | null;
+  sending_outbound?: boolean;
+  viewport_hold_remaining_sec?: number | null;
 }
 
 export interface GlobalLiveSummaryResponse {
@@ -693,6 +701,8 @@ export interface ContactLiveSnapshot {
   active_phase?: ActiveTurnPhase | null;
   focus: FocusSnapshot;
   pending_burst?: PendingBurstSnapshot | null;
+  peer_typing?: boolean;
+  peer_typing_expires_at?: string | null;
   pending_wakes: PendingWakeSummary[];
   warm_session?: WarmSessionSummary | null;
   pending_drafts: PendingDraftSummary[];

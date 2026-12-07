@@ -9,34 +9,56 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
  * Configuration properties for Envoy's authenticated Admin REST API and embedded Dashboard GUI
- * under {@code envoy.admin.*} (ADR 0007 §5–§6). Redacts {@code token} in {@link #toString()}.
+ * under {@code envoy.admin.*} (ADR 0007 §5–§6, ADR 0010 §3). Redacts {@code token} in {@link #toString()}.
  */
 @ConfigurationProperties(prefix = "envoy.admin")
 public record EnvoyAdminProperties(
         String token,
         boolean uiEnabled,
         CookieSecureMode cookieSecure,
-        Duration sessionTtl) {
+        Duration sessionTtl,
+        Duration liveStreamHeartbeatInterval) {
 
     public static final Duration DEFAULT_SESSION_TTL = Duration.ofHours(24);
+    public static final Duration DEFAULT_LIVE_STREAM_HEARTBEAT_INTERVAL = Duration.ofSeconds(15);
 
     @ConstructorBinding
     public EnvoyAdminProperties(
             String token,
             @DefaultValue("true") boolean uiEnabled,
             @DefaultValue("auto") CookieSecureMode cookieSecure,
-            @DefaultValue("24h") Duration sessionTtl) {
+            @DefaultValue("24h") Duration sessionTtl,
+            @DefaultValue("15s") Duration liveStreamHeartbeatInterval) {
         this.token = token == null ? "" : token.strip();
         this.uiEnabled = uiEnabled;
         this.cookieSecure = cookieSecure == null ? CookieSecureMode.AUTO : cookieSecure;
         this.sessionTtl = sessionTtl == null ? DEFAULT_SESSION_TTL : sessionTtl;
+        this.liveStreamHeartbeatInterval = liveStreamHeartbeatInterval == null
+                ? DEFAULT_LIVE_STREAM_HEARTBEAT_INTERVAL
+                : liveStreamHeartbeatInterval;
         if (this.sessionTtl.isZero() || this.sessionTtl.isNegative()) {
             throw new IllegalArgumentException("envoy.admin.session-ttl must be positive");
         }
+        if (this.liveStreamHeartbeatInterval.isZero() || this.liveStreamHeartbeatInterval.isNegative()) {
+            throw new IllegalArgumentException("envoy.admin.live-stream-heartbeat-interval must be positive");
+        }
+    }
+
+    public EnvoyAdminProperties(
+            String token,
+            boolean uiEnabled,
+            CookieSecureMode cookieSecure,
+            Duration sessionTtl) {
+        this(token, uiEnabled, cookieSecure, sessionTtl, DEFAULT_LIVE_STREAM_HEARTBEAT_INTERVAL);
     }
 
     public EnvoyAdminProperties(String token) {
-        this(token, true, CookieSecureMode.AUTO, DEFAULT_SESSION_TTL);
+        this(
+                token,
+                true,
+                CookieSecureMode.AUTO,
+                DEFAULT_SESSION_TTL,
+                DEFAULT_LIVE_STREAM_HEARTBEAT_INTERVAL);
     }
 
     public boolean hasToken() {
@@ -72,6 +94,7 @@ public record EnvoyAdminProperties(
                 + ", uiEnabled=" + uiEnabled
                 + ", cookieSecure=" + cookieSecure.wireValue()
                 + ", sessionTtl=" + sessionTtl
+                + ", liveStreamHeartbeatInterval=" + liveStreamHeartbeatInterval
                 + "]";
     }
 

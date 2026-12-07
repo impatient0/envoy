@@ -264,8 +264,36 @@ class TgCadenceMcpClientsWireMockTest {
             ReadChatResponse chat = client.readChat(20, null, null, 90L);
             assertThat(chat.chatId()).isEqualTo(42L);
             assertThat(chat.lastHumanMessageAt()).isEqualTo(1_732_559_500L);
+            assertThat(chat.daemonTyping()).isFalse();
+            assertThat(chat.motorPhase()).isNull();
+            assertThat(chat.viewportHoldRemainingSec()).isNull();
             assertThat(chat.messages()).hasSize(1);
             assertThat(chat.messages().getFirst().text()).isEqualTo("yo");
+
+            // Cadence Protocol v1.5 §5: ReadChatResponse optional motor telemetry fields deserialize cleanly.
+            stubToolResult("/mcp/dialog", dialogToken, "read_chat", """
+                    {
+                      "chat_id": 42,
+                      "display_name": "Alice",
+                      "username": "alice",
+                      "online_status": "online",
+                      "is_typing": false,
+                      "unread_count": 0,
+                      "human_active_in_chat_recently": false,
+                      "daemon_in_chat": true,
+                      "last_daemon_in_chat_at": 1732560010,
+                      "daemon_typing": true,
+                      "motor_phase": "viewport_hold",
+                      "viewport_hold_remaining_sec": 37.5,
+                      "messages": [],
+                      "has_more": false
+                    }
+                    """, false);
+            ReadChatResponse chatV15 = client.readChat(20, null, null, null);
+            assertThat(chatV15.daemonInChat()).isTrue();
+            assertThat(chatV15.daemonTyping()).isTrue();
+            assertThat(chatV15.motorPhase()).isEqualTo("viewport_hold");
+            assertThat(chatV15.viewportHoldRemainingSec()).isEqualTo(37.5);
 
             OutboundJobQueuedResponse queued =
                     client.sendMessage(List.of("hey!", "on my way"), true, 0.6, 100L);

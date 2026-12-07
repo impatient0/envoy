@@ -306,16 +306,26 @@ class IncomingBurstSettlerTest {
 
         try (IncomingBurstSettler settler = new IncomingBurstSettler(
                 dispatcher, () -> cfg, clock, () -> 0.0, scheduler, settingsService)) {
-            assertThat(settler.submitPeerMessage(peerMessage(
-                    1001L, 1L, "paused", false, null, null, false, null, null))).isTrue();
+            // ADR 0010 §3: Pre-ingress peer_typing is recorded before shouldDropIngress short-circuits
+            // paused/observe_only/ignore chats, and cleared when peer_message arrives, without buffering bursts.
             assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 1001L, true, 6.0)))
                     .isTrue();
-            assertThat(settler.typingExpiresAt(1001L)).isNull();
+            assertThat(settler.activePeerTypingExpiresAt(1001L)).isEqualTo(T0.plusSeconds(6));
+            assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 1003L, true, 6.0)))
+                    .isTrue();
+            assertThat(settler.activePeerTypingExpiresAt(1003L)).isEqualTo(T0.plusSeconds(6));
+
+            assertThat(settler.submitPeerMessage(peerMessage(
+                    1001L, 1L, "paused", false, null, null, false, null, null))).isTrue();
+            assertThat(settler.activePeerTypingExpiresAt(1001L)).isNull();
+            assertThat(settler.hasPendingBurst(1001L)).isFalse();
 
             assertThat(settler.submitPeerMessage(peerMessage(
                     1002L, 1L, "ignored", false, null, null, false, null, null))).isTrue();
             assertThat(settler.submitPeerMessage(peerMessage(
                     1003L, 1L, "observe", false, null, null, false, null, null))).isTrue();
+            assertThat(settler.activePeerTypingExpiresAt(1003L)).isNull();
+            assertThat(settler.hasPendingBurst(1003L)).isFalse();
 
             // human_takeover MUST still forward even when chat is paused so ScheduledWakeService can reconcile unpause.
             HumanTakeoverWebhookPayload takeover = new HumanTakeoverWebhookPayload(

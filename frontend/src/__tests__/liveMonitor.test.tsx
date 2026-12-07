@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type {
   AdminStatusResponse,
@@ -12,9 +12,17 @@ import { ContactsPage } from '../features/contacts/ContactsPage';
 import { LiveMonitorTab } from '../features/contacts/LiveMonitorTab';
 import { OverviewPage } from '../features/overview/OverviewPage';
 
+const originalEventSource = globalThis.EventSource;
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  if (originalEventSource === undefined) {
+    delete (globalThis as { EventSource?: unknown }).EventSource;
+  } else {
+    globalThis.EventSource = originalEventSource;
+  }
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
 });
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -369,6 +377,134 @@ describe('LiveMonitorTab', () => {
     expect(timelineList!.children[3]!.textContent).toContain('turn_error');
     // Oldest entries beyond 15 are excluded.
     expect(screen.queryByText('Extra interruption 7')).toBeNull();
+  });
+
+  it('connects via EventSource, applies live_snapshot + messages_hint, handles typing/motor telemetry, and falls back to polling on error', async () => {
+    class MockEventSource {
+      static instances: MockEventSource[] = [];
+      readonly url: string;
+      onopen: ((ev: Event) => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      closed = false;
+      private listeners = new Map<string, Set<(ev: Event) => void>>();
+
+      constructor(url: string) {
+        this.url = url;
+        MockEventSource.instances.push(this);
+      }
+
+      addEventListener(type: string, listener: EventListener) {
+        let set = this.listeners.get(type);
+        if (!set) {
+          set = new Set();
+          this.listeners.set(type, set);
+        }
+        set.add(listener as (ev: Event) => void);
+      }
+
+      removeEventListener(type: string, listener: EventListener) {
+        this.listeners.get(type)?.delete(listener as (ev: Event) => void);
+      }
+
+      emit(type: string, data: unknown) {
+        const evt = new MessageEvent(type, { data: JSON.stringify(data) });
+        this.listeners.get(type)?.forEach((fn) => fn(evt));
+      }
+
+      close() {
+        this.closed = true;
+      }
+    }
+
+    (globalThis as { EventSource?: unknown }).EventSource = MockEventSource as unknown as typeof EventSource;
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/admin/api/contacts/100042/live')) {
+        return jsonResponse(SAMPLE_LIVE);
+      }
+      if (url.includes('after_msg_id=501')) {
+        return jsonResponse({
+          ...SAMPLE_MESSAGES,
+          next_after_msg_id: 502,
+          messages: [
+            {
+              msg_id: 502,
+              is_outgoing: false,
+              origin: 'peer',
+              text: 'Just sent via SSE hint!',
+              timestamp: 1796590120,
+            },
+          ],
+        });
+      }
+      if (url.includes('/admin/api/contacts/100042/messages')) {
+        return jsonResponse(SAMPLE_MESSAGES);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />);
+
+    expect(await screen.findByText('Stealth Chat Stream')).toBeTruthy();
+    expect(screen.getByText('SSE')).toBeTruthy();
+    expect(MockEventSource.instances).toHaveLength(1);
+    const es = MockEventSource.instances[0]!;
+    expect(es.url).toBe('/admin/api/contacts/100042/live/stream');
+
+    // Push live_snapshot with peer typing, daemon typing, motor_phase, and viewport_hold_remaining_sec
+    act(() => {
+      es.emit('live_snapshot', {
+        ...SAMPLE_LIVE,
+        state: 'sending_outbound',
+        peer_typing: true,
+        peer_typing_expires_at: '2026-12-07T00:00:06Z',
+        connector: {
+          ...SAMPLE_LIVE.connector,
+          is_typing: true,
+          daemon_in_chat: true,
+          daemon_typing: true,
+          motor_phase: 'typing',
+          viewport_hold_remaining_sec: 42,
+        },
+      });
+    });
+
+    expect(screen.getAllByText('Peer is typing…').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Daemon typing…')).toBeTruthy();
+    expect(screen.getByText('Motor: Typing')).toBeTruthy();
+    expect(screen.getByText('In viewport · 42s')).toBeTruthy();
+
+    // Push messages_hint -> triggers immediate incremental fetch after_msg_id=501
+    act(() => {
+      es.emit('messages_hint', { latest_msg_id: 502 });
+    });
+
+    expect(await screen.findByText('Just sent via SSE hint!')).toBeTruthy();
+    expect(
+      fetchMock.mock.calls.some(([u]) => String(u).includes('/admin/api/contacts/100042/messages?limit=30&after_msg_id=501')),
+    ).toBe(true);
+
+    // Pause SSE when document becomes hidden, reconnect when visible again
+    act(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(es.closed).toBe(true);
+
+    act(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(MockEventSource.instances).toHaveLength(2);
+    const es2 = MockEventSource.instances[1]!;
+
+    // EventSource error -> closes SSE and switches to Polling fallback
+    act(() => {
+      es2.onerror?.(new Event('error'));
+    });
+    expect(es2.closed).toBe(true);
+    expect(await screen.findByText('Polling fallback')).toBeTruthy();
   });
 });
 

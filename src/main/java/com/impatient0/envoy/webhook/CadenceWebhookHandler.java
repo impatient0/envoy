@@ -26,4 +26,14 @@ public interface CadenceWebhookHandler {
      * @return {@code true} if accepted, {@code false} if Envoy is shutting down.
      */
     boolean submitHumanTakeover(HumanTakeoverWebhookPayload payload);
+
+    /**
+     * Accepts a validated {@code daemon_activity} live-motor webhook event (Cadence Protocol v1.5 §3.4,
+     * ADR 0010 §3).
+     *
+     * @return {@code true} if accepted, {@code false} if Envoy is shutting down.
+     */
+    default boolean submitDaemonActivity(DaemonActivityWebhookPayload payload) {
+        return true;
+    }
 }

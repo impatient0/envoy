@@ -10,6 +10,7 @@ import com.impatient0.envoy.runner.CacheSessionStore;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import java.time.Clock;
 import org.springframework.beans.factory.ObjectProvider;
@@ -78,6 +79,7 @@ public class SchedulerConfiguration {
             TgCadenceMcpProperties mcpProperties,
             ObjectProvider<ContactSettingsService> contactSettingsServiceProvider,
             ObjectProvider<EnvoyMetrics> envoyMetricsProvider,
+            ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider,
             JsonMapper jsonMapper,
             Clock clock) {
         return new ScheduledWakeService(
@@ -93,7 +95,8 @@ public class SchedulerConfiguration {
                 jsonMapper,
                 clock,
                 contactSettingsServiceProvider.getIfAvailable(),
-                envoyMetricsProvider.getIfAvailable(EnvoyMetrics::noop));
+                envoyMetricsProvider.getIfAvailable(EnvoyMetrics::noop),
+                liveMonitorEventBusProvider.getIfAvailable());
     }
 
     /**

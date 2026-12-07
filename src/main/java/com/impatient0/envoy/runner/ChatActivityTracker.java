@@ -3,6 +3,7 @@ package com.impatient0.envoy.runner;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonValue;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -29,23 +30,34 @@ public final class ChatActivityTracker {
 
     private final int maxEntries;
     private final Clock clock;
+    private final LiveMonitorEventBus liveMonitorEventBus;
     private final ConcurrentHashMap<Long, ActiveTurnPhase> activePhases = new ConcurrentHashMap<>();
     private final LinkedHashMap<Long, ChatHistoryEntry> history;
 
     public ChatActivityTracker() {
-        this(DEFAULT_MAX_ENTRIES, Clock.systemUTC());
+        this(DEFAULT_MAX_ENTRIES, Clock.systemUTC(), null);
     }
 
     public ChatActivityTracker(Clock clock) {
-        this(DEFAULT_MAX_ENTRIES, clock);
+        this(DEFAULT_MAX_ENTRIES, clock, null);
+    }
+
+    public ChatActivityTracker(Clock clock, LiveMonitorEventBus liveMonitorEventBus) {
+        this(DEFAULT_MAX_ENTRIES, clock, liveMonitorEventBus);
     }
 
     public ChatActivityTracker(int maxEntries, Clock clock) {
+        this(maxEntries, clock, null);
+    }
+
+    public ChatActivityTracker(
+            int maxEntries, Clock clock, LiveMonitorEventBus liveMonitorEventBus) {
         if (maxEntries <= 0) {
             throw new IllegalArgumentException("maxEntries must be positive");
         }
         this.maxEntries = maxEntries;
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.liveMonitorEventBus = liveMonitorEventBus;
         // ADR 0009 §3: Bounded in-memory LRU cap (default 200) matching LastPromptSnapshotStore.
         this.history = new LinkedHashMap<>(16, 0.75f, true) {
             @Override
@@ -81,13 +93,16 @@ public final class ChatActivityTracker {
             return;
         }
         activePhases.put(chatId, new ActiveTurnPhase(phase, round, toolName, clock.instant()));
+        publishSnapshotChanged(chatId);
     }
 
     public void clearPhase(long chatId) {
         if (chatId <= 0) {
             return;
         }
-        activePhases.remove(chatId);
+        if (activePhases.remove(chatId) != null) {
+            publishSnapshotChanged(chatId);
+        }
     }
 
     public void recordNoop(long chatId, String reason, Instant at) {
@@ -109,6 +124,7 @@ public final class ChatActivityTracker {
                             prev == null ? null : prev.lastInterruptionAt(),
                             prev == null ? List.of() : prev.recentEvents()));
         }
+        publishSnapshotChanged(chatId);
     }
 
     public void recordError(long chatId, String errorMessage, Instant at) {
@@ -138,6 +154,7 @@ public final class ChatActivityTracker {
                             prev == null ? null : prev.lastInterruptionAt(),
                             prependRecentEvent(prev == null ? null : prev.recentEvents(), event)));
         }
+        publishSnapshotChanged(chatId);
     }
 
     /**
@@ -169,6 +186,7 @@ public final class ChatActivityTracker {
                             effectiveAt,
                             prependRecentEvent(prev == null ? null : prev.recentEvents(), event)));
         }
+        publishSnapshotChanged(chatId);
     }
 
     /**
@@ -200,6 +218,13 @@ public final class ChatActivityTracker {
                             null,
                             null,
                             prev.recentEvents()));
+        }
+        publishSnapshotChanged(chatId);
+    }
+
+    private void publishSnapshotChanged(long chatId) {
+        if (liveMonitorEventBus != null) {
+            liveMonitorEventBus.publishSnapshotChanged(chatId);
         }
     }
 

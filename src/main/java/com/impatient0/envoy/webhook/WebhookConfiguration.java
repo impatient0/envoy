@@ -4,6 +4,7 @@ import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import java.net.http.HttpClient;
 import java.time.Clock;
 import java.util.function.Supplier;
@@ -36,6 +37,12 @@ public class WebhookConfiguration {
     }
 
     @Bean
+    @ConditionalOnMissingBean(ConnectorActivityCache.class)
+    public ConnectorActivityCache connectorActivityCache(Clock clock) {
+        return new ConnectorActivityCache(clock);
+    }
+
+    @Bean
     @Lazy
     @ConditionalOnMissingBean(CadenceWebhookHandler.class)
     public IncomingBurstSettler cadenceWebhookHandler(
@@ -44,6 +51,8 @@ public class WebhookConfiguration {
             ObjectProvider<PolicyCatalogProvider> policyCatalogProvider,
             ObjectProvider<ContactSettingsService> contactSettingsServiceProvider,
             ObjectProvider<DialogActorCoordinator> actorCoordinatorProvider,
+            ObjectProvider<ConnectorActivityCache> connectorActivityCacheProvider,
+            ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider,
             Clock clock) {
         // ADR 0005 §1: Read hot-reloadable burst_settle bounds from config/policies.yaml unless
         // an explicit envoy.webhook.burst-settle override is configured (e.g., fast loopback tests).
@@ -71,7 +80,9 @@ public class WebhookConfiguration {
                     if (coordinator != null) {
                         coordinator.cancelIfPreemptible(chatId);
                     }
-                });
+                },
+                connectorActivityCacheProvider.getIfAvailable(),
+                liveMonitorEventBusProvider.getIfAvailable());
     }
 
     @Bean
