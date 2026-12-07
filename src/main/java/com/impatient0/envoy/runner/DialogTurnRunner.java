@@ -1086,6 +1086,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     policy,
                     effectiveUnreadCount,
                     daemonInChat,
+                    latest.settleElapsedSec(),
                     readResponse,
                     activePeerMessages,
                     allBurstMessages,
@@ -1381,6 +1382,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     policy,
                     effectiveUnreadCount,
                     daemonInChat,
+                    null,
                     readResponse,
                     activePeerMessages,
                     burstMessages,
@@ -1585,6 +1587,7 @@ public final class DialogTurnRunner implements TurnHandler {
             ResolvedPolicy policy,
             int effectiveUnreadCount,
             boolean daemonInChat,
+            Double settleElapsedSec,
             ReadChatResponse readResponse,
             List<MessageRecord> activePeerMessages,
             List<WebhookBurstMessage> burstMessages,
@@ -1609,9 +1612,16 @@ public final class DialogTurnRunner implements TurnHandler {
         double offlineSec = focusPacingEngine.sampleOfflineDelaySec(policy, chatId, clock.instant());
         // Cadence Protocol v1.3 / ADR 0005 §3: Overlap in-chat LLM latency with char-scaled read beat + pre-send typing.
         Boolean startTyping = daemonInChat ? Boolean.TRUE : null;
-        Double typingDelaySec = daemonInChat
-                ? focusPacingEngine.computeInChatReadBeatSec(countUnreadPeerChars(activePeerMessages, burstMessages))
-                : null;
+        Double typingDelaySec = null;
+        if (daemonInChat) {
+            double computedReadBeat = focusPacingEngine.computeInChatReadBeatSec(
+                    countUnreadPeerChars(activePeerMessages, burstMessages));
+            if (settleElapsedSec != null && Double.isFinite(settleElapsedSec) && settleElapsedSec > 0.0) {
+                // ADR 0005 §1, §3: Credit in-chat burst_settle elapsed wait against read_beat down to a 0.5s floor.
+                computedReadBeat = Math.max(0.5, computedReadBeat - settleElapsedSec);
+            }
+            typingDelaySec = computedReadBeat;
+        }
         try {
             dialogClient.markAsRead(upToMsgId, headroomSec, offlineSec, startTyping, typingDelaySec);
             return new EarlyReadResult(EarlyReadOutcome.SENT, typingDelaySec);

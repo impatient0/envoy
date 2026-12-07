@@ -71,7 +71,8 @@ public final class PolicyYamlSerializer {
                         formatDuration(d.burstSettle().baseMin()),
                         formatDuration(d.burstSettle().baseMax()),
                         formatDuration(d.burstSettle().typingExtend()),
-                        formatDuration(d.burstSettle().maxWait())),
+                        formatDuration(d.burstSettle().maxWait()),
+                        formatDuration(d.burstSettle().mediaGrace())),
                 new PoliciesConfigYaml.FocusYaml(
                         formatDuration(d.focus().halfLife()),
                         d.focus().peerMessageBoost(),

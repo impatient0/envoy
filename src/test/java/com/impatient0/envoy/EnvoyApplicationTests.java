@@ -129,6 +129,7 @@ class EnvoyApplicationTests {
         assertThat(policyDefaults.burstSettle().baseMax()).isEqualTo(Duration.ofMillis(2500));
         assertThat(policyDefaults.burstSettle().typingExtend()).isEqualTo(Duration.ofSeconds(4));
         assertThat(policyDefaults.burstSettle().maxWait()).isEqualTo(Duration.ofSeconds(20));
+        assertThat(policyDefaults.burstSettle().mediaGrace()).isEqualTo(Duration.ofMillis(2500));
         assertThat(policyDefaults.focus().halfLife()).isEqualTo(Duration.ofSeconds(150));
         assertThat(policyDefaults.focus().peerMessageBoost()).isEqualTo(0.10);
         assertThat(policyDefaults.focus().earlyReadHeadroom()).isEqualTo(Duration.ofSeconds(45));

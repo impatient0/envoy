@@ -48,7 +48,8 @@ final class PoliciesConfigYaml {
             @JsonProperty("base_min") String baseMin,
             @JsonProperty("base_max") String baseMax,
             @JsonProperty("typing_extend") String typingExtend,
-            @JsonProperty("max_wait") String maxWait) {}
+            @JsonProperty("max_wait") String maxWait,
+            @JsonProperty("media_grace") String mediaGrace) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record FocusYaml(

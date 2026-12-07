@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -142,6 +143,10 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             state.typingExpiresAt = null;
 
             Duration baseDelay = sampleBaseDelay(config);
+            if (isCaptionMediaType(payload.message().mediaType())) {
+                // ADR 0005 §1: Give caption-prone media (photo/video/document) extra settle grace for follow-up text.
+                baseDelay = baseDelay.plus(config.mediaGrace());
+            }
             if (state.activeBurst == null) {
                 long gen = ++state.generation;
                 Instant maxDeadline = now.plus(config.maxWait());
@@ -380,7 +385,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             state.activeBurst = null;
             state.typingExpiresAt = null;
             cancelTimerLocked(state);
-            return Optional.of(buildSettledPayload(burst));
+            return Optional.of(buildSettledPayload(burst, clock.instant()));
         }
     }
 
@@ -451,7 +456,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             state.activeBurst = null;
             state.typingExpiresAt = null;
             state.pendingTimer = null;
-            settled = buildSettledPayload(burst);
+            settled = buildSettledPayload(burst, clock.instant());
         }
         dispatchSettled(chatId, settled);
     }
@@ -466,8 +471,10 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
         }
     }
 
-    private static IncomingBurstWebhookPayload buildSettledPayload(PendingBurst burst) {
+    private static IncomingBurstWebhookPayload buildSettledPayload(PendingBurst burst, Instant settledAt) {
         PeerMessageWebhookPayload latest = burst.latestPayload;
+        long elapsedMillis = Math.max(0L, Duration.between(burst.latestArrival, settledAt).toMillis());
+        double settleElapsedSec = elapsedMillis / 1000.0;
         return new IncomingBurstWebhookPayload(
                 "peer_message",
                 latest.chatId(),
@@ -477,7 +484,18 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
                 List.copyOf(burst.messagesById.values()),
                 burst.latestAbortedDraft,
                 latest.daemonInChat(),
-                latest.lastDaemonInChatAt());
+                latest.lastDaemonInChatAt(),
+                settleElapsedSec);
+    }
+
+    private static boolean isCaptionMediaType(String mediaType) {
+        if (mediaType == null || mediaType.isBlank()) {
+            return false;
+        }
+        return switch (mediaType.trim().toLowerCase(Locale.ROOT)) {
+            case "photo", "video", "document" -> true;
+            default -> false;
+        };
     }
 
     private void rescheduleLocked(
