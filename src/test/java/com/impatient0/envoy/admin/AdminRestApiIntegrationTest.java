@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -277,6 +278,70 @@ class AdminRestApiIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("draft_not_found"));
+    }
+
+    @Test
+    void favoriteContactsPersistOrderDeduplicateValidateAndExposeInContactsList() throws Exception {
+        // Initially empty
+        mockMvc.perform(get("/admin/api/contacts/favorites")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_ids").isEmpty());
+
+        // Set ordered favorites (including duplicate & unconfigured chat ID 9902)
+        mockMvc.perform(put("/admin/api/contacts/favorites")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"chat_ids\":[9902, 5501, 9902]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_ids[0]").value(9902))
+                .andExpect(jsonPath("$.chat_ids[1]").value(5501))
+                .andExpect(jsonPath("$.chat_ids.length()").value(2));
+
+        // Returned in GET /admin/api/contacts without creating a chat_settings row for 9902
+        mockMvc.perform(get("/admin/api/contacts")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.favorite_chat_ids[0]").value(9902))
+                .andExpect(jsonPath("$.favorite_chat_ids[1]").value(5501))
+                .andExpect(jsonPath("$.contacts[?(@.chat_id==9902)]").isEmpty());
+
+        // include_unconfigured=true on the admin endpoint degrades gracefully when tg-cadence is unavailable
+        mockMvc.perform(get("/admin/api/contacts")
+                        .param("include_unconfigured", "true")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.favorite_chat_ids[0]").value(9902));
+
+        // Reorder favorites
+        mockMvc.perform(put("/admin/api/contacts/favorites")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"chat_ids\":[5501, 9902]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_ids[0]").value(5501))
+                .andExpect(jsonPath("$.chat_ids[1]").value(9902));
+
+        // Validation rejects non-positive chat_id and missing chat_ids
+        mockMvc.perform(put("/admin/api/contacts/favorites")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"chat_ids\":[5501, 0]}"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(put("/admin/api/contacts/favorites")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest());
+
+        // Clear all favorites
+        mockMvc.perform(put("/admin/api/contacts/favorites")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"chat_ids\":[]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_ids").isEmpty());
     }
 
     private static String extractCookieValue(String setCookieHeader) {

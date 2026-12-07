@@ -136,6 +136,7 @@ export interface ContactSummary {
   autonomy_paused_reason?: string | null;
   paused_at?: string | null;
   unread_count?: number | null;
+  last_message_at?: number | null;
   availability_windows: string[];
   allow_emergency_quiet_hours_bypass: boolean;
   instructions_override?: string[] | null;
@@ -144,6 +145,11 @@ export interface ContactSummary {
 
 export interface ContactListResponse {
   contacts: ContactSummary[];
+  favorite_chat_ids?: number[];
+}
+
+export interface FavoriteContactsResponse {
+  chat_ids: number[];
 }
 
 export interface ContactDetailResponse {

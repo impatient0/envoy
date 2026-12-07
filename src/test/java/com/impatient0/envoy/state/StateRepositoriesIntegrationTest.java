@@ -64,6 +64,9 @@ class StateRepositoriesIntegrationTest {
     @Autowired
     private PolicyOverrideRepository policyOverrides;
 
+    @Autowired
+    private AdminContactFavoriteRepository contactFavorites;
+
     @Test
     void flywayCreatesAllOperationalTables() {
         List<String> tables = jdbi.withHandle(handle -> handle.createQuery("""
@@ -75,6 +78,7 @@ class StateRepositoriesIntegrationTest {
                 .list());
 
         assertThat(tables).containsExactly(
+                "admin_contact_favorites",
                 "chat_settings",
                 "directives",
                 "honcho_watermarks",
@@ -85,6 +89,23 @@ class StateRepositoriesIntegrationTest {
                 "shadow_drafts",
                 "surfaced_aborts",
                 "turn_telemetry");
+    }
+
+    @Test
+    void adminContactFavoritesReplaceAllPreservesOrderAndClears() {
+        Instant t1 = Instant.parse("2026-12-07T00:00:00Z");
+        Instant t2 = Instant.parse("2026-12-07T00:05:00Z");
+
+        assertThat(contactFavorites.findAllChatIdsOrdered()).isEmpty();
+
+        contactFavorites.replaceAll(List.of(3003L, 1001L, 2002L), t1);
+        assertThat(contactFavorites.findAllChatIdsOrdered()).containsExactly(3003L, 1001L, 2002L);
+
+        contactFavorites.replaceAll(List.of(2002L, 3003L), t2);
+        assertThat(contactFavorites.findAllChatIdsOrdered()).containsExactly(2002L, 3003L);
+
+        contactFavorites.replaceAll(List.of(), t2);
+        assertThat(contactFavorites.findAllChatIdsOrdered()).isEmpty();
     }
 
     @Test

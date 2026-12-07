@@ -120,10 +120,10 @@ public class ContactControlService {
         PolicyMode filterMode = (mode == null || mode.isBlank()) ? null : PolicyMode.fromYaml(mode);
 
         Map<Long, InboxDialogSummary> dialogsByChatId = Map.of();
-        if (includeUnconfigured) {
-            dialogsByChatId = fetchVisibleDialogsAndReconcile();
-        } else if (enrichMetadata) {
+        if (enrichMetadata) {
             dialogsByChatId = fetchVisibleDialogsBestEffort();
+        } else if (includeUnconfigured) {
+            dialogsByChatId = fetchVisibleDialogsAndReconcile();
         }
 
         // Load chat_settings after reconciliation so any auto-unpaused chat is reflected immediately.
@@ -159,7 +159,11 @@ public class ContactControlService {
                     activeModeOverride,
                     dialog == null
                             ? null
-                            : new DialogMetadata(dialog.displayName(), dialog.username(), dialog.unreadCount())));
+                            : new DialogMetadata(
+                                    dialog.displayName(),
+                                    dialog.username(),
+                                    dialog.unreadCount(),
+                                    dialog.lastMessageAt())));
         }
         return List.copyOf(summaries);
     }
@@ -367,7 +371,11 @@ public class ContactControlService {
                 contactSettingsService.reconcileHumanMessage(
                         chatId, Instant.ofEpochSecond(response.lastHumanMessageAt()));
             }
-            return new DialogMetadata(response.displayName(), response.username(), response.unreadCount());
+            Long lastMessageAt = !response.messages().isEmpty()
+                    ? response.messages().getLast().timestamp()
+                    : response.lastHumanMessageAt();
+            return new DialogMetadata(
+                    response.displayName(), response.username(), response.unreadCount(), lastMessageAt);
         } catch (RuntimeException ex) {
             log.warn(
                     "Best-effort /mcp/ro read_chat metadata enrichment failed for chat_id={}: {}",
@@ -436,13 +444,14 @@ public class ContactControlService {
                 settings.autonomyPausedReason(),
                 settings.pausedAt(),
                 dialog == null ? null : dialog.unreadCount(),
+                dialog == null ? null : dialog.lastMessageAt(),
                 resolvedWindows,
                 resolved.allowEmergencyQuietHoursBypass(),
                 mcpOverrides.instructionsOverride(),
                 mcpOverrides.overriddenFields());
     }
 
-    private record DialogMetadata(String displayName, String username, Integer unreadCount) {}
+    private record DialogMetadata(String displayName, String username, Integer unreadCount, Long lastMessageAt) {}
 
     private static List<String> normalizeFilterTags(Collection<String> rawTags) {
         if (rawTags == null || rawTags.isEmpty()) {
@@ -478,6 +487,7 @@ public class ContactControlService {
             @JsonProperty("autonomy_paused_reason") String autonomyPausedReason,
             @JsonProperty("paused_at") Instant pausedAt,
             @JsonProperty("unread_count") Integer unreadCount,
+            @JsonProperty("last_message_at") Long lastMessageAt,
             @JsonProperty("availability_windows") List<String> availabilityWindows,
             @JsonProperty("allow_emergency_quiet_hours_bypass") boolean allowEmergencyQuietHoursBypass,
             @JsonProperty("instructions_override") List<String> instructionsOverride,

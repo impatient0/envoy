@@ -8,16 +8,21 @@ import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.LastPromptSnapshot;
+import com.impatient0.envoy.state.AdminContactFavoriteRepository;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
+import java.time.Clock;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -38,13 +43,17 @@ public class AdminContactsController {
     private final PolicyOverrideService policyOverrideService;
     private final HonchoPeerIdResolver honchoPeerIdResolver;
     private final LastPromptSnapshotStore promptSnapshotStore;
+    private final AdminContactFavoriteRepository favoriteRepository;
+    private final Clock clock;
 
     public AdminContactsController(
             ContactControlService contactControlService,
             ContactSettingsService contactSettingsService,
             PolicyOverrideService policyOverrideService,
             ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider,
-            ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider) {
+            ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
+            ObjectProvider<AdminContactFavoriteRepository> favoriteRepositoryProvider,
+            ObjectProvider<Clock> clockProvider) {
         this.contactControlService = Objects.requireNonNull(
                 contactControlService, "contactControlService must not be null");
         this.contactSettingsService = Objects.requireNonNull(
@@ -57,6 +66,12 @@ public class AdminContactsController {
         this.promptSnapshotStore = promptSnapshotStoreProvider == null
                 ? null
                 : promptSnapshotStoreProvider.getIfAvailable();
+        this.favoriteRepository = favoriteRepositoryProvider == null
+                ? null
+                : favoriteRepositoryProvider.getIfAvailable();
+        this.clock = clockProvider == null
+                ? Clock.systemUTC()
+                : clockProvider.getIfAvailable(Clock::systemUTC);
     }
 
     @GetMapping
@@ -65,8 +80,39 @@ public class AdminContactsController {
             @RequestParam(value = "mode", required = false) String mode,
             @RequestParam(value = "paused_only", defaultValue = "false") boolean pausedOnly,
             @RequestParam(value = "include_unconfigured", defaultValue = "false") boolean includeUnconfigured) {
+        List<Long> favoriteChatIds = favoriteRepository == null
+                ? List.of()
+                : favoriteRepository.findAllChatIdsOrdered();
         return new ContactListResponse(
-                contactControlService.listContacts(tags, mode, pausedOnly, includeUnconfigured, true));
+                contactControlService.listContacts(tags, mode, pausedOnly, includeUnconfigured, true),
+                favoriteChatIds);
+    }
+
+    @GetMapping("/favorites")
+    public FavoriteContactsResponse getFavorites() {
+        List<Long> favoriteChatIds = favoriteRepository == null
+                ? List.of()
+                : favoriteRepository.findAllChatIdsOrdered();
+        return new FavoriteContactsResponse(favoriteChatIds);
+    }
+
+    @PutMapping("/favorites")
+    public FavoriteContactsResponse replaceFavorites(@RequestBody(required = false) FavoriteContactsRequest request) {
+        if (request == null || request.chatIds() == null) {
+            throw new IllegalArgumentException("chat_ids must be provided");
+        }
+        Set<Long> deduplicated = new LinkedHashSet<>();
+        for (Long chatId : request.chatIds()) {
+            if (chatId == null || chatId <= 0) {
+                throw new IllegalArgumentException("All chat_ids entries must be positive integers");
+            }
+            deduplicated.add(chatId);
+        }
+        List<Long> ordered = List.copyOf(deduplicated);
+        if (favoriteRepository != null) {
+            favoriteRepository.replaceAll(ordered, clock.instant());
+        }
+        return new FavoriteContactsResponse(ordered);
     }
 
     @GetMapping("/{chatId}")
@@ -140,7 +186,17 @@ public class AdminContactsController {
     }
 
     public record ContactListResponse(
-            @JsonProperty("contacts") List<ContactControlService.ContactSummary> contacts) {}
+            @JsonProperty("contacts") List<ContactControlService.ContactSummary> contacts,
+            @JsonProperty("favorite_chat_ids") List<Long> favoriteChatIds) {
+
+        public ContactListResponse(List<ContactControlService.ContactSummary> contacts) {
+            this(contacts, List.of());
+        }
+    }
+
+    public record FavoriteContactsRequest(@JsonProperty("chat_ids") List<Long> chatIds) {}
+
+    public record FavoriteContactsResponse(@JsonProperty("chat_ids") List<Long> chatIds) {}
 
     public record ContactDetailResponse(
             @JsonProperty("contact") ContactControlService.ContactSummary contact,

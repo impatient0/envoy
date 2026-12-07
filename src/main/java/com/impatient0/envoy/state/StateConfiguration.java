@@ -119,6 +119,11 @@ public class StateConfiguration {
     }
 
     @Bean
+    public AdminContactFavoriteRepository adminContactFavoriteRepository(Jdbi jdbi) {
+        return jdbi.onDemand(AdminContactFavoriteRepository.class);
+    }
+
+    @Bean
     @ConditionalOnMissingBean(PolicyOverrideService.class)
     public PolicyOverrideService policyOverrideService(
             PolicyCatalogProvider policyCatalogProvider,

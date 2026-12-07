@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 
 export interface SelectOption {
@@ -16,6 +16,7 @@ export interface SelectProps {
   size?: 'sm' | 'md';
   id?: string;
   ariaLabel?: string;
+  icon?: ReactNode;
   className?: string;
 }
 
@@ -32,6 +33,7 @@ export function Select({
   size = 'md',
   id,
   ariaLabel,
+  icon,
   className = '',
 }: SelectProps) {
   const [open, setOpen] = useState(false);
@@ -133,12 +135,19 @@ export function Select({
           heightClass,
         ].join(' ')}
       >
-        <span className="truncate">
-          {selectedOption ? (
-            selectedOption.label
-          ) : (
-            <span className="text-[var(--ink-muted)]">{placeholder}</span>
-          )}
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+          {icon ? (
+            <span className="shrink-0 text-[var(--ink-muted)] inline-flex items-center">
+              {icon}
+            </span>
+          ) : null}
+          <span className="truncate">
+            {selectedOption ? (
+              selectedOption.label
+            ) : (
+              <span className="text-[var(--ink-muted)]">{placeholder}</span>
+            )}
+          </span>
         </span>
         <ChevronDown
           className={[
