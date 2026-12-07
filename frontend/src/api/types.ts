@@ -595,6 +595,15 @@ export interface TurnDecisionSummary {
   created_at?: string | null;
 }
 
+export type TurnEventKind = 'interruption' | 'error';
+
+export interface TurnEvent {
+  kind: TurnEventKind;
+  code: string;
+  message: string;
+  at: string;
+}
+
 export interface OutboundJobRecord {
   job_id: string;
   chat_id: number;
@@ -654,6 +663,8 @@ export interface ActiveChatSummary {
   last_noop_at?: string | null;
   last_error?: string | null;
   last_error_at?: string | null;
+  last_interruption?: string | null;
+  last_interruption_at?: string | null;
 }
 
 export interface GlobalLiveSummaryResponse {
@@ -687,11 +698,14 @@ export interface ContactLiveSnapshot {
   pending_drafts: PendingDraftSummary[];
   active_directives: ActiveDirectiveSummary[];
   recent_decisions: TurnDecisionSummary[];
+  recent_events?: TurnEvent[];
   prompt_snapshot_available: boolean;
   last_noop_reason?: string | null;
   last_noop_at?: string | null;
   last_error?: string | null;
   last_error_at?: string | null;
+  last_interruption?: string | null;
+  last_interruption_at?: string | null;
   connector: ConnectorLiveState;
 }
 

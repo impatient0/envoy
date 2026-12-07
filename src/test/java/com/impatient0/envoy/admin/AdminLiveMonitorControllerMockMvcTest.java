@@ -213,7 +213,9 @@ class AdminLiveMonitorControllerMockMvcTest {
                 null,
                 null,
                 null,
-                null);
+                null,
+                "Preempted by newer peer message",
+                NOW.minusSeconds(5));
 
         when(liveContactService.getGlobalLiveSummary()).thenReturn(
                 new LiveContactService.GlobalLiveSummary(NOW, List.of(activeChat), List.of(wake), List.of(draft)));
@@ -225,6 +227,7 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.active_chats[0].chat_id").value(201))
                 .andExpect(jsonPath("$.active_chats[0].active_phase.phase").value("CALLING_LLM"))
                 .andExpect(jsonPath("$.active_chats[0].active_phase.round").value(2))
+                .andExpect(jsonPath("$.active_chats[0].last_interruption").value("Preempted by newer peer message"))
                 .andExpect(jsonPath("$.pending_wakes[0].quiet_hours_clamped").value(true))
                 .andExpect(jsonPath("$.pending_drafts[0].draft_id").value("draft-1"));
 
@@ -259,7 +262,10 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.connector.reachable").value(true))
                 .andExpect(jsonPath("$.connector.active_outbound_job.job_id").value("job-9"))
                 .andExpect(jsonPath("$.connector.last_aborted_draft.job_id").value("job-8"))
-                .andExpect(jsonPath("$.recent_decisions[0].terminal_action").value("send_message"));
+                .andExpect(jsonPath("$.recent_decisions[0].terminal_action").value("send_message"))
+                .andExpect(jsonPath("$.last_interruption").value("Preempted by newer peer message"))
+                .andExpect(jsonPath("$.recent_events[0].kind").value("interruption"))
+                .andExpect(jsonPath("$.recent_events[0].code").value("peer_preempted"));
 
         // Connector unreachable still returns 200 OK with connector.reachable = false
         LiveContactService.ContactLiveSnapshot degradedLive = sampleLiveSnapshot(
@@ -592,11 +598,18 @@ class AdminLiveMonitorControllerMockMvcTest {
                 List.of(new LiveContactService.TurnDecisionSummary(
                         1L, "sess-" + chatId, "friend", "kimi-k3", "5m", "send_message",
                         200, 30, 0, 150, 0, 1, 0.002, 0.2, 450L, 0.65, 18.0, "normal", 0.55, false, NOW)),
+                List.of(new ChatActivityTracker.TurnEvent(
+                        ChatActivityTracker.TurnEventKind.INTERRUPTION,
+                        "peer_preempted",
+                        "Preempted by newer peer message",
+                        NOW.minusSeconds(5))),
                 true,
                 null,
                 null,
                 null,
                 null,
+                "Preempted by newer peer message",
+                NOW.minusSeconds(5),
                 connector);
     }
 }

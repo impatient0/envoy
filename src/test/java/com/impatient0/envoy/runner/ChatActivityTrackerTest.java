@@ -97,6 +97,58 @@ class ChatActivityTrackerTest {
     }
 
     @Test
+    void recordsInterruptionsAndErrorsInBoundedRingBufferAndClearsUnresolvedBannersOnCleanCompletion() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-01T12:00:00Z"));
+        ChatActivityTracker tracker = new ChatActivityTracker(clock);
+
+        Instant tNoop = clock.instant();
+        tracker.recordNoop(202L, "nothing_to_say", tNoop);
+
+        clock.advance(Duration.ofSeconds(5));
+        Instant tInt1 = clock.instant();
+        tracker.recordInterruption(202L, "peer_preempted", "Preempted by newer peer message", tInt1);
+
+        clock.advance(Duration.ofSeconds(5));
+        Instant tErr1 = clock.instant();
+        tracker.recordError(202L, "turn_error", "LLM 502", tErr1);
+
+        ChatActivityTracker.ChatActivity mid = tracker.findByChatId(202L).orElseThrow();
+        assertThat(mid.lastInterruption()).isEqualTo("Preempted by newer peer message");
+        assertThat(mid.lastInterruptionAt()).isEqualTo(tInt1);
+        assertThat(mid.lastError()).isEqualTo("LLM 502");
+        assertThat(mid.lastErrorAt()).isEqualTo(tErr1);
+        assertThat(mid.lastNoopReason()).isEqualTo("nothing_to_say");
+        assertThat(mid.recentEvents()).containsExactly(
+                new ChatActivityTracker.TurnEvent(
+                        ChatActivityTracker.TurnEventKind.ERROR, "turn_error", "LLM 502", tErr1),
+                new ChatActivityTracker.TurnEvent(
+                        ChatActivityTracker.TurnEventKind.INTERRUPTION,
+                        "peer_preempted",
+                        "Preempted by newer peer message",
+                        tInt1));
+
+        // Clean turn completion clears unresolved banners while keeping recent_events and last_noop intact.
+        tracker.clearUnresolvedAlerts(202L);
+        ChatActivityTracker.ChatActivity cleared = tracker.findByChatId(202L).orElseThrow();
+        assertThat(cleared.lastError()).isNull();
+        assertThat(cleared.lastErrorAt()).isNull();
+        assertThat(cleared.lastInterruption()).isNull();
+        assertThat(cleared.lastInterruptionAt()).isNull();
+        assertThat(cleared.lastNoopReason()).isEqualTo("nothing_to_say");
+        assertThat(cleared.recentEvents()).hasSize(2);
+
+        // Ring buffer is capped at DEFAULT_MAX_RECENT_EVENTS (10), keeping newest-first.
+        for (int i = 0; i < 12; i++) {
+            clock.advance(Duration.ofSeconds(1));
+            tracker.recordInterruption(202L, "peer_preempted", "burst-" + i, clock.instant());
+        }
+        ChatActivityTracker.ChatActivity capped = tracker.findByChatId(202L).orElseThrow();
+        assertThat(capped.recentEvents()).hasSize(ChatActivityTracker.DEFAULT_MAX_RECENT_EVENTS);
+        assertThat(capped.recentEvents().getFirst().message()).isEqualTo("burst-11");
+        assertThat(capped.recentEvents().getLast().message()).isEqualTo("burst-2");
+    }
+
+    @Test
     void rejectsNonPositiveMaxEntries() {
         assertThatThrownBy(() -> new ChatActivityTracker(0, Clock.systemUTC()))
                 .isInstanceOf(IllegalArgumentException.class);

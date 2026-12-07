@@ -292,6 +292,84 @@ describe('LiveMonitorTab', () => {
     fireEvent.click(screen.getByRole('button', { name: /Force Wake/i }));
     expect(await screen.findByText('turn_already_running')).toBeTruthy();
   });
+
+  it('renders amber last_interruption banner and interleaves recent_events into Recent Turn Events capped at 15', async () => {
+    const decisions = Array.from({ length: 10 }, (_, idx) => ({
+      id: 100 + idx,
+      terminal_action: `decision_action_${idx}`,
+      input_tokens: 1000,
+      output_tokens: 100,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 500,
+      reasoning_tokens: 0,
+      tool_rounds: 1,
+      latency_ms: 200,
+      created_at: `2026-12-07T00:${String(10 - idx).padStart(2, '0')}:00Z`,
+    }));
+
+    const events = [
+      {
+        kind: 'interruption' as const,
+        code: 'peer_preempted',
+        message: 'Preempted by newer peer message',
+        at: '2026-12-07T00:15:00Z',
+      },
+      {
+        kind: 'error' as const,
+        code: 'turn_error',
+        message: 'IllegalStateException: upstream 502',
+        at: '2026-12-07T00:08:30Z',
+      },
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        kind: 'interruption' as const,
+        code: `extra_code_${idx}`,
+        message: `Extra interruption ${idx}`,
+        at: `2026-12-07T00:00:${String(50 - idx).padStart(2, '0')}Z`,
+      })),
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/admin/api/contacts/100042/live')) {
+        return jsonResponse({
+          ...SAMPLE_LIVE,
+          last_error: 'IllegalStateException: upstream 502',
+          last_error_at: '2026-12-07T00:08:30Z',
+          last_interruption: 'Preempted by newer peer message',
+          last_interruption_at: '2026-12-07T00:15:00Z',
+          recent_decisions: decisions,
+          recent_events: events,
+        });
+      }
+      if (url.includes('/admin/api/contacts/100042/messages')) {
+        return jsonResponse(SAMPLE_MESSAGES);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const { container } = render(
+      <LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />,
+    );
+
+    expect(await screen.findByText('Recent Turn Events')).toBeTruthy();
+    expect(screen.getByText(/Last turn error/i)).toBeTruthy();
+    expect(screen.getByText(/Last turn interruption/i)).toBeTruthy();
+
+    // Amber interruption banner uses warn tokens, distinct from danger error banner.
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts.some((el) => el.className.includes('var(--warn-bg)') && el.textContent?.includes('Last turn interruption'))).toBe(true);
+    expect(alerts.some((el) => el.className.includes('var(--danger-bg)') && el.textContent?.includes('Last turn error'))).toBe(true);
+
+    // Timeline interleaves newest-first (20 total -> capped at 15 visible entries).
+    const timelineList = container.querySelector('.divide-y');
+    expect(timelineList).toBeTruthy();
+    expect(timelineList!.children.length).toBe(15);
+    expect(timelineList!.children[0]!.textContent).toContain('peer_preempted');
+    expect(timelineList!.children[1]!.textContent).toContain('decision_action_0');
+    expect(timelineList!.children[3]!.textContent).toContain('turn_error');
+    // Oldest entries beyond 15 are excluded.
+    expect(screen.queryByText('Extra interruption 7')).toBeNull();
+  });
 });
 
 describe('ContactsPage & OverviewPage live integration', () => {

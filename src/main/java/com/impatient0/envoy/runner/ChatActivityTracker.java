@@ -2,9 +2,12 @@ package com.impatient0.envoy.runner;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonValue;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -12,15 +15,17 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Thread-safe bounded in-memory tracker for live per-{@code chat_id} turn phases, last {@code noop}
- * reasons, and last turn error/cancellation messages (ADR 0009 §3).
+ * reasons, unresolved error/interruption banners, and bounded per-chat {@code recent_events} history
+ * (ADR 0009 §3, ADR 0010 §2).
  *
- * <p>Historical {@code noop}/error entries use a bounded LRU map (default cap {@code 200}, matching
- * {@link LastPromptSnapshotStore}), while active turn phases live separately until cleared in
+ * <p>Historical {@code noop}/error/interruption entries use a bounded LRU map (default cap {@code 200},
+ * matching {@link LastPromptSnapshotStore}), while active turn phases live separately until cleared in
  * {@code finally} so long-running turns are never evicted by background traffic.
  */
 public final class ChatActivityTracker {
 
     public static final int DEFAULT_MAX_ENTRIES = 200;
+    public static final int DEFAULT_MAX_RECENT_EVENTS = 10;
 
     private final int maxEntries;
     private final Clock clock;
@@ -99,18 +104,27 @@ public final class ChatActivityTracker {
                             normalized,
                             effectiveAt,
                             prev == null ? null : prev.lastError(),
-                            prev == null ? null : prev.lastErrorAt()));
+                            prev == null ? null : prev.lastErrorAt(),
+                            prev == null ? null : prev.lastInterruption(),
+                            prev == null ? null : prev.lastInterruptionAt(),
+                            prev == null ? List.of() : prev.recentEvents()));
         }
     }
 
     public void recordError(long chatId, String errorMessage, Instant at) {
+        recordError(chatId, "turn_error", errorMessage, at);
+    }
+
+    public void recordError(long chatId, String code, String errorMessage, Instant at) {
         if (chatId <= 0) {
             return;
         }
         Instant effectiveAt = at != null ? at : clock.instant();
+        String normalizedCode = (code == null || code.isBlank()) ? "turn_error" : code.strip();
         String normalized = (errorMessage == null || errorMessage.isBlank())
                 ? "Unhandled turn error"
                 : errorMessage.strip();
+        TurnEvent event = new TurnEvent(TurnEventKind.ERROR, normalizedCode, normalized, effectiveAt);
         synchronized (this) {
             ChatHistoryEntry prev = history.get(chatId);
             history.put(
@@ -119,8 +133,87 @@ public final class ChatActivityTracker {
                             prev == null ? null : prev.lastNoopReason(),
                             prev == null ? null : prev.lastNoopAt(),
                             normalized,
-                            effectiveAt));
+                            effectiveAt,
+                            prev == null ? null : prev.lastInterruption(),
+                            prev == null ? null : prev.lastInterruptionAt(),
+                            prependRecentEvent(prev == null ? null : prev.recentEvents(), event)));
         }
+    }
+
+    /**
+     * Records a benign turn interruption (peer preemption, operator cancel, shutdown, human takeover)
+     * into both the unresolved {@code last_interruption} banner and the bounded {@code recent_events}
+     * ring buffer (ADR 0010 §2).
+     */
+    public void recordInterruption(long chatId, String code, String message, Instant at) {
+        if (chatId <= 0) {
+            return;
+        }
+        Instant effectiveAt = at != null ? at : clock.instant();
+        String normalizedCode = (code == null || code.isBlank()) ? "interrupted" : code.strip();
+        String normalizedMessage = (message == null || message.isBlank())
+                ? "Turn interrupted"
+                : message.strip();
+        TurnEvent event = new TurnEvent(
+                TurnEventKind.INTERRUPTION, normalizedCode, normalizedMessage, effectiveAt);
+        synchronized (this) {
+            ChatHistoryEntry prev = history.get(chatId);
+            history.put(
+                    chatId,
+                    new ChatHistoryEntry(
+                            prev == null ? null : prev.lastNoopReason(),
+                            prev == null ? null : prev.lastNoopAt(),
+                            prev == null ? null : prev.lastError(),
+                            prev == null ? null : prev.lastErrorAt(),
+                            normalizedMessage,
+                            effectiveAt,
+                            prependRecentEvent(prev == null ? null : prev.recentEvents(), event)));
+        }
+    }
+
+    /**
+     * Clears unresolved top-level {@code last_error} and {@code last_interruption} banners once a
+     * subsequent turn completes cleanly, while preserving {@code recent_events} history (ADR 0010 §2).
+     */
+    public void clearUnresolvedAlerts(long chatId) {
+        if (chatId <= 0) {
+            return;
+        }
+        synchronized (this) {
+            ChatHistoryEntry prev = history.get(chatId);
+            if (prev == null) {
+                return;
+            }
+            if (prev.lastError() == null
+                    && prev.lastErrorAt() == null
+                    && prev.lastInterruption() == null
+                    && prev.lastInterruptionAt() == null) {
+                return;
+            }
+            history.put(
+                    chatId,
+                    new ChatHistoryEntry(
+                            prev.lastNoopReason(),
+                            prev.lastNoopAt(),
+                            null,
+                            null,
+                            null,
+                            null,
+                            prev.recentEvents()));
+        }
+    }
+
+    private static List<TurnEvent> prependRecentEvent(List<TurnEvent> existing, TurnEvent event) {
+        // ADR 0010 §2: Bounded per-chat in-memory ring buffer (cap 10), stored newest-first.
+        List<TurnEvent> next = new ArrayList<>(
+                Math.min(DEFAULT_MAX_RECENT_EVENTS, (existing == null ? 0 : existing.size()) + 1));
+        next.add(event);
+        if (existing != null) {
+            for (int i = 0; i < existing.size() && next.size() < DEFAULT_MAX_RECENT_EVENTS; i++) {
+                next.add(existing.get(i));
+            }
+        }
+        return List.copyOf(next);
     }
 
     public Optional<ActiveTurnPhase> activePhase(long chatId) {
@@ -152,7 +245,10 @@ public final class ChatActivityTracker {
                 entry == null ? null : entry.lastNoopReason(),
                 entry == null ? null : entry.lastNoopAt(),
                 entry == null ? null : entry.lastError(),
-                entry == null ? null : entry.lastErrorAt()));
+                entry == null ? null : entry.lastErrorAt(),
+                entry == null ? null : entry.lastInterruption(),
+                entry == null ? null : entry.lastInterruptionAt(),
+                entry == null ? List.of() : entry.recentEvents()));
     }
 
     public synchronized int size() {
@@ -167,7 +263,33 @@ public final class ChatActivityTracker {
             String lastNoopReason,
             Instant lastNoopAt,
             String lastError,
-            Instant lastErrorAt) {}
+            Instant lastErrorAt,
+            String lastInterruption,
+            Instant lastInterruptionAt,
+            List<TurnEvent> recentEvents) {}
+
+    public enum TurnEventKind {
+        INTERRUPTION("interruption"),
+        ERROR("error");
+
+        private final String wireValue;
+
+        TurnEventKind(String wireValue) {
+            this.wireValue = wireValue;
+        }
+
+        @JsonValue
+        public String wireValue() {
+            return wireValue;
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record TurnEvent(
+            @JsonProperty("kind") TurnEventKind kind,
+            @JsonProperty("code") String code,
+            @JsonProperty("message") String message,
+            @JsonProperty("at") Instant at) {}
 
     public enum TurnPhaseKind {
         READING_CHAT,
@@ -191,5 +313,32 @@ public final class ChatActivityTracker {
             @JsonProperty("last_noop_reason") String lastNoopReason,
             @JsonProperty("last_noop_at") Instant lastNoopAt,
             @JsonProperty("last_error") String lastError,
-            @JsonProperty("last_error_at") Instant lastErrorAt) {}
+            @JsonProperty("last_error_at") Instant lastErrorAt,
+            @JsonProperty("last_interruption") String lastInterruption,
+            @JsonProperty("last_interruption_at") Instant lastInterruptionAt,
+            @JsonProperty("recent_events") List<TurnEvent> recentEvents) {
+
+        public ChatActivity {
+            recentEvents = recentEvents == null ? List.of() : List.copyOf(recentEvents);
+        }
+
+        public ChatActivity(
+                long chatId,
+                ActiveTurnPhase activePhase,
+                String lastNoopReason,
+                Instant lastNoopAt,
+                String lastError,
+                Instant lastErrorAt) {
+            this(
+                    chatId,
+                    activePhase,
+                    lastNoopReason,
+                    lastNoopAt,
+                    lastError,
+                    lastErrorAt,
+                    null,
+                    null,
+                    List.of());
+        }
+    }
 }

@@ -26,6 +26,8 @@ import type {
   ContactMessagesPage,
   LiveChatMessage,
   PendingDraftSummary,
+  TurnDecisionSummary,
+  TurnEvent,
 } from '../../api/types';
 import { useRefreshSpin } from '../../hooks/useRefreshSpin';
 import { useVisibilityInterval } from '../../hooks/useVisibilityInterval';
@@ -53,6 +55,53 @@ import {
 const POLL_INTERVAL_MS = 3000;
 const PAGE_LIMIT = 30;
 const MAX_STEERING_HINT_CHARS = 500;
+const MAX_TIMELINE_ENTRIES = 15;
+
+type TurnTimelineEntry =
+  | {
+      kind: 'decision';
+      sortMs: number;
+      key: string;
+      decision: TurnDecisionSummary;
+    }
+  | {
+      kind: 'event';
+      sortMs: number;
+      key: string;
+      event: TurnEvent;
+    };
+
+function parseTimestampMs(iso?: string | null): number {
+  if (!iso) return 0;
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function buildTurnTimeline(
+  decisions: TurnDecisionSummary[],
+  events: TurnEvent[],
+): TurnTimelineEntry[] {
+  const entries: TurnTimelineEntry[] = [];
+  events.forEach((event, idx) => {
+    entries.push({
+      kind: 'event',
+      sortMs: parseTimestampMs(event.at),
+      key: `event-${idx}-${event.at}-${event.code}`,
+      event,
+    });
+  });
+  decisions.forEach((decision, idx) => {
+    entries.push({
+      kind: 'decision',
+      sortMs: parseTimestampMs(decision.created_at),
+      key: `decision-${decision.id ?? idx}`,
+      decision,
+    });
+  });
+  // ADR 0010 §2: Interleave persisted turn_telemetry decisions and in-memory recent_events newest-first, capped at 15.
+  entries.sort((a, b) => b.sortMs - a.sortMs);
+  return entries.slice(0, MAX_TIMELINE_ENTRIES);
+}
 
 function mergeMessagesChronological(
   existing: LiveChatMessage[],
@@ -501,6 +550,11 @@ export function LiveMonitorTab({
       setDraftBusyId(null);
     }
   };
+
+  const timelineEntries = useMemo(
+    () => buildTurnTimeline(live?.recent_decisions ?? [], live?.recent_events ?? []),
+    [live?.recent_decisions, live?.recent_events],
+  );
 
   if (loading && !live) {
     return (
@@ -1001,13 +1055,13 @@ export function LiveMonitorTab({
           ) : null}
         </div>
 
-        {/* Right Column (~40%): Recent Turn Decision Log + Pending Wakes & Active Directives */}
+        {/* Right Column (~40%): Recent Turn Events + Pending Wakes & Active Directives */}
         <div className="lg:col-span-5 space-y-5">
-          {/* Recent Turn Decision Log */}
+          {/* Recent Turn Events */}
           <Card>
             <CardHeader
-              title="Recent Turn Decisions"
-              description="Last 10 recorded turns from turn_telemetry."
+              title="Recent Turn Events"
+              description="Persisted turns from turn_telemetry interleaved with recent interruptions and errors."
               actions={
                 live?.prompt_snapshot_available ? (
                   <Button
@@ -1037,6 +1091,25 @@ export function LiveMonitorTab({
                 </Banner>
               ) : null}
 
+              {live?.last_interruption ? (
+                <Banner tone="warn">
+                  <div className="flex items-start gap-2 text-xs">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-medium">
+                        Last turn interruption
+                        {live.last_interruption_at
+                          ? ` · ${formatShortTimestamp(live.last_interruption_at)}`
+                          : ''}
+                      </div>
+                      <div className="font-mono text-[11px] break-all">
+                        {live.last_interruption}
+                      </div>
+                    </div>
+                  </div>
+                </Banner>
+              ) : null}
+
               {live?.last_noop_reason ? (
                 <SubtlePanel className="p-2.5 text-xs space-y-0.5">
                   <div className="flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
@@ -1052,56 +1125,81 @@ export function LiveMonitorTab({
                 </SubtlePanel>
               ) : null}
 
-              {!live || live.recent_decisions.length === 0 ? (
+              {!live || timelineEntries.length === 0 ? (
                 <div className="py-6 text-center text-xs text-[var(--ink-muted)]">
-                  No turns recorded for this contact yet.
+                  No turns or events recorded for this contact yet.
                 </div>
               ) : (
                 <div className="divide-y divide-[var(--border-subtle)]">
-                  {live.recent_decisions.map((d, idx) => (
-                    <div key={d.id ?? idx} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <Badge
-                            tone={
-                              d.terminal_action === 'sent'
-                                ? 'ok'
-                                : d.terminal_action === 'shadow_draft'
-                                  ? 'override'
-                                  : d.terminal_action === 'escalated'
-                                    ? 'warn'
-                                    : 'neutral'
-                            }
-                          >
-                            {d.terminal_action}
-                          </Badge>
+                  {timelineEntries.map((entry) => {
+                    if (entry.kind === 'event') {
+                      const ev = entry.event;
+                      const evTone = ev.kind === 'error' ? 'danger' : 'warn';
+                      return (
+                        <div key={entry.key} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <Badge tone={evTone}>{ev.kind}</Badge>
+                              <Badge tone={evTone} mono>
+                                {ev.code}
+                              </Badge>
+                            </div>
+                            <span className="text-[11px] font-mono text-[var(--ink-muted)]">
+                              {ev.at ? formatShortTimestamp(ev.at) : '—'}
+                            </span>
+                          </div>
+                          <div className="text-xs font-mono text-[var(--ink-primary)] break-words">
+                            {ev.message}
+                          </div>
+                        </div>
+                      );
+                    }
+                    const d = entry.decision;
+                    return (
+                      <div key={entry.key} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <Badge
+                              tone={
+                                d.terminal_action === 'sent'
+                                  ? 'ok'
+                                  : d.terminal_action === 'shadow_draft'
+                                    ? 'override'
+                                    : d.terminal_action === 'escalated'
+                                      ? 'warn'
+                                      : 'neutral'
+                              }
+                            >
+                              {d.terminal_action}
+                            </Badge>
+                            <span className="text-[11px] font-mono text-[var(--ink-muted)]">
+                              {d.latency_ms}ms · {d.tool_rounds}r
+                            </span>
+                          </div>
                           <span className="text-[11px] font-mono text-[var(--ink-muted)]">
-                            {d.latency_ms}ms · {d.tool_rounds}r
+                            {d.created_at ? formatShortTimestamp(d.created_at) : '—'}
                           </span>
                         </div>
-                        <span className="text-[11px] font-mono text-[var(--ink-muted)]">
-                          {d.created_at ? formatShortTimestamp(d.created_at) : '—'}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono text-[var(--ink-muted)]">
+                          <span>
+                            cache{' '}
+                            {formatCacheHitPct(
+                              d.input_tokens,
+                              d.cache_creation_input_tokens,
+                              d.cache_read_input_tokens,
+                            )}
+                          </span>
+                          {d.focus_after !== null && d.focus_after !== undefined ? (
+                            <span>focus {d.focus_after.toFixed(2)}</span>
+                          ) : null}
+                          {d.hold_in_chat_sec !== null && d.hold_in_chat_sec !== undefined ? (
+                            <span>hold {formatDurationCompact(d.hold_in_chat_sec)}</span>
+                          ) : null}
+                          {d.pacing_dwell ? <span>dwell {d.pacing_dwell}</span> : null}
+                        </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono text-[var(--ink-muted)]">
-                        <span>
-                          cache{' '}
-                          {formatCacheHitPct(
-                            d.input_tokens,
-                            d.cache_creation_input_tokens,
-                            d.cache_read_input_tokens,
-                          )}
-                        </span>
-                        {d.focus_after !== null && d.focus_after !== undefined ? (
-                          <span>focus {d.focus_after.toFixed(2)}</span>
-                        ) : null}
-                        {d.hold_in_chat_sec !== null && d.hold_in_chat_sec !== undefined ? (
-                          <span>hold {formatDurationCompact(d.hold_in_chat_sec)}</span>
-                        ) : null}
-                        {d.pacing_dwell ? <span>dwell {d.pacing_dwell}</span> : null}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </CardBody>
