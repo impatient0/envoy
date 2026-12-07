@@ -4,7 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * Per-dialog summary item in {@code get_inbox_status} (Cadence Protocol v1.2 §5).
+ * Per-dialog summary item in {@code get_inbox_status} (Cadence Protocol v1.5 §5).
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record InboxDialogSummary(
@@ -21,4 +21,41 @@ public record InboxDialogSummary(
         @JsonProperty("last_message_at") Long lastMessageAt,
         @JsonProperty("last_message_outgoing") Boolean lastMessageOutgoing,
         @JsonProperty("last_message_origin") String lastMessageOrigin,
-        @JsonProperty("last_message_preview") String lastMessagePreview) {}
+        @JsonProperty("last_message_preview") String lastMessagePreview,
+        @JsonProperty("volume_chars") Long volumeChars,
+        @JsonProperty("volume_min_msg_id") Long volumeMinMsgId) {
+
+    public InboxDialogSummary(
+            long chatId,
+            String displayName,
+            String username,
+            String onlineStatus,
+            Long lastSeen,
+            boolean isTyping,
+            int unreadCount,
+            boolean hasPendingOutbound,
+            boolean humanActiveInChatRecently,
+            Long lastHumanMessageAt,
+            Long lastMessageAt,
+            Boolean lastMessageOutgoing,
+            String lastMessageOrigin,
+            String lastMessagePreview) {
+        this(
+                chatId,
+                displayName,
+                username,
+                onlineStatus,
+                lastSeen,
+                isTyping,
+                unreadCount,
+                hasPendingOutbound,
+                humanActiveInChatRecently,
+                lastHumanMessageAt,
+                lastMessageAt,
+                lastMessageOutgoing,
+                lastMessageOrigin,
+                lastMessagePreview,
+                null,
+                null);
+    }
+}

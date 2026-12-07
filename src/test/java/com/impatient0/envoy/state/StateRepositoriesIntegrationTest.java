@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.jdbi.v3.core.Jdbi;
 import org.jdbi.v3.core.statement.UnableToExecuteStatementException;
 import org.junit.jupiter.api.Test;
@@ -544,5 +546,46 @@ class StateRepositoriesIntegrationTest {
                 .extracting(Directive::directiveId)
                 .contains("dir-a1")
                 .doesNotContain("dir-a2");
+    }
+
+    @Test
+    void sumsTranscriptCharsByMsgIdWindowAndFallsBackToCreatedAtWhenMinMsgIdIsNull() {
+        Instant now = Instant.parse("2026-12-07T12:00:00Z");
+        Instant sevenDaysAgo = now.minusSeconds(7L * 86_400L);
+
+        // Chat 810 has volume_min_msg_id = 100: msg 99 (recent timestamp) excluded, msg 100 (old timestamp) included.
+        mediaArtifacts.upsert(new MediaArtifact(
+                810L, 99L, "voice", "audio/ogg", 100L, 1.0, "before window", null, null, null, "stt",
+                now.minusSeconds(3600), now.minusSeconds(3600)));
+        mediaArtifacts.upsert(new MediaArtifact(
+                810L, 100L, "voice", "audio/ogg", 100L, 1.0, "hello", null, null, null, "stt",
+                sevenDaysAgo.minusSeconds(86_400), sevenDaysAgo.minusSeconds(86_400)));
+        mediaArtifacts.upsert(new MediaArtifact(
+                810L, 101L, "photo", "image/jpeg", 200L, null, null, null, "img", null, "vision",
+                now.minusSeconds(1800), now.minusSeconds(1800)));
+        mediaArtifacts.upsert(new MediaArtifact(
+                810L, 102L, "voice", "audio/ogg", 150L, 2.0, "world!", null, null, null, "stt",
+                now.minusSeconds(600), now.minusSeconds(600)));
+
+        // Chat 811 has volume_min_msg_id = null (voice-only chat): falls back to created_at >= since (handles sub-second timestamps).
+        mediaArtifacts.upsert(new MediaArtifact(
+                811L, 50L, "voice", "audio/ogg", 100L, 1.0, "expired", null, null, null, "stt",
+                sevenDaysAgo.minusSeconds(60), sevenDaysAgo.minusSeconds(60)));
+        mediaArtifacts.upsert(new MediaArtifact(
+                811L, 51L, "voice", "audio/ogg", 100L, 1.0, "voice note", null, null, null, "stt",
+                sevenDaysAgo.plusNanos(500_000_000L), sevenDaysAgo.plusNanos(500_000_000L)));
+
+        assertThat(mediaArtifacts.sumTranscriptCharsByChatId(Map.of(), sevenDaysAgo)).isEmpty();
+
+        Map<Long, Long> minMsgIdByChatId = new LinkedHashMap<>();
+        minMsgIdByChatId.put(810L, 100L);
+        minMsgIdByChatId.put(811L, null);
+        minMsgIdByChatId.put(812L, null);
+
+        Map<Long, Long> sums = mediaArtifacts.sumTranscriptCharsByChatId(minMsgIdByChatId, sevenDaysAgo);
+        assertThat(sums)
+                .containsEntry(810L, 11L)
+                .containsEntry(811L, 10L)
+                .doesNotContainKey(812L);
     }
 }

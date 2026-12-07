@@ -7,6 +7,9 @@ import { ContactsPage } from '../features/contacts/ContactsPage';
 import {
   CONTACTS_SORT_STORAGE_KEY,
   formatRelativeInteraction,
+  formatVolumeChars,
+  formatVolumeTooltip,
+  loadStoredContactSort,
   partitionAndSortContacts,
   reorderVisibleFavorites,
 } from '../features/contacts/contactsSort';
@@ -85,6 +88,45 @@ describe('contactsSort helpers', () => {
     expect(formatRelativeInteraction(1_800_000_000 - 7200, nowMs)).toBe('2h ago');
     expect(formatRelativeInteraction(1_800_000_000 - 86400 * 4, nowMs)).toBe('4d ago');
     expect(formatRelativeInteraction(null, nowMs)).toBeNull();
+  });
+
+  it('sorts by 7d volume descending with nulls last and recency/id tie-breaking, and formats badges', () => {
+    const volumeContacts: ContactSummary[] = [
+      { ...SAMPLE_CONTACTS[0], chat_id: 1001, last_message_at: 1795970000, volume_7d_chars: 840 },
+      { ...SAMPLE_CONTACTS[1], chat_id: 1002, last_message_at: 1795979000, volume_7d_chars: null },
+      { ...SAMPLE_CONTACTS[2], chat_id: 1003, last_message_at: 1795971000, volume_7d_chars: 14200 },
+      { ...SAMPLE_CONTACTS[0], chat_id: 1004, last_message_at: 1795978000, volume_7d_chars: 840 },
+      { ...SAMPLE_CONTACTS[0], chat_id: 1005, last_message_at: 1795978000, volume_7d_chars: 840 },
+      { ...SAMPLE_CONTACTS[0], chat_id: 1006, last_message_at: 1795975000, volume_7d_chars: 0 },
+    ];
+
+    const sorted = partitionAndSortContacts(volumeContacts, [1002], 'volume');
+    expect(sorted.pinned.map((c) => c.chat_id)).toEqual([1002]);
+    // 1003 (14200), then 840 tie-broken by last_message_at desc (1004, 1005 by chat_id asc, then 1001), then 1006 (0)
+    expect(sorted.unpinned.map((c) => c.chat_id)).toEqual([1003, 1004, 1005, 1001, 1006]);
+
+    // Null volumes sort after non-null volumes (even 0) and tie-break by recency then chat_id.
+    const withNulls = partitionAndSortContacts(
+      [
+        { ...SAMPLE_CONTACTS[0], chat_id: 2001, last_message_at: 100, volume_7d_chars: null },
+        { ...SAMPLE_CONTACTS[0], chat_id: 2002, last_message_at: 200, volume_7d_chars: undefined },
+        { ...SAMPLE_CONTACTS[0], chat_id: 2003, last_message_at: 50, volume_7d_chars: 0 },
+      ],
+      [],
+      'volume',
+    );
+    expect(withNulls.unpinned.map((c) => c.chat_id)).toEqual([2003, 2002, 2001]);
+
+    window.localStorage.setItem(CONTACTS_SORT_STORAGE_KEY, 'volume');
+    expect(loadStoredContactSort()).toBe('volume');
+    window.localStorage.clear();
+
+    expect(formatVolumeChars(null)).toBeNull();
+    expect(formatVolumeChars(0)).toBeNull();
+    expect(formatVolumeChars(840)).toBe('840 chars · 7d');
+    expect(formatVolumeChars(14200)).toBe('14.2k chars · 7d');
+    expect(formatVolumeTooltip(840, 840, 0)).toBeUndefined();
+    expect(formatVolumeTooltip(14200, 12000, 2200)).toContain('12,000 text + 2,200 voice transcripts');
   });
 });
 
@@ -250,5 +292,86 @@ describe('ContactsPage sorting and favorites', () => {
     await user.click(screen.getByRole('button', { name: 'Show ignored' }));
     expect(getRenderedRowChatIds()).toEqual([1004, 1002]);
     expect(screen.queryByText(/ignored contact/i)).not.toBeInTheDocument();
+  });
+
+  it('sorts unpinned contacts by 7d volume and renders compact volume badges with transcript tooltip', async () => {
+    const user = userEvent.setup();
+    const volumeContacts: ContactSummary[] = [
+      {
+        ...SAMPLE_CONTACTS[0],
+        chat_id: 1001,
+        display_name: 'Zara',
+        last_message_at: 1795970000,
+        volume_7d_chars: 14200,
+        volume_7d_text_chars: 12000,
+        volume_7d_transcript_chars: 2200,
+      },
+      {
+        ...SAMPLE_CONTACTS[1],
+        chat_id: 1002,
+        display_name: 'Alice',
+        last_message_at: 1795979000,
+        volume_7d_chars: 840,
+        volume_7d_text_chars: 840,
+        volume_7d_transcript_chars: 0,
+      },
+      {
+        ...SAMPLE_CONTACTS[2],
+        chat_id: 1003,
+        display_name: 'Bob',
+        last_message_at: null,
+        volume_7d_chars: 0,
+        volume_7d_text_chars: 0,
+        volume_7d_transcript_chars: 0,
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.startsWith('/admin/api/contacts')) {
+        return new Response(
+          JSON.stringify({ contacts: volumeContacts, favorite_chat_ids: [1003] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.startsWith('/admin/api/live/summary')) {
+        return new Response(
+          JSON.stringify({
+            timestamp: '2026-12-07T00:00:00Z',
+            active_chats: [],
+            pending_wakes: [],
+            pending_drafts: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    render(
+      <MemoryRouter>
+        <ContactsPage policies={null} onPoliciesRefresh={async () => {}} />
+      </MemoryRouter>,
+    );
+
+    // Default 'recent': pinned 1003 first, then 1002 (newer) > 1001.
+    await waitFor(() => {
+      expect(getRenderedRowChatIds()).toEqual([1003, 1002, 1001]);
+    });
+
+    const zaraBadge = screen.getByText('14.2k chars · 7d');
+    expect(zaraBadge).toHaveAttribute(
+      'title',
+      expect.stringContaining('voice transcripts'),
+    );
+    const aliceBadge = screen.getByText('840 chars · 7d');
+    expect(aliceBadge).not.toHaveAttribute('title');
+    expect(screen.queryByText('0 chars · 7d')).not.toBeInTheDocument();
+
+    // Switch sort to 7d volume -> pinned 1003 stays on top, unpinned reorder 1001 (14.2k) > 1002 (840).
+    await user.click(screen.getByRole('button', { name: 'Sort contacts' }));
+    await user.click(screen.getByRole('option', { name: '7d volume' }));
+    expect(getRenderedRowChatIds()).toEqual([1003, 1001, 1002]);
+    expect(window.localStorage.getItem(CONTACTS_SORT_STORAGE_KEY)).toBe('volume');
   });
 });

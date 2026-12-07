@@ -141,6 +141,9 @@ export interface ContactSummary {
   allow_emergency_quiet_hours_bypass: boolean;
   instructions_override?: string[] | null;
   overridden_fields?: string[] | null;
+  volume_7d_chars?: number | null;
+  volume_7d_text_chars?: number | null;
+  volume_7d_transcript_chars?: number | null;
 }
 
 export interface ContactListResponse {

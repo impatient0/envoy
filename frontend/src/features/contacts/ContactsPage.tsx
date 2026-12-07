@@ -51,6 +51,9 @@ import { formatLiveState } from '../live/liveFormatters';
 import {
   CONTACT_SORT_OPTIONS,
   formatRelativeInteraction,
+  formatVolumeChars,
+  formatVolumeTooltip,
+  isContactSortMode,
   loadStoredContactSort,
   partitionAndSortContacts,
   reorderVisibleFavorites,
@@ -118,6 +121,12 @@ function ContactRow({
     contact.last_message_at != null
       ? new Date(contact.last_message_at * 1000).toLocaleString()
       : undefined;
+  const volumeLabel = formatVolumeChars(contact.volume_7d_chars);
+  const volumeTooltip = formatVolumeTooltip(
+    contact.volume_7d_chars,
+    contact.volume_7d_text_chars,
+    contact.volume_7d_transcript_chars,
+  );
   const labelName = contact.display_name || String(contact.chat_id);
 
   return (
@@ -198,6 +207,11 @@ function ContactRow({
             {live && live.focus > 0.05 ? (
               <Badge tone="neutral" mono>
                 Focus {live.focus.toFixed(2)}
+              </Badge>
+            ) : null}
+            {volumeLabel ? (
+              <Badge tone="neutral" mono title={volumeTooltip}>
+                {volumeLabel}
               </Badge>
             ) : null}
           </div>
@@ -426,7 +440,7 @@ export function ContactsPage({
   }, [modeFilter, modeOptions]);
 
   const handleSortChange = (next: string) => {
-    if (next === 'recent' || next === 'name' || next === 'id') {
+    if (isContactSortMode(next)) {
       setSortMode(next);
       saveStoredContactSort(next);
     }

@@ -351,8 +351,12 @@ class AdminRestApiMockMvcTest {
 
         // Contacts endpoints
         ContactControlService.ContactSummary summary = sampleContactSummary(1001L, false);
-        when(contactControlService.listContacts(List.of("friend"), "autonomous", true, true, true))
-                .thenReturn(List.of(summary));
+        ContactControlService.ContactSummary summaryWithVolume = new ContactControlService.ContactSummary(
+                1002L, true, List.of("friend"), "friend", "autonomous", false, "Bob", "bob_tg",
+                null, null, null, null, 2, 1795975900L, List.of("09:00-23:00"), true, null, null,
+                14200L, 12000L, 2200L);
+        when(contactControlService.listContacts(List.of("friend"), "autonomous", true, true, true, 7))
+                .thenReturn(List.of(summary, summaryWithVolume));
         mockMvc.perform(get("/admin/api/contacts")
                         .param("tags", "friend")
                         .param("mode", "autonomous")
@@ -360,7 +364,12 @@ class AdminRestApiMockMvcTest {
                         .param("include_unconfigured", "true")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.contacts[0].chat_id").value(1001));
+                .andExpect(jsonPath("$.contacts[0].chat_id").value(1001))
+                .andExpect(jsonPath("$.contacts[0].volume_7d_chars").doesNotExist())
+                .andExpect(jsonPath("$.contacts[1].chat_id").value(1002))
+                .andExpect(jsonPath("$.contacts[1].volume_7d_chars").value(14200))
+                .andExpect(jsonPath("$.contacts[1].volume_7d_text_chars").value(12000))
+                .andExpect(jsonPath("$.contacts[1].volume_7d_transcript_chars").value(2200));
 
         PolicyOverrideService.ResolvedChatProvenance chatProv = new PolicyOverrideService.ResolvedChatProvenance(
                 1001L, List.of("friend"), "friend", List.of(), List.of());

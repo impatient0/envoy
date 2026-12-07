@@ -17,6 +17,9 @@ import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.MediaArtifactRepository;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -53,6 +56,8 @@ public class ContactControlService {
     private final LongConsumer pendingTimerCanceller;
     private final LongConsumer inFlightTurnCanceller;
     private final TgCadenceControlClient controlClient;
+    private final MediaArtifactRepository mediaArtifactRepository;
+    private final Clock clock;
 
     public ContactControlService(
             ContactSettingsService contactSettingsService,
@@ -67,7 +72,9 @@ public class ContactControlService {
                 tgCadenceReadOnly,
                 pendingTimerCanceller,
                 null,
-                controlClient);
+                controlClient,
+                null,
+                null);
     }
 
     public ContactControlService(
@@ -84,7 +91,9 @@ public class ContactControlService {
                 tgCadenceReadOnly,
                 pendingTimerCanceller,
                 null,
-                controlClient);
+                controlClient,
+                null,
+                null);
     }
 
     public ContactControlService(
@@ -95,6 +104,28 @@ public class ContactControlService {
             LongConsumer pendingTimerCanceller,
             LongConsumer inFlightTurnCanceller,
             TgCadenceControlClient controlClient) {
+        this(
+                contactSettingsService,
+                policyResolver,
+                policyOverrideService,
+                tgCadenceReadOnly,
+                pendingTimerCanceller,
+                inFlightTurnCanceller,
+                controlClient,
+                null,
+                null);
+    }
+
+    public ContactControlService(
+            ContactSettingsService contactSettingsService,
+            PolicyResolver policyResolver,
+            PolicyOverrideService policyOverrideService,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            LongConsumer pendingTimerCanceller,
+            LongConsumer inFlightTurnCanceller,
+            TgCadenceControlClient controlClient,
+            MediaArtifactRepository mediaArtifactRepository,
+            Clock clock) {
         this.contactSettingsService = Objects.requireNonNull(
                 contactSettingsService, "contactSettingsService must not be null");
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
@@ -103,11 +134,13 @@ public class ContactControlService {
         this.pendingTimerCanceller = pendingTimerCanceller;
         this.inFlightTurnCanceller = inFlightTurnCanceller;
         this.controlClient = controlClient;
+        this.mediaArtifactRepository = mediaArtifactRepository;
+        this.clock = clock == null ? Clock.systemUTC() : clock;
     }
 
     public List<ContactSummary> listContacts(
             Collection<String> tags, String mode, boolean pausedOnly, boolean includeUnconfigured) {
-        return listContacts(tags, mode, pausedOnly, includeUnconfigured, false);
+        return listContacts(tags, mode, pausedOnly, includeUnconfigured, false, null);
     }
 
     public List<ContactSummary> listContacts(
@@ -116,14 +149,25 @@ public class ContactControlService {
             boolean pausedOnly,
             boolean includeUnconfigured,
             boolean enrichMetadata) {
+        return listContacts(tags, mode, pausedOnly, includeUnconfigured, enrichMetadata, null);
+    }
+
+    public List<ContactSummary> listContacts(
+            Collection<String> tags,
+            String mode,
+            boolean pausedOnly,
+            boolean includeUnconfigured,
+            boolean enrichMetadata,
+            Integer volumeWindowDays) {
+        InboxStatusQuery.validateVolumeWindowDays(volumeWindowDays);
         List<String> filterTags = normalizeFilterTags(tags);
         PolicyMode filterMode = (mode == null || mode.isBlank()) ? null : PolicyMode.fromYaml(mode);
 
         Map<Long, InboxDialogSummary> dialogsByChatId = Map.of();
         if (enrichMetadata) {
-            dialogsByChatId = fetchVisibleDialogsBestEffort();
+            dialogsByChatId = fetchVisibleDialogsBestEffort(volumeWindowDays);
         } else if (includeUnconfigured) {
-            dialogsByChatId = fetchVisibleDialogsAndReconcile();
+            dialogsByChatId = fetchVisibleDialogsAndReconcile(volumeWindowDays);
         }
 
         // Load chat_settings after reconciliation so any auto-unpaused chat is reflected immediately.
@@ -138,7 +182,14 @@ public class ContactControlService {
         }
 
         List<Long> sortedChatIds = byChatId.keySet().stream().sorted().toList();
-        List<ContactSummary> summaries = new ArrayList<>(sortedChatIds.size());
+        record MatchedContact(
+                ContactSettings settings,
+                ResolvedPolicy resolved,
+                PolicyMode activeModeOverride,
+                InboxDialogSummary dialog) {}
+
+        List<MatchedContact> matched = new ArrayList<>(sortedChatIds.size());
+        Map<Long, Long> minMsgIdByChatId = new LinkedHashMap<>();
         for (long chatId : sortedChatIds) {
             ContactSettings settings = byChatId.get(chatId);
             ResolvedPolicy resolved = policyResolver.resolve(chatId, settings.tags());
@@ -153,17 +204,41 @@ public class ContactControlService {
                 continue;
             }
             InboxDialogSummary dialog = dialogsByChatId.get(chatId);
+            matched.add(new MatchedContact(settings, resolved, activeModeOverride, dialog));
+            if (volumeWindowDays != null && dialog != null && dialog.volumeChars() != null) {
+                // LinkedHashMap permits null values for voice-only chats falling back to created_at >= since (ADR 0010 §5).
+                minMsgIdByChatId.put(chatId, dialog.volumeMinMsgId());
+            }
+        }
+
+        Map<Long, Long> transcriptCharsByChatId = Map.of();
+        if (volumeWindowDays != null && !minMsgIdByChatId.isEmpty() && mediaArtifactRepository != null) {
+            // ADR 0010 §5: Single batch SQLite query aligning STT transcripts to connector volume_min_msg_id (or 7d created_at fallback).
+            Instant since = clock.instant().minus(Duration.ofDays(volumeWindowDays));
+            transcriptCharsByChatId = mediaArtifactRepository.sumTranscriptCharsByChatId(minMsgIdByChatId, since);
+        }
+
+        List<ContactSummary> summaries = new ArrayList<>(matched.size());
+        for (MatchedContact entry : matched) {
+            InboxDialogSummary dialog = entry.dialog();
+            VolumeMetadata volumeMetadata = null;
+            if (volumeWindowDays != null && dialog != null && dialog.volumeChars() != null) {
+                long textChars = Math.max(0L, dialog.volumeChars());
+                long transcriptChars = Math.max(0L, transcriptCharsByChatId.getOrDefault(entry.settings().chatId(), 0L));
+                volumeMetadata = new VolumeMetadata(textChars + transcriptChars, textChars, transcriptChars);
+            }
             summaries.add(toSummary(
-                    settings,
-                    resolved,
-                    activeModeOverride,
+                    entry.settings(),
+                    entry.resolved(),
+                    entry.activeModeOverride(),
                     dialog == null
                             ? null
                             : new DialogMetadata(
                                     dialog.displayName(),
                                     dialog.username(),
                                     dialog.unreadCount(),
-                                    dialog.lastMessageAt())));
+                                    dialog.lastMessageAt()),
+                    volumeMetadata));
         }
         return List.copyOf(summaries);
     }
@@ -345,12 +420,12 @@ public class ContactControlService {
         return toSummary(resumed, resolved, activeModeOverride, metadata);
     }
 
-    private Map<Long, InboxDialogSummary> fetchVisibleDialogsBestEffort() {
+    private Map<Long, InboxDialogSummary> fetchVisibleDialogsBestEffort(Integer volumeWindowDays) {
         if (tgCadenceReadOnly == null) {
             return Map.of();
         }
         try {
-            return fetchVisibleDialogsAndReconcile();
+            return fetchVisibleDialogsAndReconcile(volumeWindowDays);
         } catch (RuntimeException ex) {
             log.warn("Best-effort /mcp/ro get_inbox_status metadata enrichment failed: {}", ex.getMessage());
             return Map.of();
@@ -385,7 +460,7 @@ public class ContactControlService {
         }
     }
 
-    private Map<Long, InboxDialogSummary> fetchVisibleDialogsAndReconcile() {
+    private Map<Long, InboxDialogSummary> fetchVisibleDialogsAndReconcile(Integer volumeWindowDays) {
         if (tgCadenceReadOnly == null) {
             throw new IllegalStateException("tg-cadence /mcp/ro client is not available");
         }
@@ -395,7 +470,7 @@ public class ContactControlService {
 
         while (true) {
             InboxStatusResponse page = tgCadenceReadOnly.getInboxStatus(new InboxStatusQuery(
-                    INBOX_PAGE_LIMIT, cursor, null, null, null, false, null));
+                    INBOX_PAGE_LIMIT, cursor, null, null, null, false, null, volumeWindowDays));
             if (page == null) {
                 break;
             }
@@ -424,6 +499,15 @@ public class ContactControlService {
             ResolvedPolicy resolved,
             PolicyMode activeModeOverride,
             DialogMetadata dialog) {
+        return toSummary(settings, resolved, activeModeOverride, dialog, null);
+    }
+
+    private ContactSummary toSummary(
+            ContactSettings settings,
+            ResolvedPolicy resolved,
+            PolicyMode activeModeOverride,
+            DialogMetadata dialog,
+            VolumeMetadata volume) {
         List<String> resolvedWindows = resolved.availabilityWindows().stream()
                 .map(AvailabilityWindow::toString)
                 .toList();
@@ -448,10 +532,15 @@ public class ContactControlService {
                 resolvedWindows,
                 resolved.allowEmergencyQuietHoursBypass(),
                 mcpOverrides.instructionsOverride(),
-                mcpOverrides.overriddenFields());
+                mcpOverrides.overriddenFields(),
+                volume == null ? null : volume.totalChars(),
+                volume == null ? null : volume.textChars(),
+                volume == null ? null : volume.transcriptChars());
     }
 
     private record DialogMetadata(String displayName, String username, Integer unreadCount, Long lastMessageAt) {}
+
+    private record VolumeMetadata(long totalChars, long textChars, long transcriptChars) {}
 
     private static List<String> normalizeFilterTags(Collection<String> rawTags) {
         if (rawTags == null || rawTags.isEmpty()) {
@@ -470,7 +559,8 @@ public class ContactControlService {
     }
 
     /**
-     * Contact summary payload returned by Owner Control Protocol v1.3 {@code /mcp} contact tools.
+     * Contact summary payload returned by Owner Control Protocol v1.3 {@code /mcp} contact tools
+     * and the Dashboard Admin API (additive 7-day volume metrics per ADR 0010 §5).
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ContactSummary(
@@ -491,5 +581,52 @@ public class ContactControlService {
             @JsonProperty("availability_windows") List<String> availabilityWindows,
             @JsonProperty("allow_emergency_quiet_hours_bypass") boolean allowEmergencyQuietHoursBypass,
             @JsonProperty("instructions_override") List<String> instructionsOverride,
-            @JsonProperty("overridden_fields") List<String> overriddenFields) {}
+            @JsonProperty("overridden_fields") List<String> overriddenFields,
+            @JsonProperty("volume_7d_chars") Long volume7dChars,
+            @JsonProperty("volume_7d_text_chars") Long volume7dTextChars,
+            @JsonProperty("volume_7d_transcript_chars") Long volume7dTranscriptChars) {
+
+        public ContactSummary(
+                long chatId,
+                boolean configured,
+                List<String> tags,
+                String policyProfile,
+                String policyMode,
+                boolean autonomyPaused,
+                String displayName,
+                String username,
+                String modeOverride,
+                String externalPeerId,
+                String autonomyPausedReason,
+                Instant pausedAt,
+                Integer unreadCount,
+                Long lastMessageAt,
+                List<String> availabilityWindows,
+                boolean allowEmergencyQuietHoursBypass,
+                List<String> instructionsOverride,
+                List<String> overriddenFields) {
+            this(
+                    chatId,
+                    configured,
+                    tags,
+                    policyProfile,
+                    policyMode,
+                    autonomyPaused,
+                    displayName,
+                    username,
+                    modeOverride,
+                    externalPeerId,
+                    autonomyPausedReason,
+                    pausedAt,
+                    unreadCount,
+                    lastMessageAt,
+                    availabilityWindows,
+                    allowEmergencyQuietHoursBypass,
+                    instructionsOverride,
+                    overriddenFields,
+                    null,
+                    null,
+                    null);
+        }
+    }
 }

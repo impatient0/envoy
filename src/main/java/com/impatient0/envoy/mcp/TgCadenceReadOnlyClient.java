@@ -38,6 +38,7 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
     @Override
     public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
         InboxStatusQuery effective = query == null ? InboxStatusQuery.defaults() : query;
+        InboxStatusQuery.validateVolumeWindowDays(effective.volumeWindowDays());
         Map<String, Object> args = new HashMap<>();
         putIfNonNull(args, "limit", effective.limit());
         putIfNonNull(args, "cursor", effective.cursor());
@@ -46,6 +47,8 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
         putIfNonNull(args, "since", effective.since());
         putIfNonNull(args, "include_preview", effective.includePreview());
         putIfNonNull(args, "preview_chars", effective.previewChars());
+        // ADR 0010 §5 / Cadence Protocol v1.5 §4.2: opt-in rolling volume window; omit when null so non-Dashboard callers pay zero SQL cost.
+        putIfNonNull(args, "volume_window_days", effective.volumeWindowDays());
         return session.executeWithStaleSessionRetry(
                 "get_inbox_status",
                 client -> McpTransportSupport.callTool(

@@ -158,7 +158,9 @@ public class EnvoyMcpServerConfiguration {
             ObjectProvider<IncomingBurstSettler> burstSettlerProvider,
             ObjectProvider<ScheduledWakeService> wakeServiceProvider,
             ObjectProvider<DialogActorCoordinator> coordinatorProvider,
-            ObjectProvider<TgCadenceControlClient> controlClientProvider) {
+            ObjectProvider<TgCadenceControlClient> controlClientProvider,
+            ObjectProvider<MediaArtifactRepository> mediaArtifactRepositoryProvider,
+            ObjectProvider<Clock> clockProvider) {
         // Resolve settler, wake service, & coordinator lazily at pause time to avoid Spring constructor cycles (ADR 0006 §5, ADR 0009 §3).
         return new ContactControlService(
                 contactSettingsService,
@@ -181,7 +183,9 @@ public class EnvoyMcpServerConfiguration {
                         coordinator.cancelChat(chatId);
                     }
                 },
-                controlClientProvider.getIfAvailable());
+                controlClientProvider.getIfAvailable(),
+                mediaArtifactRepositoryProvider.getIfAvailable(),
+                clockProvider.getIfAvailable(Clock::systemUTC));
     }
 
     @Bean
