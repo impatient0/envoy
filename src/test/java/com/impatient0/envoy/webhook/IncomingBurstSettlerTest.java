@@ -447,6 +447,90 @@ class IncomingBurstSettlerTest {
         }
     }
 
+    @Test
+    void submitPeerMessagePreemptsNonDroppedChatsWhilePeerTypingAndDroppedIngressNeverPreempt() {
+        MutableClock clock = new MutableClock(T0);
+        FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
+        RecordingDispatcher dispatcher = new RecordingDispatcher();
+        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+                Duration.ofSeconds(2), Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(20));
+
+        ChatSettingsRepository settingsRepo = (ChatSettingsRepository) Proxy.newProxyInstance(
+                ChatSettingsRepository.class.getClassLoader(),
+                new Class<?>[] {ChatSettingsRepository.class},
+                (proxy, method, args) -> {
+                    if ("findByChatId".equals(method.getName())) {
+                        long chatId = (long) args[0];
+                        if (chatId == 501L) {
+                            return Optional.of(new ChatSettings(
+                                    chatId, "[\"friend\"]", null, true, "manual", T0, T0, T0));
+                        }
+                        if (chatId == 502L) {
+                            return Optional.of(new ChatSettings(
+                                    chatId, "[\"ignore\"]", null, false, null, null, T0, T0));
+                        }
+                        return Optional.of(new ChatSettings(
+                                chatId, "[\"friend\"]", null, false, null, null, T0, T0));
+                    }
+                    throw new UnsupportedOperationException(method.getName());
+                });
+        PolicyResolver policyResolver = new PolicyResolver(
+                new PolicyLoader().load(Path.of("config/policies.yaml")));
+        ContactSettingsService contactSettingsService = new ContactSettingsService(
+                settingsRepo, policyResolver, JsonMapper.builder().build(), clock);
+
+        List<Long> preemptedChats = new ArrayList<>();
+        AtomicReference<IncomingBurstSettler> settlerRef = new AtomicReference<>();
+        List<Boolean> pendingVisibleDuringPreempt = new ArrayList<>();
+        try (IncomingBurstSettler settler = new IncomingBurstSettler(
+                dispatcher,
+                () -> cfg,
+                clock,
+                () -> 0.0,
+                scheduler,
+                contactSettingsService,
+                chatId -> {
+                    pendingVisibleDuringPreempt.add(settlerRef.get().hasPendingBurst(chatId));
+                    preemptedChats.add(chatId);
+                })) {
+            settlerRef.set(settler);
+
+            assertThat(settler.hasPendingBurst(503L)).isFalse();
+            // Paused (501) and ignore (502) chats are dropped without buffering or preempting.
+            assertThat(settler.submitPeerMessage(peerMessage(
+                    501L, 1L, "paused", false, null, null, false, null, "tok"))).isTrue();
+            assertThat(settler.submitPeerMessage(peerMessage(
+                    502L, 2L, "ignored", false, null, null, false, null, "tok"))).isTrue();
+            assertThat(preemptedChats).isEmpty();
+            assertThat(settler.hasPendingBurst(501L)).isFalse();
+            assertThat(settler.hasPendingBurst(502L)).isFalse();
+
+            // peer_typing on active chat (503) must never preempt.
+            assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload(
+                    "peer_typing", 503L, true, 6.0))).isTrue();
+            assertThat(preemptedChats).isEmpty();
+            assertThat(settler.hasPendingBurst(503L)).isFalse();
+
+            // Non-dropped peer_message buffers burst, exposes hasPendingBurst=true, and fires preemptor.
+            assertThat(settler.submitPeerMessage(peerMessage(
+                    503L, 3L, "hi", false, null, null, false, null, "tok"))).isTrue();
+            assertThat(preemptedChats).containsExactly(503L);
+            assertThat(pendingVisibleDuringPreempt).containsExactly(true);
+            assertThat(settler.hasPendingBurst(503L)).isTrue();
+
+            // Follow-up peer_typing extends settle window without firing preemptor again.
+            assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload(
+                    "peer_typing", 503L, true, 6.0))).isTrue();
+            assertThat(preemptedChats).containsExactly(503L);
+
+            // After settling, hasPendingBurst returns false.
+            clock.advance(Duration.ofSeconds(4));
+            scheduler.runDue();
+            assertThat(settler.hasPendingBurst(503L)).isFalse();
+            assertThat(dispatcher.bursts).hasSize(1);
+        }
+    }
+
     private static PeerMessageWebhookPayload peerMessage(
             long chatId,
             long msgId,

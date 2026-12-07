@@ -273,4 +273,79 @@ class DialogActorCoordinatorTest {
             assertThat(chat1PostCancelDone.await(3, TimeUnit.SECONDS)).isTrue();
         }
     }
+
+    @Test
+    void cancelIfPreemptibleCancelsPreCommitTurnWithoutDroppingQueuedTriggersAndRespectsCommittedLock()
+            throws Exception {
+        CountDownLatch preCommitStarted = new CountDownLatch(1);
+        CountDownLatch preCommitInterrupted = new CountDownLatch(1);
+        CountDownLatch queuedProactiveDone = new CountDownLatch(1);
+        CountDownLatch committedStarted = new CountDownLatch(1);
+        CountDownLatch releaseCommitted = new CountDownLatch(1);
+        CountDownLatch committedFinishedCleanly = new CountDownLatch(1);
+        CountDownLatch followUpBurstDone = new CountDownLatch(1);
+        AtomicReference<Boolean> committedSawInterrupt = new AtomicReference<>(false);
+        AtomicReference<Boolean> markCommittedAfterCancel = new AtomicReference<>();
+
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+            if (ctx.chatId() == 910L) {
+                if (ctx.trigger() instanceof DialogTurnTrigger.ProactiveWakeTrigger) {
+                    queuedProactiveDone.countDown();
+                    return;
+                }
+                preCommitStarted.countDown();
+                try {
+                    Thread.sleep(5_000);
+                } catch (InterruptedException ex) {
+                    assertThat(ctx.isCancelled()).isTrue();
+                    markCommittedAfterCancel.set(ctx.markCommitted());
+                    preCommitInterrupted.countDown();
+                    throw ex;
+                }
+            } else if (ctx.chatId() == 911L) {
+                long msgId = ctx.latestBurst().burstMessages().getFirst().msgId();
+                if (msgId == 1L) {
+                    assertThat(ctx.markCommitted()).isTrue();
+                    assertThat(ctx.isCommitted()).isTrue();
+                    committedStarted.countDown();
+                    try {
+                        releaseCommitted.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ex) {
+                        committedSawInterrupt.set(true);
+                        throw ex;
+                    }
+                    assertThat(ctx.isCancelled()).isFalse();
+                    committedFinishedCleanly.countDown();
+                } else {
+                    followUpBurstDone.countDown();
+                }
+            }
+        })) {
+            // 1. Pre-commit turn is cancelled by cancelIfPreemptible while queued trigger is preserved.
+            coordinator.submit(burst(910L, 1L, "pre-commit"));
+            assertThat(preCommitStarted.await(3, TimeUnit.SECONDS)).isTrue();
+            coordinator.submit(new DialogTurnTrigger.ProactiveWakeTrigger(
+                    1L, 910L, "queued", null, "http://127.0.0.1:8765/mcp/dialog", null, null));
+
+            assertThat(coordinator.cancelIfPreemptible(910L)).isTrue();
+            assertThat(preCommitInterrupted.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(markCommittedAfterCancel.get()).isFalse();
+            assertThat(queuedProactiveDone.await(3, TimeUnit.SECONDS)).isTrue();
+
+            // 2. Committed turn ignores both cancelIfPreemptible and incoming burst enqueue, finishing cleanly
+            // before executing the follow-up burst.
+            coordinator.submit(burst(911L, 1L, "committed"));
+            assertThat(committedStarted.await(3, TimeUnit.SECONDS)).isTrue();
+
+            assertThat(coordinator.cancelIfPreemptible(911L)).isFalse();
+            coordinator.submit(burst(911L, 2L, "follow-up"));
+            Thread.sleep(40);
+            assertThat(followUpBurstDone.getCount()).isEqualTo(1);
+
+            releaseCommitted.countDown();
+            assertThat(committedFinishedCleanly.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(committedSawInterrupt.get()).isFalse();
+            assertThat(followUpBurstDone.await(3, TimeUnit.SECONDS)).isTrue();
+        }
+    }
 }

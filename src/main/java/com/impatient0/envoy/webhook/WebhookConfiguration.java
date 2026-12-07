@@ -2,6 +2,7 @@ package com.impatient0.envoy.webhook;
 
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
+import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.state.ContactSettingsService;
 import java.net.http.HttpClient;
 import java.time.Clock;
@@ -42,6 +43,7 @@ public class WebhookConfiguration {
             WebhookProperties properties,
             ObjectProvider<PolicyCatalogProvider> policyCatalogProvider,
             ObjectProvider<ContactSettingsService> contactSettingsServiceProvider,
+            ObjectProvider<DialogActorCoordinator> actorCoordinatorProvider,
             Clock clock) {
         // ADR 0005 §1: Read hot-reloadable burst_settle bounds from config/policies.yaml unless
         // an explicit envoy.webhook.burst-settle override is configured (e.g., fast loopback tests).
@@ -57,8 +59,19 @@ public class WebhookConfiguration {
             }
             return properties.effectiveBurstSettle();
         };
+        // Resolve DialogActorCoordinator lazily at webhook ingress to avoid Spring constructor cycles
+        // (IncomingBurstSettler -> ScheduledWakeService -> DialogActorCoordinator -> DialogTurnRunner).
         return new IncomingBurstSettler(
-                burstDispatcher, configSupplier, clock, contactSettingsServiceProvider.getIfAvailable());
+                burstDispatcher,
+                configSupplier,
+                clock,
+                contactSettingsServiceProvider.getIfAvailable(),
+                chatId -> {
+                    DialogActorCoordinator coordinator = actorCoordinatorProvider.getIfAvailable();
+                    if (coordinator != null) {
+                        coordinator.cancelIfPreemptible(chatId);
+                    }
+                });
     }
 
     @Bean

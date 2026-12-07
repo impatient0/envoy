@@ -27,6 +27,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.DoubleSupplier;
+import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,6 +49,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
     private final DoubleSupplier randomDouble;
     private final SettleScheduler settleScheduler;
     private final ContactSettingsService contactSettingsService;
+    private final LongConsumer peerMessagePreemptor;
     private final ConcurrentHashMap<Long, ChatSettleState> chatStates = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
@@ -63,13 +65,23 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
             Clock clock,
             ContactSettingsService contactSettingsService) {
+        this(burstDispatcher, configSupplier, clock, contactSettingsService, null);
+    }
+
+    public IncomingBurstSettler(
+            IncomingBurstDispatcher burstDispatcher,
+            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
+            Clock clock,
+            ContactSettingsService contactSettingsService,
+            LongConsumer peerMessagePreemptor) {
         this(
                 burstDispatcher,
                 configSupplier,
                 clock,
                 () -> ThreadLocalRandom.current().nextDouble(),
                 new DefaultSettleScheduler(),
-                contactSettingsService);
+                contactSettingsService,
+                peerMessagePreemptor);
     }
 
     IncomingBurstSettler(
@@ -78,7 +90,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             Clock clock,
             DoubleSupplier randomDouble,
             SettleScheduler settleScheduler) {
-        this(burstDispatcher, configSupplier, clock, randomDouble, settleScheduler, null);
+        this(burstDispatcher, configSupplier, clock, randomDouble, settleScheduler, null, null);
     }
 
     IncomingBurstSettler(
@@ -88,12 +100,24 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             DoubleSupplier randomDouble,
             SettleScheduler settleScheduler,
             ContactSettingsService contactSettingsService) {
+        this(burstDispatcher, configSupplier, clock, randomDouble, settleScheduler, contactSettingsService, null);
+    }
+
+    IncomingBurstSettler(
+            IncomingBurstDispatcher burstDispatcher,
+            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
+            Clock clock,
+            DoubleSupplier randomDouble,
+            SettleScheduler settleScheduler,
+            ContactSettingsService contactSettingsService,
+            LongConsumer peerMessagePreemptor) {
         this.burstDispatcher = Objects.requireNonNull(burstDispatcher, "burstDispatcher must not be null");
         this.configSupplier = Objects.requireNonNull(configSupplier, "configSupplier must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.randomDouble = Objects.requireNonNull(randomDouble, "randomDouble must not be null");
         this.settleScheduler = Objects.requireNonNull(settleScheduler, "settleScheduler must not be null");
         this.contactSettingsService = contactSettingsService;
+        this.peerMessagePreemptor = peerMessagePreemptor;
     }
 
     @Override
@@ -143,6 +167,15 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
                 long gen = ++state.generation;
                 burst.generation = gen;
                 rescheduleLocked(state, payload.chatId(), now, targetAt, gen);
+            }
+        }
+        // ADR 0002 §3, ADR 0005 §1: Preempt any in-flight pre-commit turn immediately after buffering
+        // the accepted peer_message, while keeping the new burst settling normally (never on peer_typing).
+        if (peerMessagePreemptor != null) {
+            try {
+                peerMessagePreemptor.accept(payload.chatId());
+            } catch (RuntimeException ex) {
+                log.warn("Pre-commit turn preemption failed for chat_id={}", payload.chatId(), ex);
             }
         }
         return true;
@@ -246,6 +279,23 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             state.typingExpiresAt = null;
             cancelTimerLocked(state);
             return hadPending;
+        }
+    }
+
+    /**
+     * Returns {@code true} if {@code chatId} currently holds an unsettled pending burst in the settle buffer
+     * (ADR 0002 §3, ADR 0005 §1).
+     */
+    public boolean hasPendingBurst(long chatId) {
+        if (closed.get()) {
+            return false;
+        }
+        ChatSettleState state = chatStates.get(chatId);
+        if (state == null) {
+            return false;
+        }
+        synchronized (state) {
+            return !closed.get() && state.activeBurst != null;
         }
     }
 

@@ -3,6 +3,7 @@ package com.impatient0.envoy.runner;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
@@ -16,6 +17,9 @@ public final class DialogTurnContext {
     private final IncomingBurstWebhookPayload latestBurst;
     private final List<IncomingBurstWebhookPayload> coalescedBursts;
     private final BooleanSupplier cancelledSignal;
+    private final BooleanSupplier markCommittedSignal;
+    private final BooleanSupplier committedSignal;
+    private final AtomicBoolean fallbackCommitted = new AtomicBoolean(false);
     private final AtomicReference<DialogTurnTrigger.WakeTerminalStatus> wakeOutcome = new AtomicReference<>();
 
     public DialogTurnContext(
@@ -37,6 +41,15 @@ public final class DialogTurnContext {
             DialogTurnTrigger trigger,
             List<IncomingBurstWebhookPayload> coalescedBursts,
             BooleanSupplier cancelledSignal) {
+        this(trigger, coalescedBursts, cancelledSignal, null, null);
+    }
+
+    public DialogTurnContext(
+            DialogTurnTrigger trigger,
+            List<IncomingBurstWebhookPayload> coalescedBursts,
+            BooleanSupplier cancelledSignal,
+            BooleanSupplier markCommittedSignal,
+            BooleanSupplier committedSignal) {
         this.trigger = Objects.requireNonNull(trigger, "trigger must not be null");
         this.chatId = trigger.chatId();
         this.latestBurst = trigger instanceof DialogTurnTrigger.IncomingBurstTrigger incoming
@@ -44,6 +57,8 @@ public final class DialogTurnContext {
                 : null;
         this.coalescedBursts = coalescedBursts == null ? List.of() : List.copyOf(coalescedBursts);
         this.cancelledSignal = Objects.requireNonNull(cancelledSignal, "cancelledSignal must not be null");
+        this.markCommittedSignal = markCommittedSignal;
+        this.committedSignal = committedSignal;
     }
 
     public long chatId() {
@@ -74,6 +89,35 @@ public final class DialogTurnContext {
      */
     public boolean isCancelled() {
         return cancelledSignal.getAsBoolean() || Thread.currentThread().isInterrupted();
+    }
+
+    /**
+     * Marks this turn as having entered terminal write commitment so pre-commit peer-message
+     * preemption will not interrupt the in-flight write or Soft-Stall drain (ADR 0002 §3, ADR 0005 §1).
+     *
+     * @return {@code true} if commitment succeeded; {@code false} if the turn was already cancelled.
+     */
+    public boolean markCommitted() {
+        if (markCommittedSignal != null) {
+            return markCommittedSignal.getAsBoolean();
+        }
+        synchronized (fallbackCommitted) {
+            if (isCancelled()) {
+                return false;
+            }
+            fallbackCommitted.set(true);
+            return true;
+        }
+    }
+
+    /**
+     * Returns {@code true} once this turn has entered terminal write commitment.
+     */
+    public boolean isCommitted() {
+        if (committedSignal != null) {
+            return committedSignal.getAsBoolean();
+        }
+        return fallbackCommitted.get();
     }
 
     public void markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus status) {
