@@ -10,16 +10,16 @@ Accepted (refines [ADR 0007 §3](0007-policy-overrides-admin-api-and-dashboard.m
 
 ## Context
 
-Operators experimenting with `autonomous` and `shadow_draft` contacts in the Dashboard currently have visibility into static 3-tier policy settings, the last completed 4-block prompt snapshot ([ADR 0007 §7](0007-policy-overrides-admin-api-and-dashboard.md)), and global runtime counters on `OverviewPage`, but lack live per-contact observability and intervention controls:
+Prior to Live Contact Monitor `v1`, operators experimenting with `autonomous` and `shadow_draft` contacts in the Dashboard had visibility into static 3-tier policy settings, the last completed 4-block prompt snapshot ([ADR 0007 §7](0007-policy-overrides-admin-api-and-dashboard.md)), and global runtime counters on `OverviewPage`, but lacked live per-contact observability and intervention controls:
 
 1. **Opaque per-chat runtime state:**
-   Operators cannot see whether Envoy is settling a burst, actively running an LLM turn, sending bubbles, holding a viewport open, waiting on a scheduled wake (or clamped by quiet hours), suppressed by `tg-cadence`'s `human_active_in_chat_recently` window, or stalled after a `noop` or unhandled turn error.
+   Operators could not see whether Envoy was settling a burst, actively running an LLM turn, sending bubbles, holding a viewport open, waiting on a scheduled wake (or clamped by quiet hours), suppressed by `tg-cadence`'s `human_active_in_chat_recently` window, or stalled after a `noop` or unhandled turn error.
 2. **No stealth conversation view:**
-   Opening Telegram to inspect an active autonomous conversation emits a read receipt and triggers `tg-cadence`'s `human_takeover` / `human_active_in_chat_recently` cooldown, cancelling Envoy's pending wakes and zeroing `focus`, whereas Block 3 in `LastPromptSnapshotStore` is formatted for LLM debugging, stale between turns, and empty while paused or waiting on a wake.
+   Opening Telegram to inspect an active autonomous conversation emitted a read receipt and triggered `tg-cadence`'s `human_takeover` / `human_active_in_chat_recently` cooldown, cancelling Envoy's pending wakes and zeroing `focus`, whereas Block 3 in `LastPromptSnapshotStore` was formatted for LLM debugging, stale between turns, and empty while paused or waiting on a wake.
 3. **Slow experimentation & missing granular controls:**
-   Testing prompt or policy tweaks requires waiting out sampled pickup delays or quiet-hours clamping, switching to Hermes to approve or discard `shadow_draft` replies, and risking an in-flight turn race when clicking Pause because `ContactControlService.pauseChat` cancels timers and outbound jobs without cancelling an already-running `DialogActorCoordinator` turn.
+   Testing prompt or policy tweaks required waiting out sampled pickup delays or quiet-hours clamping, switching to Hermes to approve or discard `shadow_draft` replies, and risking an in-flight turn race when clicking Pause because `ContactControlService.pauseChat` cancelled timers and outbound jobs without cancelling an already-running `DialogActorCoordinator` turn.
 4. **Ambiguous quiet-hours clamping on owner-initiated immediate wakes:**
-   `MissionService` schedules `urgency = "immediate"` outreach unclamped with `WakeUrgency.EMERGENCY`, whereas `ScheduledWakeService.reclampPendingWakes` and `pollDueWakes()` checked `urgency == EMERGENCY && policy.allowEmergencyQuietHoursBypass()`, inadvertently re-clamping explicit owner-initiated `"immediate"` outreach for profiles where `allow_emergency_quiet_hours_bypass` is `false`.
+   `MissionService` scheduled `urgency = "immediate"` outreach unclamped with `WakeUrgency.EMERGENCY`, whereas `ScheduledWakeService.reclampPendingWakes` and `pollDueWakes()` checked `urgency == EMERGENCY && policy.allowEmergencyQuietHoursBypass()`, inadvertently re-clamping explicit owner-initiated `"immediate"` outreach for profiles where `allow_emergency_quiet_hours_bypass` was `false`.
 
 ## Decision
 
@@ -74,15 +74,15 @@ All Live Monitor `v1` endpoints live under the existing `ENVOY_ADMIN_TOKEN`-auth
   `ContactDetailPage` syncs `UnderlineTabs` with `?tab=live|policy|prompt|pacing`, ordering tabs `Live Monitor | Policy & Identity | Prompt Inspector | Pacing Workbench` (defaulting to `Policy & Identity` when `?tab=` is omitted, while `ContactsPage` live badges and `OverviewPage` drill-downs deep-link directly to `/contacts/:chatId?tab=live`).
   `LiveMonitorTab` uses a full-width top Status/Focus/Patience/Controls strip above a responsive 60/40 split (left: Stealth Chat Stream blurred by default with one-click `Reveal / Mask` + inline Pending Shadow Draft card; right: Recent Turn Decision Log with `"View in Prompt Inspector"` jump + Pending Wake & Active Directives peek).
 
-### 4. Deferred Capabilities (Gated on Live Monitor `v1` & Cadence Protocol `v1.5`)
+### 4. Post-`v1` Deferred Capabilities (SSE Push, Live Typing, & Cadence Protocol `v1.5`)
 
-Two capabilities are intentionally deferred until Live Monitor `v1` lands on `main` (tracked in [`docs/backlog.md`](../backlog.md)):
+Two capabilities remain intentionally outside Live Monitor `v1` (tracked in [`docs/backlog.md`](../backlog.md)):
 
 - **Peer & Envoy live typing status, SSE live push, and high-frequency signals:**
-  Deferred together immediately behind Live Monitor `v1`;
-  adds an additive SSE push stream (`GET /admin/api/contacts/{chatId}/live/stream`, async-aware `EnvoyAdminAuthFilter`, `X-Accel-Buffering: no`, and periodic heartbeats) together with Envoy-only peer `is_typing`, inferred Envoy pre-typing/active-job status, and sub-second tool-phase transitions right after `v1`, while exact connector-side `daemon_typing`, motor sub-phase (reading pause vs. active typing vs. yielding to peer typing vs. inter-bubble pause), and remaining viewport-hold countdown additionally require a Cadence Protocol `v1.5` extension on `ReadChatResponse` synced to `tg-cadence`.
+  Sequenced behind Live Monitor `v1`;
+  adds an additive SSE push stream (`GET /admin/api/contacts/{chatId}/live/stream`, async-aware `EnvoyAdminAuthFilter`, `X-Accel-Buffering: no`, and periodic heartbeats) together with Envoy-only peer `is_typing`, inferred Envoy pre-typing/active-job status, and sub-second tool-phase transitions, while exact connector-side `daemon_typing`, motor sub-phase (reading pause vs. active typing vs. yielding to peer typing vs. inter-bubble pause), and remaining viewport-hold countdown additionally require a Cadence Protocol `v1.5` extension on `ReadChatResponse` synced to `tg-cadence`.
 - **Brief manual takeover / Dashboard message composer:**
-  Deferred until Live Monitor `v1` lands and Cadence Protocol `v1.5` (plus `tg-cadence`) provides an explicit `origin = "human"` manual-send mechanism that avoids triggering `human_active_in_chat_recently` lockout, paired with a short composing-hold lock in Envoy so autonomous replies cannot race the operator mid-message.
+  Gated until Cadence Protocol `v1.5` (plus `tg-cadence`) provides an explicit `origin = "human"` manual-send mechanism that avoids triggering `human_active_in_chat_recently` lockout, paired with a short composing-hold lock in Envoy so autonomous replies cannot race the operator mid-message.
 
 ## Rejected Alternatives
 
@@ -106,4 +106,4 @@ Two capabilities are intentionally deferred until Live Monitor `v1` lands on `ma
 
 ## Consequences
 
-Envoy settles the quiet-hours bypass boundary across Hermes `"immediate"` outreach, auto-detected emergencies, and Dashboard Force Wake, closes the `pauseChat` in-flight turn race, and establishes an Envoy-only, zero-migration Live Contact Monitor and Control Plane architecture ready to be grounded into backend-first Gear 2 slices and a final Dashboard UI slice while keeping Cadence Protocol `v1.5` typing-subphase and clean human-origin manual takeover cleanly gated in the backlog.
+Envoy enforces a single quiet-hours bypass boundary across Hermes `"immediate"` outreach, auto-detected emergencies, and Dashboard Force Wake, eliminates the `pauseChat` in-flight turn race, and provides an Envoy-only, zero-migration Live Contact Monitor and Control Plane over `/admin/api/**` and `/mcp/ro` `read_chat` while keeping SSE push, connector typing sub-phases, and clean `origin = "human"` manual takeover gated in [`docs/backlog.md`](../backlog.md).

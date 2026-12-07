@@ -296,7 +296,7 @@ Every tool's `inputSchema` is an `object` with `additionalProperties: false` and
 - **Arguments:**
   `tags` (`array[string] | null`, opt — returns contacts containing all specified tags), `mode` (`string | null`, opt — filter by resolved `policy_mode`: `"ignore"`, `"observe_only"`, `"shadow_draft"`, or `"autonomous"`), `paused_only` (`bool | null`, opt, default `false`), `include_unconfigured` (`bool | null`, opt, default `false` — when `true`, merges visible dialogs from `tg-cadence` `/mcp/ro` `get_inbox_status` that have no `chat_settings` row yet).
 - **Result (`{"contacts": [ContactSummary, ...]}`):**
-  each `ContactSummary` contains `chat_id` (int), `configured` (bool), `tags` (array of strings), `policy_profile` (string), `policy_mode` (string — resolved `"ignore" | "observe_only" | "shadow_draft" | "autonomous"`), `autonomy_paused` (bool), `availability_windows` (array of `"HH:MM-HH:MM"` strings — resolved effective windows), `allow_emergency_quiet_hours_bypass` (bool — resolved effective flag), and optional (omitted when `null`) `display_name` (string), `username` (string), `mode_override` (string), `external_peer_id` (string), `autonomy_paused_reason` (string), `paused_at` (ISO-8601 UTC string), `unread_count` (int), `instructions_override` (array of strings — chat-level SQLite override only, omitted when unset), and `overridden_fields` (array of canonical MCP-visible leaf paths overridden on that chat in `policy_overrides`, omitted when empty).
+  each `ContactSummary` contains `chat_id` (int), `configured` (bool), `tags` (array of strings), `policy_profile` (string), `policy_mode` (string — resolved `"ignore" | "observe_only" | "shadow_draft" | "autonomous"`), `autonomy_paused` (bool), `availability_windows` (array of `"HH:MM-HH:MM"` strings — resolved effective windows), `allow_emergency_quiet_hours_bypass` (bool — resolved effective flag), and optional (omitted when `null`) `display_name` (string), `username` (string), `mode_override` (string), `external_peer_id` (string), `autonomy_paused_reason` (string), `paused_at` (ISO-8601 UTC string), `unread_count` (int), `last_message_at` (int — Unix epoch seconds of latest message when dialog metadata is fetched), `instructions_override` (array of strings — chat-level SQLite override only, omitted when unset), and `overridden_fields` (array of canonical MCP-visible leaf paths overridden on that chat in `policy_overrides`, omitted when empty).
 
 #### `update_contact_settings`
 
@@ -313,7 +313,7 @@ Every tool's `inputSchema` is an `object` with `additionalProperties: false` and
 - **Arguments:**
   `chat_id` (positive int, required), `reason` (non-blank string, required).
 - **Behavior & Result:**
-  sets `autonomy_paused = true`, `autonomy_paused_reason`, and `paused_at = now` in `envoy.db`, cancels pending Envoy burst-settling and wake timers for `chat_id`, calls `tg-cadence` `/mcp` `cancel_outbound_jobs(chat_id, reason)`, and returns the updated `ContactSummary`.
+  sets `autonomy_paused = true`, `autonomy_paused_reason`, and `paused_at = now` in `envoy.db`, cancels pending Envoy burst-settling and wake timers and interrupts any active in-flight turn for `chat_id`, calls `tg-cadence` `/mcp` `cancel_outbound_jobs(chat_id, reason)`, and returns the updated `ContactSummary`.
 
 #### `resume_chat`
 

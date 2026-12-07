@@ -170,7 +170,7 @@ they mutate the control plane's own runtime state, restart its gateway (interrup
 
 | Container path | Mode | Contents & reload semantics |
 | :--- | :--- | :--- |
-| `/app/data` | Read-write, owned by `10001:10001` | `envoy.db` SQLite WAL operational state (including `chat_settings` and sparse `policy_overrides`, plus `-wal` / `-shm` sidecars); Flyway applies schema migrations automatically on startup. |
+| `/app/data` | Read-write, owned by `10001:10001` | `envoy.db` SQLite WAL operational state (including `chat_settings`, sparse `policy_overrides`, and `admin_contact_favorites`, plus `-wal` / `-shm` sidecars); Flyway applies schema migrations automatically on startup. |
 | `/app/config` | Read-only is sufficient; files readable by `10001` | `policies.yaml` (hot-reloaded atomically on file mtime change, `/mcp` `reload_policies`, or `/admin/api/policies/reload` and recomposed with `policy_overrides`, retaining the last valid catalog on parse errors) and optional `owner-profile.md` (read once at startup because it sits in prompt-cache Block 1, so changes require a restart). |
 
 - **Seed `policies.yaml` when absent:**
@@ -208,5 +208,5 @@ To preview the embedded 3-Tier Behavioral Control Dashboard locally against a li
 npm --prefix frontend run preview:local
 ```
 
-This invokes `scripts/preview-dashboard.sh`, which packages the Envoy JAR if needed (`--rebuild` forces a rebuild), boots Envoy on `127.0.0.1:8770` against a disposable `/tmp/envoy-ui-preview.db` seeded with sample contacts, overrides, a quarantine warning, and 24-hour telemetry (`ENVOY_ADMIN_TOKEN=preview-token` by default), and launches the Vite dev server at `http://127.0.0.1:5173/admin/`.
-Pressing `Ctrl+C` stops both Vite and Envoy cleanly.
+This invokes `scripts/preview-dashboard.sh`, which packages the Envoy JAR if needed (`--rebuild` forces a rebuild), starts a disposable local mock `tg-cadence` `/mcp/ro` stub (`127.0.0.1:8771`), boots Envoy on `127.0.0.1:8770` against `/tmp/envoy-ui-preview.db` seeded with sample contacts, overrides, a quarantine warning, pending wakes/drafts/directives, media artifacts, and 24-hour telemetry (`ENVOY_ADMIN_TOKEN=preview-token` by default), and launches the Vite dev server at `http://127.0.0.1:5173/admin/`.
+Pressing `Ctrl+C` stops Vite, Envoy, and the mock `/mcp/ro` stub cleanly.

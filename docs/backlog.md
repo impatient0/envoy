@@ -4,7 +4,7 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 
 # Backlog
 
-<!-- last-doc-audit: 2026-12-06 commit=e5c50c3 -->
+<!-- last-doc-audit: 2026-12-07 commit=f85b8ce -->
 <!-- Authoring rule: Check docs/adr/ for prior rejections and verify against live code (using a read-only utility research subagent if outside current session context) before inserting any item directly into its actionability tier below. -->
 
 ## Do next

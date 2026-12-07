@@ -6,7 +6,7 @@ description: Promotes the 7 relationship-dependent behavioral focus.* fields to 
 
 ## Status
 
-Accepted (extends [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md) and [ADR 0007](0007-policy-overrides-admin-api-and-dashboard.md); consumes Cadence Protocol `v1.4` `get_pacing_history` in [`docs/cadence-protocol.md`](../cadence-protocol.md)).
+Accepted (extends [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md) and [ADR 0007](0007-policy-overrides-admin-api-and-dashboard.md); consumes Cadence Protocol `v1.4` `get_pacing_history` in [`docs/cadence-protocol.md`](../cadence-protocol.md); `ContactDetailPage` tab bar extended with `Live Monitor` in [ADR 0009](0009-live-contact-monitor-and-control-plane.md)).
 
 ## Context
 
@@ -116,7 +116,7 @@ Envoy promotes the 7 relationship-dependent behavioral `focus.*` fields from `de
     - **Primary Profiles (`/profiles`):**
       Profile selector `SegmentedTabs` → `Policy` | `Pacing Workbench`
     - **Contact Detail (`/contacts/:chatId`):**
-      `Policy & Identity` | `Prompt Inspector` | `Pacing Workbench`
+      `Policy & Identity` | `Prompt Inspector` | `Pacing Workbench` (extended with `Live Monitor` in [ADR 0009](0009-live-contact-monitor-and-control-plane.md))
   - Build bespoke, theme-token-aware React SVG visualizations (zero new npm charting dependencies, honoring all 4 APCA palettes × light/dark):
     1. Log-Scale Reply-Latency ECDF (Human vs. Simulated + pre-Auto-Fit ghost curve, `p50`/`p90` markers, hover crosshair, KS/log-W1 readout).
     2. Quantile & Regime Summary Strip (`p10/p25/p50/p75/p90`, online duty cycle, stacked regime bar).

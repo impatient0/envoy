@@ -127,7 +127,7 @@ Envoy exposes a dedicated operator REST API under `/admin/api/**` backed directl
 - **Core Stage 2a REST endpoints:**
   - `/admin/api/auth/{login,logout,session}`
   - `/admin/api/status` (operational snapshot + active override/quarantine counts)
-  - `/admin/api/contacts` (`GET` list with filters + `include_unconfigured`), `/admin/api/contacts/{chatId}` (`GET` detail + resolved policy provenance, `PATCH` settings/tags/external_peer_id/mode), `/admin/api/contacts/{chatId}/{pause,resume}` (`POST`)
+  - `/admin/api/contacts` (`GET` list with filters, `include_unconfigured`, and `favorite_chat_ids`), `/admin/api/contacts/favorites` (`GET` / `PUT` ordered favorite `chat_ids` persisted in `admin_contact_favorites` via Flyway `V7`), `/admin/api/contacts/{chatId}` (`GET` detail + resolved policy provenance, `PATCH` settings/tags/external_peer_id/mode), `/admin/api/contacts/{chatId}/{pause,resume}` (`POST`)
   - `/admin/api/policies` (`GET` full baseline + overrides + provenance + quarantine warnings), `/admin/api/policies/{scopeType}/{scopeKey}` (`PATCH` atomic leaf updates, `DELETE` reset scope), `/admin/api/policies/{scopeType}/{scopeKey}/fields/{fieldPath}` (`DELETE` reset single leaf), `/admin/api/policies/reload` (`POST`), `/admin/api/policies/export` (`GET` effective `application/yaml`)
 
 ### 6. Dashboard Web GUI Architecture (`React + TypeScript + Vite`) & Optional Serving
