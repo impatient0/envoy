@@ -7,6 +7,7 @@ import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import jakarta.annotation.PreDestroy;
 import java.time.Clock;
 import java.time.Duration;
@@ -51,6 +52,8 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
     private final SettleScheduler settleScheduler;
     private final ContactSettingsService contactSettingsService;
     private final LongConsumer peerMessagePreemptor;
+    private final ConnectorActivityCache connectorActivityCache;
+    private final LiveMonitorEventBus liveMonitorEventBus;
     private final ConcurrentHashMap<Long, ChatSettleState> chatStates = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
@@ -82,7 +85,29 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
                 () -> ThreadLocalRandom.current().nextDouble(),
                 new DefaultSettleScheduler(),
                 contactSettingsService,
-                peerMessagePreemptor);
+                peerMessagePreemptor,
+                null,
+                null);
+    }
+
+    public IncomingBurstSettler(
+            IncomingBurstDispatcher burstDispatcher,
+            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
+            Clock clock,
+            ContactSettingsService contactSettingsService,
+            LongConsumer peerMessagePreemptor,
+            ConnectorActivityCache connectorActivityCache,
+            LiveMonitorEventBus liveMonitorEventBus) {
+        this(
+                burstDispatcher,
+                configSupplier,
+                clock,
+                () -> ThreadLocalRandom.current().nextDouble(),
+                new DefaultSettleScheduler(),
+                contactSettingsService,
+                peerMessagePreemptor,
+                connectorActivityCache,
+                liveMonitorEventBus);
     }
 
     IncomingBurstSettler(
@@ -91,7 +116,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             Clock clock,
             DoubleSupplier randomDouble,
             SettleScheduler settleScheduler) {
-        this(burstDispatcher, configSupplier, clock, randomDouble, settleScheduler, null, null);
+        this(burstDispatcher, configSupplier, clock, randomDouble, settleScheduler, null, null, null, null);
     }
 
     IncomingBurstSettler(
@@ -101,7 +126,16 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             DoubleSupplier randomDouble,
             SettleScheduler settleScheduler,
             ContactSettingsService contactSettingsService) {
-        this(burstDispatcher, configSupplier, clock, randomDouble, settleScheduler, contactSettingsService, null);
+        this(
+                burstDispatcher,
+                configSupplier,
+                clock,
+                randomDouble,
+                settleScheduler,
+                contactSettingsService,
+                null,
+                null,
+                null);
     }
 
     IncomingBurstSettler(
@@ -112,6 +146,28 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             SettleScheduler settleScheduler,
             ContactSettingsService contactSettingsService,
             LongConsumer peerMessagePreemptor) {
+        this(
+                burstDispatcher,
+                configSupplier,
+                clock,
+                randomDouble,
+                settleScheduler,
+                contactSettingsService,
+                peerMessagePreemptor,
+                null,
+                null);
+    }
+
+    IncomingBurstSettler(
+            IncomingBurstDispatcher burstDispatcher,
+            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
+            Clock clock,
+            DoubleSupplier randomDouble,
+            SettleScheduler settleScheduler,
+            ContactSettingsService contactSettingsService,
+            LongConsumer peerMessagePreemptor,
+            ConnectorActivityCache connectorActivityCache,
+            LiveMonitorEventBus liveMonitorEventBus) {
         this.burstDispatcher = Objects.requireNonNull(burstDispatcher, "burstDispatcher must not be null");
         this.configSupplier = Objects.requireNonNull(configSupplier, "configSupplier must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
@@ -119,6 +175,8 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
         this.settleScheduler = Objects.requireNonNull(settleScheduler, "settleScheduler must not be null");
         this.contactSettingsService = contactSettingsService;
         this.peerMessagePreemptor = peerMessagePreemptor;
+        this.connectorActivityCache = connectorActivityCache;
+        this.liveMonitorEventBus = liveMonitorEventBus;
     }
 
     @Override
@@ -127,8 +185,15 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
         if (closed.get()) {
             return false;
         }
+        if (connectorActivityCache != null) {
+            connectorActivityCache.recordPeerMessage(payload);
+        }
         // ADR 0006 §1, §4: Short-circuit paused, ignore, and observe_only chats before buffering or scheduling timers.
         if (shouldDropIngress(payload.chatId())) {
+            // ADR 0010 §3: Still clear pre-ingress peer_typing expiry when peer_message arrives on
+            // paused/observe_only/ignore chats and emit SSE notifications for Live Monitor viewers.
+            clearTypingExpiryIfPresent(payload.chatId());
+            publishPeerMessageNotifications(payload);
             return true;
         }
         WebhookProperties.BurstSettleConfig config = effectiveConfig();
@@ -183,6 +248,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
                 log.warn("Pre-commit turn preemption failed for chat_id={}", payload.chatId(), ex);
             }
         }
+        publishPeerMessageNotifications(payload);
         return true;
     }
 
@@ -192,11 +258,10 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
         if (closed.get()) {
             return false;
         }
-        // ADR 0006 §1, §4: Short-circuit paused, ignore, and observe_only chats before buffering or extending timers.
-        if (shouldDropIngress(payload.chatId())) {
-            return true;
-        }
-        WebhookProperties.BurstSettleConfig config = effectiveConfig();
+        // ADR 0010 §3: Record pre-ingress peer_typing expiry before shouldDropIngress short-circuits
+        // paused, ignore, or observe_only chats so Live Monitor shows peer typing without altering bursts.
+        boolean dropIngress = shouldDropIngress(payload.chatId());
+        WebhookProperties.BurstSettleConfig config = dropIngress ? null : effectiveConfig();
         Instant now = clock.instant();
         ChatSettleState state = stateFor(payload.chatId());
 
@@ -207,7 +272,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             if (payload.typing()) {
                 Duration expiresIn = durationFromSeconds(payload.expiresInSec());
                 state.typingExpiresAt = now.plus(expiresIn);
-                PendingBurst burst = state.activeBurst;
+                PendingBurst burst = dropIngress ? null : state.activeBurst;
                 if (burst != null) {
                     Instant maxDeadline = burst.firstArrival.plus(config.maxWait());
                     burst.maxDeadline = maxDeadline;
@@ -225,7 +290,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
                 }
             } else {
                 state.typingExpiresAt = null;
-                PendingBurst burst = state.activeBurst;
+                PendingBurst burst = dropIngress ? null : state.activeBurst;
                 if (burst != null && burst.extendedByTyping) {
                     burst.extendedByTyping = false;
                     Instant maxDeadline = burst.firstArrival.plus(config.maxWait());
@@ -238,6 +303,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
                 }
             }
         }
+        publishSnapshotChanged(payload.chatId());
         return true;
     }
 
@@ -258,6 +324,26 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             cancelTimerLocked(state);
             burstDispatcher.onHumanTakeover(payload);
         }
+        if (connectorActivityCache != null) {
+            connectorActivityCache.recordHumanTakeover(payload);
+        }
+        publishSnapshotChanged(payload.chatId());
+        return true;
+    }
+
+    @Override
+    public boolean submitDaemonActivity(DaemonActivityWebhookPayload payload) {
+        Objects.requireNonNull(payload, "payload must not be null");
+        if (closed.get()) {
+            return false;
+        }
+        if (connectorActivityCache != null) {
+            connectorActivityCache.recordDaemonActivity(payload);
+        }
+        publishSnapshotChanged(payload.chatId());
+        if (payload.latestMsgId() != null && payload.latestMsgId() > 0) {
+            publishMessagesHint(payload.chatId(), payload.latestMsgId());
+        }
         return true;
     }
 
@@ -277,14 +363,18 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
         if (state == null) {
             return false;
         }
+        boolean hadPending;
         synchronized (state) {
-            boolean hadPending = state.activeBurst != null || state.pendingTimer != null;
+            hadPending = state.activeBurst != null || state.pendingTimer != null;
             state.generation++;
             state.activeBurst = null;
             state.typingExpiresAt = null;
             cancelTimerLocked(state);
-            return hadPending;
         }
+        if (hadPending) {
+            publishSnapshotChanged(chatId);
+        }
+        return hadPending;
     }
 
     /**
@@ -376,6 +466,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
         if (state == null) {
             return Optional.empty();
         }
+        IncomingBurstWebhookPayload drained;
         synchronized (state) {
             if (closed.get() || state.activeBurst == null) {
                 return Optional.empty();
@@ -385,8 +476,10 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             state.activeBurst = null;
             state.typingExpiresAt = null;
             cancelTimerLocked(state);
-            return Optional.of(buildSettledPayload(burst, clock.instant()));
+            drained = buildSettledPayload(burst, clock.instant());
         }
+        publishSnapshotChanged(chatId);
+        return Optional.of(drained);
     }
 
     private boolean shouldDropIngress(long chatId) {
@@ -407,6 +500,25 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
     }
 
     /**
+     * Returns the unexpired {@code peer_typing} expiry timestamp for {@code chatId} regardless of
+     * whether an unsettled burst exists or ingress is paused/observe_only (ADR 0010 §3).
+     */
+    public Instant activePeerTypingExpiresAt(long chatId) {
+        if (closed.get()) {
+            return null;
+        }
+        ChatSettleState state = chatStates.get(chatId);
+        if (state == null) {
+            return null;
+        }
+        Instant now = clock.instant();
+        synchronized (state) {
+            Instant expiresAt = state.typingExpiresAt;
+            return (expiresAt != null && expiresAt.isAfter(now)) ? expiresAt : null;
+        }
+    }
+
+    /**
      * Package-private inspection helper for unit tests verifying typing state without an active burst.
      */
     Instant typingExpiresAt(long chatId) {
@@ -416,6 +528,35 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
         }
         synchronized (state) {
             return state.typingExpiresAt;
+        }
+    }
+
+    private void clearTypingExpiryIfPresent(long chatId) {
+        ChatSettleState state = chatStates.get(chatId);
+        if (state == null) {
+            return;
+        }
+        synchronized (state) {
+            state.typingExpiresAt = null;
+        }
+    }
+
+    private void publishPeerMessageNotifications(PeerMessageWebhookPayload payload) {
+        publishSnapshotChanged(payload.chatId());
+        if (payload.message() != null && payload.message().msgId() > 0) {
+            publishMessagesHint(payload.chatId(), payload.message().msgId());
+        }
+    }
+
+    private void publishSnapshotChanged(long chatId) {
+        if (liveMonitorEventBus != null) {
+            liveMonitorEventBus.publishSnapshotChanged(chatId);
+        }
+    }
+
+    private void publishMessagesHint(long chatId, long latestMsgId) {
+        if (liveMonitorEventBus != null) {
+            liveMonitorEventBus.publishMessagesHint(chatId, latestMsgId);
         }
     }
 
@@ -459,6 +600,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             settled = buildSettledPayload(burst, clock.instant());
         }
         dispatchSettled(chatId, settled);
+        publishSnapshotChanged(chatId);
     }
 
     private void dispatchSettled(long chatId, IncomingBurstWebhookPayload settled) {

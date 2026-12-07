@@ -19,6 +19,7 @@ import com.impatient0.envoy.scheduler.ScheduledWakeService;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.DirectiveRepository;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
@@ -77,8 +78,9 @@ public class RunnerConfiguration {
     }
 
     @Bean
-    public ChatActivityTracker chatActivityTracker(Clock clock) {
-        return new ChatActivityTracker(clock);
+    public ChatActivityTracker chatActivityTracker(
+            Clock clock, ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider) {
+        return new ChatActivityTracker(clock, liveMonitorEventBusProvider.getIfAvailable());
     }
 
     @Bean

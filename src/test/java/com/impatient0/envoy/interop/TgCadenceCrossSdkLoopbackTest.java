@@ -26,6 +26,8 @@ import com.impatient0.envoy.mcp.WritePolicyReason;
 import com.impatient0.envoy.runner.DialogTurnContext;
 import com.impatient0.envoy.runner.TurnHandler;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.webhook.ConnectorActivityCache;
+import com.impatient0.envoy.webhook.IncomingBurstSettler;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import java.io.BufferedReader;
@@ -155,6 +157,12 @@ class TgCadenceCrossSdkLoopbackTest {
     private ContactSettingsService contactSettingsService;
 
     @Autowired
+    private ConnectorActivityCache connectorActivityCache;
+
+    @Autowired
+    private IncomingBurstSettler incomingBurstSettler;
+
+    @Autowired
     private BlockingQueue<DialogTurnContext> receivedTurns;
 
     @Test
@@ -254,12 +262,17 @@ class TgCadenceCrossSdkLoopbackTest {
         assertThat(minted.dialogMcpToken()).contains(".");
 
         // 3. DialogMcpClient (/mcp/dialog): read, search, send_message/send_reaction/mark_as_read, cancel_outbound_jobs, READ_ONLY_MODE
+        String envoyWebhookUrl = "http://127.0.0.1:" + envoyPort + "/webhooks/tg-cadence";
+        harness.setWebhookUrl(envoyWebhookUrl);
         try (DialogMcpClient dialog = dialogMcpClientFactory.open(minted)) {
             ReadChatResponse dlgAlice = dialog.readChat();
             assertThat(dlgAlice.chatId()).isEqualTo(101L);
             assertThat(dlgAlice.displayName()).isEqualTo("Alice");
             assertThat(dlgAlice.onlineStatus()).isEqualTo("online");
             assertThat(dlgAlice.daemonInChat()).isFalse();
+            assertThat(dlgAlice.daemonTyping()).isFalse();
+            assertThat(dlgAlice.motorPhase()).isEqualTo("idle");
+            assertThat(dlgAlice.viewportHoldRemainingSec()).isNull();
             assertThat(dlgAlice.lastHumanMessageAt()).isEqualTo(roAlice.lastHumanMessageAt());
             assertThat(dlgAlice.messages()).extracting(MessageRecord::msgId).contains(10L, 11L, 12L);
 
@@ -280,7 +293,18 @@ class TgCadenceCrossSdkLoopbackTest {
             assertThat(sentJob.jobType()).isEqualTo("send_message");
             assertThat(sentJob.bubbles()).containsExactly("on my way!", "5 mins");
             assertThat(sentJob.sentMsgIds()).hasSize(2);
-            assertThat(dialog.readChat().daemonInChat()).isTrue();
+            ReadChatResponse whileInHold = dialog.readChat();
+            assertThat(whileInHold.daemonInChat()).isTrue();
+            assertThat(whileInHold.daemonTyping()).isFalse();
+            assertThat(whileInHold.motorPhase()).isEqualTo("viewport_hold");
+            assertThat(whileInHold.viewportHoldRemainingSec()).isNotNull().isPositive();
+
+            // ADR 0010 §3: Signed daemon_activity webhook populates ConnectorActivityCache with v1.5 telemetry.
+            awaitCondition(
+                    () -> connectorActivityCache.findByChatId(101L)
+                            .map(c -> c.daemonInChat() && "viewport_hold".equals(c.motorPhase()))
+                            .orElse(false),
+                    "Timed out waiting for daemon_activity viewport_hold webhook in ConnectorActivityCache");
 
             PacingHistoryResponse afterDaemonSend = readOnlyClient.getPacingHistory(
                     PacingHistoryQuery.forChat(101L));
@@ -362,7 +386,6 @@ class TgCadenceCrossSdkLoopbackTest {
 
         // 5a. Real WebhookDispatcher tokenless peer_message + peer_typing + edit collapse -> Envoy settler -> Envoy-minted DialogMcpClient
         receivedTurns.clear();
-        String envoyWebhookUrl = "http://127.0.0.1:" + envoyPort + "/webhooks/tg-cadence";
         long bobMsgId = harness.triggerPeerMessage(202L, "are you around?", envoyWebhookUrl);
         harness.triggerPeerTyping(202L, true, envoyWebhookUrl);
         Thread.sleep(380);
@@ -404,11 +427,27 @@ class TgCadenceCrossSdkLoopbackTest {
         harness.triggerTakeover(303L, "owner took over", envoyWebhookUrl);
         assertThat(receivedTurns.poll(500, TimeUnit.MILLISECONDS)).isNull();
 
-        // 5c. ADR 0006 §1, §4: Envoy-owned observe_only (505) and paused (606) chats short-circuit peer_message at ingress
+        // 5c. ADR 0006 §1, §4 & ADR 0010 §3: Envoy-owned observe_only (505) and paused (606) chats
+        // short-circuit peer_message at ingress while still recording pre-ingress peer_typing observability.
         receivedTurns.clear();
+        harness.triggerPeerTyping(606L, true, envoyWebhookUrl);
+        assertThat(incomingBurstSettler.activePeerTypingExpiresAt(606L)).isNotNull();
         harness.triggerPeerMessage(505L, "should drop observe_only", envoyWebhookUrl);
         harness.triggerPeerMessage(606L, "should drop paused", envoyWebhookUrl);
+        assertThat(incomingBurstSettler.activePeerTypingExpiresAt(606L)).isNull();
         assertThat(receivedTurns.poll(450, TimeUnit.MILLISECONDS)).isNull();
+    }
+
+    private static void awaitCondition(java.util.function.BooleanSupplier condition, String failureMessage)
+            throws InterruptedException {
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(5));
+        while (Instant.now().isBefore(deadline)) {
+            if (condition.getAsBoolean()) {
+                return;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError(failureMessage);
     }
 
     private static OutboundJobRecord pollJobUntil(
@@ -597,6 +636,10 @@ class TgCadenceCrossSdkLoopbackTest {
 
         void setReadOnlyMode(boolean enabled) throws Exception {
             postHarnessJson("/_harness/set_read_only_mode", Map.of("enabled", enabled));
+        }
+
+        void setWebhookUrl(String webhookUrl) throws Exception {
+            postHarnessJson("/_harness/set_webhook_url", Map.of("webhook_url", webhookUrl));
         }
 
         private JsonNode postHarnessJson(String path, Map<String, Object> body) throws Exception {

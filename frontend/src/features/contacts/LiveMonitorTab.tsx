@@ -71,6 +71,30 @@ type TurnTimelineEntry =
       event: TurnEvent;
     };
 
+function formatMotorPhase(motorPhase: string | null | undefined): string | null {
+  if (!motorPhase) return null;
+  switch (motorPhase) {
+    case 'idle':
+      return null;
+    case 'reading_pause':
+      return 'Reading pause';
+    case 'pre_typing_delay':
+      return 'Pre-typing delay';
+    case 'typing':
+      return 'Typing';
+    case 'inter_bubble_pause':
+      return 'Inter-bubble pause';
+    case 'yielding_to_peer_typing':
+      return 'Yielding to peer';
+    case 'viewport_hold':
+      return 'Viewport hold';
+    case 'offline_teardown':
+      return 'Offline teardown';
+    default:
+      return motorPhase;
+  }
+}
+
 function parseTimestampMs(iso?: string | null): number {
   if (!iso) return 0;
   const parsed = Date.parse(iso);
@@ -248,9 +272,10 @@ function DraftReviewCard({
 }
 
 /**
- * Envoy-only Live Contact Monitor & Control Plane tab (ADR 0009 §2–§3).
- * Uses visibility-aware 3s polling over /admin/api/contacts/{chatId}/{live,messages} with
- * default-blurred stealth chat stream, inline shadow draft review, and granular controls.
+ * Envoy-only Live Contact Monitor & Control Plane tab (ADR 0009 §2–§3, ADR 0010 §3).
+ * Connects via native {@code EventSource} SSE push ({@code live_snapshot}, {@code messages_hint},
+ * {@code heartbeat}) with automatic visibility-aware 3s polling fallback, default-blurred stealth
+ * chat stream, inline shadow draft review, and granular controls.
  */
 export function LiveMonitorTab({
   chatId,
@@ -270,6 +295,10 @@ export function LiveMonitorTab({
   const connectorReachableRef = useRef<boolean>(true);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const didInitialScrollRef = useRef<boolean>(false);
+  const snapshotReceivedAtRef = useRef<number>(Date.now());
+  const eventSourceRef = useRef<EventSource | null>(null);
+  const incrementalFetchInFlightRef = useRef<boolean>(false);
+  const pendingHintMsgIdRef = useRef<number | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -281,6 +310,13 @@ export function LiveMonitorTab({
   const [masked, setMasked] = useState(true);
   const [autoPoll, setAutoPoll] = useState(true);
   const [pollCycle, setPollCycle] = useState(0);
+  const supportsEventSource = typeof EventSource !== 'undefined';
+  const [sseFallback, setSseFallback] = useState(false);
+  const [sseConnected, setSseConnected] = useState(false);
+  const [documentHidden, setDocumentHidden] = useState(() =>
+    typeof document !== 'undefined' ? document.hidden : false,
+  );
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const { spinKey: refreshSpinKey, triggerSpin: triggerRefreshSpin } = useRefreshSpin();
 
   // Controls state
@@ -323,6 +359,8 @@ export function LiveMonitorTab({
         const nowReachable = liveRes.value.connector.reachable;
         connectorReachableRef.current = nowReachable;
         connectorRecovered = !wasReachable && nowReachable && skipMessagesOnPoll;
+        snapshotReceivedAtRef.current = Date.now();
+        setNowMs(snapshotReceivedAtRef.current);
         setLive(liveRes.value);
         setLiveError(null);
       } else {
@@ -380,15 +418,63 @@ export function LiveMonitorTab({
     [chatId],
   );
 
+  const fetchIncrementalMessages = useCallback(async () => {
+    if (incrementalFetchInFlightRef.current) {
+      return;
+    }
+    incrementalFetchInFlightRef.current = true;
+    try {
+      const afterId = latestMsgIdRef.current;
+      const page = await adminApi.getContactMessages(
+        chatId,
+        afterId !== null ? { limit: PAGE_LIMIT, afterMsgId: afterId } : { limit: PAGE_LIMIT },
+      );
+      setMessagesPage(page);
+      setMessagesError(null);
+      if (afterId !== null) {
+        if (page.messages.length > 0) {
+          setMessages((prev) => {
+            const merged = mergeMessagesChronological(prev, page.messages);
+            latestMsgIdRef.current = merged[merged.length - 1]?.msg_id ?? latestMsgIdRef.current;
+            return merged;
+          });
+        }
+      } else {
+        const sorted = mergeMessagesChronological([], page.messages);
+        setMessages(sorted);
+        setHasMoreOlder(page.has_more);
+        setNextBeforeMsgId(page.next_before_msg_id ?? sorted[0]?.msg_id ?? null);
+        latestMsgIdRef.current = sorted[sorted.length - 1]?.msg_id ?? null;
+      }
+    } catch (err) {
+      setMessagesError(
+        err instanceof AdminApiError ? err.message : 'Failed to load stealth chat messages',
+      );
+    } finally {
+      incrementalFetchInFlightRef.current = false;
+      const pendingHint = pendingHintMsgIdRef.current;
+      if (
+        pendingHint !== null &&
+        (latestMsgIdRef.current === null || pendingHint > latestMsgIdRef.current)
+      ) {
+        pendingHintMsgIdRef.current = null;
+        void fetchIncrementalMessages();
+      }
+    }
+  }, [chatId]);
+
   useEffect(() => {
     latestMsgIdRef.current = null;
     connectorReachableRef.current = true;
     didInitialScrollRef.current = false;
+    pendingHintMsgIdRef.current = null;
     setMessages([]);
     setMessagesPage(null);
     setHasMoreOlder(false);
     setNextBeforeMsgId(null);
     setActionFeedback(null);
+    setSseFallback(false);
+    setSseConnected(false);
     setPollCycle((c) => c + 1);
     void loadAll('initial');
   }, [loadAll]);
@@ -400,14 +486,130 @@ export function LiveMonitorTab({
     }
   }, [messages.length]);
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleVisibilityChange = () => {
+      const hidden = document.hidden;
+      setDocumentHidden(hidden);
+      if (!hidden && autoPoll && supportsEventSource && !sseFallback) {
+        void fetchIncrementalMessages();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [autoPoll, supportsEventSource, sseFallback, fetchIncrementalMessages]);
+
+  useEffect(() => {
+    if (!autoPoll || !supportsEventSource || sseFallback || documentHidden) {
+      if (eventSourceRef.current) {
+        eventSourceRef.current.close();
+        eventSourceRef.current = null;
+      }
+      setSseConnected(false);
+      return;
+    }
+
+    // ADR 0010 §3: Native EventSource authenticated via HttpOnly; SameSite=Strict session cookie.
+    const es = new EventSource(`/admin/api/contacts/${chatId}/live/stream`);
+    eventSourceRef.current = es;
+
+    es.onopen = () => {
+      setSseConnected(true);
+      setLiveError(null);
+    };
+
+    const onLiveSnapshot = (evt: Event) => {
+      const msgEvt = evt as MessageEvent;
+      try {
+        const snapshot = JSON.parse(String(msgEvt.data)) as ContactLiveSnapshot;
+        snapshotReceivedAtRef.current = Date.now();
+        setNowMs(snapshotReceivedAtRef.current);
+        connectorReachableRef.current = snapshot.connector.reachable;
+        setLive(snapshot);
+        setLiveError(null);
+        setLoading(false);
+        setSseConnected(true);
+      } catch {
+        // Ignore malformed SSE snapshot frame.
+      }
+    };
+
+    const onMessagesHint = (evt: Event) => {
+      const msgEvt = evt as MessageEvent;
+      try {
+        const hint = JSON.parse(String(msgEvt.data)) as { latest_msg_id?: number };
+        const hintedId = typeof hint.latest_msg_id === 'number' ? hint.latest_msg_id : null;
+        if (hintedId === null || (latestMsgIdRef.current !== null && hintedId <= latestMsgIdRef.current)) {
+          return;
+        }
+        pendingHintMsgIdRef.current = hintedId;
+        void fetchIncrementalMessages();
+      } catch {
+        // Ignore malformed SSE hint frame.
+      }
+    };
+
+    const onHeartbeat = () => {
+      setSseConnected(true);
+    };
+
+    es.addEventListener('live_snapshot', onLiveSnapshot);
+    es.addEventListener('messages_hint', onMessagesHint);
+    es.addEventListener('heartbeat', onHeartbeat);
+
+    es.onerror = () => {
+      // ADR 0010 §3: Degrade automatically to 3s visibility-aware polling if EventSource fails.
+      es.close();
+      if (eventSourceRef.current === es) {
+        eventSourceRef.current = null;
+      }
+      setSseConnected(false);
+      setSseFallback(true);
+    };
+
+    return () => {
+      es.removeEventListener('live_snapshot', onLiveSnapshot);
+      es.removeEventListener('messages_hint', onMessagesHint);
+      es.removeEventListener('heartbeat', onHeartbeat);
+      es.close();
+      if (eventSourceRef.current === es) {
+        eventSourceRef.current = null;
+      }
+      setSseConnected(false);
+    };
+  }, [chatId, autoPoll, supportsEventSource, sseFallback, documentHidden, fetchIncrementalMessages]);
+
+  const usingSse = autoPoll && supportsEventSource && !sseFallback;
+  const pollingFallbackActive = autoPoll && !loading && (!supportsEventSource || sseFallback);
+
   useVisibilityInterval(
     () => {
       setPollCycle((c) => c + 1);
       void loadAll('poll');
     },
     POLL_INTERVAL_MS,
-    autoPoll && !loading,
+    pollingFallbackActive,
   );
+
+  const hasActiveCountdown = Boolean(
+    live &&
+      ((live.connector.reachable &&
+        live.connector.daemon_in_chat &&
+        live.connector.viewport_hold_remaining_sec !== null &&
+        live.connector.viewport_hold_remaining_sec !== undefined &&
+        live.connector.viewport_hold_remaining_sec > 0) ||
+        (live.peer_typing && live.peer_typing_expires_at)),
+  );
+
+  useEffect(() => {
+    if (!hasActiveCountdown) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveCountdown]);
 
   const handleLoadOlder = async () => {
     if (!nextBeforeMsgId || loadingOlder) return;
@@ -571,9 +773,35 @@ export function LiveMonitorTab({
   const focusPct = live ? Math.round(Math.max(0, Math.min(1, live.focus.focus)) * 100) : 0;
   const latestDecision = live?.recent_decisions[0] ?? null;
   const activeOutboundJob =
-    messagesPage?.active_outbound_job ?? live?.connector.active_outbound_job ?? null;
+    live?.connector.active_outbound_job ?? messagesPage?.active_outbound_job ?? null;
   const lastAbortedDraft =
-    messagesPage?.last_aborted_draft ?? live?.connector.last_aborted_draft ?? null;
+    live?.connector.last_aborted_draft ?? messagesPage?.last_aborted_draft ?? null;
+
+  const elapsedSinceSnapshotSec = Math.max(0, (nowMs - snapshotReceivedAtRef.current) / 1000);
+  const peerTypingWindowSec =
+    live?.peer_typing_expires_at && live?.timestamp
+      ? Math.max(
+          0,
+          (parseTimestampMs(live.peer_typing_expires_at) - parseTimestampMs(live.timestamp)) / 1000,
+        )
+      : null;
+  const isPeerTyping = Boolean(
+    live &&
+      ((live.peer_typing &&
+        (peerTypingWindowSec === null || elapsedSinceSnapshotSec < peerTypingWindowSec)) ||
+        (live.connector.reachable && live.connector.is_typing)),
+  );
+  const isDaemonTyping = Boolean(live?.connector.reachable && live.connector.daemon_typing);
+  const motorPhaseLabel = live?.connector.reachable
+    ? formatMotorPhase(live.connector.motor_phase)
+    : null;
+  const viewportHoldRemainingSec =
+    live?.connector.reachable &&
+    live.connector.daemon_in_chat &&
+    live.connector.viewport_hold_remaining_sec !== null &&
+    live.connector.viewport_hold_remaining_sec !== undefined
+      ? Math.max(0, live.connector.viewport_hold_remaining_sec - elapsedSinceSnapshotSec)
+      : null;
 
   const wakeDisabledReason = !live
     ? null
@@ -643,8 +871,23 @@ export function LiveMonitorTab({
                     {formatTurnPhase(live.active_phase)}
                   </Badge>
                 ) : null}
+                {isPeerTyping ? (
+                  <Badge tone="accent">Peer is typing…</Badge>
+                ) : null}
+                {isDaemonTyping ? (
+                  <Badge tone="ok">Daemon typing…</Badge>
+                ) : null}
+                {motorPhaseLabel ? (
+                  <Badge tone="accent" mono>
+                    Motor: {motorPhaseLabel}
+                  </Badge>
+                ) : null}
                 {live.connector.reachable && live.connector.daemon_in_chat ? (
-                  <Badge tone="ok">In viewport</Badge>
+                  <Badge tone="ok" mono={viewportHoldRemainingSec !== null}>
+                    {viewportHoldRemainingSec !== null
+                      ? `In viewport · ${formatDurationCompact(viewportHoldRemainingSec)}`
+                      : 'In viewport'}
+                  </Badge>
                 ) : null}
                 {live.connector.reachable && live.connector.human_active_in_chat_recently ? (
                   <Badge tone="warn">Owner active recently</Badge>
@@ -660,6 +903,13 @@ export function LiveMonitorTab({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {usingSse ? (
+                  <Badge tone={sseConnected ? 'ok' : 'accent'}>SSE</Badge>
+                ) : autoPoll ? (
+                  <Badge tone="warn">Polling fallback</Badge>
+                ) : (
+                  <Badge tone="neutral">Paused</Badge>
+                )}
                 <Button
                   variant={autoPoll ? 'secondary' : 'ghost'}
                   size="sm"
@@ -667,19 +917,25 @@ export function LiveMonitorTab({
                   icon={autoPoll ? <Pause className="w-3.5 h-3.5 relative z-10" /> : <Play className="w-3.5 h-3.5 relative z-10" />}
                   onClick={() => {
                     setAutoPoll((v) => {
-                      if (!v) setPollCycle((c) => c + 1);
-                      return !v;
+                      const next = !v;
+                      if (next) {
+                        setSseFallback(false);
+                        setPollCycle((c) => c + 1);
+                      }
+                      return next;
                     });
                   }}
                 >
-                  {autoPoll ? (
+                  {pollingFallbackActive ? (
                     <span
                       key={pollCycle}
                       aria-hidden="true"
                       className="envoy-poll-fill absolute inset-0 bg-[var(--accent)]/15 pointer-events-none"
                     />
                   ) : null}
-                  <span className="relative z-10">{autoPoll ? 'Live · 3s' : 'Polling paused'}</span>
+                  <span className="relative z-10">
+                    {usingSse ? 'Live · SSE' : autoPoll ? 'Live · 3s' : 'Polling paused'}
+                  </span>
                 </Button>
                 <Button
                   variant="ghost"
@@ -692,7 +948,10 @@ export function LiveMonitorTab({
                   }
                   onClick={() => {
                     triggerRefreshSpin();
-                    if (autoPoll) setPollCycle((c) => c + 1);
+                    if (autoPoll) {
+                      setSseFallback(false);
+                      setPollCycle((c) => c + 1);
+                    }
                     void loadAll('manual');
                   }}
                 >
@@ -867,7 +1126,7 @@ export function LiveMonitorTab({
                 </div>
               ) : null}
 
-              {messages.length === 0 && !activeOutboundJob ? (
+              {messages.length === 0 && !activeOutboundJob && !isPeerTyping ? (
                 <EmptyState
                   title={
                     live?.connector.reachable === false
@@ -996,11 +1255,29 @@ export function LiveMonitorTab({
                     );
                   })}
 
+                  {/* Live peer typing indicator (ADR 0010 §3) */}
+                  {isPeerTyping ? (
+                    <div className="mr-auto max-w-[75%] rounded-lg border border-dashed border-[var(--accent-border)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs text-[var(--ink-muted)] italic">
+                      Peer is typing…
+                    </div>
+                  ) : null}
+
                   {/* Active outbound job sending indicator (scrolls naturally at bottom of stream) */}
                   {activeOutboundJob ? (
                     <div className="ml-auto max-w-[88%] rounded-lg border border-dashed border-[var(--accent-border)] bg-[var(--accent-soft)]/50 px-3 py-2 space-y-1">
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <Badge tone="ok">Sending ({activeOutboundJob.status})…</Badge>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="flex items-center gap-1.5">
+                          <Badge tone="ok">
+                            {isDaemonTyping
+                              ? 'Daemon typing…'
+                              : `Sending (${activeOutboundJob.status})…`}
+                          </Badge>
+                          {motorPhaseLabel ? (
+                            <Badge tone="accent" mono>
+                              {motorPhaseLabel}
+                            </Badge>
+                          ) : null}
+                        </div>
                         <span className="font-mono text-[var(--ink-muted)]">
                           {activeOutboundJob.job_id}
                         </span>

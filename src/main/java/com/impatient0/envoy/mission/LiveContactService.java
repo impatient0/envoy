@@ -27,6 +27,7 @@ import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.DirectiveRepository;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.ScheduledWake;
@@ -35,6 +36,7 @@ import com.impatient0.envoy.state.ShadowDraft;
 import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import java.time.Clock;
@@ -91,6 +93,8 @@ public class LiveContactService {
     private final MediaArtifactRepository mediaArtifactRepository;
     private final TgCadenceReadOnlyOperations tgCadenceReadOnly;
     private final TgCadenceControlClient controlClient;
+    private final ConnectorActivityCache connectorActivityCache;
+    private final LiveMonitorEventBus liveMonitorEventBus;
     private final RunnerProperties runnerProperties;
     private final JsonMapper jsonMapper;
     private final Clock clock;
@@ -115,6 +119,52 @@ public class LiveContactService {
             RunnerProperties runnerProperties,
             JsonMapper jsonMapper,
             Clock clock) {
+        this(
+                contactSettingsService,
+                policyResolver,
+                coordinator,
+                activityTracker,
+                burstSettler,
+                sessionStore,
+                promptSnapshotStore,
+                focusPacingEngine,
+                wakeService,
+                wakeRepository,
+                shadowDraftRepository,
+                directiveRepository,
+                turnTelemetryRepository,
+                mediaArtifactRepository,
+                tgCadenceReadOnly,
+                controlClient,
+                null,
+                null,
+                runnerProperties,
+                jsonMapper,
+                clock);
+    }
+
+    public LiveContactService(
+            ContactSettingsService contactSettingsService,
+            PolicyResolver policyResolver,
+            DialogActorCoordinator coordinator,
+            ChatActivityTracker activityTracker,
+            IncomingBurstSettler burstSettler,
+            CacheSessionStore sessionStore,
+            LastPromptSnapshotStore promptSnapshotStore,
+            FocusPacingEngine focusPacingEngine,
+            ScheduledWakeService wakeService,
+            ScheduledWakeRepository wakeRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            DirectiveRepository directiveRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            MediaArtifactRepository mediaArtifactRepository,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            TgCadenceControlClient controlClient,
+            ConnectorActivityCache connectorActivityCache,
+            LiveMonitorEventBus liveMonitorEventBus,
+            RunnerProperties runnerProperties,
+            JsonMapper jsonMapper,
+            Clock clock) {
         this.contactSettingsService = Objects.requireNonNull(
                 contactSettingsService, "contactSettingsService must not be null");
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
@@ -135,6 +185,8 @@ public class LiveContactService {
         this.mediaArtifactRepository = mediaArtifactRepository;
         this.tgCadenceReadOnly = tgCadenceReadOnly;
         this.controlClient = controlClient;
+        this.connectorActivityCache = connectorActivityCache;
+        this.liveMonitorEventBus = liveMonitorEventBus;
         this.runnerProperties = runnerProperties == null ? new RunnerProperties() : runnerProperties;
         this.jsonMapper = jsonMapper == null ? JsonMapper.builder().build() : jsonMapper;
         this.clock = clock == null ? Clock.systemUTC() : clock;
@@ -182,6 +234,10 @@ public class LiveContactService {
                 : Map.of();
         Set<Long> unsettledBurstChats = burstSettler != null ? burstSettler.pendingChatIds() : Set.of();
         Set<Long> warmSessionChats = sessionStore.activeChatIds();
+        // ADR 0010 §3: Enrich GlobalLiveSummary with cached connector motor/typing/outbound state with zero RPCs.
+        Map<Long, ConnectorActivityCache.CachedConnectorState> activeConnectorStates = connectorActivityCache != null
+                ? connectorActivityCache.activeEntries()
+                : Map.of();
 
         Set<Long> allActiveIds = new LinkedHashSet<>();
         allActiveIds.addAll(activeActors);
@@ -190,6 +246,7 @@ public class LiveContactService {
         allActiveIds.addAll(wakesByChat.keySet());
         allActiveIds.addAll(draftsByChat.keySet());
         allActiveIds.addAll(warmSessionChats);
+        allActiveIds.addAll(activeConnectorStates.keySet());
 
         List<ActiveChatSummary> activeChats = allActiveIds.stream()
                 .sorted()
@@ -203,6 +260,9 @@ public class LiveContactService {
                         draftsByChat.getOrDefault(chatId, List.of()),
                         activeDirectivesCountByChat.getOrDefault(chatId, 0),
                         warmSessionChats.contains(chatId),
+                        connectorActivityCache != null
+                                ? connectorActivityCache.findByChatId(chatId).orElse(null)
+                                : null,
                         now))
                 .toList();
 
@@ -216,13 +276,34 @@ public class LiveContactService {
     /**
      * Builds the full per-contact live snapshot combining Envoy-local runtime state with best-effort
      * {@code /mcp/ro read_chat(chatId, 1)} metadata, degrading gracefully when {@code tg-cadence}
-     * is unreachable (ADR 0009 §3).
+     * is unreachable (ADR 0009 §3, ADR 0010 §3).
      */
     public ContactLiveSnapshot getContactLive(long chatId) {
         requirePositiveChatId(chatId);
 
         ConnectorLiveState connector = fetchConnectorLiveStateBestEffort(chatId, true);
+        return buildContactLiveSnapshot(chatId, connector, clock.instant());
+    }
+
+    /**
+     * Builds a per-contact live snapshot for coalesced SSE push updates using
+     * {@link ConnectorActivityCache} with zero {@code /mcp/ro read_chat} RPCs (ADR 0010 §3).
+     */
+    public ContactLiveSnapshot getContactLiveSnapshotCached(long chatId) {
+        requirePositiveChatId(chatId);
         Instant now = clock.instant();
+        ConnectorLiveState connector = connectorActivityCache != null
+                ? connectorActivityCache.findByChatId(chatId)
+                        .map(cached -> ConnectorLiveState.reachable(cached, now))
+                        .orElseGet(() -> tgCadenceReadOnly == null
+                                ? ConnectorLiveState.unreachable("tg-cadence /mcp/ro client is not configured")
+                                : ConnectorLiveState.unreachable("Connector state pending initial read_chat"))
+                : fetchConnectorLiveStateBestEffort(chatId, false);
+        return buildContactLiveSnapshot(chatId, connector, now);
+    }
+
+    private ContactLiveSnapshot buildContactLiveSnapshot(
+            long chatId, ConnectorLiveState connector, Instant now) {
         ContactSettings settings = contactSettingsService.getOrDefault(chatId);
         ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
         PolicyMode activeModeOverride = policyResolver.activeChatModeOverride(chatId);
@@ -236,6 +317,14 @@ public class LiveContactService {
         IncomingBurstSettler.PendingBurstSnapshot pendingBurst = burstSettler != null
                 ? burstSettler.peekPendingBurst(chatId).orElse(null)
                 : null;
+
+        // ADR 0010 §3: Merge pre-ingress peer_typing tracker with connector is_typing so Live Monitor
+        // displays peer typing even on paused or observe_only contacts.
+        Instant peerTypingExpiresAt = burstSettler != null
+                ? burstSettler.activePeerTypingExpiresAt(chatId)
+                : null;
+        boolean peerTyping = peerTypingExpiresAt != null
+                || (connector != null && connector.reachable() && connector.isTyping());
 
         List<PendingWakeSummary> pendingWakes = wakeRepository.findPendingByChatId(chatId).stream()
                 .map(LiveContactService::toPendingWakeSummary)
@@ -293,6 +382,8 @@ public class LiveContactService {
                 activePhase,
                 focus,
                 pendingBurst,
+                peerTyping,
+                peerTypingExpiresAt,
                 pendingWakes,
                 warmSession,
                 pendingDrafts,
@@ -331,10 +422,14 @@ public class LiveContactService {
             throw new IllegalStateException("tg-cadence /mcp/ro client is not configured");
         }
 
+        Instant callStartedAt = clock.instant();
         ReadChatResponse response = tgCadenceReadOnly.readChat(
                 chatId, effectiveLimit, beforeMsgId, null, afterMsgId);
         if (response == null) {
             throw new IllegalStateException("tg-cadence /mcp/ro read_chat returned null response");
+        }
+        if (connectorActivityCache != null) {
+            connectorActivityCache.reconcileFromReadChat(chatId, response, callStartedAt);
         }
         if (response.lastHumanMessageAt() != null) {
             contactSettingsService.reconcileHumanMessage(
@@ -443,6 +538,7 @@ public class LiveContactService {
                     if (wakeService != null && !coordinator.isRunning(chatId)) {
                         claimedWakeId = wakeService.forceDispatchPendingWake(chatId, null).orElse(null);
                     }
+                    publishSnapshotChanged(chatId);
                     return new ForceWakeResult(chatId, true, "flushed_burst", claimedWakeId, false);
                 }
             } else {
@@ -460,6 +556,7 @@ public class LiveContactService {
                                     drained.get().abortedDraft(),
                                     steeringPayloadJson,
                                     status -> {}));
+                    publishSnapshotChanged(chatId);
                     return new ForceWakeResult(chatId, dispatched, "flushed_burst", null, true);
                 }
             }
@@ -468,11 +565,13 @@ public class LiveContactService {
         if (wakeService != null) {
             Optional<Long> claimedWakeId = wakeService.forceDispatchPendingWake(chatId, steeringPayloadJson);
             if (claimedWakeId.isPresent()) {
+                publishSnapshotChanged(chatId);
                 return new ForceWakeResult(
                         chatId, true, "pending_wake", claimedWakeId.get(), steeringPayloadJson != null);
             }
             boolean dispatched = wakeService.dispatchImmediateProactiveTurn(
                     chatId, "admin_force_wake", steeringPayloadJson);
+            publishSnapshotChanged(chatId);
             return new ForceWakeResult(
                     chatId, dispatched, "proactive_turn", null, steeringPayloadJson != null);
         }
@@ -496,6 +595,7 @@ public class LiveContactService {
                 if (!dispatched) {
                     wakeRepository.resetDispatchedToPending(next.id(), clock.instant());
                 }
+                publishSnapshotChanged(chatId);
                 return new ForceWakeResult(
                         chatId, dispatched, "pending_wake", next.id(), steeringPayloadJson != null);
             }
@@ -511,6 +611,7 @@ public class LiveContactService {
                         null,
                         null,
                         status -> {}));
+        publishSnapshotChanged(chatId);
         return new ForceWakeResult(
                 chatId, dispatched, "proactive_turn", null, steeringPayloadJson != null);
     }
@@ -557,6 +658,7 @@ public class LiveContactService {
             }
         }
 
+        publishSnapshotChanged(chatId);
         return new CancelTurnResult(
                 chatId,
                 cancelledBurst,
@@ -573,7 +675,16 @@ public class LiveContactService {
         requirePositiveChatId(chatId);
         boolean existed = sessionStore.peek(chatId).isPresent();
         sessionStore.evict(chatId);
+        if (existed) {
+            publishSnapshotChanged(chatId);
+        }
         return new SessionEvictResult(chatId, existed);
+    }
+
+    private void publishSnapshotChanged(long chatId) {
+        if (liveMonitorEventBus != null) {
+            liveMonitorEventBus.publishSnapshotChanged(chatId);
+        }
     }
 
     private ActiveChatSummary buildActiveChatSummary(
@@ -586,6 +697,7 @@ public class LiveContactService {
             List<PendingDraftSummary> pendingDrafts,
             int activeDirectiveCount,
             boolean warmSession,
+            ConnectorActivityCache.CachedConnectorState cachedConnector,
             Instant now) {
         ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
         FocusPacingEngine.FocusSnapshot focusSnapshot = focusPacingEngine.snapshot(policy, chatId, now);
@@ -593,15 +705,26 @@ public class LiveContactService {
                 ? activityTracker.findByChatId(chatId).orElse(null)
                 : null;
         PendingWakeSummary earliestWake = pendingWakes.isEmpty() ? null : pendingWakes.getFirst();
+        ConnectorLiveState cachedConnectorLive = (cachedConnector != null && cachedConnector.hasActiveConnectorWork())
+                ? ConnectorLiveState.reachable(cachedConnector, now)
+                : null;
         String derivedState = deriveState(
                 policy.mode(),
                 settings.autonomyPaused(),
                 activeTurn || activePhase != null,
-                null,
+                cachedConnectorLive,
                 pendingBurst != null,
                 pendingWakes,
                 !pendingDrafts.isEmpty(),
                 warmSession);
+
+        boolean daemonInChat = cachedConnector != null && cachedConnector.daemonInChat();
+        boolean daemonTyping = cachedConnector != null && cachedConnector.daemonTyping();
+        String motorPhase = cachedConnector == null ? null : cachedConnector.motorPhase();
+        boolean sendingOutbound = cachedConnector != null && cachedConnector.activeOutboundJob() != null;
+        Double viewportHoldRemainingSec = cachedConnector == null
+                ? null
+                : cachedConnector.effectiveViewportHoldRemainingSec(now);
 
         return new ActiveChatSummary(
                 chatId,
@@ -627,7 +750,12 @@ public class LiveContactService {
                 activity == null ? null : activity.lastError(),
                 activity == null ? null : activity.lastErrorAt(),
                 activity == null ? null : activity.lastInterruption(),
-                activity == null ? null : activity.lastInterruptionAt());
+                activity == null ? null : activity.lastInterruptionAt(),
+                daemonInChat,
+                daemonTyping,
+                motorPhase,
+                sendingOutbound,
+                viewportHoldRemainingSec);
     }
 
     private ConnectorLiveState fetchConnectorLiveStateBestEffort(long chatId, boolean reconcileHumanMessage) {
@@ -635,6 +763,7 @@ public class LiveContactService {
             return ConnectorLiveState.unreachable("tg-cadence /mcp/ro client is not configured");
         }
         try {
+            Instant callStartedAt = clock.instant();
             ReadChatResponse response = tgCadenceReadOnly.readChat(chatId, 1, null, null, null);
             if (response == null) {
                 return ConnectorLiveState.unreachable("tg-cadence /mcp/ro read_chat returned null response");
@@ -643,6 +772,13 @@ public class LiveContactService {
                 // ADR 0006 §4: Reconcile factual last_human_message_at whenever /mcp/ro read_chat succeeds.
                 contactSettingsService.reconcileHumanMessage(
                         chatId, Instant.ofEpochSecond(response.lastHumanMessageAt()));
+            }
+            if (connectorActivityCache != null) {
+                // ADR 0010 §3: Authoritatively reconcile cache from read_chat, preserving any webhook
+                // daemon_activity transition received after callStartedAt.
+                ConnectorActivityCache.CachedConnectorState reconciled =
+                        connectorActivityCache.reconcileFromReadChat(chatId, response, callStartedAt);
+                return ConnectorLiveState.reachable(reconciled, clock.instant());
             }
             return ConnectorLiveState.reachable(response);
         } catch (TgCadenceToolException ex) {
@@ -906,7 +1042,69 @@ public class LiveContactService {
             @JsonProperty("last_error") String lastError,
             @JsonProperty("last_error_at") Instant lastErrorAt,
             @JsonProperty("last_interruption") String lastInterruption,
-            @JsonProperty("last_interruption_at") Instant lastInterruptionAt) {
+            @JsonProperty("last_interruption_at") Instant lastInterruptionAt,
+            @JsonProperty("daemon_in_chat") boolean daemonInChat,
+            @JsonProperty("daemon_typing") boolean daemonTyping,
+            @JsonProperty("motor_phase") String motorPhase,
+            @JsonProperty("sending_outbound") boolean sendingOutbound,
+            @JsonProperty("viewport_hold_remaining_sec") Double viewportHoldRemainingSec) {
+
+        public ActiveChatSummary(
+                long chatId,
+                List<String> tags,
+                String policyProfile,
+                String policyMode,
+                boolean autonomyPaused,
+                String autonomyPausedReason,
+                String state,
+                boolean activeTurn,
+                int pendingCoordinatorCount,
+                ChatActivityTracker.ActiveTurnPhase activePhase,
+                IncomingBurstSettler.PendingBurstSnapshot pendingBurst,
+                Instant nextPendingWakeAt,
+                boolean nextWakeQuietHoursClamped,
+                int pendingWakeCount,
+                int pendingDraftCount,
+                int activeDirectiveCount,
+                boolean warmSession,
+                double focus,
+                String lastNoopReason,
+                Instant lastNoopAt,
+                String lastError,
+                Instant lastErrorAt,
+                String lastInterruption,
+                Instant lastInterruptionAt) {
+            this(
+                    chatId,
+                    tags,
+                    policyProfile,
+                    policyMode,
+                    autonomyPaused,
+                    autonomyPausedReason,
+                    state,
+                    activeTurn,
+                    pendingCoordinatorCount,
+                    activePhase,
+                    pendingBurst,
+                    nextPendingWakeAt,
+                    nextWakeQuietHoursClamped,
+                    pendingWakeCount,
+                    pendingDraftCount,
+                    activeDirectiveCount,
+                    warmSession,
+                    focus,
+                    lastNoopReason,
+                    lastNoopAt,
+                    lastError,
+                    lastErrorAt,
+                    lastInterruption,
+                    lastInterruptionAt,
+                    false,
+                    false,
+                    null,
+                    false,
+                    null);
+        }
 
         public ActiveChatSummary(
                 long chatId,
@@ -955,6 +1153,11 @@ public class LiveContactService {
                     lastError,
                     lastErrorAt,
                     null,
+                    null,
+                    false,
+                    false,
+                    null,
+                    false,
                     null);
         }
     }
@@ -979,6 +1182,8 @@ public class LiveContactService {
             @JsonProperty("active_phase") ChatActivityTracker.ActiveTurnPhase activePhase,
             @JsonProperty("focus") FocusPacingEngine.FocusSnapshot focus,
             @JsonProperty("pending_burst") IncomingBurstSettler.PendingBurstSnapshot pendingBurst,
+            @JsonProperty("peer_typing") boolean peerTyping,
+            @JsonProperty("peer_typing_expires_at") Instant peerTypingExpiresAt,
             @JsonProperty("pending_wakes") List<PendingWakeSummary> pendingWakes,
             @JsonProperty("warm_session") WarmSessionSummary warmSession,
             @JsonProperty("pending_drafts") List<PendingDraftSummary> pendingDrafts,
@@ -996,6 +1201,76 @@ public class LiveContactService {
 
         public ContactLiveSnapshot {
             recentEvents = recentEvents == null ? List.of() : List.copyOf(recentEvents);
+        }
+
+        public ContactLiveSnapshot(
+                long chatId,
+                Instant timestamp,
+                boolean configured,
+                List<String> tags,
+                String policyProfile,
+                String policyMode,
+                String modeOverride,
+                String externalPeerId,
+                boolean autonomyPaused,
+                String autonomyPausedReason,
+                Instant pausedAt,
+                double typingPatienceBaseline,
+                String state,
+                boolean activeTurn,
+                int pendingCoordinatorCount,
+                ChatActivityTracker.ActiveTurnPhase activePhase,
+                FocusPacingEngine.FocusSnapshot focus,
+                IncomingBurstSettler.PendingBurstSnapshot pendingBurst,
+                List<PendingWakeSummary> pendingWakes,
+                WarmSessionSummary warmSession,
+                List<PendingDraftSummary> pendingDrafts,
+                List<ActiveDirectiveSummary> activeDirectives,
+                List<TurnDecisionSummary> recentDecisions,
+                List<ChatActivityTracker.TurnEvent> recentEvents,
+                boolean promptSnapshotAvailable,
+                String lastNoopReason,
+                Instant lastNoopAt,
+                String lastError,
+                Instant lastErrorAt,
+                String lastInterruption,
+                Instant lastInterruptionAt,
+                ConnectorLiveState connector) {
+            this(
+                    chatId,
+                    timestamp,
+                    configured,
+                    tags,
+                    policyProfile,
+                    policyMode,
+                    modeOverride,
+                    externalPeerId,
+                    autonomyPaused,
+                    autonomyPausedReason,
+                    pausedAt,
+                    typingPatienceBaseline,
+                    state,
+                    activeTurn,
+                    pendingCoordinatorCount,
+                    activePhase,
+                    focus,
+                    pendingBurst,
+                    connector != null && connector.reachable() && connector.isTyping(),
+                    null,
+                    pendingWakes,
+                    warmSession,
+                    pendingDrafts,
+                    activeDirectives,
+                    recentDecisions,
+                    recentEvents,
+                    promptSnapshotAvailable,
+                    lastNoopReason,
+                    lastNoopAt,
+                    lastError,
+                    lastErrorAt,
+                    lastInterruption,
+                    lastInterruptionAt,
+                    connector);
         }
 
         public ContactLiveSnapshot(
@@ -1047,6 +1322,8 @@ public class LiveContactService {
                     activePhase,
                     focus,
                     pendingBurst,
+                    connector != null && connector.reachable() && connector.isTyping(),
+                    null,
                     pendingWakes,
                     warmSession,
                     pendingDrafts,
@@ -1079,7 +1356,45 @@ public class LiveContactService {
             @JsonProperty("human_active_in_chat_recently") boolean humanActiveInChatRecently,
             @JsonProperty("last_human_message_at") Long lastHumanMessageAt,
             @JsonProperty("active_outbound_job") OutboundJobRecord activeOutboundJob,
-            @JsonProperty("last_aborted_draft") AbortedDraftSummary lastAbortedDraft) {
+            @JsonProperty("last_aborted_draft") AbortedDraftSummary lastAbortedDraft,
+            @JsonProperty("daemon_typing") boolean daemonTyping,
+            @JsonProperty("motor_phase") String motorPhase,
+            @JsonProperty("viewport_hold_remaining_sec") Double viewportHoldRemainingSec) {
+
+        public ConnectorLiveState(
+                boolean reachable,
+                String error,
+                String displayName,
+                String username,
+                String onlineStatus,
+                Long lastSeen,
+                boolean isTyping,
+                int unreadCount,
+                boolean daemonInChat,
+                Long lastDaemonInChatAt,
+                boolean humanActiveInChatRecently,
+                Long lastHumanMessageAt,
+                OutboundJobRecord activeOutboundJob,
+                AbortedDraftSummary lastAbortedDraft) {
+            this(
+                    reachable,
+                    error,
+                    displayName,
+                    username,
+                    onlineStatus,
+                    lastSeen,
+                    isTyping,
+                    unreadCount,
+                    daemonInChat,
+                    lastDaemonInChatAt,
+                    humanActiveInChatRecently,
+                    lastHumanMessageAt,
+                    activeOutboundJob,
+                    lastAbortedDraft,
+                    false,
+                    null,
+                    null);
+        }
 
         static ConnectorLiveState reachable(ReadChatResponse r) {
             return new ConnectorLiveState(
@@ -1096,13 +1411,38 @@ public class LiveContactService {
                     r.humanActiveInChatRecently(),
                     r.lastHumanMessageAt(),
                     r.activeOutboundJob(),
-                    r.lastAbortedDraft());
+                    r.lastAbortedDraft(),
+                    r.daemonTyping(),
+                    r.motorPhase(),
+                    r.viewportHoldRemainingSec());
+        }
+
+        static ConnectorLiveState reachable(ConnectorActivityCache.CachedConnectorState c, Instant now) {
+            return new ConnectorLiveState(
+                    true,
+                    null,
+                    c.displayName(),
+                    c.username(),
+                    c.onlineStatus(),
+                    c.lastSeen(),
+                    c.isTyping(),
+                    c.unreadCount(),
+                    c.daemonInChat(),
+                    c.lastDaemonInChatAt(),
+                    c.humanActiveInChatRecently(),
+                    c.lastHumanMessageAt(),
+                    c.activeOutboundJob(),
+                    c.lastAbortedDraft(),
+                    c.daemonTyping(),
+                    c.motorPhase(),
+                    c.effectiveViewportHoldRemainingSec(now));
         }
 
         static ConnectorLiveState unreachable(String error) {
             String msg = (error == null || error.isBlank()) ? "tg-cadence connector unreachable" : error.strip();
             return new ConnectorLiveState(
-                    false, msg, null, null, null, null, false, 0, false, null, false, null, null, null);
+                    false, msg, null, null, null, null, false, 0, false, null, false, null, null, null,
+                    false, null, null);
         }
     }
 

@@ -348,8 +348,15 @@ def _bind_ephemeral_loopback_socket() -> tuple[socket.socket, int]:
     return sock, port
 
 
+def _unused_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
 async def _run_harness(args: argparse.Namespace) -> None:
     sock, port = _bind_ephemeral_loopback_socket()
+    unused_webhook_port = _unused_local_port()
     db_path = Path(args.db_path)
     settings = Settings(
         _env_file=None,
@@ -362,7 +369,7 @@ async def _run_harness(args: argparse.Namespace) -> None:
         mcp_host="127.0.0.1",
         mcp_port=port,
         mcp_secret=args.mcp_secret,
-        webhook_url="http://127.0.0.1:9/webhooks/tg-cadence",
+        webhook_url=f"http://127.0.0.1:{unused_webhook_port}/webhooks/tg-cadence",
         webhook_secret=args.webhook_secret,
     )
 
@@ -528,6 +535,11 @@ async def _run_harness(args: argparse.Namespace) -> None:
                         settings.read_only_mode = bool(body["enabled"])
                         return JSONResponse({"status": "ok", "read_only_mode": settings.read_only_mode})
 
+                    async def set_webhook_url(request: Request) -> JSONResponse:
+                        body = await request.json()
+                        settings.webhook_url = str(body["webhook_url"])
+                        return JSONResponse({"status": "ok", "webhook_url": settings.webhook_url})
+
                     control_app = Starlette(
                         routes=[
                             Route("/_harness/health", health, methods=["GET"]),
@@ -535,6 +547,7 @@ async def _run_harness(args: argparse.Namespace) -> None:
                             Route("/_harness/trigger_peer_message", trigger_peer_message, methods=["POST"]),
                             Route("/_harness/trigger_peer_typing", trigger_peer_typing, methods=["POST"]),
                             Route("/_harness/set_read_only_mode", set_read_only_mode, methods=["POST"]),
+                            Route("/_harness/set_webhook_url", set_webhook_url, methods=["POST"]),
                         ]
                     )
 

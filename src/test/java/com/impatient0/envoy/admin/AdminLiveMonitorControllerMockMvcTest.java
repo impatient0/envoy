@@ -11,10 +11,13 @@ import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
@@ -24,6 +27,7 @@ import com.impatient0.envoy.mission.DraftResolutionService;
 import com.impatient0.envoy.mission.LiveContactService;
 import com.impatient0.envoy.runner.ChatActivityTracker;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
 import jakarta.servlet.http.Cookie;
 import java.time.Clock;
@@ -74,6 +78,12 @@ class AdminLiveMonitorControllerMockMvcTest {
 
     @Autowired
     private DraftResolutionService draftResolutionService;
+
+    @Autowired
+    private LiveMonitorSseHub liveMonitorSseHub;
+
+    @Autowired
+    private LiveMonitorEventBus liveMonitorEventBus;
 
     @TestConfiguration
     static class MockBeans {
@@ -567,6 +577,80 @@ class AdminLiveMonitorControllerMockMvcTest {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("draft_already_resolved"));
+    }
+
+    @Test
+    void streamsLiveSnapshotMessagesHintAndHeartbeatViaCookieAuthAndPassesAsyncDispatch()
+            throws Exception {
+        // Unauthenticated and query-string-token requests are rejected (401); never query-string tokens.
+        mockMvc.perform(get("/admin/api/contacts/201/live/stream")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/admin/api/contacts/201/live/stream").param("token", ADMIN_TOKEN))
+                .andExpect(status().isUnauthorized());
+
+        MvcResult login = mockMvc.perform(post("/admin/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"token\":\"" + ADMIN_TOKEN + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        Cookie cookie = login.getResponse().getCookie(AdminSessionSigner.COOKIE_NAME);
+        assertThat(cookie).isNotNull();
+
+        // Invalid chat_id -> 400
+        mockMvc.perform(get("/admin/api/contacts/0/live/stream").cookie(cookie))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("chat_id must be a positive integer"));
+
+        LiveContactService.ConnectorLiveState initialConnector = new LiveContactService.ConnectorLiveState(
+                true, null, "Alice", "alice_tg", "online", 1796558300L, false, 0,
+                true, 1796558350L, false, 1796550000L, null, null,
+                false, "viewport_hold", 30.0);
+        LiveContactService.ContactLiveSnapshot initial =
+                sampleLiveSnapshot(201L, "in_chat_hold", initialConnector);
+
+        LiveContactService.ConnectorLiveState updatedConnector = new LiveContactService.ConnectorLiveState(
+                true, null, "Alice", "alice_tg", "online", 1796558300L, true, 1,
+                true, 1796558355L, false, 1796550000L, null, null,
+                true, "typing", null);
+        LiveContactService.ContactLiveSnapshot updated =
+                sampleLiveSnapshot(201L, "active_turn", updatedConnector);
+
+        when(liveContactService.getContactLive(201L)).thenReturn(initial);
+        when(liveContactService.getContactLiveSnapshotCached(201L)).thenReturn(updated);
+
+        MvcResult asyncResult = mockMvc.perform(get("/admin/api/contacts/201/live/stream").cookie(cookie))
+                .andExpect(request().asyncStarted())
+                .andExpect(header().string("X-Accel-Buffering", "no"))
+                .andExpect(header().string("Cache-Control", "no-cache, no-store"))
+                .andReturn();
+
+        assertThat(liveMonitorSseHub.subscriberCount(201L)).isEqualTo(1);
+
+        // Publish coalesced events + explicit heartbeat, then complete so MockMvc asyncDispatch finishes.
+        liveMonitorEventBus.publishMessagesHint(201L, 905L);
+        liveMonitorEventBus.publishMessagesHint(201L, 906L);
+        liveMonitorEventBus.publishSnapshotChanged(201L);
+        liveMonitorEventBus.publishSnapshotChanged(201L);
+        Thread.sleep(220);
+        liveMonitorSseHub.emitHeartbeatNow();
+        liveMonitorSseHub.completeAll();
+
+        MvcResult completed = mockMvc.perform(asyncDispatch(asyncResult))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        String body = completed.getResponse().getContentAsString();
+        assertThat(completed.getResponse().getContentType()).startsWith("text/event-stream");
+        assertThat(body)
+                .contains("event:live_snapshot")
+                .contains("\"motor_phase\":\"viewport_hold\"")
+                .contains("\"motor_phase\":\"typing\"")
+                .contains("\"daemon_typing\":true")
+                .contains("event:messages_hint")
+                .contains("\"latest_msg_id\":906")
+                .doesNotContain("\"latest_msg_id\":905")
+                .contains("event:heartbeat")
+                .contains("\"timestamp\":\"2026-12-06T12:00:00Z\"");
+        assertThat(liveMonitorSseHub.subscriberCount(201L)).isZero();
     }
 
     private static LiveContactService.ContactLiveSnapshot sampleLiveSnapshot(

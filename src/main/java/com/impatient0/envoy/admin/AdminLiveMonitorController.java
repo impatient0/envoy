@@ -1,8 +1,12 @@
 package com.impatient0.envoy.admin;
 
 import com.impatient0.envoy.mission.LiveContactService;
+import jakarta.servlet.http.HttpServletResponse;
 import java.util.Objects;
 import java.util.Set;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -11,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -26,10 +31,22 @@ public class AdminLiveMonitorController {
     private static final Set<String> CANCEL_TURN_FIELDS = Set.of("cancel_outbound_job");
 
     private final LiveContactService liveContactService;
+    private final LiveMonitorSseHub sseHub;
 
     public AdminLiveMonitorController(LiveContactService liveContactService) {
+        this(liveContactService, (LiveMonitorSseHub) null);
+    }
+
+    @Autowired
+    public AdminLiveMonitorController(
+            LiveContactService liveContactService, ObjectProvider<LiveMonitorSseHub> sseHubProvider) {
+        this(liveContactService, sseHubProvider == null ? null : sseHubProvider.getIfAvailable());
+    }
+
+    public AdminLiveMonitorController(LiveContactService liveContactService, LiveMonitorSseHub sseHub) {
         this.liveContactService = Objects.requireNonNull(
                 liveContactService, "liveContactService must not be null");
+        this.sseHub = sseHub;
     }
 
     /**
@@ -47,6 +64,25 @@ public class AdminLiveMonitorController {
     @GetMapping("/contacts/{chatId}/live")
     public LiveContactService.ContactLiveSnapshot getContactLive(@PathVariable("chatId") long chatId) {
         return liveContactService.getContactLive(chatId);
+    }
+
+    /**
+     * Snapshot-based SSE stream emitting {@code live_snapshot}, {@code messages_hint}, and
+     * {@code heartbeat} events for a single contact (ADR 0010 §3).
+     */
+    @GetMapping(path = "/contacts/{chatId}/live/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter streamContactLive(
+            @PathVariable("chatId") long chatId, HttpServletResponse response) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        if (sseHub == null) {
+            throw new IllegalStateException("Live Monitor SSE hub is not configured");
+        }
+        // ADR 0010 §3: Disable reverse-proxy buffering and caching on live SSE streams.
+        response.setHeader("X-Accel-Buffering", "no");
+        response.setHeader("Cache-Control", "no-cache, no-store");
+        return sseHub.subscribe(chatId);
     }
 
     /**

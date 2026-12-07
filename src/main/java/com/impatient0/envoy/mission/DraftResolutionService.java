@@ -12,6 +12,7 @@ import com.impatient0.envoy.runner.DialogTurnRunner;
 import com.impatient0.envoy.runner.DirectiveOutcomeRecorder;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.DirectiveRepository;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.ShadowDraft;
 import com.impatient0.envoy.state.ShadowDraftRepository;
 import java.time.Clock;
@@ -35,6 +36,7 @@ public class DraftResolutionService {
     private final int tokenTtlSec;
     private final DirectiveRepository directiveRepository;
     private final DirectiveOutcomeRecorder directiveOutcomeRecorder;
+    private final LiveMonitorEventBus liveMonitorEventBus;
     private final JsonMapper jsonMapper;
     private final Clock clock;
 
@@ -70,12 +72,37 @@ public class DraftResolutionService {
             Clock clock) {
         this(
                 shadowDraftRepository,
+                controlClient,
+                dialogClientOpener,
+                mcpProperties,
+                tokenTtlSec,
+                directiveRepository,
+                directiveOutcomeRecorder,
+                null,
+                jsonMapper,
+                clock);
+    }
+
+    public DraftResolutionService(
+            ShadowDraftRepository shadowDraftRepository,
+            TgCadenceControlClient controlClient,
+            DialogClientOpener dialogClientOpener,
+            TgCadenceMcpProperties mcpProperties,
+            int tokenTtlSec,
+            DirectiveRepository directiveRepository,
+            DirectiveOutcomeRecorder directiveOutcomeRecorder,
+            LiveMonitorEventBus liveMonitorEventBus,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        this(
+                shadowDraftRepository,
                 Objects.requireNonNull(controlClient, "controlClient must not be null")::mintDialogToken,
                 dialogClientOpener,
                 Objects.requireNonNull(mcpProperties, "mcpProperties must not be null").baseUrl(),
                 tokenTtlSec,
                 directiveRepository,
                 directiveOutcomeRecorder,
+                liveMonitorEventBus,
                 jsonMapper,
                 clock);
     }
@@ -96,6 +123,7 @@ public class DraftResolutionService {
                 tokenTtlSec,
                 null,
                 null,
+                null,
                 jsonMapper,
                 clock);
     }
@@ -110,6 +138,30 @@ public class DraftResolutionService {
             DirectiveOutcomeRecorder directiveOutcomeRecorder,
             JsonMapper jsonMapper,
             Clock clock) {
+        this(
+                shadowDraftRepository,
+                tokenMinter,
+                dialogClientOpener,
+                defaultBaseUrl,
+                tokenTtlSec,
+                directiveRepository,
+                directiveOutcomeRecorder,
+                null,
+                jsonMapper,
+                clock);
+    }
+
+    public DraftResolutionService(
+            ShadowDraftRepository shadowDraftRepository,
+            DialogTurnRunner.DialogTokenMinter tokenMinter,
+            DialogClientOpener dialogClientOpener,
+            String defaultBaseUrl,
+            int tokenTtlSec,
+            DirectiveRepository directiveRepository,
+            DirectiveOutcomeRecorder directiveOutcomeRecorder,
+            LiveMonitorEventBus liveMonitorEventBus,
+            JsonMapper jsonMapper,
+            Clock clock) {
         this.shadowDraftRepository = Objects.requireNonNull(shadowDraftRepository, "shadowDraftRepository must not be null");
         this.tokenMinter = Objects.requireNonNull(tokenMinter, "tokenMinter must not be null");
         this.dialogClientOpener = Objects.requireNonNull(dialogClientOpener, "dialogClientOpener must not be null");
@@ -119,6 +171,7 @@ public class DraftResolutionService {
         this.tokenTtlSec = tokenTtlSec > 0 ? tokenTtlSec : 900;
         this.directiveRepository = directiveRepository;
         this.directiveOutcomeRecorder = directiveOutcomeRecorder;
+        this.liveMonitorEventBus = liveMonitorEventBus;
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
@@ -155,6 +208,9 @@ public class DraftResolutionService {
             throw new DraftAlreadyResolvedException("Shadow draft " + cleanId + " was resolved concurrently");
         }
         resolveActiveOneShotDirectives(draft.chatId(), queued);
+        if (liveMonitorEventBus != null) {
+            liveMonitorEventBus.publishSnapshotChanged(draft.chatId());
+        }
         return new ApproveDraftResult(
                 cleanId,
                 draft.chatId(),
@@ -194,6 +250,9 @@ public class DraftResolutionService {
         int updated = shadowDraftRepository.resolve(cleanId, "discarded", clock.instant());
         if (updated == 0) {
             throw new DraftAlreadyResolvedException("Shadow draft " + cleanId + " was resolved concurrently");
+        }
+        if (liveMonitorEventBus != null) {
+            liveMonitorEventBus.publishSnapshotChanged(draft.chatId());
         }
         return new DiscardDraftResult(cleanId, draft.chatId(), "discarded");
     }

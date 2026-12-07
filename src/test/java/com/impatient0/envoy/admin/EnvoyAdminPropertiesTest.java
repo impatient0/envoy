@@ -19,7 +19,9 @@ class EnvoyAdminPropertiesTest {
                 .contains("[REDACTED]")
                 .contains("uiEnabled=true")
                 .contains("cookieSecure=auto")
-                .contains("sessionTtl=PT24H");
+                .contains("sessionTtl=PT24H")
+                .contains("liveStreamHeartbeatInterval=PT15S");
+        assertThat(props.liveStreamHeartbeatInterval()).isEqualTo(Duration.ofSeconds(15));
 
         EnvoyAdminProperties blank = new EnvoyAdminProperties("   ");
         assertThat(blank.hasToken()).isFalse();
@@ -27,13 +29,34 @@ class EnvoyAdminPropertiesTest {
     }
 
     @Test
-    void validatesPositiveSessionTtl() {
+    void validatesPositiveSessionTtlAndHeartbeatInterval() {
         assertThatThrownBy(() -> new EnvoyAdminProperties(
                         "secret", true, EnvoyAdminProperties.CookieSecureMode.AUTO, Duration.ZERO))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new EnvoyAdminProperties(
                         "secret", true, EnvoyAdminProperties.CookieSecureMode.AUTO, Duration.ofSeconds(-5)))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new EnvoyAdminProperties(
+                        "secret",
+                        true,
+                        EnvoyAdminProperties.CookieSecureMode.AUTO,
+                        Duration.ofHours(1),
+                        Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new EnvoyAdminProperties(
+                        "secret",
+                        true,
+                        EnvoyAdminProperties.CookieSecureMode.AUTO,
+                        Duration.ofHours(1),
+                        Duration.ofSeconds(-1)))
+                .isInstanceOf(IllegalArgumentException.class);
+        EnvoyAdminProperties custom = new EnvoyAdminProperties(
+                "secret",
+                true,
+                EnvoyAdminProperties.CookieSecureMode.AUTO,
+                Duration.ofHours(1),
+                Duration.ofSeconds(10));
+        assertThat(custom.liveStreamHeartbeatInterval()).isEqualTo(Duration.ofSeconds(10));
     }
 
     @Test

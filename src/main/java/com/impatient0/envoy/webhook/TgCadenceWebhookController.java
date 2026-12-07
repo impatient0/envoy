@@ -27,6 +27,7 @@ public class TgCadenceWebhookController {
     private static final String EVENT_PEER_MESSAGE = "peer_message";
     private static final String EVENT_PEER_TYPING = "peer_typing";
     private static final String EVENT_HUMAN_TAKEOVER = "human_takeover";
+    private static final String EVENT_DAEMON_ACTIVITY = "daemon_activity";
 
     private final WebhookSignatureVerifier verifier;
     private final JsonMapper jsonMapper;
@@ -89,6 +90,7 @@ public class TgCadenceWebhookController {
             case EVENT_PEER_MESSAGE -> handlePeerMessage(root);
             case EVENT_PEER_TYPING -> handlePeerTyping(root);
             case EVENT_HUMAN_TAKEOVER -> handleHumanTakeover(root);
+            case EVENT_DAEMON_ACTIVITY -> handleDaemonActivity(root);
             default -> badRequest("Unsupported webhook event");
         };
     }
@@ -181,6 +183,37 @@ public class TgCadenceWebhookController {
         return accepted(payload.chatId());
     }
 
+    // Cadence Protocol v1.5 §3.4, ADR 0010 §3: Non-blocking live-motor push webhook.
+    private ResponseEntity<Map<String, Object>> handleDaemonActivity(JsonNode root) {
+        String validationError = validateDaemonActivityJson(root);
+        if (validationError != null) {
+            return badRequest(validationError);
+        }
+
+        DaemonActivityWebhookPayload payload;
+        try {
+            payload = jsonMapper.treeToValue(root, DaemonActivityWebhookPayload.class);
+        } catch (JacksonException ex) {
+            return badRequest("Malformed daemon_activity webhook payload");
+        }
+        if (payload == null) {
+            return badRequest("Payload must not be null");
+        }
+
+        if (!webhookHandler.submitDaemonActivity(payload)) {
+            return shuttingDown();
+        }
+
+        log.debug(
+                "Accepted daemon_activity webhook for chat_id={} (daemon_in_chat={}, daemon_typing={}, motor_phase={})",
+                payload.chatId(),
+                payload.daemonInChat(),
+                payload.daemonTyping(),
+                payload.motorPhase());
+
+        return accepted(payload.chatId());
+    }
+
     private static String validatePeerMessageJson(JsonNode root) {
         JsonNode chatIdNode = root.get("chat_id");
         if (!isIntegral(chatIdNode) || !chatIdNode.canConvertToLong() || chatIdNode.asLong() <= 0) {
@@ -249,6 +282,60 @@ public class TgCadenceWebhookController {
                 || !lastActivityNode.canConvertToLong()
                 || lastActivityNode.asLong() < 0) {
             return "last_human_activity_at must be a non-negative integer";
+        }
+        return null;
+    }
+
+    private static String validateDaemonActivityJson(JsonNode root) {
+        JsonNode chatIdNode = root.get("chat_id");
+        if (!isIntegral(chatIdNode) || !chatIdNode.canConvertToLong() || chatIdNode.asLong() <= 0) {
+            return "chat_id must be a positive integer";
+        }
+        JsonNode daemonInChatNode = root.get("daemon_in_chat");
+        if (daemonInChatNode == null || !daemonInChatNode.isBoolean()) {
+            return "daemon_in_chat must be a boolean";
+        }
+        JsonNode daemonTypingNode = root.get("daemon_typing");
+        if (daemonTypingNode == null || !daemonTypingNode.isBoolean()) {
+            return "daemon_typing must be a boolean";
+        }
+        JsonNode motorPhaseNode = root.get("motor_phase");
+        if (motorPhaseNode == null || !motorPhaseNode.isString() || motorPhaseNode.asString().isBlank()) {
+            return "motor_phase is required";
+        }
+        JsonNode timestampNode = root.get("timestamp");
+        if (!isIntegral(timestampNode) || !timestampNode.canConvertToLong() || timestampNode.asLong() < 0) {
+            return "timestamp must be a non-negative integer";
+        }
+        JsonNode viewportHoldNode = root.get("viewport_hold_remaining_sec");
+        if (viewportHoldNode != null && !viewportHoldNode.isNull()) {
+            if (!viewportHoldNode.isNumber()) {
+                return "viewport_hold_remaining_sec must be a finite non-negative number";
+            }
+            double holdSec = viewportHoldNode.asDouble();
+            if (!Double.isFinite(holdSec) || holdSec < 0.0) {
+                return "viewport_hold_remaining_sec must be a finite non-negative number";
+            }
+        }
+        JsonNode lastDaemonNode = root.get("last_daemon_in_chat_at");
+        if (lastDaemonNode != null
+                && !lastDaemonNode.isNull()
+                && (!isIntegral(lastDaemonNode)
+                        || !lastDaemonNode.canConvertToLong()
+                        || lastDaemonNode.asLong() < 0)) {
+            return "last_daemon_in_chat_at must be a non-negative integer";
+        }
+        JsonNode activeJobNode = root.get("active_outbound_job");
+        if (activeJobNode != null && !activeJobNode.isNull() && !activeJobNode.isObject()) {
+            return "active_outbound_job must be an object";
+        }
+        JsonNode latestMsgIdNode = root.get("latest_msg_id");
+        if (latestMsgIdNode != null
+                && !latestMsgIdNode.isNull()
+                && (!isIntegral(latestMsgIdNode)
+                        || !latestMsgIdNode.canConvertToLong()
+                        || latestMsgIdNode.asLong() <= 0)) {
+            return "latest_msg_id must be a positive integer";
         }
         return null;
     }

@@ -17,11 +17,13 @@ import com.impatient0.envoy.scheduler.MacroAvailabilityPlanner;
 import com.impatient0.envoy.scheduler.ScheduledWakeService;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.DirectiveRepository;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.MissionRepository;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
 import io.modelcontextprotocol.json.McpJsonMapper;
@@ -114,6 +116,7 @@ public class EnvoyMcpServerConfiguration {
             @Value("${envoy.scheduler.token-ttl-sec:900}") int tokenTtlSec,
             DirectiveRepository directiveRepository,
             MissionService missionService,
+            ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider,
             JsonMapper jsonMapper,
             Clock clock) {
         return new DraftResolutionService(
@@ -124,6 +127,7 @@ public class EnvoyMcpServerConfiguration {
                 tokenTtlSec,
                 directiveRepository,
                 missionService,
+                liveMonitorEventBusProvider.getIfAvailable(),
                 jsonMapper,
                 clock);
     }
@@ -207,6 +211,8 @@ public class EnvoyMcpServerConfiguration {
             ObjectProvider<MediaArtifactRepository> mediaArtifactRepositoryProvider,
             ObjectProvider<TgCadenceReadOnlyOperations> tgCadenceReadOnlyProvider,
             ObjectProvider<TgCadenceControlClient> controlClientProvider,
+            ObjectProvider<ConnectorActivityCache> connectorActivityCacheProvider,
+            ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider,
             ObjectProvider<RunnerProperties> runnerPropertiesProvider,
             JsonMapper jsonMapper,
             Clock clock) {
@@ -227,6 +233,8 @@ public class EnvoyMcpServerConfiguration {
                 mediaArtifactRepositoryProvider.getIfAvailable(),
                 tgCadenceReadOnlyProvider.getIfAvailable(),
                 controlClientProvider.getIfAvailable(),
+                connectorActivityCacheProvider.getIfAvailable(),
+                liveMonitorEventBusProvider.getIfAvailable(),
                 runnerPropertiesProvider.getIfAvailable(RunnerProperties::new),
                 jsonMapper,
                 clock);

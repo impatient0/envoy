@@ -52,8 +52,11 @@ import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.webhook.ConnectorActivityCache;
+import com.impatient0.envoy.webhook.DaemonActivityWebhookPayload;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
 import com.impatient0.envoy.webhook.PeerMessageWebhookPayload;
+import com.impatient0.envoy.webhook.PeerTypingWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.impatient0.envoy.webhook.WebhookProperties;
 import com.zaxxer.hikari.HikariConfig;
@@ -631,6 +634,138 @@ class LiveContactServiceTest {
                 LiveContactService.SessionEvictResult evict2 = service.evictSession(501L);
                 assertThat(evict2.evicted()).isFalse();
             }
+        }
+    }
+
+    @Test
+    void enrichesLiveSnapshotAndGlobalSummaryFromConnectorActivityCacheAndPreIngressPeerTyping()
+            throws Exception {
+        contactSettingsService.updateSettings(701L, List.of("friend"), null, false, null, false);
+        contactSettingsService.pauseChat(701L, "manual_pause");
+        contactSettingsService.updateSettings(702L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false);
+
+        ConnectorActivityCache cache = new ConnectorActivityCache(clock);
+        OutboundJobRecord activeJob = new OutboundJobRecord(
+                "job-701", 701L, "send_message", List.of("hey"), null, null, true, 0.7, null,
+                "in_progress", List.of(), null, T0.getEpochSecond(), T0.getEpochSecond());
+        cache.recordDaemonActivity(new DaemonActivityWebhookPayload(
+                "daemon_activity", 701L, true, true, "typing", 24.0, T0.getEpochSecond(),
+                activeJob, 88L, T0.getEpochSecond()));
+
+        TgCadenceReadOnlyOperations forbiddenRo = new TgCadenceReadOnlyOperations() {
+            @Override
+            public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                throw new AssertionError("getGlobalLiveSummary must never call /mcp/ro get_inbox_status");
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                throw new AssertionError("cached/global views must not call /mcp/ro read_chat");
+            }
+        };
+
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {});
+                IncomingBurstSettler settler = new IncomingBurstSettler(
+                        new NoopDispatcher(),
+                        () -> WebhookProperties.BurstSettleConfig.defaults(),
+                        clock,
+                        contactSettingsService)) {
+            // Pre-ingress peer_typing on paused (701) and observe_only (702) contacts
+            settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 701L, true, 6.0));
+            settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 702L, true, 5.0));
+
+            LiveContactService cachedService = new LiveContactService(
+                    contactSettingsService,
+                    policyResolver,
+                    coordinator,
+                    activityTracker,
+                    settler,
+                    sessionStore,
+                    promptSnapshotStore,
+                    focusPacingEngine,
+                    null,
+                    wakeRepository,
+                    shadowDraftRepository,
+                    directiveRepository,
+                    telemetryRepository,
+                    mediaArtifactRepository,
+                    forbiddenRo,
+                    null,
+                    cache,
+                    null,
+                    runnerProperties,
+                    JSON_MAPPER,
+                    clock);
+
+            // GlobalLiveSummary reflects ConnectorActivityCache with zero connector RPCs
+            LiveContactService.GlobalLiveSummary summary = cachedService.getGlobalLiveSummary();
+            assertThat(summary.activeChats()).hasSize(1);
+            LiveContactService.ActiveChatSummary chatSummary = summary.activeChats().getFirst();
+            assertThat(chatSummary.chatId()).isEqualTo(701L);
+            assertThat(chatSummary.daemonInChat()).isTrue();
+            assertThat(chatSummary.daemonTyping()).isTrue();
+            assertThat(chatSummary.motorPhase()).isEqualTo("typing");
+            assertThat(chatSummary.sendingOutbound()).isTrue();
+            assertThat(chatSummary.viewportHoldRemainingSec()).isEqualTo(24.0);
+
+            // Cached snapshot merges ConnectorActivityCache + pre-ingress peer_typing on paused & observe_only chats
+            LiveContactService.ContactLiveSnapshot pausedSnapshot = cachedService.getContactLiveSnapshotCached(701L);
+            assertThat(pausedSnapshot.peerTyping()).isTrue();
+            assertThat(pausedSnapshot.peerTypingExpiresAt()).isEqualTo(T0.plusSeconds(6));
+            assertThat(pausedSnapshot.connector().reachable()).isTrue();
+            assertThat(pausedSnapshot.connector().daemonTyping()).isTrue();
+            assertThat(pausedSnapshot.connector().motorPhase()).isEqualTo("typing");
+            assertThat(pausedSnapshot.connector().viewportHoldRemainingSec()).isEqualTo(24.0);
+
+            LiveContactService.ContactLiveSnapshot observeSnapshot = cachedService.getContactLiveSnapshotCached(702L);
+            assertThat(observeSnapshot.state()).isEqualTo("observe_only");
+            assertThat(observeSnapshot.peerTyping()).isTrue();
+            assertThat(observeSnapshot.peerTypingExpiresAt()).isEqualTo(T0.plusSeconds(5));
+
+            // Authoritative /mcp/ro read_chat reconciles stale daemon_typing=true back to false
+            TgCadenceReadOnlyOperations reconcilingRo = new TgCadenceReadOnlyOperations() {
+                @Override
+                public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                    throw new UnsupportedOperationException();
+                }
+
+                @Override
+                public ReadChatResponse readChat(
+                        long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                    return new ReadChatResponse(
+                            chatId, "Alice", "alice", "online", null, false, 0, false, null,
+                            null, null, List.of(), false, null, null, true, T0.getEpochSecond(),
+                            false, "viewport_hold", 19.0);
+                }
+            };
+            LiveContactService liveService = new LiveContactService(
+                    contactSettingsService,
+                    policyResolver,
+                    coordinator,
+                    activityTracker,
+                    settler,
+                    sessionStore,
+                    promptSnapshotStore,
+                    focusPacingEngine,
+                    null,
+                    wakeRepository,
+                    shadowDraftRepository,
+                    directiveRepository,
+                    telemetryRepository,
+                    mediaArtifactRepository,
+                    reconcilingRo,
+                    null,
+                    cache,
+                    null,
+                    runnerProperties,
+                    JSON_MAPPER,
+                    clock);
+            LiveContactService.ContactLiveSnapshot reconciled = liveService.getContactLive(701L);
+            assertThat(reconciled.connector().daemonTyping()).isFalse();
+            assertThat(reconciled.connector().motorPhase()).isEqualTo("viewport_hold");
+            assertThat(reconciled.connector().viewportHoldRemainingSec()).isEqualTo(19.0);
+            assertThat(cache.findByChatId(701L)).get().satisfies(c -> assertThat(c.daemonTyping()).isFalse());
         }
     }
 

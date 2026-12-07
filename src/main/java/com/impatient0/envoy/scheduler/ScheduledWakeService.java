@@ -15,6 +15,7 @@ import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.runner.DialogTurnTrigger;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.ScheduledWake;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.webhook.HumanTakeoverWebhookPayload;
@@ -82,6 +83,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
     private final WakeupScheduler wakeupScheduler;
     private final ContactSettingsService contactSettingsService;
     private final EnvoyMetrics metrics;
+    private final LiveMonitorEventBus liveMonitorEventBus;
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final ConcurrentHashMap<Long, Object> chatLocks = new ConcurrentHashMap<>();
 
@@ -172,7 +174,41 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                 clock,
                 new DefaultWakeupScheduler(),
                 contactSettingsService,
-                metrics);
+                metrics,
+                null);
+    }
+
+    public ScheduledWakeService(
+            SchedulerProperties properties,
+            PolicyResolver policyResolver,
+            CacheSessionStore sessionStore,
+            ScheduledWakeRepository wakeRepository,
+            DialogActorCoordinator coordinator,
+            FocusPacingEngine focusPacingEngine,
+            MacroAvailabilityPlanner availabilityPlanner,
+            LlmUrgencyClassifier urgencyClassifier,
+            TgCadenceMcpProperties mcpProperties,
+            JsonMapper jsonMapper,
+            Clock clock,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics metrics,
+            LiveMonitorEventBus liveMonitorEventBus) {
+        this(
+                properties,
+                policyResolver,
+                sessionStore,
+                wakeRepository,
+                coordinator,
+                focusPacingEngine,
+                availabilityPlanner,
+                urgencyClassifier,
+                mcpProperties,
+                jsonMapper,
+                clock,
+                new DefaultWakeupScheduler(),
+                contactSettingsService,
+                metrics,
+                liveMonitorEventBus);
     }
 
     public ScheduledWakeService(
@@ -202,7 +238,8 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                 clock,
                 wakeupScheduler,
                 null,
-                EnvoyMetrics.noop());
+                EnvoyMetrics.noop(),
+                null);
     }
 
     public ScheduledWakeService(
@@ -233,7 +270,8 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                 clock,
                 wakeupScheduler,
                 contactSettingsService,
-                EnvoyMetrics.noop());
+                EnvoyMetrics.noop(),
+                null);
     }
 
     public ScheduledWakeService(
@@ -251,6 +289,40 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             WakeupScheduler wakeupScheduler,
             ContactSettingsService contactSettingsService,
             EnvoyMetrics metrics) {
+        this(
+                properties,
+                policyResolver,
+                sessionStore,
+                wakeRepository,
+                coordinator,
+                focusPacingEngine,
+                availabilityPlanner,
+                urgencyClassifier,
+                mcpProperties,
+                jsonMapper,
+                clock,
+                wakeupScheduler,
+                contactSettingsService,
+                metrics,
+                null);
+    }
+
+    public ScheduledWakeService(
+            SchedulerProperties properties,
+            PolicyResolver policyResolver,
+            CacheSessionStore sessionStore,
+            ScheduledWakeRepository wakeRepository,
+            DialogActorCoordinator coordinator,
+            FocusPacingEngine focusPacingEngine,
+            MacroAvailabilityPlanner availabilityPlanner,
+            LlmUrgencyClassifier urgencyClassifier,
+            TgCadenceMcpProperties mcpProperties,
+            JsonMapper jsonMapper,
+            Clock clock,
+            WakeupScheduler wakeupScheduler,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics metrics,
+            LiveMonitorEventBus liveMonitorEventBus) {
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
         this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore must not be null");
@@ -265,6 +337,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
         this.wakeupScheduler = Objects.requireNonNull(wakeupScheduler, "wakeupScheduler must not be null");
         this.contactSettingsService = contactSettingsService;
         this.metrics = metrics == null ? EnvoyMetrics.noop() : metrics;
+        this.liveMonitorEventBus = liveMonitorEventBus;
     }
 
     @Override
@@ -413,6 +486,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
         }
 
         scheduleWakeupIfSoon(persistedWakeAt, persistedNow);
+        publishSnapshotChanged(chatId);
 
         if (!skipUrgencyClassification && urgencyClassifier.isAvailable() && !messagesToClassify.isEmpty()) {
             List<WebhookBurstMessage> snapshot = List.copyOf(messagesToClassify);
@@ -515,6 +589,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                     normalizedUrgency.dbValue());
         }
         scheduleWakeupIfSoon(wakeAt, now);
+        publishSnapshotChanged(chatId);
         return wakeId;
     }
 
@@ -567,6 +642,9 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
         }
         for (Instant wakeAt : wakeupsToSchedule) {
             scheduleWakeupIfSoon(wakeAt, now);
+        }
+        if (updatedCount > 0) {
+            publishSnapshotChanged(chatId);
         }
         return updatedCount;
     }
@@ -635,30 +713,42 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
     }
 
     public int cancelPendingProactiveWakes(long chatId) {
+        int cancelled;
         synchronized (lockFor(chatId)) {
-            int cancelled = wakeRepository.cancelPendingProactiveByChatId(chatId, clock.instant());
+            cancelled = wakeRepository.cancelPendingProactiveByChatId(chatId, clock.instant());
             metrics.recordWakeLifecycle("cancelled", cancelled);
-            return cancelled;
         }
+        if (cancelled > 0) {
+            publishSnapshotChanged(chatId);
+        }
+        return cancelled;
     }
 
     public int cancelPendingByReason(long chatId, String reason) {
         if (reason == null || reason.isBlank()) {
             return 0;
         }
+        int cancelled;
         synchronized (lockFor(chatId)) {
-            int cancelled = wakeRepository.cancelPendingByChatIdAndReason(chatId, reason.strip(), clock.instant());
+            cancelled = wakeRepository.cancelPendingByChatIdAndReason(chatId, reason.strip(), clock.instant());
             metrics.recordWakeLifecycle("cancelled", cancelled);
-            return cancelled;
         }
+        if (cancelled > 0) {
+            publishSnapshotChanged(chatId);
+        }
+        return cancelled;
     }
 
     public int cancelAllPendingWakes(long chatId) {
+        int cancelled;
         synchronized (lockFor(chatId)) {
-            int cancelled = wakeRepository.cancelAllPendingByChatId(chatId, clock.instant());
+            cancelled = wakeRepository.cancelAllPendingByChatId(chatId, clock.instant());
             metrics.recordWakeLifecycle("cancelled", cancelled);
-            return cancelled;
         }
+        if (cancelled > 0) {
+            publishSnapshotChanged(chatId);
+        }
+        return cancelled;
     }
 
     /**
@@ -714,6 +804,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
         }
         if (coordinator.submit(trigger)) {
             metrics.recordWakeLifecycle("dispatched");
+            publishSnapshotChanged(chatId);
             return Optional.of(claimed.id());
         }
         wakeRepository.resetDispatchedToPending(claimed.id(), clock.instant());
@@ -892,6 +983,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             if (coordinator.submit(trigger)) {
                 metrics.recordWakeLifecycle("dispatched");
                 dispatchedCount++;
+                publishSnapshotChanged(wake.chatId());
             } else {
                 wakeRepository.resetDispatchedToPending(wake.id(), clock.instant());
             }
@@ -946,6 +1038,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                     effectiveWakeAt);
         }
         scheduleWakeupIfSoon(effectiveWakeAt, acceleratedAt);
+        publishSnapshotChanged(chatId);
     }
 
     private java.util.function.Consumer<DialogTurnTrigger.WakeTerminalStatus> buildWakeCompletionCallback(
@@ -959,6 +1052,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             if (status == DialogTurnTrigger.WakeTerminalStatus.CANCELLED) {
                 metrics.recordWakeLifecycle("cancelled");
             }
+            publishSnapshotChanged(chatId);
         };
     }
 
@@ -1004,6 +1098,13 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
         }
         if (scheduledWakeAt != null) {
             scheduleWakeupIfSoon(scheduledWakeAt, scheduledNow);
+            publishSnapshotChanged(chatId);
+        }
+    }
+
+    private void publishSnapshotChanged(long chatId) {
+        if (liveMonitorEventBus != null) {
+            liveMonitorEventBus.publishSnapshotChanged(chatId);
         }
     }
 
