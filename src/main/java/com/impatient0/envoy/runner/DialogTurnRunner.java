@@ -15,6 +15,7 @@ import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
+import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.SearchChatHistoryResponse;
 import com.impatient0.envoy.mcp.StyleProfile;
@@ -82,6 +83,14 @@ public final class DialogTurnRunner implements TurnHandler {
     private static final Logger log = LoggerFactory.getLogger(DialogTurnRunner.class);
     private static final Set<String> VALID_DIRECTIVE_STATUSES =
             Set.of("confirmed", "declined", "tentative", "needs_owner_input");
+    private static final String HUMAN_TAKEOVER_JOB_STATUS = "aborted_human_takeover";
+    private static final Set<String> TERMINAL_OUTBOUND_JOB_STATUSES = Set.of(
+            "sent",
+            "completed",
+            HUMAN_TAKEOVER_JOB_STATUS,
+            "aborted_new_message",
+            "cancelled",
+            "failed");
 
     private final PolicyResolver policyResolver;
     private final ToolpackShaper toolpackShaper;
@@ -1034,11 +1043,29 @@ public final class DialogTurnRunner implements TurnHandler {
 
             reconcileHumanMessageSafely(chatId, readResponse.lastHumanMessageAt());
 
+            // ADR 0004 §4, ADR 0005 §1: Serialize turns behind any in-flight outbound send_message job before
+            // running media gate, early_read_before_llm, or LLM inference.
+            OutboundWaitResult outboundWait = awaitActiveOutboundSendAndRefreshRead(
+                    context, chatId, dialogClient, readResponse, session);
+            if (outboundWait.outcome() == OutboundWaitOutcome.TAKEOVER_ABORT) {
+                recordTurnError(chatId, "Aborted: human_takeover_active", clock.instant());
+                return;
+            }
+            if (outboundWait.outcome() == OutboundWaitOutcome.CANCELLED) {
+                recordTurnError(chatId, "Turn cancelled", clock.instant());
+                return;
+            }
+            readResponse = outboundWait.readResponse();
+
             List<WebhookBurstMessage> allBurstMessages = context.coalescedBursts().stream()
                     .flatMap(b -> b.burstMessages().stream())
                     .toList();
-            int effectiveUnreadCount = readResponse.unreadCount() > 0 ? readResponse.unreadCount() : latest.unreadCount();
-            boolean daemonInChat = readResponse.daemonInChat() || latest.daemonInChat();
+            int effectiveUnreadCount = outboundWait.waited()
+                    ? readResponse.unreadCount()
+                    : (readResponse.unreadCount() > 0 ? readResponse.unreadCount() : latest.unreadCount());
+            boolean daemonInChat = outboundWait.waited()
+                    ? readResponse.daemonInChat()
+                    : (readResponse.daemonInChat() || latest.daemonInChat());
             Long authoritativeLastInChat = maxNullable(readResponse.lastDaemonInChatAt(), latest.lastDaemonInChatAt());
             focusPacingEngine.reconcileViewport(policy, chatId, daemonInChat, authoritativeLastInChat, turnStart);
             boolean recentlyInChat = computeRecentlyInChat(chatId, latest, readResponse, session, turnStart);
@@ -1079,6 +1106,7 @@ public final class DialogTurnRunner implements TurnHandler {
             }
 
             boolean earlyReadSent = false;
+            boolean earlyReadAlreadyReadInChat = false;
             Instant earlyTypingStartedAt = null;
             Double earlyTypingDelaySec = null;
             EarlyReadResult earlyReadResult = tryEarlyReadBeforeLlm(
@@ -1097,6 +1125,7 @@ public final class DialogTurnRunner implements TurnHandler {
             }
             if (earlyReadResult.outcome() == EarlyReadOutcome.SENT) {
                 earlyReadSent = true;
+                earlyReadAlreadyReadInChat = earlyReadResult.alreadyReadInChat();
                 if (daemonInChat) {
                     earlyTypingStartedAt = clock.instant();
                     earlyTypingDelaySec = earlyReadResult.typingDelaySec();
@@ -1180,6 +1209,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     toolDefs,
                     block4Suffix,
                     earlyReadSent,
+                    earlyReadAlreadyReadInChat,
                     earlyTypingStartedAt,
                     earlyTypingDelaySec,
                     dialogClient);
@@ -1322,6 +1352,29 @@ public final class DialogTurnRunner implements TurnHandler {
                 }
             }
 
+            // ADR 0004 §4, ADR 0005 §1: Serialize turns behind any in-flight outbound send_message job before
+            // running media gate, early_read_before_llm, or LLM inference.
+            OutboundWaitResult outboundWait = awaitActiveOutboundSendAndRefreshRead(
+                    context, chatId, activeClient, readResponse, session);
+            if (outboundWait.outcome() == OutboundWaitOutcome.TAKEOVER_ABORT) {
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                recordTurnError(chatId, "Aborted: human_takeover_active", clock.instant());
+                return;
+            }
+            if (outboundWait.outcome() == OutboundWaitOutcome.CANCELLED) {
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                recordTurnError(chatId, "Turn cancelled", clock.instant());
+                return;
+            }
+            readResponse = outboundWait.readResponse();
+            if (outboundWait.waited() && readResponse.humanActiveInChatRecently()) {
+                log.info(
+                        "Silently cancelling scheduled wake after outbound wait for chat_id={}: human active in chat recently",
+                        chatId);
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                return;
+            }
+
             String displayName = (readResponse.displayName() == null || readResponse.displayName().isBlank())
                     ? "Peer " + chatId
                     : readResponse.displayName();
@@ -1375,6 +1428,7 @@ public final class DialogTurnRunner implements TurnHandler {
             }
 
             boolean earlyReadSent = false;
+            boolean earlyReadAlreadyReadInChat = false;
             Instant earlyTypingStartedAt = null;
             Double earlyTypingDelaySec = null;
             EarlyReadResult earlyReadResult = tryEarlyReadBeforeLlm(
@@ -1394,6 +1448,7 @@ public final class DialogTurnRunner implements TurnHandler {
             }
             if (earlyReadResult.outcome() == EarlyReadOutcome.SENT) {
                 earlyReadSent = true;
+                earlyReadAlreadyReadInChat = earlyReadResult.alreadyReadInChat();
                 if (daemonInChat) {
                     earlyTypingStartedAt = clock.instant();
                     earlyTypingDelaySec = earlyReadResult.typingDelaySec();
@@ -1476,6 +1531,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     toolDefs,
                     block4Suffix,
                     earlyReadSent,
+                    earlyReadAlreadyReadInChat,
                     earlyTypingStartedAt,
                     earlyTypingDelaySec,
                     activeClient);
@@ -1578,9 +1634,137 @@ public final class DialogTurnRunner implements TurnHandler {
         }
     }
 
+    private OutboundWaitResult awaitActiveOutboundSendAndRefreshRead(
+            DialogTurnContext context,
+            long chatId,
+            DialogClient dialogClient,
+            ReadChatResponse initialRead,
+            CacheSession session)
+            throws InterruptedException {
+        OutboundJobRecord activeJob = initialRead == null ? null : initialRead.activeOutboundJob();
+        if (!isActiveOutboundSendJob(activeJob)) {
+            return OutboundWaitResult.noWait(initialRead);
+        }
+
+        Duration pollInterval = runnerProperties.getOutboundSendWaitPollInterval();
+        Duration timeout = runnerProperties.getOutboundSendWaitTimeout();
+        Instant startClock = clock.instant();
+        long startNanos = System.nanoTime();
+        String jobId = activeJob.jobId();
+        log.debug(
+                "Waiting for active outbound send_message job_id={} status={} for chat_id={}",
+                jobId,
+                activeJob.status(),
+                chatId);
+
+        while (true) {
+            if (context.isCancelled() || hasPendingBurst(chatId)) {
+                return OutboundWaitResult.cancelled();
+            }
+            if (Thread.interrupted()) {
+                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                throw new InterruptedException("Interrupted while waiting for outbound send_message job " + jobId);
+            }
+
+            String status;
+            try {
+                OutboundJobRecord record = dialogClient.getJobStatus(jobId);
+                status = record == null ? null : normalizeJobStatus(record.status());
+            } catch (TgCadenceToolException ex) {
+                if (ex.isSilentAbort()) {
+                    focusPacingEngine.resetOnTakeover(chatId);
+                    log.info(
+                            "Outbound wait aborted silently on [{}] while polling job_id={} chat_id={}",
+                            ex.reason().code(),
+                            jobId,
+                            chatId);
+                    return OutboundWaitResult.takeoverAbort();
+                }
+                log.warn(
+                        "get_job_status failed while waiting for job_id={} chat_id={}: {}",
+                        jobId,
+                        chatId,
+                        ex.getMessage());
+                status = "failed";
+            } catch (RuntimeException ex) {
+                log.warn("Unexpected error polling get_job_status for job_id={} chat_id={}", jobId, chatId, ex);
+                status = "failed";
+            }
+
+            if (HUMAN_TAKEOVER_JOB_STATUS.equals(status)) {
+                focusPacingEngine.resetOnTakeover(chatId);
+                log.info(
+                        "Outbound send_message job_id={} ended in aborted_human_takeover for chat_id={}",
+                        jobId,
+                        chatId);
+                return OutboundWaitResult.takeoverAbort();
+            }
+            if (isTerminalOutboundJobStatus(status)) {
+                break;
+            }
+            if (isOutboundWaitDeadlineReached(startClock, startNanos, timeout)) {
+                log.warn(
+                        "Timed out after {}ms waiting for outbound send_message job_id={} chat_id={}",
+                        timeout.toMillis(),
+                        jobId,
+                        chatId);
+                break;
+            }
+            long sleepMs = pollInterval.toMillis();
+            if (sleepMs > 0L) {
+                try {
+                    Thread.sleep(sleepMs);
+                } catch (InterruptedException ex) {
+                    context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                    throw ex;
+                }
+            }
+        }
+
+        if (context.isCancelled() || hasPendingBurst(chatId)) {
+            return OutboundWaitResult.cancelled();
+        }
+        startPhaseReadingChat(chatId);
+        ReadChatResponse refreshed = session == null
+                ? dialogClient.readChat(runnerProperties.getMaxInitialHistoryMessages(), null, null, null)
+                : dialogClient.readChat(null, null, null, session.lastReconciledMsgId());
+        if (context.isCancelled() || hasPendingBurst(chatId)) {
+            return OutboundWaitResult.cancelled();
+        }
+        reconcileHumanMessageSafely(chatId, refreshed.lastHumanMessageAt());
+        return OutboundWaitResult.waited(refreshed);
+    }
+
+    private static boolean isActiveOutboundSendJob(OutboundJobRecord job) {
+        if (job == null || job.jobId() == null || job.jobId().isBlank()) {
+            return false;
+        }
+        String jobType = job.jobType() == null ? "" : job.jobType().strip().toLowerCase(Locale.ROOT);
+        if (!"send_message".equals(jobType)) {
+            return false;
+        }
+        String status = normalizeJobStatus(job.status());
+        return "queued".equals(status) || "in_progress".equals(status);
+    }
+
+    private static String normalizeJobStatus(String status) {
+        return (status == null || status.isBlank()) ? null : status.strip().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isTerminalOutboundJobStatus(String status) {
+        return status != null && TERMINAL_OUTBOUND_JOB_STATUSES.contains(status);
+    }
+
+    private boolean isOutboundWaitDeadlineReached(Instant startClock, long startNanos, Duration timeout) {
+        Duration clockElapsed = Duration.between(startClock, clock.instant());
+        Duration wallElapsed = Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos));
+        Duration elapsed = clockElapsed.compareTo(wallElapsed) >= 0 ? clockElapsed : wallElapsed;
+        return elapsed.compareTo(timeout) >= 0;
+    }
+
     /**
      * Policy-gated pre-LLM {@code mark_as_read} with viewport headroom hold (ADR 0005 §3).
-     * Strictly invoked only after pre-LLM media checks pass.
+     * Strictly invoked only after pre-LLM media checks pass and never while an outbound job is active.
      */
     private EarlyReadResult tryEarlyReadBeforeLlm(
             long chatId,
@@ -1592,15 +1776,24 @@ public final class DialogTurnRunner implements TurnHandler {
             List<MessageRecord> activePeerMessages,
             List<WebhookBurstMessage> burstMessages,
             DialogClient dialogClient) {
-        if (policy.mode() != PolicyMode.AUTONOMOUS || effectiveUnreadCount <= 0) {
+        if (policy.mode() != PolicyMode.AUTONOMOUS
+                || (readResponse != null && readResponse.activeOutboundJob() != null)) {
             return EarlyReadResult.skipped();
         }
         EarlyReadMode mode = policy.earlyReadBeforeLlm();
-        boolean eligible = switch (mode) {
-            case NEVER -> false;
-            case IN_CHAT_ONLY -> daemonInChat;
-            case ALWAYS_AFTER_MEDIA_GATE -> true;
-        };
+        boolean hasPeerMessagesToAnswer = (activePeerMessages != null && !activePeerMessages.isEmpty())
+                || (burstMessages != null && !burstMessages.isEmpty());
+        boolean alreadyReadInChat = effectiveUnreadCount <= 0 && daemonInChat && hasPeerMessagesToAnswer;
+        boolean eligible;
+        if (effectiveUnreadCount > 0) {
+            eligible = switch (mode) {
+                case NEVER -> false;
+                case IN_CHAT_ONLY -> daemonInChat;
+                case ALWAYS_AFTER_MEDIA_GATE -> true;
+            };
+        } else {
+            eligible = mode != EarlyReadMode.NEVER && alreadyReadInChat;
+        }
         if (!eligible) {
             return EarlyReadResult.skipped();
         }
@@ -1616,6 +1809,9 @@ public final class DialogTurnRunner implements TurnHandler {
         if (daemonInChat) {
             double computedReadBeat = focusPacingEngine.computeInChatReadBeatSec(
                     countUnreadPeerChars(activePeerMessages, burstMessages));
+            if (alreadyReadInChat) {
+                computedReadBeat = Math.max(0.5, Math.min(computedReadBeat, 1.0));
+            }
             if (settleElapsedSec != null && Double.isFinite(settleElapsedSec) && settleElapsedSec > 0.0) {
                 // ADR 0005 §1, §3: Credit in-chat burst_settle elapsed wait against read_beat down to a 0.5s floor.
                 computedReadBeat = Math.max(0.5, computedReadBeat - settleElapsedSec);
@@ -1624,13 +1820,13 @@ public final class DialogTurnRunner implements TurnHandler {
         }
         try {
             dialogClient.markAsRead(upToMsgId, headroomSec, offlineSec, startTyping, typingDelaySec);
-            return new EarlyReadResult(EarlyReadOutcome.SENT, typingDelaySec);
+            return new EarlyReadResult(EarlyReadOutcome.SENT, typingDelaySec, alreadyReadInChat);
         } catch (TgCadenceToolException ex) {
             if (ex.isSilentAbort()) {
                 // ADR 0004 §4, ADR 0005 §3: clean silent abort before LLM inference on [human_takeover_active].
                 focusPacingEngine.resetOnTakeover(chatId);
                 log.info("Early mark_as_read silently aborted due to [{}] for chat_id={}", ex.reason().code(), chatId);
-                return new EarlyReadResult(EarlyReadOutcome.TAKEOVER_ABORT, null);
+                return new EarlyReadResult(EarlyReadOutcome.TAKEOVER_ABORT, null, false);
             }
             log.warn("Early mark_as_read failed for chat_id={} up_to_msg_id={}: {}", chatId, upToMsgId, ex.getMessage());
             return EarlyReadResult.skipped();
@@ -1640,10 +1836,16 @@ public final class DialogTurnRunner implements TurnHandler {
         }
     }
 
-    private void trimEarlyReadHoldSafely(ResolvedPolicy policy, long chatId, DialogClient dialogClient) {
-        double offlineSec = focusPacingEngine.sampleOfflineDelaySec(policy, chatId, clock.instant());
+    private void trimEarlyReadHoldSafely(
+            ResolvedPolicy policy, long chatId, boolean alreadyReadInChat, DialogClient dialogClient) {
+        Instant now = clock.instant();
+        // ADR 0005 §2–§3: Preserve active in-chat hold when cancelling pre-send typing after an already-read noop.
+        double holdSec = alreadyReadInChat
+                ? focusPacingEngine.sampleHoldInChatSec(policy, focusPacingEngine.currentFocus(policy, chatId, now))
+                : 0.0;
+        double offlineSec = focusPacingEngine.sampleOfflineDelaySec(policy, chatId, now);
         try {
-            dialogClient.leaveChat(0.0, offlineSec);
+            dialogClient.leaveChat(holdSec, offlineSec);
         } catch (RuntimeException ex) {
             log.debug("Runner-internal leave_chat failed after noop for chat_id={}: {}", chatId, ex.getMessage());
         }
@@ -1729,15 +1931,41 @@ public final class DialogTurnRunner implements TurnHandler {
         return lines;
     }
 
+    private enum OutboundWaitOutcome {
+        PROCEED,
+        TAKEOVER_ABORT,
+        CANCELLED
+    }
+
+    private record OutboundWaitResult(
+            OutboundWaitOutcome outcome, boolean waited, ReadChatResponse readResponse) {
+        static OutboundWaitResult noWait(ReadChatResponse readResponse) {
+            return new OutboundWaitResult(OutboundWaitOutcome.PROCEED, false, readResponse);
+        }
+
+        static OutboundWaitResult waited(ReadChatResponse readResponse) {
+            return new OutboundWaitResult(OutboundWaitOutcome.PROCEED, true, readResponse);
+        }
+
+        static OutboundWaitResult takeoverAbort() {
+            return new OutboundWaitResult(OutboundWaitOutcome.TAKEOVER_ABORT, true, null);
+        }
+
+        static OutboundWaitResult cancelled() {
+            return new OutboundWaitResult(OutboundWaitOutcome.CANCELLED, true, null);
+        }
+    }
+
     private enum EarlyReadOutcome {
         SKIPPED,
         SENT,
         TAKEOVER_ABORT
     }
 
-    private record EarlyReadResult(EarlyReadOutcome outcome, Double typingDelaySec) {
+    private record EarlyReadResult(
+            EarlyReadOutcome outcome, Double typingDelaySec, boolean alreadyReadInChat) {
         static EarlyReadResult skipped() {
-            return new EarlyReadResult(EarlyReadOutcome.SKIPPED, null);
+            return new EarlyReadResult(EarlyReadOutcome.SKIPPED, null, false);
         }
     }
 
@@ -2216,6 +2444,7 @@ public final class DialogTurnRunner implements TurnHandler {
             List<LlmToolDefinition> toolDefs,
             String block4Suffix,
             boolean earlyReadSent,
+            boolean earlyReadAlreadyReadInChat,
             Instant earlyTypingStartedAt,
             Double earlyTypingDelaySec,
             DialogClient dialogClient)
@@ -2401,7 +2630,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 && !abortedByTakeover
                 && !context.isCancelled()
                 && !hasPendingBurst(target.chatId())) {
-            trimEarlyReadHoldSafely(policy, target.chatId(), dialogClient);
+            trimEarlyReadHoldSafely(policy, target.chatId(), earlyReadAlreadyReadInChat, dialogClient);
         }
 
         // Persist strictly append-only Block 3 additions into CacheSession (Block 4 volatile suffix is never persisted).
