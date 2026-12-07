@@ -55,7 +55,7 @@ public class WebhookConfiguration {
             if (provider != null) {
                 PolicyCatalog.Defaults.BurstSettle bs = provider.current().defaults().burstSettle();
                 return new WebhookProperties.BurstSettleConfig(
-                        bs.baseMin(), bs.baseMax(), bs.typingExtend(), bs.maxWait());
+                        bs.baseMin(), bs.baseMax(), bs.typingExtend(), bs.maxWait(), bs.mediaGrace());
             }
             return properties.effectiveBurstSettle();
         };

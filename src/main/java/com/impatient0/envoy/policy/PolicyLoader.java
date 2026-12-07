@@ -276,7 +276,10 @@ public final class PolicyLoader {
         Duration maxWait = bs.maxWait() != null
                 ? DurationParser.parseNonNegative(bs.maxWait(), "defaults.burst_settle.max_wait")
                 : PolicyCatalog.Defaults.BurstSettle.DEFAULT_MAX_WAIT;
-        return new PolicyCatalog.Defaults.BurstSettle(baseMin, baseMax, typingExtend, maxWait);
+        Duration mediaGrace = bs.mediaGrace() != null
+                ? DurationParser.parseNonNegative(bs.mediaGrace(), "defaults.burst_settle.media_grace")
+                : PolicyCatalog.Defaults.BurstSettle.DEFAULT_MEDIA_GRACE;
+        return new PolicyCatalog.Defaults.BurstSettle(baseMin, baseMax, typingExtend, maxWait, mediaGrace);
     }
 
     private static PolicyCatalog.Defaults.Focus buildFocus(PoliciesConfigYaml.FocusYaml f) {

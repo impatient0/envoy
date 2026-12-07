@@ -390,6 +390,42 @@ class DialogTurnRunnerFocusPacingTest {
                 .withRequestBody(containing("active_outbound_job:"))
                 .withRequestBody(containing("job-inflight-1"))
                 .withRequestBody(containing("in_progress")));
+
+        // 4. Positive settleElapsedSec on in-chat burst deducts from read_beat, down to a 0.5s floor (ADR 0005 §1, §3).
+        long chatCredited = 9014L;
+        long chatFloored = 9015L;
+        contactSettingsService.updateSettings(chatCredited, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatFloored, List.of("friend"), null, true, null, true);
+        wireMock.resetAll();
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(toolCallResponse("send_message", "{\"text\":[\"got it\"]}")));
+
+        String seventyChars = "x".repeat(70); // read_beat = 1.2 + 70 / 35 = 3.2s
+        fakeDialog.nextReadChat = readChat(chatCredited, List.of("friend"), 1, true,
+                List.of(peerMsg(chatCredited, 80L, seventyChars)));
+        IncomingBurstWebhookPayload burstCredited = new IncomingBurstWebhookPayload(
+                "peer_message", chatCredited, "Peer", "peer", 1,
+                List.of(new WebhookBurstMessage(80L, seventyChars, null, null, null, "2026-12-01T12:00:00Z", false, null)),
+                null, true, null, 1.5);
+        liveClockRunner.handle(new DialogTurnContext(chatCredited, burstCredited, List.of(burstCredited), () -> false));
+
+        assertThat(fakeDialog.markAsReadCalls).hasSize(4);
+        assertThat(fakeDialog.markAsReadCalls.get(3).typingDelaySec()).isCloseTo(1.7, within(1e-6));
+        assertThat(fakeDialog.sendCalls).hasSize(3);
+        // 1.9s LLM latency minus 1.7s credited read_beat -> 0.2s typingCreditSec
+        assertThat(fakeDialog.sendCalls.get(2).typingCreditSec()).isCloseTo(0.2, within(1e-6));
+
+        // Large settleElapsedSec (4.5s > 1.514s) floors typingDelaySec at 0.5s.
+        fakeDialog.nextReadChat = readChat(chatFloored, List.of("friend"), 1, true,
+                List.of(peerMsg(chatFloored, 81L, "you coming?")));
+        IncomingBurstWebhookPayload burstFloored = new IncomingBurstWebhookPayload(
+                "peer_message", chatFloored, "Peer", "peer", 1,
+                List.of(new WebhookBurstMessage(81L, "you coming?", null, null, null, "2026-12-01T12:00:00Z", false, null)),
+                null, true, null, 4.5);
+        liveClockRunner.handle(new DialogTurnContext(chatFloored, burstFloored, List.of(burstFloored), () -> false));
+
+        assertThat(fakeDialog.markAsReadCalls).hasSize(5);
+        assertThat(fakeDialog.markAsReadCalls.get(4).typingDelaySec()).isCloseTo(0.5, within(1e-6));
     }
 
     private LlmProperties buildWireMockLlmProps() {
