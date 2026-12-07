@@ -14,6 +14,7 @@ public class SchedulerProperties {
     private Duration pollInterval = Duration.ofSeconds(5);
     private Duration tokenRefreshMargin = Duration.ofSeconds(60);
     private int tokenTtlSec = 900;
+    private Duration proactiveTakeoverDeferDelay = Duration.ofMinutes(2);
 
     public boolean isEnabled() {
         return enabled;
@@ -49,5 +50,17 @@ public class SchedulerProperties {
 
     public void setTokenTtlSec(int tokenTtlSec) {
         this.tokenTtlSec = tokenTtlSec > 0 ? tokenTtlSec : 900;
+    }
+
+    public Duration getProactiveTakeoverDeferDelay() {
+        return proactiveTakeoverDeferDelay;
+    }
+
+    public void setProactiveTakeoverDeferDelay(Duration proactiveTakeoverDeferDelay) {
+        this.proactiveTakeoverDeferDelay = (proactiveTakeoverDeferDelay == null
+                        || proactiveTakeoverDeferDelay.isNegative()
+                        || proactiveTakeoverDeferDelay.isZero())
+                ? Duration.ofMinutes(2)
+                : proactiveTakeoverDeferDelay;
     }
 }

@@ -70,7 +70,10 @@ Envoy emits `event: "shadow_draft"` (`draft_id`, `chat_id`, `bubbles`, optional 
    - Set `one_shot: true` for fire-and-forget announcements or verbatim sends requiring no peer reply (Envoy auto-resolves the directive as `confirmed` once `send_message` queues or an approved `shadow_draft` sends).
    - Leave `one_shot: false` (default) when awaiting a peer reply, and write a concrete, checkable `definition_of_done` (for example, `"clear yes or no on Friday 18:00-22:00"`, not `"asked"`).
 4. **Dispatch & track:**
-   Use `set_chat_directive` for a single-chat standing instruction (with `trigger_proactive_wake: true` to wake immediately) or `dispatch_outreach` for multi-contact missions (`completion_mode`: `collect_all`, `require_all_confirmed`, `quorum_confirmed`, or `first_confirmed`; `urgency`: `immediate`, `urgent`, or `normal`; `notify_on_progress: true` for per-contact `directive_resolved` webhooks).
+   Use `set_chat_directive` for a single-chat standing instruction (with `trigger_proactive_wake: true` to schedule a proactive wake) or `dispatch_outreach` for multi-contact missions (`completion_mode`: `collect_all`, `require_all_confirmed`, `quorum_confirmed`, or `first_confirmed`; `notify_on_progress: true` for per-contact `directive_resolved` webhooks).
+   Choose `urgency` deliberately:
+   default to `"normal"` (or `"urgent"` for a shorter delay), as both respect the contact's `availability_windows` and wait out quiet hours;
+   use `"immediate"` **only** when the owner explicitly asks to bypass quiet hours right now.
    Record the returned `mission_id` or `directive_id`, use `continue_mission` for round-2 follow-ups, and report the contact's actual outcome (`outcome_summary` / `evidence_quote`) when `directive_resolved` or `mission_completed` arrives.
 5. **Clean retry on failure:**
    Before re-dispatching a failed or stalled mission, call `cancel_mission` and confirm its status is `cancelled` so Envoy cannot send duplicate messages.

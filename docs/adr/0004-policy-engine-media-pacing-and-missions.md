@@ -80,7 +80,9 @@ To avoid 24/7 instant-responder tells while `tg-cadence` handles micro-cadence:
   follow-up bursts during the delay coalesce into the existing wake (accelerating if burst pressure or LLM urgency triggers).
   Whenever `submitIncomingBurst`, `classifyAndAccelerate`, or `scheduleProactiveWake` persists or accelerates a wake due immediately (`wake_at <= now`), Envoy triggers an immediate async `pollDueWakes()` kick on a virtual thread;
   when `0 < wake_at - now < pollInterval` (for example, `instant_pickup` or `emergency_min_delay..emergency_max_delay`), Envoy schedules a lightweight one-shot wakeup timer for `wake_at` calling `pollDueWakes()` while `ScheduledWakePoller` remains the durable safety net across restarts.
-  When `wake_at` fires, Envoy checks whether the cached `dialog_mcp_token` is expired or near expiry, mints a fresh single-chat token via `tg-cadence` `mint_dialog_token(chat_id, ttl_sec)` if needed, loads `StyleProfile` via `/mcp/ro` `get_style_profile` when absent, calls `read_chat`, and **silently cancels the wake** if `human_active_in_chat_recently` is `true` (and for incoming-burst wakes, also if `unread_count == 0`, meaning the owner already answered on their phone).
+  When `wake_at` fires, Envoy refreshes `dialog_mcp_token` if expired or near expiry via `mint_dialog_token(chat_id, ttl_sec)`, loads `StyleProfile` via `/mcp/ro` `get_style_profile` when absent, and calls `read_chat`:
+  `incoming_burst` wakes **silently cancel** if `human_active_in_chat_recently` is `true` or `unread_count == 0`;
+  proactive mission/directive wakes **defer and retry** (default `2m`, re-clamping non-`immediate` urgencies) if `human_active_in_chat_recently` is `true` while active directives remain.
 
 ### 4. First-Class Terminal Outcomes, Two-Mode Stealth Escalation, & Race Handling
 
