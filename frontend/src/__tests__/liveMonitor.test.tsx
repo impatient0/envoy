@@ -10,6 +10,7 @@ import type {
 } from '../api/types';
 import { ContactsPage } from '../features/contacts/ContactsPage';
 import { LiveMonitorTab } from '../features/contacts/LiveMonitorTab';
+import { formatLiveState } from '../features/live/liveFormatters';
 import { OverviewPage } from '../features/overview/OverviewPage';
 
 const originalEventSource = globalThis.EventSource;
@@ -908,9 +909,23 @@ describe('ContactsPage & OverviewPage live integration', () => {
       </MemoryRouter>,
     );
 
-    const blackoutBadges = await screen.findAllByText(/^Blackout · /);
+    const blackoutBadges = await screen.findAllByText(/^Blackout · .+ left$/);
     expect(blackoutBadges).toHaveLength(1);
     expect(blackoutBadges[0]!.getAttribute('title')).toContain('outgoing_message');
+  });
+
+  it('formats quiet-hours and wake countdown states unambiguously without "due now" noise', () => {
+    const now = Date.parse('2026-12-08T22:00:00Z');
+    expect(
+      formatLiveState('quiet_hours_clamped', null, '2026-12-08T22:05:30Z', now).label,
+    ).toBe('Quiet hours · wakes in 5m 30s');
+    expect(
+      formatLiveState('quiet_hours_clamped', null, '2026-12-08T21:59:00Z', now).label,
+    ).toBe('Quiet hours');
+    expect(formatLiveState('quiet_hours_clamped', null, null, now).label).toBe('Quiet hours');
+    expect(formatLiveState('waiting_wake', null, '2026-12-08T21:59:00Z', now).label).toBe(
+      'Wake due',
+    );
   });
 
   it('opens clickable live KPI drill-down on OverviewPage', async () => {

@@ -268,7 +268,7 @@ java --enable-native-access=ALL-UNNAMED -jar "${JAR_PATH}" \
   --envoy.tg-cadence.base-url="http://127.0.0.1:${MOCK_CADENCE_PORT}" \
   --envoy.tg-cadence.control-token="${CONTROL_TOKEN}" \
   --envoy.tg-cadence.ro-token="${RO_TOKEN}" \
-  --envoy.tg-cadence.webhook-secret="${WEBHOOK_SECRET}" \
+  --envoy.webhook.secret="${WEBHOOK_SECRET}" \
   --envoy.scheduler.enabled=false \
   --envoy.missions.deadline-sweep-enabled=false \
   --envoy.honcho.enabled=false \
@@ -378,7 +378,7 @@ now_ts = int(time.time())
 payload = json.dumps({
     "event": "human_takeover",
     "chat_id": 100255,
-    "trigger_reason": "draft",
+    "trigger_reason": "outgoing_message",
     "last_human_activity_at": now_ts,
     "human_takeover_until": now_ts + 5,
     "timestamp": now_ts,
@@ -402,7 +402,7 @@ now = datetime.datetime.now(datetime.timezone.utc)
 iso = lambda dt: dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 t0 = iso(now)
 raw_wake = iso(now + datetime.timedelta(seconds=25))
-clamped_wake = iso(now + datetime.timedelta(minutes=3))
+clamped_wake = iso(now + datetime.timedelta(minutes=15))
 con = sqlite3.connect(db_path)
 con.execute(
     """INSERT INTO scheduled_wakes (chat_id, reason, wake_at, raw_wake_at, status, urgency, created_at, updated_at)

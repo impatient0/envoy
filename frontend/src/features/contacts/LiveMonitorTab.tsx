@@ -950,7 +950,7 @@ export function LiveMonitorTab({
 
   const nextWake = live?.pending_wakes[0] ?? null;
   const stateDisplay = live
-    ? formatLiveState(live.state, live.active_phase, nextWake?.wake_at)
+    ? formatLiveState(live.state, live.active_phase, nextWake?.wake_at, nowMs)
     : { label: 'Unknown', tone: 'neutral' as const };
   const focusPct = live ? Math.round(Math.max(0, Math.min(1, live.focus.focus)) * 100) : 0;
   const latestDecision = live?.recent_decisions[0] ?? null;
@@ -1065,7 +1065,9 @@ export function LiveMonitorTab({
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold">Takeover blackout active</span>
                 <Badge tone="warn" mono>
-                  {takeoverBlackoutCountdown ?? 'active'}
+                  {takeoverBlackoutCountdown && takeoverBlackoutCountdown !== 'due now'
+                    ? `${takeoverBlackoutCountdown} left`
+                    : 'active'}
                 </Badge>
                 <Badge tone="neutral">
                   {formatTakeoverReason(live.takeover_blackout_reason)}

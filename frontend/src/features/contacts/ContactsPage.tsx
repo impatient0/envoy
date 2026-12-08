@@ -88,6 +88,7 @@ interface ContactRowProps {
   overrides: number;
   busy: boolean;
   live: ActiveChatSummary | undefined;
+  nowMs: number;
   onToggleFavorite: (chatId: number) => void;
   onOpenContact: (chatId: number) => void;
   onOpenLive: (chatId: number) => void;
@@ -104,6 +105,7 @@ function ContactRow({
   overrides,
   busy,
   live,
+  nowMs,
   onToggleFavorite,
   onOpenContact,
   onOpenLive,
@@ -114,14 +116,14 @@ function ContactRow({
   isDragging = false,
 }: ContactRowProps) {
   const liveState = live
-    ? formatLiveState(live.state, live.active_phase, live.next_pending_wake_at)
+    ? formatLiveState(live.state, live.active_phase, live.next_pending_wake_at, nowMs)
     : null;
   const blackoutUntilMs = live?.takeover_blackout_until
     ? Date.parse(live.takeover_blackout_until)
     : Number.NaN;
-  const blackoutActive = Number.isFinite(blackoutUntilMs) && blackoutUntilMs > Date.now();
+  const blackoutActive = Number.isFinite(blackoutUntilMs) && blackoutUntilMs > nowMs;
   const blackoutCountdown = blackoutActive
-    ? formatCountdown(live?.takeover_blackout_until)
+    ? formatCountdown(live?.takeover_blackout_until, nowMs)
     : null;
   const relativeLast = formatRelativeInteraction(contact.last_message_at);
   const fullLastTitle =
@@ -216,7 +218,7 @@ function ContactRow({
                 }
               >
                 {blackoutCountdown && blackoutCountdown !== 'due now'
-                  ? `Blackout · ${blackoutCountdown}`
+                  ? `Blackout · ${blackoutCountdown} left`
                   : 'Blackout'}
               </Badge>
             ) : null}
@@ -343,6 +345,7 @@ export function ContactsPage({
   const [sortMode, setSortMode] = useState<ContactSortMode>(loadStoredContactSort);
   const [liveOnly, setLiveOnly] = useState(false);
   const [liveByChatId, setLiveByChatId] = useState<Map<number, ActiveChatSummary>>(new Map());
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [pauseTarget, setPauseTarget] = useState<ContactSummary | null>(null);
   const [pauseReason, setPauseReason] = useState('');
@@ -381,6 +384,7 @@ export function ContactsPage({
         map.set(item.chat_id, item);
       }
       setLiveByChatId(map);
+      setNowMs(Date.now());
     } catch {
       // Best-effort Envoy-local live badges; do not block contact list.
     }
@@ -391,6 +395,28 @@ export function ContactsPage({
   }, [loadLiveSummary]);
 
   useVisibilityInterval(loadLiveSummary, SUMMARY_POLL_MS, true);
+
+  const hasActiveCountdown = useMemo(() => {
+    for (const item of liveByChatId.values()) {
+      if (item.takeover_blackout_until && Date.parse(item.takeover_blackout_until) > nowMs) {
+        return true;
+      }
+      if (
+        (item.state === 'waiting_wake' || item.state === 'quiet_hours_clamped') &&
+        item.next_pending_wake_at &&
+        Date.parse(item.next_pending_wake_at) > nowMs
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }, [liveByChatId, nowMs]);
+
+  const tickCountdown = useCallback(() => {
+    setNowMs(Date.now());
+  }, []);
+
+  useVisibilityInterval(tickCountdown, 1000, hasActiveCountdown);
 
   const matchesMode = useCallback(
     (c: ContactSummary, activeMode: string) => {
@@ -706,6 +732,7 @@ export function ContactsPage({
                             overrides={countChatOverrides(contact.chat_id)}
                             busy={mutatingChatId === contact.chat_id}
                             live={liveByChatId.get(contact.chat_id)}
+                            nowMs={nowMs}
                             onToggleFavorite={handleToggleFavorite}
                             onOpenContact={(id) => navigate(`/contacts/${id}`)}
                             onOpenLive={(id) => navigate(`/contacts/${id}?tab=live`)}
@@ -734,6 +761,7 @@ export function ContactsPage({
                         overrides={countChatOverrides(contact.chat_id)}
                         busy={mutatingChatId === contact.chat_id}
                         live={liveByChatId.get(contact.chat_id)}
+                        nowMs={nowMs}
                         onToggleFavorite={handleToggleFavorite}
                         onOpenContact={(id) => navigate(`/contacts/${id}`)}
                         onOpenLive={(id) => navigate(`/contacts/${id}?tab=live`)}

@@ -43,12 +43,18 @@ export function formatLiveState(
       return { label: 'Settling burst', tone: 'accent' };
     case 'waiting_wake': {
       const countdown = formatCountdown(nextWakeAt, nowMs);
+      if (countdown === 'due now') {
+        return { label: 'Wake due', tone: 'accent' };
+      }
       return { label: countdown ? `Wake in ${countdown}` : 'Waiting wake', tone: 'accent' };
     }
     case 'quiet_hours_clamped': {
       const countdown = formatCountdown(nextWakeAt, nowMs);
       return {
-        label: countdown ? `Quiet hours · ${countdown}` : 'Quiet hours clamped',
+        label:
+          countdown && countdown !== 'due now'
+            ? `Quiet hours · wakes in ${countdown}`
+            : 'Quiet hours',
         tone: 'warn',
       };
     }
