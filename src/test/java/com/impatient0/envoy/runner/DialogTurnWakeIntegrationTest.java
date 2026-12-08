@@ -281,7 +281,9 @@ class DialogTurnWakeIntegrationTest {
         JsonNode llmReq = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
         assertThat(llmReq.get("tools").toString()).doesNotContain("\"recall_memory\"");
         assertThat(llmReq.get("messages").get(0).get("content").get(1).get("text").asString())
-                .contains("warm; lowercase")
+                .contains("## Owner's Writing Style in This Chat (Imitate This Voice)")
+                .contains("- The owner: warm")
+                .contains("- The owner: lowercase")
                 .contains("gm!");
     }
 

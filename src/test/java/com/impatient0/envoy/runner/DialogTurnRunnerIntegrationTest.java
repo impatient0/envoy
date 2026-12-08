@@ -348,7 +348,9 @@ class DialogTurnRunnerIntegrationTest {
         assertThat(turn2Block3History.get(0).get("text").asString())
                 .isEqualTo(req1.get("messages").get(1).get("content").get(0).get("text").asString());
         String turn2Delta = req2.get("messages").get(4).get("content").get(0).get("text").asString();
-        assertThat(turn2Delta).contains("[manual owner phone reply] owner: actually 7:30 is safer");
+        assertThat(turn2Delta)
+                .contains("envoy (proxy): yep!")
+                .contains("[owner phone reply] owner (human): actually 7:30 is safer");
 
         // Telemetry recorded both turns with matching sessionKey and cache tokens.
         List<TurnTelemetry> rows = telemetryRepo.findRecentByChatId(chatId, 10);

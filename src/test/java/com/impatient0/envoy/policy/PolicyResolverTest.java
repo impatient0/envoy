@@ -178,6 +178,7 @@ class PolicyResolverTest {
         assertThat(order1.reasoningEffort()).isEqualTo(ReasoningEffort.HIGH);
         assertThat(order1.instructions()).containsExactly(
                 "Do not invent false concrete claims about the owner's work, accounts, or recent events not present in chat history, memory, or owner profile; keep casual banter light and deflect naturally at a high level rather than escalating minor unknowns.",
+                "Match the friend's energy and banter naturally: pick up jokes, teasing, and conversational hooks in the owner's voice instead of giving dry one-word confirmations, while still letting settled threads close cleanly.",
                 "Client NDA: never discuss project Falcon timeline.");
     }
 

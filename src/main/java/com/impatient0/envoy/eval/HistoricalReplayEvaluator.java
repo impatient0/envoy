@@ -188,6 +188,7 @@ public final class HistoricalReplayEvaluator {
         ZoneId zoneId = config.timezone();
 
         StyleProfile styleProfile = config.styleProfileSource().forChat(contact.chatId());
+        List<String> shapedToolNames = effectiveShaper.shapeTools(policy, false, false, false, false);
         String block1 = promptAssembler.buildBlock1(promptResources.runtimeRules(), promptResources.ownerProfile());
         String block2 = promptAssembler.buildBlock2(
                 contact.chatId(),
@@ -196,9 +197,9 @@ public final class HistoricalReplayEvaluator {
                 policy,
                 styleProfile,
                 null,
-                List.of());
+                List.of(),
+                shapedToolNames);
 
-        List<String> shapedToolNames = effectiveShaper.shapeTools(policy, false, false, false, false);
         List<LlmToolDefinition> toolDefs = toolCatalog.resolve(shapedToolNames);
         List<PromptBlock> systemBlocks = List.of(
                 new PromptBlock(block1, true),
