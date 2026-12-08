@@ -22,6 +22,7 @@ import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
@@ -302,7 +303,7 @@ class DialogTurnRunnerMediaIntegrationTest {
                 .inScenario("stt-flow")
                 .whenScenarioStateIs("turn-1")
                 .willSetStateTo("turn-2-cold")
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"gotcha, see u at 18:00\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"gotcha, see u at 18:00\"}]}")));
 
         List<MessageRecord> msgs = List.of(
                 mediaMsg(chatId, 10L, "voice", new MediaMetadata(12.0, null, "audio/ogg", null, 4000L), null),
@@ -387,14 +388,14 @@ class DialogTurnRunnerMediaIntegrationTest {
                 .whenScenarioStateIs(Scenario.STARTED)
                 .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.containing("Runtime rules."))
                 .willSetStateTo("warm-turn")
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"sick cup!\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"sick cup!\"}]}")));
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .inScenario("photo-turns")
                 .whenScenarioStateIs("warm-turn")
                 .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.containing("Runtime rules."))
                 .willSetStateTo("cold-rebuild")
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"yeah totally\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"yeah totally\"}]}")));
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .inScenario("photo-turns")
@@ -491,7 +492,7 @@ class DialogTurnRunnerMediaIntegrationTest {
                 .willReturn(textResponse("Sunny street corner with cherry blossoms.")));
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.containing("Runtime rules."))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"so pretty! can't open the huge pic though\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"so pretty! can't open the huge pic though\"}]}")));
 
         List<MessageRecord> msgs = List.of(
                 mediaMsg(chatId, 30L, "video", new MediaMetadata(10.0, "clip.mp4", "video/mp4", null, 2_000_000L), null),
@@ -708,7 +709,7 @@ class DialogTurnRunnerMediaIntegrationTest {
                 .inScenario("fallback-precedence")
                 .whenScenarioStateIs(Scenario.STARTED)
                 .willSetStateTo("soft-stall-next")
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"sure\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"sure\"}]}")));
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .inScenario("fallback-precedence")
                 .whenScenarioStateIs("soft-stall-next")
@@ -994,15 +995,10 @@ class DialogTurnRunnerMediaIntegrationTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(String text, Boolean markRead, Double patience, Long replyToMsgId) {
-            return sendMessage(List.of(text), markRead, patience, replyToMsgId);
-        }
-
-        @Override
         public OutboundJobQueuedResponse sendMessage(
-                List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
+                List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
             this.lastSendMarkRead = markRead;
-            this.sentBubbles.add(List.copyOf(bubbles));
+            this.sentBubbles.add(bubbles.stream().map(OutboundBubble::text).toList());
             return new OutboundJobQueuedResponse("queued", "job-1", 0);
         }
 
@@ -1035,7 +1031,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         @Override
         public OutboundJobRecord getJobStatus(String jobId) {
             return new OutboundJobRecord(
-                    jobId, 1L, "send_message", List.of(), null, null, false, 1.0, null, "sent", List.of(), null, 0L, 0L);
+                    jobId, 1L, "send_message", List.of(), null, null, false, 1.0, "sent", List.of(), null, 0L, 0L);
         }
 
         @Override

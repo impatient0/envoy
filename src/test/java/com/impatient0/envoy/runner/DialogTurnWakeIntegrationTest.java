@@ -18,6 +18,7 @@ import com.impatient0.envoy.mcp.InboxStatusQuery;
 import com.impatient0.envoy.mcp.InboxStatusResponse;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
@@ -254,7 +255,7 @@ class DialogTurnWakeIntegrationTest {
                 null);
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"yep! 11am?\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"yep! 11am?\"}]}")));
 
         // Token expires within 30s (< 60s margin), so runner must mint a fresh token via DialogTokenMinter.
         var trigger = new DialogTurnTrigger.DelayedBurstTrigger(
@@ -345,7 +346,7 @@ class DialogTurnWakeIntegrationTest {
                 chatId, "Alice", "alice", "offline", null, false, 0, false,
                 null, null, List.of(), false, null, null);
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"hey! u free sat for dinner?\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"hey! u free sat for dinner?\"}]}")));
 
         DialogTurnContext activeCtx = new DialogTurnContext(pausedTrigger, List.of(), () -> false);
         runner.handle(activeCtx);
@@ -409,7 +410,7 @@ class DialogTurnWakeIntegrationTest {
                         NOW.plusSeconds(12).getEpochSecond(), null, null, List.of(), NOW.plusSeconds(12).getEpochSecond())),
                 false, null, null, false, null);
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"back now!\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"back now!\"}]}")));
         var reconciledTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
                 23L, reconciledChat, "http://tg-cadence:8765/mcp/dialog", null, null, List.of(), null);
         DialogTurnContext ctx4 = new DialogTurnContext(reconciledTrigger, List.of(), () -> false);
@@ -428,7 +429,7 @@ class DialogTurnWakeIntegrationTest {
         contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
         long burstTs = NOW.minusSeconds(20).getEpochSecond();
         OutboundJobRecord activeJob = new OutboundJobRecord(
-                "job-out-1", chatId, "send_message", List.of("one sec"), null, null, true, null, null,
+                "job-out-1", chatId, "send_message", List.of(new OutboundBubble("one sec")), null, null, true, null,
                 "in_progress", List.of(), null, NOW.minusSeconds(15).getEpochSecond(), NOW.minusSeconds(15).getEpochSecond());
 
         fakeDialog.readChatQueue.add(new ReadChatResponse(
@@ -447,14 +448,14 @@ class DialogTurnWakeIntegrationTest {
                         msg(chatId, 101L, true, "daemon", "one sec", NOW.minusSeconds(5).getEpochSecond())),
                 false, null, null, false, null));
         fakeDialog.jobStatusQueue.add(new OutboundJobRecord(
-                "job-out-1", chatId, "send_message", List.of("one sec"), null, null, true, null, null,
+                "job-out-1", chatId, "send_message", List.of(new OutboundBubble("one sec")), null, null, true, null,
                 "in_progress", List.of(), null, NOW.minusSeconds(15).getEpochSecond(), NOW.minusSeconds(10).getEpochSecond()));
         fakeDialog.jobStatusQueue.add(new OutboundJobRecord(
-                "job-out-1", chatId, "send_message", List.of("one sec"), null, null, true, null, null,
+                "job-out-1", chatId, "send_message", List.of(new OutboundBubble("one sec")), null, null, true, null,
                 "sent", List.of(101L), null, NOW.minusSeconds(15).getEpochSecond(), NOW.minusSeconds(5).getEpochSecond()));
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"back now, what's up?\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"back now, what's up?\"}]}")));
 
         var trigger = new DialogTurnTrigger.DelayedBurstTrigger(
                 30L,
@@ -489,7 +490,7 @@ class DialogTurnWakeIntegrationTest {
                         msg(inChatId, 200L, false, "peer", "quick question", burstTs1)),
                 false, null, null, true, null);
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"sure, shoot\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"sure, shoot\"}]}")));
 
         var inChatTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
                 31L,
@@ -597,7 +598,7 @@ class DialogTurnWakeIntegrationTest {
         long outboundChatId = 4406L;
         contactSettingsService.updateSettings(outboundChatId, List.of("friend"), null, false, null, false);
         OutboundJobRecord activeJob = new OutboundJobRecord(
-                "job-out-2", outboundChatId, "send_message", List.of("checking"), null, null, true, null, null,
+                "job-out-2", outboundChatId, "send_message", List.of(new OutboundBubble("checking")), null, null, true, null,
                 "in_progress", List.of(), null, NOW.minusSeconds(18).getEpochSecond(), NOW.minusSeconds(18).getEpochSecond());
 
         fakeDialog.readChatQueue.add(new ReadChatResponse(
@@ -614,7 +615,7 @@ class DialogTurnWakeIntegrationTest {
                         msg(outboundChatId, 412L, true, "human", "handled manually", NOW.minusSeconds(2).getEpochSecond())),
                 false, null, null, false, null));
         fakeDialog.jobStatusQueue.add(new OutboundJobRecord(
-                "job-out-2", outboundChatId, "send_message", List.of("checking"), null, null, true, null, null,
+                "job-out-2", outboundChatId, "send_message", List.of(new OutboundBubble("checking")), null, null, true, null,
                 "sent", List.of(411L), null, NOW.minusSeconds(18).getEpochSecond(), NOW.minusSeconds(15).getEpochSecond()));
 
         var outboundTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
@@ -708,14 +709,8 @@ class DialogTurnWakeIntegrationTest {
 
         @Override
         public OutboundJobQueuedResponse sendMessage(
-                String text, Boolean markRead, Double patience, Long replyToMsgId) {
-            return sendMessage(List.of(text), markRead, patience, replyToMsgId);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse sendMessage(
-                List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
-            sentBubbles.add(List.copyOf(bubbles));
+                List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
+            sentBubbles.add(bubbles.stream().map(OutboundBubble::text).toList());
             return new OutboundJobQueuedResponse("job-1", "queued", bubbles.size());
         }
 
@@ -746,7 +741,7 @@ class DialogTurnWakeIntegrationTest {
                 return jobStatusQueue.removeFirst();
             }
             return new OutboundJobRecord(
-                    jobId, 0L, "send_message", List.of(), null, null, true, null, null,
+                    jobId, 0L, "send_message", List.of(), null, null, true, null,
                     "sent", List.of(), null, 0L, 0L);
         }
 

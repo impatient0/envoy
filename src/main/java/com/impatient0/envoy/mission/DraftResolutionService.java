@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.TgCadenceControlClient;
 import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
@@ -200,7 +201,9 @@ public class DraftResolutionService {
 
         OutboundJobQueuedResponse queued;
         try (DialogClient dialogClient = dialogClientOpener.open(dialogUrl, minted.dialogMcpToken())) {
-            queued = dialogClient.sendMessage(effectiveBubbles, true, null, null);
+            // ADR 0011 §4: shadow drafts remain plain string lists and send with reply_to_msg_id=null.
+            queued = dialogClient.sendMessage(
+                    effectiveBubbles.stream().map(OutboundBubble::new).toList(), true, null);
         }
 
         int updated = shadowDraftRepository.resolve(cleanId, "approved", clock.instant());

@@ -6,19 +6,19 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Persisted humanized outbound job status ({@code tg-cadence} {@code OutboundJobRecord}).
+ * Persisted humanized outbound job status ({@code tg-cadence} {@code OutboundJobRecord};
+ * Cadence Protocol v1.6 §5, ADR 0011 §1).
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record OutboundJobRecord(
         @JsonProperty("job_id") String jobId,
         @JsonProperty("chat_id") long chatId,
         @JsonProperty("job_type") String jobType,
-        @JsonProperty("bubbles") List<String> bubbles,
+        @JsonProperty("bubbles") List<OutboundBubble> bubbles,
         @JsonProperty("payload") Map<String, Object> payload,
         @JsonProperty("up_to_msg_id") Long upToMsgId,
         @JsonProperty("mark_read") boolean markRead,
         @JsonProperty("patience") Double patience,
-        @JsonProperty("reply_to_msg_id") Long replyToMsgId,
         @JsonProperty("status") String status,
         @JsonProperty("sent_msg_ids") List<Long> sentMsgIds,
         @JsonProperty("error") String error,

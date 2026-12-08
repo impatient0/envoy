@@ -393,7 +393,7 @@ class TgCadenceWebhookControllerTest {
                         "job_id": "job-555",
                         "chat_id": 555,
                         "job_type": "send_message",
-                        "bubbles": ["sec"],
+                        "bubbles": [{"text": "sec"}],
                         "mark_read": true,
                         "status": "in_progress",
                         "sent_msg_ids": [],

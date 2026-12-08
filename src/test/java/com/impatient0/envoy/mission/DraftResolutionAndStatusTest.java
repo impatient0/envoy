@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
@@ -293,17 +294,12 @@ class DraftResolutionAndStatusTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(String text, Boolean markRead, Double patience, Long replyToMsgId) {
-            return sendMessage(List.of(text), markRead, patience, replyToMsgId);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse sendMessage(List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
+        public OutboundJobQueuedResponse sendMessage(List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
             RuntimeException failure = failureSupplier.get();
             if (failure != null) {
                 throw failure;
             }
-            sink.add(List.copyOf(bubbles));
+            sink.add(bubbles.stream().map(OutboundBubble::text).toList());
             return new OutboundJobQueuedResponse("queued", "job-sent-" + sink.size(), 1);
         }
 

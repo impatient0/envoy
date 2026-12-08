@@ -17,6 +17,7 @@ import com.impatient0.envoy.llm.LlmToolDefinition;
 import com.impatient0.envoy.llm.LlmUsage;
 import com.impatient0.envoy.llm.PromptBlock;
 import com.impatient0.envoy.mcp.MessageRecord;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.SearchChatHistoryResponse;
 import com.impatient0.envoy.mcp.SearchMatch;
@@ -31,6 +32,7 @@ import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.runner.CacheSession;
 import com.impatient0.envoy.runner.DialogToolCatalog;
+import com.impatient0.envoy.runner.DialogTurnRunner;
 import com.impatient0.envoy.runner.PromptAssembler;
 import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.runner.RunnerProperties;
@@ -511,12 +513,18 @@ public final class HistoricalReplayEvaluator {
 
         String toolCallId = "hist_turn_" + turnIndex + "_" + completedTurn.ownerMessages().getFirst().msgId();
         if (!teacherBubbles.isEmpty()) {
-            Long replyToMsgId = extractFirstReplyToMsgId(textOwnerMessages);
-            Map<String, Object> sendArgs = new LinkedHashMap<>();
-            sendArgs.put("text", teacherBubbles);
-            if (replyToMsgId != null) {
-                sendArgs.put("reply_to_msg_id", replyToMsgId);
+            // ADR 0011 §4: teacher-forced send_message uses structured v1.6 bubbles with per-bubble reply_to_msg_id.
+            List<Map<String, Object>> structuredBubbles = new ArrayList<>(textOwnerMessages.size());
+            for (MessageRecord ownerMsg : textOwnerMessages) {
+                Map<String, Object> bubble = new LinkedHashMap<>();
+                bubble.put("text", ownerMsg.text());
+                if (ownerMsg.replyToMsgId() != null) {
+                    bubble.put("reply_to_msg_id", ownerMsg.replyToMsgId());
+                }
+                structuredBubbles.add(bubble);
             }
+            Map<String, Object> sendArgs = new LinkedHashMap<>();
+            sendArgs.put("bubbles", structuredBubbles);
 
             LlmMessage syntheticAssistant = new LlmMessage(
                     LlmMessage.Role.ASSISTANT,
@@ -617,14 +625,21 @@ public final class HistoricalReplayEvaluator {
                 yield ToolEvalOutcome.nonTerminal(toJson(resp));
             }
             case "send_message" -> {
-                List<String> bubbles = extractBubbles(args.get("text"));
-                if (bubbles.isEmpty()) {
-                    yield ToolEvalOutcome.error("{\"error\":\"text must contain at least one non-blank bubble\"}");
+                List<OutboundBubble> bubbles;
+                try {
+                    bubbles = DialogTurnRunner.parseSendMessageBubbles(args.get("bubbles"));
+                } catch (IllegalArgumentException ex) {
+                    yield ToolEvalOutcome.error(toJson(Map.of("error", ex.getMessage())));
                 }
-                Long replyTo = asLong(args.get("reply_to_msg_id"));
+                List<String> bubbleTexts = bubbles.stream().map(OutboundBubble::text).toList();
+                Long replyTo = bubbles.stream()
+                        .map(OutboundBubble::replyToMsgId)
+                        .filter(Objects::nonNull)
+                        .findFirst()
+                        .orElse(null);
                 yield ToolEvalOutcome.terminal(
                         "send_message",
-                        bubbles,
+                        bubbleTexts,
                         replyTo,
                         null,
                         toJson(Map.of("status", "queued", "job_id", "eval-send")));

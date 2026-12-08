@@ -16,6 +16,7 @@ import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.LeaveChatResponse;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
@@ -145,7 +146,7 @@ class DialogTurnRunnerPreemptionTest {
                     request.model(),
                     null,
                     null,
-                    List.of(new LlmToolCall("tc-send", "send_message", Map.of("text", List.of("got both!")))),
+                    List.of(new LlmToolCall("tc-send", "send_message", Map.of("bubbles", List.of(Map.of("text", "got both!"))))),
                     "tool_use",
                     new LlmUsage(100, 15, 0, 0, null, null, 0),
                     20L);
@@ -252,7 +253,7 @@ class DialogTurnRunnerPreemptionTest {
                     request.model(),
                     null,
                     null,
-                    List.of(new LlmToolCall("tc-send", "send_message", Map.of("text", List.of("still here")))),
+                    List.of(new LlmToolCall("tc-send", "send_message", Map.of("bubbles", List.of(Map.of("text", "still here"))))),
                     "tool_use",
                     new LlmUsage(50, 10, 0, 0, null, null, 0),
                     10L);
@@ -316,14 +317,13 @@ class DialogTurnRunnerPreemptionTest {
         RecordingDialogClient sendClient = new RecordingDialogClient(sendChatId) {
             @Override
             public OutboundJobQueuedResponse sendMessage(
-                    List<String> bubbles,
+                    List<OutboundBubble> bubbles,
                     Boolean markRead,
                     Double patience,
-                    Long replyToMsgId,
                     Double holdInChatSec,
                     Double offlineDelaySec,
                     Double typingDelaySec) {
-                if (bubbles.equals(List.of("first reply"))) {
+                if (bubbles.equals(List.of(new OutboundBubble("first reply")))) {
                     inSendMessage.countDown();
                     try {
                         allowSendFinish.await(3, TimeUnit.SECONDS);
@@ -333,7 +333,7 @@ class DialogTurnRunnerPreemptionTest {
                     }
                 }
                 return super.sendMessage(
-                        bubbles, markRead, patience, replyToMsgId, holdInChatSec, offlineDelaySec, typingDelaySec);
+                        bubbles, markRead, patience, holdInChatSec, offlineDelaySec, typingDelaySec);
             }
         };
         sendClient.messages.add(peerMsg(sendChatId, 301L, "msg 1", T0.minusSeconds(10)));
@@ -346,7 +346,7 @@ class DialogTurnRunnerPreemptionTest {
                     request.model(),
                     null,
                     null,
-                    List.of(new LlmToolCall("tc-" + n, "send_message", Map.of("text", List.of(reply)))),
+                    List.of(new LlmToolCall("tc-" + n, "send_message", Map.of("bubbles", List.of(Map.of("text", reply))))),
                     "tool_use",
                     new LlmUsage(50, 10, 0, 0, null, null, 0),
                     10L);
@@ -443,7 +443,7 @@ class DialogTurnRunnerPreemptionTest {
                     Thread.currentThread().interrupt();
                 }
                 return new OutboundJobRecord(
-                        jobId, stallChatId, "send_message", List.of("sec"), null, null, false, 1.0, null,
+                        jobId, stallChatId, "send_message", List.of(new OutboundBubble("sec")), null, null, false, 1.0,
                         "sent", List.of(900L), null, T0.getEpochSecond(), T0.getEpochSecond());
             }
         };
@@ -915,26 +915,19 @@ class DialogTurnRunnerPreemptionTest {
 
         @Override
         public OutboundJobQueuedResponse sendMessage(
-                String text, Boolean markRead, Double patience, Long replyToMsgId) {
-            return sendMessage(List.of(text), markRead, patience, replyToMsgId, null, null, null);
+                List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
+            return sendMessage(bubbles, markRead, patience, null, null, null);
         }
 
         @Override
         public OutboundJobQueuedResponse sendMessage(
-                List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
-            return sendMessage(bubbles, markRead, patience, replyToMsgId, null, null, null);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse sendMessage(
-                List<String> bubbles,
+                List<OutboundBubble> bubbles,
                 Boolean markRead,
                 Double patience,
-                Long replyToMsgId,
                 Double holdInChatSec,
                 Double offlineDelaySec,
                 Double typingDelaySec) {
-            sentMessages.add(List.copyOf(bubbles));
+            sentMessages.add(bubbles.stream().map(OutboundBubble::text).toList());
             return new OutboundJobQueuedResponse(
                     "queued", "job-" + jobSeq.incrementAndGet(), 1);
         }

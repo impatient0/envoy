@@ -12,6 +12,7 @@ import com.impatient0.envoy.mcp.InboxStatusResponse;
 import com.impatient0.envoy.mcp.LeaveChatResponse;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.PacingHistoryQuery;
@@ -252,7 +253,7 @@ class TgCadenceCrossSdkLoopbackTest {
         assertThat(mintedRo.mode()).isEqualTo("ro");
         try (DialogMcpClient roDialog = dialogMcpClientFactory.open(mintedRo)) {
             assertThat(roDialog.readChat().chatId()).isEqualTo(101L);
-            assertThatThrownBy(() -> roDialog.sendMessage("ro cannot send", false, null, null))
+            assertThatThrownBy(() -> roDialog.sendMessage(List.of(new OutboundBubble("ro cannot send")), false, null))
                     .isInstanceOf(TgCadenceToolException.class);
         }
 
@@ -282,8 +283,12 @@ class TgCadenceCrossSdkLoopbackTest {
             assertThat(search.matches()).hasSize(1);
             assertThat(search.matches().getFirst().msgId()).isEqualTo(10L);
 
-            OutboundJobQueuedResponse sendQueued =
-                    dialog.sendMessage(List.of("on my way!", "5 mins"), true, 0.5, 12L, 45.0, 0.05);
+            OutboundJobQueuedResponse sendQueued = dialog.sendMessage(
+                    List.of(new OutboundBubble("on my way!", 12L), new OutboundBubble("5 mins", 10L)),
+                    true,
+                    0.5,
+                    45.0,
+                    0.05);
             assertThat(sendQueued.status()).isEqualTo("queued");
             assertThat(sendQueued.jobId()).isNotBlank();
             assertThat(sendQueued.queuePosition()).isGreaterThanOrEqualTo(1);
@@ -292,7 +297,9 @@ class TgCadenceCrossSdkLoopbackTest {
                     dialog, sendQueued.jobId(), job -> "sent".equals(job.status()));
             assertThat(sentJob.chatId()).isEqualTo(101L);
             assertThat(sentJob.jobType()).isEqualTo("send_message");
-            assertThat(sentJob.bubbles()).containsExactly("on my way!", "5 mins");
+            assertThat(sentJob.bubbles()).containsExactly(
+                    new OutboundBubble("on my way!", 12L),
+                    new OutboundBubble("5 mins", 10L));
             assertThat(sentJob.sentMsgIds()).hasSize(2);
             ReadChatResponse whileInHold = dialog.readChat();
             assertThat(whileInHold.daemonInChat()).isTrue();
@@ -383,7 +390,7 @@ class TgCadenceCrossSdkLoopbackTest {
             // Static READ_ONLY_MODE fuse rejects write tools with [read_only_mode].
             harness.setReadOnlyMode(true);
             try {
-                assertThatThrownBy(() -> dialog.sendMessage("blocked while read-only", true, null, null))
+                assertThatThrownBy(() -> dialog.sendMessage(List.of(new OutboundBubble("blocked while read-only")), true, null))
                         .isInstanceOf(TgCadenceToolException.class)
                         .satisfies(ex -> {
                             TgCadenceToolException toolEx = (TgCadenceToolException) ex;
@@ -398,7 +405,7 @@ class TgCadenceCrossSdkLoopbackTest {
             Long humanTsBefore = roAlice.lastHumanMessageAt();
             harness.triggerTakeover(101L, "owner took over manually");
 
-            assertThatThrownBy(() -> dialog.sendMessage("should abort silently", true, null, null))
+            assertThatThrownBy(() -> dialog.sendMessage(List.of(new OutboundBubble("should abort silently")), true, null))
                     .isInstanceOf(TgCadenceToolException.class)
                     .satisfies(ex -> {
                         TgCadenceToolException toolEx = (TgCadenceToolException) ex;

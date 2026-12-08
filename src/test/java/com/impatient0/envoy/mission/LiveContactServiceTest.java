@@ -13,6 +13,7 @@ import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.SendHumanMessageResponse;
@@ -265,7 +266,7 @@ class LiveContactServiceTest {
         }
 
         OutboundJobRecord activeJob = new OutboundJobRecord(
-                "job-201", 201L, "send_message", List.of("hi"), null, null, true, 0.5, null,
+                "job-201", 201L, "send_message", List.of(new OutboundBubble("hi")), null, null, true, 0.5,
                 "sending", List.of(), null, T0.getEpochSecond(), T0.getEpochSecond());
 
         TgCadenceReadOnlyOperations reachableRo = new TgCadenceReadOnlyOperations() {
@@ -649,7 +650,7 @@ class LiveContactServiceTest {
 
         ConnectorActivityCache cache = new ConnectorActivityCache(clock);
         OutboundJobRecord activeJob = new OutboundJobRecord(
-                "job-701", 701L, "send_message", List.of("hey"), null, null, true, 0.7, null,
+                "job-701", 701L, "send_message", List.of(new OutboundBubble("hey")), null, null, true, 0.7,
                 "in_progress", List.of(), null, T0.getEpochSecond(), T0.getEpochSecond());
         cache.recordDaemonActivity(new DaemonActivityWebhookPayload(
                 "daemon_activity", 701L, true, true, "typing", 24.0, T0.getEpochSecond(),

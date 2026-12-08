@@ -947,7 +947,7 @@ class LlmWireAdaptersWireMockTest {
                                         "type": "function",
                                         "function": {
                                           "name": "send_message",
-                                          "arguments": "{\\"text\\":[\\"ok\\"],\\"reply_to_msg_id\\":862321}"
+                                          "arguments": "{\\"bubbles\\":[{\\"text\\":\\"ok\\",\\"reply_to_msg_id\\":862321}]}"
                                         }
                                       }]
                                     },
@@ -972,7 +972,7 @@ class LlmWireAdaptersWireMockTest {
 
         LlmResponse resp = router.complete(req);
         assertThat(resp.toolCalls()).hasSize(1);
-        assertThat(resp.toolCalls().getFirst().arguments()).containsEntry("reply_to_msg_id", 862321);
+        assertThat(resp.toolCalls().getFirst().arguments()).containsKey("bubbles");
 
         String sentBody = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
         JsonNode root = JSON_MAPPER.readTree(sentBody);
@@ -981,7 +981,10 @@ class LlmWireAdaptersWireMockTest {
                 .containsExactly("reason", "summary", "suggested_reply", "soft_stall_bubbles");
         JsonNode sendProps = root.path("tools").get(1).path("function").path("parameters").path("properties");
         assertThat(sendProps.propertyNames())
-                .containsExactly("text", "reply_to_msg_id", "mark_read");
+                .containsExactly("bubbles", "mark_read");
+        JsonNode bubbleItemProps = sendProps.path("bubbles").path("items").path("properties");
+        assertThat(bubbleItemProps.propertyNames())
+                .containsExactly("text", "reply_to_msg_id");
     }
 
     private static LlmRequest withRequestTimeout(LlmRequest base, Duration timeout) {
