@@ -230,7 +230,7 @@ function DraftReviewCard({
         }
         actions={
           <Badge tone="override" mono>
-            {draft.draft_id.slice(0, 12)}
+            {draft.draft_id}
           </Badge>
         }
       />

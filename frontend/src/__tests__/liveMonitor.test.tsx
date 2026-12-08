@@ -909,7 +909,7 @@ describe('ContactsPage & OverviewPage live integration', () => {
       </MemoryRouter>,
     );
 
-    const blackoutBadges = await screen.findAllByText(/^Blackout · .+ left$/);
+    const blackoutBadges = await screen.findAllByText('Takeover blackout');
     expect(blackoutBadges).toHaveLength(1);
     expect(blackoutBadges[0]!.getAttribute('title')).toContain('outgoing_message');
   });

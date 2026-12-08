@@ -75,8 +75,8 @@ function modeTone(mode: string): BadgeTone {
     case 'autonomous':
       return 'ok';
     case 'shadow_draft':
+      return 'override';
     case 'observe_only':
-      return 'accent';
     default:
       return 'neutral';
   }
@@ -115,15 +115,34 @@ function ContactRow({
   rowStyle,
   isDragging = false,
 }: ContactRowProps) {
-  const liveState = live
-    ? formatLiveState(live.state, live.active_phase, live.next_pending_wake_at, nowMs)
-    : null;
+  const isWakeOnlyState =
+    live?.state === 'waiting_wake' || live?.state === 'quiet_hours_clamped';
+  const liveState =
+    live && !isWakeOnlyState
+      ? formatLiveState(live.state, live.active_phase, live.next_pending_wake_at, nowMs)
+      : null;
   const blackoutUntilMs = live?.takeover_blackout_until
     ? Date.parse(live.takeover_blackout_until)
     : Number.NaN;
   const blackoutActive = Number.isFinite(blackoutUntilMs) && blackoutUntilMs > nowMs;
-  const blackoutCountdown = blackoutActive
-    ? formatCountdown(live?.takeover_blackout_until, nowMs)
+  const quietHoursClamped = Boolean(
+    live && (live.state === 'quiet_hours_clamped' || live.next_wake_quiet_hours_clamped),
+  );
+  const constraintLabel =
+    quietHoursClamped && blackoutActive
+      ? 'Quiet hours + takeover'
+      : quietHoursClamped
+        ? 'Quiet hours'
+        : blackoutActive
+          ? 'Takeover blackout'
+          : null;
+  const nearestWakeCountdown = live?.next_pending_wake_at
+    ? formatCountdown(live.next_pending_wake_at, nowMs)
+    : null;
+  const nearestWakeLabel = nearestWakeCountdown
+    ? nearestWakeCountdown === 'due now'
+      ? 'Wake due'
+      : `Wake in ${nearestWakeCountdown}`
     : null;
   const relativeLast = formatRelativeInteraction(contact.last_message_at);
   const fullLastTitle =
@@ -207,23 +226,23 @@ function ContactRow({
             {live && liveState ? (
               <Badge tone={liveState.tone}>{liveState.label}</Badge>
             ) : null}
-            {blackoutActive ? (
+            {nearestWakeLabel ? (
+              <Badge tone="accent">{nearestWakeLabel}</Badge>
+            ) : null}
+            {constraintLabel ? (
               <Badge
                 tone="warn"
-                mono
                 title={
-                  live?.takeover_blackout_reason
+                  blackoutActive && live?.takeover_blackout_reason
                     ? `Takeover blackout (${live.takeover_blackout_reason})`
-                    : 'Behavioral takeover blackout active'
+                    : constraintLabel
                 }
               >
-                {blackoutCountdown && blackoutCountdown !== 'due now'
-                  ? `Blackout · ${blackoutCountdown} left`
-                  : 'Blackout'}
+                {constraintLabel}
               </Badge>
             ) : null}
             {live && live.pending_draft_count > 0 ? (
-              <Badge tone="override" mono>
+              <Badge tone="override">
                 {live.pending_draft_count} draft
                 {live.pending_draft_count === 1 ? '' : 's'}
               </Badge>
@@ -401,11 +420,7 @@ export function ContactsPage({
       if (item.takeover_blackout_until && Date.parse(item.takeover_blackout_until) > nowMs) {
         return true;
       }
-      if (
-        (item.state === 'waiting_wake' || item.state === 'quiet_hours_clamped') &&
-        item.next_pending_wake_at &&
-        Date.parse(item.next_pending_wake_at) > nowMs
-      ) {
+      if (item.next_pending_wake_at && Date.parse(item.next_pending_wake_at) > nowMs) {
         return true;
       }
     }
