@@ -5,18 +5,20 @@ import com.fasterxml.jackson.annotation.JsonValue;
 import java.util.Locale;
 
 /**
- * Supported LLM upstream wire presets across two protocols: OpenAI Chat Completions and Anthropic Messages (ADR 0002, ADR 0003).
+ * Supported LLM upstream wire presets across three protocols: OpenAI Chat Completions,
+ * Anthropic Messages, and native Google Gemini {@code generateContent} (ADR 0002, ADR 0003).
  */
 public enum LlmPreset {
     OPENROUTER("openrouter", Protocol.OPENAI_COMPLETIONS),
     ANTHROPIC("anthropic", Protocol.ANTHROPIC_MESSAGES),
-    GOOGLE("google", Protocol.OPENAI_COMPLETIONS),
+    GOOGLE("google", Protocol.GOOGLE_GEMINI),
     MOONSHOT("moonshot", Protocol.OPENAI_COMPLETIONS),
     AITUNNEL("aitunnel", Protocol.OPENAI_COMPLETIONS);
 
     public enum Protocol {
         OPENAI_COMPLETIONS,
-        ANTHROPIC_MESSAGES
+        ANTHROPIC_MESSAGES,
+        GOOGLE_GEMINI
     }
 
     private final String configValue;

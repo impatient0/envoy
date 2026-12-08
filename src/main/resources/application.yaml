@@ -55,7 +55,7 @@ envoy:
         max-tokens: 2048
       google:
         preset: google
-        base-url: ${GOOGLE_GEMINI_BASE_URL:https://generativelanguage.googleapis.com/v1beta/openai}
+        base-url: ${GOOGLE_GEMINI_BASE_URL:https://generativelanguage.googleapis.com/v1beta}
         api-key: ${GEMINI_API_KEY:}
         max-tokens: 2048
       moonshot:

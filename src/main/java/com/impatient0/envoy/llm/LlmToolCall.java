@@ -9,11 +9,17 @@ import java.util.Objects;
 public record LlmToolCall(
         String id,
         String name,
-        Map<String, Object> arguments) {
+        Map<String, Object> arguments,
+        String thoughtSignature) {
 
     public LlmToolCall {
         Objects.requireNonNull(id, "id must not be null");
         Objects.requireNonNull(name, "name must not be null");
         arguments = arguments == null ? Map.of() : arguments;
+        thoughtSignature = (thoughtSignature == null || thoughtSignature.isBlank()) ? null : thoughtSignature;
+    }
+
+    public LlmToolCall(String id, String name, Map<String, Object> arguments) {
+        this(id, name, arguments, null);
     }
 }

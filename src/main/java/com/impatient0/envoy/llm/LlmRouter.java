@@ -1,5 +1,6 @@
 package com.impatient0.envoy.llm;
 
+import java.net.http.HttpClient;
 import java.util.Objects;
 
 /**
@@ -11,14 +12,31 @@ public class LlmRouter {
     private final LlmProperties properties;
     private final OpenAiCompletionsLlmClient openAiClient;
     private final AnthropicMessagesLlmClient anthropicClient;
+    private final GoogleGeminiLlmClient googleGeminiClient;
 
     public LlmRouter(
             LlmProperties properties,
             OpenAiCompletionsLlmClient openAiClient,
             AnthropicMessagesLlmClient anthropicClient) {
+        this(
+                properties,
+                openAiClient,
+                anthropicClient,
+                new GoogleGeminiLlmClient(
+                        HttpClient.newBuilder().connectTimeout(properties.getConnectTimeout()).build(),
+                        LlmConfiguration.deterministicJsonMapper(),
+                        properties.getRequestTimeout()));
+    }
+
+    public LlmRouter(
+            LlmProperties properties,
+            OpenAiCompletionsLlmClient openAiClient,
+            AnthropicMessagesLlmClient anthropicClient,
+            GoogleGeminiLlmClient googleGeminiClient) {
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
         this.openAiClient = Objects.requireNonNull(openAiClient, "openAiClient must not be null");
         this.anthropicClient = Objects.requireNonNull(anthropicClient, "anthropicClient must not be null");
+        this.googleGeminiClient = Objects.requireNonNull(googleGeminiClient, "googleGeminiClient must not be null");
     }
 
     public LlmResponse complete(LlmRequest request) throws InterruptedException {
@@ -32,6 +50,7 @@ public class LlmRouter {
         return switch (preset.protocol()) {
             case OPENAI_COMPLETIONS -> openAiClient.complete(request, route);
             case ANTHROPIC_MESSAGES -> anthropicClient.complete(request, route);
+            case GOOGLE_GEMINI -> googleGeminiClient.complete(request, route);
         };
     }
 

@@ -441,7 +441,8 @@ public final class HistoricalReplayEvaluator {
                 assistantParts.add(new LlmContentPart.TextPart(response.textContent()));
             }
             for (LlmToolCall call : response.toolCalls()) {
-                assistantParts.add(new LlmContentPart.ToolUsePart(call.id(), call.name(), call.arguments()));
+                assistantParts.add(new LlmContentPart.ToolUsePart(
+                        call.id(), call.name(), call.arguments(), call.thoughtSignature()));
             }
             LlmMessage assistantMsg = new LlmMessage(
                     LlmMessage.Role.ASSISTANT, assistantParts, false, response.reasoningContent());

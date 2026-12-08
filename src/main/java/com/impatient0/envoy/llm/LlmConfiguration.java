@@ -26,11 +26,18 @@ public class LlmConfiguration {
     }
 
     @Bean
+    public GoogleGeminiLlmClient googleGeminiLlmClient(LlmProperties properties) {
+        return new GoogleGeminiLlmClient(
+                buildHttpClient(properties), deterministicJsonMapper(), properties.getRequestTimeout());
+    }
+
+    @Bean
     public LlmRouter llmRouter(
             LlmProperties properties,
             OpenAiCompletionsLlmClient openAiClient,
-            AnthropicMessagesLlmClient anthropicClient) {
-        return new LlmRouter(properties, openAiClient, anthropicClient);
+            AnthropicMessagesLlmClient anthropicClient,
+            GoogleGeminiLlmClient googleGeminiClient) {
+        return new LlmRouter(properties, openAiClient, anthropicClient, googleGeminiClient);
     }
 
     private static HttpClient buildHttpClient(LlmProperties properties) {

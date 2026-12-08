@@ -147,6 +147,11 @@ class HistoricalReplayEvaluatorWireMockTest {
                                           "function": {
                                             "name": "search_chat_history",
                                             "arguments": "{\\"query\\":\\"FUTURE_LEAK_TOKEN\\"}"
+                                          },
+                                          "extra_content": {
+                                            "google": {
+                                              "thought_signature": "sig_eval_round1"
+                                            }
                                           }
                                         },
                                         {
@@ -319,6 +324,9 @@ class HistoricalReplayEvaluatorWireMockTest {
 
         // Verify Turn 0 Round 2 tool responses had ZERO future leakage (clamped <= msg #3)
         // req1 messages: [0]=system, [1]=Block3 user, [2]=assistant(search+read), [3]=tool(search), [4]=tool(read, Breakpoint 3), [5]=Block4
+        assertThat(req1.path("messages").get(2).path("tool_calls").get(0)
+                .path("extra_content").path("google").path("thought_signature").asString())
+                .isEqualTo("sig_eval_round1");
         String searchToolContent = req1.path("messages").get(3).path("content").asString();
         JsonNode readToolNode = req1.path("messages").get(4).path("content").get(0);
         String readToolContent = readToolNode.path("text").asString();

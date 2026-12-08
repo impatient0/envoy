@@ -1,6 +1,7 @@
 package com.impatient0.envoy.eval;
 
 import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
+import com.impatient0.envoy.llm.GoogleGeminiLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
@@ -93,7 +94,9 @@ public final class AppConfigLoader {
                 new OpenAiCompletionsLlmClient(httpClient, jsonMapper, properties.getRequestTimeout());
         AnthropicMessagesLlmClient anthropicClient =
                 new AnthropicMessagesLlmClient(httpClient, jsonMapper, properties.getRequestTimeout());
-        return new LlmRouter(properties, openAiClient, anthropicClient);
+        GoogleGeminiLlmClient googleGeminiClient =
+                new GoogleGeminiLlmClient(httpClient, jsonMapper, properties.getRequestTimeout());
+        return new LlmRouter(properties, openAiClient, anthropicClient, googleGeminiClient);
     }
 
     private static LlmProperties parseLlmProperties(JsonNode llmNode, Function<String, String> envLookup) {
