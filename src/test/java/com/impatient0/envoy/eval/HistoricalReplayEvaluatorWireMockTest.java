@@ -289,6 +289,8 @@ class HistoricalReplayEvaluatorWireMockTest {
         assertThat(report.windowsSampled()).isEqualTo(1);
         assertThat(report.totalTurns()).isEqualTo(2);
         assertThat(report.windows().getFirst().usedFrozenStyleProfile()).isTrue();
+        assertThat(report.windows().getFirst().styleProfileSource()).isEqualTo(ReplayReport.STYLE_SOURCE_JSON);
+        assertThat(report.formatMarkdown()).contains("**Style Profile:** `json`");
 
         assertThat(report.turns().get(0).envoyTerminalAction()).isEqualTo("noop");
         assertThat(report.turns().get(0).toolRounds()).isEqualTo(2);
@@ -426,6 +428,8 @@ class HistoricalReplayEvaluatorWireMockTest {
         assertThat(report.windowsSampled()).isEqualTo(1);
         assertThat(report.totalTurns()).isEqualTo(2);
         assertThat(report.windows().getFirst().usedFrozenStyleProfile()).isFalse();
+        assertThat(report.windows().getFirst().styleProfileSource()).isEqualTo(ReplayReport.STYLE_SOURCE_COLD_START);
+        assertThat(report.formatMarkdown()).contains("**Style Profile:** `cold_start_voice_notes`");
         assertThat(report.windows().getFirst().model()).isEqualTo("anthropic/claude-sonnet-5.5");
         assertThat(report.turns()).extracting(ReplayReport.TurnResult::envoyTerminalAction)
                 .containsExactly("dry_run", "dry_run");
