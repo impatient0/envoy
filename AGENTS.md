@@ -168,6 +168,8 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
   [`docs/adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md`](docs/adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md).
 - Cadence Protocol `v1.6` (un-suppressed `peer_message`/`peer_typing` during takeover, `~5s` mechanical connector fuse, coalesced `UpdateDraftMessage` `"draft"` trigger, optional `human_takeover_until`, structured per-bubble `send_message.bubbles`), Envoy-owned 3-tier `takeover_cooldown` blackouts via in-memory `TakeoverBlackoutRegistry`, unified `MacroAvailabilityPlanner` + 3-invariant emergency-vs-takeover race guard, and Dashboard blackout/clamp/quote controls:
   [`docs/adr/0011-cadence-v1-6-behavioral-takeover-blackouts-and-per-bubble-replies.md`](docs/adr/0011-cadence-v1-6-behavioral-takeover-blackouts-and-per-bubble-replies.md).
+- Prompt framing overhaul (`owner (human)` / `envoy (proxy)` Block 3 labels, explicit Block 2 owner-vs-peer framing, balanced `dm-runtime-rules.md`), Cadence Protocol `v1.7` clean `get_style_profile` cutover (`metrics` + gap-bounded `candidates[]`, retiring `descriptors`/`sample_turns`), and Envoy's async SQLite-cached LLM Style Curator (`V8__chat_style_profiles.sql`, `defaults.style_curator`, deterministic raw-row verbatim reconstruction, targeted session eviction):
+  [`docs/adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md`](docs/adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md).
 
 ## Domain & Java 25 Engineering Invariants
 
