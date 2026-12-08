@@ -2,8 +2,11 @@ package com.impatient0.envoy.runner;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
+import com.impatient0.envoy.mcp.StyleProfile;
+import com.impatient0.envoy.mcp.StyleSampleTurn;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
@@ -12,7 +15,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class PromptAssemblerTest {
@@ -135,12 +140,17 @@ class PromptAssemblerTest {
                 .contains("omit `soft_stall_bubbles`")
                 .contains("[ONE-SHOT]")
                 .contains("reply_to_msg_id")
-                .contains("You MUST set `reply_to_msg_id` on the specific bubble inside `send_message.bubbles`")
-                .contains("not the immediately preceding (very last) message")
-                .contains("entire latest burst as a single unit")
-                .contains("NEVER set `reply_to_msg_id`")
+                .contains("Set `reply_to_msg_id`")
+                .contains("Omit `reply_to_msg_id`")
+                .contains("very last message")
+                .contains("latest peer burst as a single unit")
                 .doesNotContain("quote-replying is fine")
                 .contains("active_outbound_job")
+                .contains("## Owner's Writing Style in This Chat (Imitate This Voice)")
+                .contains("<conversation_history>")
+                .contains("envoy (proxy)")
+                .contains("reciprocate banter")
+                .contains("not sure yet...")
                 .contains("driving agent")
                 .contains("third person")
                 .doesNotContainIgnoringCase("hermes");
@@ -171,5 +181,118 @@ class PromptAssemblerTest {
                 .contains("- [dir-os] [ONE-SHOT] Tell Alice 5pm | definition_of_done: Send update")
                 .contains("- [dir-rw] Ask Alice about Friday | definition_of_done: Alice confirms")
                 .doesNotContain("[dir-rw] [ONE-SHOT]");
+    }
+
+    @Test
+    void buildBlock2FramesOwnerStyleAndContactMemoryAndOmitsUnactionableStickerDescriptors() {
+        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+                .resolve(101L, List.of("friend"));
+        StyleProfile styleProfile = new StyleProfile(
+                18,
+                List.of(
+                        "Frequently sends 2-3 short bubbles",
+                        "Occasionally sends stickers.",
+                        "The owner rarely uses trailing periods"),
+                List.of("😅"),
+                List.of("👍"),
+                List.of(
+                        new StyleSampleTurn("yo free tonight?", List.of("yeah", "around 8?")),
+                        new StyleSampleTurn("", List.of("btw check this out")),
+                        new StyleSampleTurn(null, List.of("u alive?"))));
+        ContactMemorySnapshot memory = new ContactMemorySnapshot("Lives in Berlin.", "Close college friend.");
+
+        String withoutStickerTool = assembler.buildBlock2(
+                101L,
+                "  Alice  ",
+                "alice",
+                policy,
+                styleProfile,
+                memory,
+                List.of(),
+                List.of("read_chat", "send_message", "send_reaction"));
+
+        assertThat(withoutStickerTool)
+                .contains("## Owner's Writing Style in This Chat (Imitate This Voice)")
+                .doesNotContain("## Frozen Style Profile")
+                .contains("## About Alice (Contact Memory Snapshot)")
+                .doesNotContain("## Contact Memory Snapshot (Tier 2)")
+                .contains("Observed habits of the owner:")
+                .contains("- The owner: Frequently sends 2-3 short bubbles")
+                .contains("- The owner rarely uses trailing periods")
+                .doesNotContain("- The owner: The owner rarely uses trailing periods")
+                .doesNotContain("Descriptors:")
+                .doesNotContain("Occasionally sends stickers.")
+                .contains("- Peer: \"yo free tonight?\"")
+                .contains("- [Owner initiated]\n  Owner: [\"btw check this out\"]")
+                .contains("- [Owner initiated]\n  Owner: [\"u alive?\"]")
+                .doesNotContain("- Peer: \"\"");
+
+        String withStickerTool = assembler.buildBlock2(
+                101L,
+                "   ",
+                null,
+                policy,
+                styleProfile,
+                memory,
+                List.of(),
+                List.of("read_chat", "send_message", "send_sticker"));
+
+        assertThat(withStickerTool)
+                .contains("## About This Contact (Contact Memory Snapshot)")
+                .contains("- The owner: Occasionally sends stickers.");
+
+        String nullDisplayName = assembler.buildBlock2(
+                101L,
+                null,
+                null,
+                policy,
+                styleProfile,
+                memory,
+                List.of());
+        assertThat(nullDisplayName)
+                .contains("## About This Contact (Contact Memory Snapshot)")
+                .doesNotContain("Occasionally sends stickers.");
+    }
+
+    @Test
+    void renderHistoryChunkUsesOwnerHumanAndEnvoyProxyLabels() {
+        Map<Long, CacheSession.MessageSnapshot> snapshots = new LinkedHashMap<>();
+        List<MessageRecord> initialMessages = List.of(
+                msg(1L, false, "peer", "hey", 1_764_320_000L),
+                msg(2L, true, "human", "yo", 1_764_320_010L),
+                msg(3L, true, "daemon", "omw", 1_764_320_020L));
+
+        String initialChunk = assembler.renderHistoryChunk(
+                initialMessages, snapshots, null, ZoneOffset.UTC, true);
+
+        assertThat(initialChunk)
+                .contains("<conversation_history>")
+                .contains("peer: hey")
+                .contains("owner (human): yo")
+                .contains("envoy (proxy): omw")
+                .doesNotContain("owner (manual):")
+                .doesNotContain("envoy (you):");
+
+        List<MessageRecord> incrementalMessages = List.of(
+                msg(4L, true, "human", "actually 8pm", 1_764_320_030L),
+                msg(5L, false, "peer", "sounds good", 1_764_320_040L),
+                msg(6L, true, "daemon", "bet", 1_764_320_050L));
+
+        String deltaChunk = assembler.renderHistoryChunk(
+                incrementalMessages, snapshots, 1_764_320_020L, ZoneOffset.UTC, false);
+
+        assertThat(deltaChunk)
+                .contains("<new_messages>")
+                .contains("[owner phone reply] owner (human): actually 8pm")
+                .contains("peer: sounds good")
+                .contains("envoy (proxy): bet")
+                .doesNotContain("[manual owner phone reply]")
+                .doesNotContain("envoy (you):");
+    }
+
+    private static MessageRecord msg(long msgId, boolean isOutgoing, String origin, String text, long timestamp) {
+        return new MessageRecord(
+                101L, msgId, isOutgoing ? 1L : 2L, isOutgoing, origin, text,
+                null, null, null, timestamp, null, null, List.of(), timestamp);
     }
 }

@@ -1171,6 +1171,7 @@ public final class DialogTurnRunner implements TurnHandler {
                         effectiveStyle,
                         policy,
                         activeDirectives,
+                        shapedToolNames,
                         fingerprint,
                         readResponse,
                         activePeerMessages,
@@ -1522,6 +1523,7 @@ public final class DialogTurnRunner implements TurnHandler {
                         effectiveStyle,
                         policy,
                         activeDirectives,
+                        shapedToolNames,
                         fingerprint,
                         readResponse,
                         activePeerMessages,
@@ -2369,6 +2371,7 @@ public final class DialogTurnRunner implements TurnHandler {
             StyleProfile styleProfile,
             ResolvedPolicy policy,
             List<Directive> activeDirectives,
+            List<String> shapedToolNames,
             CacheSession.SessionFingerprint fingerprint,
             ReadChatResponse readResponse,
             List<MessageRecord> activePeerMessages,
@@ -2392,7 +2395,8 @@ public final class DialogTurnRunner implements TurnHandler {
                 styleProfile,
                 memorySnapshot,
                 activeDirectives,
-                policyOrigins);
+                policyOrigins,
+                shapedToolNames);
         String block2 = assembledBlock2.text();
 
         Map<String, LastPromptSnapshotStore.OriginSource> mergedSources = new LinkedHashMap<>();

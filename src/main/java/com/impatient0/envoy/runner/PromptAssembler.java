@@ -23,6 +23,7 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -117,6 +118,30 @@ public final class PromptAssembler {
             StyleProfile frozenStyleProfile,
             ContactMemorySnapshot memorySnapshot,
             List<Directive> activeDirectives) {
+        return buildBlock2(
+                chatId,
+                displayName,
+                username,
+                policy,
+                frozenStyleProfile,
+                memorySnapshot,
+                activeDirectives,
+                List.of());
+    }
+
+    /**
+     * Block 2 — Session-pinned per-chat prefix with active shaped toolpack names so unactionable
+     * style descriptors (such as sticker habits without {@code send_sticker}) are omitted (ADR 0003 §1, ADR 0012 §1).
+     */
+    public String buildBlock2(
+            long chatId,
+            String displayName,
+            String username,
+            ResolvedPolicy policy,
+            StyleProfile frozenStyleProfile,
+            ContactMemorySnapshot memorySnapshot,
+            List<Directive> activeDirectives,
+            Collection<String> activeToolNames) {
         return buildBlock2WithSpans(
                 chatId,
                 displayName,
@@ -125,7 +150,8 @@ public final class PromptAssembler {
                 frozenStyleProfile,
                 memorySnapshot,
                 activeDirectives,
-                null).text();
+                null,
+                activeToolNames).text();
     }
 
     /**
@@ -140,6 +166,31 @@ public final class PromptAssembler {
             ContactMemorySnapshot memorySnapshot,
             List<Directive> activeDirectives,
             PromptPolicyOrigins policyOrigins) {
+        return buildBlock2WithSpans(
+                chatId,
+                displayName,
+                username,
+                policy,
+                frozenStyleProfile,
+                memorySnapshot,
+                activeDirectives,
+                policyOrigins,
+                List.of());
+    }
+
+    /**
+     * Block 2 with parallel turn-time origin-trace spans and active shaped toolpack names (ADR 0007 §7, ADR 0012 §1).
+     */
+    public AssembledBlock buildBlock2WithSpans(
+            long chatId,
+            String displayName,
+            String username,
+            ResolvedPolicy policy,
+            StyleProfile frozenStyleProfile,
+            ContactMemorySnapshot memorySnapshot,
+            List<Directive> activeDirectives,
+            PromptPolicyOrigins policyOrigins,
+            Collection<String> activeToolNames) {
         Objects.requireNonNull(policy, "policy must not be null");
         PromptPolicyOrigins effectiveOrigins =
                 policyOrigins != null ? policyOrigins : PromptPolicyOrigins.fromBaseline(policy);
@@ -172,14 +223,20 @@ public final class PromptAssembler {
         sources.put(modeSrc.sourceId(), modeSrc);
         spans.add(new TextSpan(modeLine, modeSrc.sourceId()));
 
+        // ADR 0012 §1: explicitly separate owner voice guidance from peer metadata/memory and omit unactionable sticker descriptors.
+        boolean hasStickerTool = activeToolNames != null && activeToolNames.contains("send_sticker");
         StringBuilder styleSb = new StringBuilder();
-        styleSb.append("## Frozen Style Profile\n");
+        styleSb.append("## Owner's Writing Style in This Chat (Imitate This Voice)\n");
         OriginSource styleSrc;
         if (frozenStyleProfile != null) {
             styleSrc = SRC_STYLE_PROFILE;
             styleSb.append("Sampled authentic owner turns: ").append(frozenStyleProfile.sampleSizeTurns()).append('\n');
-            if (!frozenStyleProfile.descriptors().isEmpty()) {
-                styleSb.append("Descriptors: ").append(String.join("; ", frozenStyleProfile.descriptors())).append('\n');
+            List<String> filteredDescriptors = filterStyleDescriptors(frozenStyleProfile.descriptors(), hasStickerTool);
+            if (!filteredDescriptors.isEmpty()) {
+                styleSb.append("Observed habits of the owner:\n");
+                for (String descriptor : filteredDescriptors) {
+                    styleSb.append(formatOwnerDescriptorBullet(descriptor)).append('\n');
+                }
             }
             if (!frozenStyleProfile.topReactions().isEmpty()) {
                 styleSb.append("Top reactions: ").append(String.join(" ", frozenStyleProfile.topReactions())).append('\n');
@@ -187,7 +244,15 @@ public final class PromptAssembler {
             if (!frozenStyleProfile.sampleTurns().isEmpty()) {
                 styleSb.append("Authentic micro-pair examples:\n");
                 for (StyleSampleTurn sample : frozenStyleProfile.sampleTurns()) {
-                    styleSb.append("- Peer: \"").append(sanitizeInline(sample.peerPrompt())).append("\"\n");
+                    if (sample == null) {
+                        continue;
+                    }
+                    // ADR 0012 §1: render unprompted owner turns cleanly; never emit `- Peer: ""`.
+                    if (sample.peerPrompt() == null || sample.peerPrompt().isBlank()) {
+                        styleSb.append("- [Owner initiated]\n");
+                    } else {
+                        styleSb.append("- Peer: \"").append(sanitizeInline(sample.peerPrompt())).append("\"\n");
+                    }
                     styleSb.append("  Owner: ").append(formatBubblesInline(sample.ownerBubbles())).append('\n');
                 }
             }
@@ -206,8 +271,12 @@ public final class PromptAssembler {
         spans.add(new TextSpan(styleSb.toString().trim(), styleSrc.sourceId()));
 
         if (memorySnapshot != null && !memorySnapshot.isEmpty()) {
+            // ADR 0012 §1: explicitly name the peer subject in Tier 2 memory so it never blurs with owner voice rules.
+            String contactSubject = (displayName != null && !displayName.isBlank())
+                    ? displayName.trim()
+                    : "This Contact";
             StringBuilder memSb = new StringBuilder();
-            memSb.append("## Contact Memory Snapshot (Tier 2)\n");
+            memSb.append("## About ").append(contactSubject).append(" (Contact Memory Snapshot)\n");
             if (memorySnapshot.peerCard() != null && !memorySnapshot.peerCard().isBlank()) {
                 memSb.append("### Peer Card\n").append(memorySnapshot.peerCard().trim()).append('\n');
             }
@@ -580,11 +649,12 @@ public final class PromptAssembler {
         String timeStr = MSG_TIME_FORMAT.format(Instant.ofEpochSecond(msg.timestamp()).atZone(zoneId));
         sb.append("[#").append(msg.msgId()).append(' ').append(timeStr).append("] ");
 
+        // ADR 0012 §1: use owner (human) / envoy (proxy) labels to prevent Block 3 in-context self-conditioning.
         String origin = msg.origin() == null ? (msg.isOutgoing() ? "human" : "peer") : msg.origin();
         if ("human".equals(origin)) {
-            sb.append(initialWake ? "owner (manual): " : "[manual owner phone reply] owner: ");
+            sb.append(initialWake ? "owner (human): " : "[owner phone reply] owner (human): ");
         } else if ("daemon".equals(origin)) {
-            sb.append("envoy (you): ");
+            sb.append("envoy (proxy): ");
         } else {
             sb.append("peer: ");
         }
@@ -732,6 +802,32 @@ public final class PromptAssembler {
             return hours + "h " + minutes + "m";
         }
         return minutes + "m";
+    }
+
+    private static List<String> filterStyleDescriptors(List<String> descriptors, boolean hasStickerTool) {
+        if (descriptors == null || descriptors.isEmpty()) {
+            return List.of();
+        }
+        List<String> filtered = new ArrayList<>();
+        for (String raw : descriptors) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            String trimmed = raw.strip();
+            // ADR 0012 §1: omit unactionable sticker descriptors whenever send_sticker is absent from the shaped toolpack.
+            if (!hasStickerTool && trimmed.toLowerCase(Locale.ROOT).contains("sticker")) {
+                continue;
+            }
+            filtered.add(trimmed);
+        }
+        return filtered;
+    }
+
+    private static String formatOwnerDescriptorBullet(String descriptor) {
+        if (descriptor.toLowerCase(Locale.ROOT).contains("the owner")) {
+            return "- " + descriptor;
+        }
+        return "- The owner: " + descriptor;
     }
 
     private static String sanitizeInline(String text) {
