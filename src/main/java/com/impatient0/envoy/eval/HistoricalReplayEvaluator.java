@@ -382,6 +382,11 @@ public final class HistoricalReplayEvaluator {
             }
         }
 
+        String styleProfileSource = resolvedStyle == null
+                ? ReplayReport.STYLE_SOURCE_COLD_START
+                : (resolvedStyle.curated()
+                        ? ReplayReport.STYLE_SOURCE_CURATED
+                        : ReplayReport.STYLE_SOURCE_JSON);
         WindowSummary summary = new WindowSummary(
                 contact.chatId(),
                 contact.displayName(),
@@ -390,6 +395,7 @@ public final class HistoricalReplayEvaluator {
                 policy.model(),
                 policy.reasoningEffort().yamlValue(),
                 resolvedStyle != null,
+                styleProfileSource,
                 shapedToolNames,
                 block1Tokens,
                 block2Tokens,

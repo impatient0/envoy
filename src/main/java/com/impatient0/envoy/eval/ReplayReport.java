@@ -39,6 +39,10 @@ public record ReplayReport(
         @JsonProperty("windows") List<WindowSummary> windows,
         @JsonProperty("turns") List<TurnResult> turns) {
 
+    public static final String STYLE_SOURCE_CURATED = "curated";
+    public static final String STYLE_SOURCE_JSON = "json";
+    public static final String STYLE_SOURCE_COLD_START = "cold_start_voice_notes";
+
     public ReplayReport {
         windows = windows == null ? List.of() : List.copyOf(windows);
         turns = turns == null ? List.of() : List.copyOf(turns);
@@ -148,7 +152,7 @@ public record ReplayReport(
                     win.policyProfile(),
                     win.model(),
                     win.reasoningEffort(),
-                    win.usedFrozenStyleProfile() ? "json" : "cold_start_voice_notes"));
+                    win.styleProfileSource()));
             sb.append(String.format(
                     Locale.ROOT,
                     "- **Prompt Blocks (est. tokens):** Block1=%d, Block2=%d, InitialBlock3=%d (%d msgs) | **Tools:** `%s`%n%n",
@@ -339,6 +343,7 @@ public record ReplayReport(
             @JsonProperty("model") String model,
             @JsonProperty("reasoning_effort") String reasoningEffort,
             @JsonProperty("used_frozen_style_profile") boolean usedFrozenStyleProfile,
+            @JsonProperty("style_profile_source") String styleProfileSource,
             @JsonProperty("tool_names") List<String> toolNames,
             @JsonProperty("block1_tokens") int block1Tokens,
             @JsonProperty("block2_tokens") int block2Tokens,
@@ -349,6 +354,42 @@ public record ReplayReport(
 
         public WindowSummary {
             toolNames = toolNames == null ? List.of() : List.copyOf(toolNames);
+            if (styleProfileSource == null || styleProfileSource.isBlank()) {
+                styleProfileSource = usedFrozenStyleProfile ? STYLE_SOURCE_JSON : STYLE_SOURCE_COLD_START;
+            }
+        }
+
+        public WindowSummary(
+                long chatId,
+                String displayName,
+                int windowIndex,
+                String policyProfile,
+                String model,
+                String reasoningEffort,
+                boolean usedFrozenStyleProfile,
+                List<String> toolNames,
+                int block1Tokens,
+                int block2Tokens,
+                int initialBlock3Tokens,
+                int initialHistoryMessages,
+                long sessionStartTimestamp,
+                long sessionEndTimestamp) {
+            this(
+                    chatId,
+                    displayName,
+                    windowIndex,
+                    policyProfile,
+                    model,
+                    reasoningEffort,
+                    usedFrozenStyleProfile,
+                    usedFrozenStyleProfile ? STYLE_SOURCE_JSON : STYLE_SOURCE_COLD_START,
+                    toolNames,
+                    block1Tokens,
+                    block2Tokens,
+                    initialBlock3Tokens,
+                    initialHistoryMessages,
+                    sessionStartTimestamp,
+                    sessionEndTimestamp);
         }
     }
 

@@ -199,6 +199,7 @@ class ReplayEvalCliTest {
                 .contains("## Aggregate Token, Cache, Cost & Latency Summary")
                 .contains("## Style-Tell Lint Comparison")
                 .contains("reasoning_effort=`low`")
+                .contains("**Style Profile:** `json`")
                 .contains("супер");
 
         wireMock.verify(2, postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions"))
@@ -401,6 +402,25 @@ class ReplayEvalCliTest {
         assertThat(jsonErr.toString(StandardCharsets.UTF_8)).isEmpty();
         JsonNode reportJson = JSON_MAPPER.readTree(jsonOut.toString(StandardCharsets.UTF_8));
         assertThat(reportJson.path("windows").get(0).path("used_frozen_style_profile").asBoolean()).isTrue();
+        assertThat(reportJson.path("windows").get(0).path("style_profile_source").asString()).isEqualTo("curated");
+
+        ByteArrayOutputStream mdOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream mdErr = new ByteArrayOutputStream();
+        int mdCode = ReplayEvalCli.run(
+                new String[] {
+                    "--db", dbPath.toString(),
+                    "--envoy-db", envoyDbPath.toString(),
+                    "--chat-id", "101",
+                    "--windows", "1",
+                    "--turns-per-window", "2",
+                    "--format", "markdown",
+                    "--dry-run-prompts"
+                },
+                new PrintStream(mdOut, true, StandardCharsets.UTF_8),
+                new PrintStream(mdErr, true, StandardCharsets.UTF_8));
+        assertThat(mdCode).isZero();
+        assertThat(mdErr.toString(StandardCharsets.UTF_8)).isEmpty();
+        assertThat(mdOut.toString(StandardCharsets.UTF_8)).contains("**Style Profile:** `curated`");
     }
 
     private static void createSampleDb(Path dbPath, Path envoyDbPath) throws Exception {
