@@ -14,6 +14,7 @@ VITE_PORT="${VITE_PREVIEW_PORT:-5173}"
 ADMIN_TOKEN="${ENVOY_ADMIN_TOKEN:-preview-token}"
 CONTROL_TOKEN="${ENVOY_PREVIEW_CONTROL_TOKEN:-preview-control-token}"
 RO_TOKEN="${ENVOY_PREVIEW_RO_TOKEN:-preview-ro-token}"
+WEBHOOK_SECRET="${ENVOY_PREVIEW_WEBHOOK_SECRET:-preview-webhook-secret}"
 DB_PATH="${ENVOY_PREVIEW_DB:-/tmp/envoy-ui-preview.db}"
 REBUILD=false
 
@@ -68,7 +69,10 @@ DIALOGS = {
             "job_id": "job-preview-42",
             "chat_id": 100042,
             "job_type": "send_message",
-            "bubbles": ["Sounds great — see you around 7:30!"],
+            "bubbles": [
+                {"text": "Sounds great — see you around 7:30!", "reply_to_msg_id": 504},
+                {"text": "I'll bring that synth playlist too."},
+            ],
             "status": "typing",
             "created_at": now - 4,
             "updated_at": now - 1,
@@ -197,6 +201,7 @@ class Handler(BaseHTTPRequestHandler):
                     "is_typing": False,
                     "unread_count": d["unread_count"],
                     "human_active_in_chat_recently": d["human_active_in_chat_recently"],
+                    "human_takeover_until": d.get("human_takeover_until"),
                     "daemon_in_chat": d["daemon_in_chat"],
                     "last_daemon_in_chat_at": d.get("last_daemon_in_chat_at"),
                     "active_outbound_job": d.get("active_outbound_job"),
@@ -263,6 +268,7 @@ java --enable-native-access=ALL-UNNAMED -jar "${JAR_PATH}" \
   --envoy.tg-cadence.base-url="http://127.0.0.1:${MOCK_CADENCE_PORT}" \
   --envoy.tg-cadence.control-token="${CONTROL_TOKEN}" \
   --envoy.tg-cadence.ro-token="${RO_TOKEN}" \
+  --envoy.tg-cadence.webhook-secret="${WEBHOOK_SECRET}" \
   --envoy.scheduler.enabled=false \
   --envoy.missions.deadline-sweep-enabled=false \
   --envoy.honcho.enabled=false \
@@ -363,6 +369,49 @@ PYEOF
 
 curl -fsS -X POST -H "Authorization: Bearer ${ADMIN_TOKEN}" \
   "http://127.0.0.1:${ENVOY_PORT}/admin/api/policies/reload" >/dev/null
+
+python3 - "${ENVOY_PORT}" "${WEBHOOK_SECRET}" "${DB_PATH}" <<'PYEOF'
+import datetime, hashlib, hmac, json, sqlite3, sys, time, urllib.request
+
+port, secret, db_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+now_ts = int(time.time())
+payload = json.dumps({
+    "event": "human_takeover",
+    "chat_id": 100255,
+    "trigger_reason": "draft",
+    "last_human_activity_at": now_ts,
+    "human_takeover_until": now_ts + 5,
+    "timestamp": now_ts,
+}).encode("utf-8")
+ts_str = str(now_ts)
+sig = hmac.new(secret.encode("utf-8"), f"{ts_str}.".encode("utf-8") + payload, hashlib.sha256).hexdigest()
+req = urllib.request.Request(
+    f"http://127.0.0.1:{port}/webhooks/tg-cadence",
+    data=payload,
+    headers={
+        "Content-Type": "application/json",
+        "X-Webhook-Timestamp": ts_str,
+        "X-Webhook-Signature-V2": sig,
+    },
+    method="POST",
+)
+urllib.request.urlopen(req, timeout=5).read()
+time.sleep(0.3)
+
+now = datetime.datetime.now(datetime.timezone.utc)
+iso = lambda dt: dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+t0 = iso(now)
+raw_wake = iso(now + datetime.timedelta(seconds=25))
+clamped_wake = iso(now + datetime.timedelta(minutes=3))
+con = sqlite3.connect(db_path)
+con.execute(
+    """INSERT INTO scheduled_wakes (chat_id, reason, wake_at, raw_wake_at, status, urgency, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+    (100255, "incoming_burst", clamped_wake, raw_wake, "pending", "normal", t0, t0),
+)
+con.commit()
+con.close()
+PYEOF
 
 echo ""
 echo "[preview] Dashboard ready at: http://127.0.0.1:${VITE_PORT}/admin/"

@@ -2,6 +2,7 @@ import type {
   AdminStatusResponse,
   ApproveDraftResult,
   CancelTurnResult,
+  ClearTakeoverBlackoutResult,
   ComposeHoldResult,
   ContactDetailResponse,
   ContactListResponse,
@@ -298,6 +299,15 @@ export const adminApi = {
     return requestJson<SessionEvictResult>(`/admin/api/contacts/${chatId}/session`, {
       method: 'DELETE',
     });
+  },
+
+  clearTakeoverBlackout(chatId: number): Promise<ClearTakeoverBlackoutResult> {
+    return requestJson<ClearTakeoverBlackoutResult>(
+      `/admin/api/contacts/${chatId}/takeover-blackout`,
+      {
+        method: 'DELETE',
+      },
+    );
   },
 
   setComposeHold(chatId: number, active: boolean): Promise<ComposeHoldResult> {

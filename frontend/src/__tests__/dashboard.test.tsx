@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSectionsForScope } from '../api/policySections';
+import { PolicyScopeEditor } from '../features/policies/PolicyScopeEditor';
 import { DashboardApp } from '../App';
 import type { AdminStatusResponse, PoliciesOverviewResponse } from '../api/types';
 import {
@@ -1456,5 +1457,131 @@ describe('policySections', () => {
         expect(pickup!.match(path)).toBe(true);
       }
     }
+  });
+
+  it('groups takeover_cooldown.* fields in Availability/Pickup sections across defaults, profile, modifier, and chat scopes', () => {
+    const takeoverFields = [
+      'takeover_cooldown.outgoing_message',
+      'takeover_cooldown.read_receipt',
+      'takeover_cooldown.draft',
+    ];
+
+    const defaultsSections = buildSectionsForScope('defaults', [
+      'allow_untagged_active_mode',
+      ...takeoverFields,
+    ]);
+    expect(defaultsSections.find((s) => s.id === 'other')).toBeUndefined();
+    const availability = defaultsSections.find((s) => s.id === 'availability');
+    expect(availability).toBeDefined();
+    for (const path of takeoverFields) {
+      expect(availability!.match(path)).toBe(true);
+    }
+
+    for (const scope of ['primary_profile', 'modifier', 'chat'] as const) {
+      const sections = buildSectionsForScope(scope, ['mode', ...takeoverFields]);
+      expect(sections.find((s) => s.id === 'other')).toBeUndefined();
+      const pickup = sections.find((s) => s.id === 'pickup');
+      expect(pickup).toBeDefined();
+      for (const path of takeoverFields) {
+        expect(pickup!.match(path)).toBe(true);
+      }
+    }
+  });
+
+  it('renders, edits, and resets takeover_cooldown.* duration fields in PolicyScopeEditor', async () => {
+    const user = userEvent.setup();
+    const onSaved = vi.fn(async () => {});
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/admin/api/policies/modifier/instant_pickup' && method === 'PATCH') {
+        return jsonResponse({ scope_type: 'modifier', scope_key: 'instant_pickup', fields: [] });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <PolicyScopeEditor
+        scopeType="modifier"
+        scopeKey="instant_pickup"
+        title="Modifier: instant_pickup"
+        fields={[
+          {
+            field_path: 'takeover_cooldown.outgoing_message',
+            effective_value: '0s',
+            baseline_value: '15m',
+            source_tier: 'sqlite_override',
+            overridden: true,
+            updated_by: 'admin',
+            quarantined: false,
+          },
+          {
+            field_path: 'takeover_cooldown.read_receipt',
+            effective_value: '2m',
+            baseline_value: '2m',
+            source_tier: 'default',
+            overridden: false,
+            quarantined: false,
+          },
+          {
+            field_path: 'takeover_cooldown.draft',
+            effective_value: '3m',
+            baseline_value: '3m',
+            source_tier: 'default',
+            overridden: false,
+            quarantined: false,
+          },
+        ]}
+        schema={[
+          {
+            field_path: 'takeover_cooldown.outgoing_message',
+            type: 'duration',
+            mcp_writable: false,
+            description: 'Behavioral blackout cooldown applied after a manual owner outgoing message.',
+          },
+          {
+            field_path: 'takeover_cooldown.read_receipt',
+            type: 'duration',
+            mcp_writable: false,
+            description: 'Behavioral blackout cooldown applied after the owner reads the chat.',
+          },
+          {
+            field_path: 'takeover_cooldown.draft',
+            type: 'duration',
+            mcp_writable: false,
+            description: 'Behavioral blackout cooldown applied after the owner starts typing a draft.',
+          },
+        ]}
+        toolpacks={{}}
+        onSaved={onSaved}
+      />,
+    );
+
+    await user.click(screen.getByRole('tab', { name: /Pickup & Windows/i }));
+    expect(screen.getByText('takeover_cooldown.outgoing_message')).toBeInTheDocument();
+    expect(screen.getByText('takeover_cooldown.read_receipt')).toBeInTheDocument();
+    expect(screen.getByText('takeover_cooldown.draft')).toBeInTheDocument();
+
+    const draftInput = screen.getByLabelText('takeover_cooldown.draft') as HTMLInputElement;
+    expect(draftInput.value).toBe('3');
+
+    await user.clear(draftInput);
+    await user.type(draftInput, '5');
+    await user.click(screen.getByRole('button', { name: 'Reset' }));
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => {
+      expect(onSaved).toHaveBeenCalledTimes(1);
+    });
+    const patchCall = fetchMock.mock.calls.find(
+      ([u, i]) =>
+        String(u) === '/admin/api/policies/modifier/instant_pickup' &&
+        (i?.method ?? 'GET').toUpperCase() === 'PATCH',
+    );
+    expect(patchCall).toBeTruthy();
+    expect(JSON.parse(String(patchCall?.[1]?.body))).toEqual({
+      fields: { 'takeover_cooldown.draft': '5m' },
+      clear_fields: ['takeover_cooldown.outgoing_message'],
+    });
   });
 });

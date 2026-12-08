@@ -47,7 +47,7 @@ import {
   type BadgeTone,
   type SelectOption,
 } from '../../ui/primitives';
-import { formatLiveState } from '../live/liveFormatters';
+import { formatCountdown, formatLiveState } from '../live/liveFormatters';
 import {
   CONTACT_SORT_OPTIONS,
   formatRelativeInteraction,
@@ -115,6 +115,13 @@ function ContactRow({
 }: ContactRowProps) {
   const liveState = live
     ? formatLiveState(live.state, live.active_phase, live.next_pending_wake_at)
+    : null;
+  const blackoutUntilMs = live?.takeover_blackout_until
+    ? Date.parse(live.takeover_blackout_until)
+    : Number.NaN;
+  const blackoutActive = Number.isFinite(blackoutUntilMs) && blackoutUntilMs > Date.now();
+  const blackoutCountdown = blackoutActive
+    ? formatCountdown(live?.takeover_blackout_until)
     : null;
   const relativeLast = formatRelativeInteraction(contact.last_message_at);
   const fullLastTitle =
@@ -197,6 +204,21 @@ function ContactRow({
             ) : null}
             {live && liveState ? (
               <Badge tone={liveState.tone}>{liveState.label}</Badge>
+            ) : null}
+            {blackoutActive ? (
+              <Badge
+                tone="warn"
+                mono
+                title={
+                  live?.takeover_blackout_reason
+                    ? `Takeover blackout (${live.takeover_blackout_reason})`
+                    : 'Behavioral takeover blackout active'
+                }
+              >
+                {blackoutCountdown && blackoutCountdown !== 'due now'
+                  ? `Blackout · ${blackoutCountdown}`
+                  : 'Blackout'}
+              </Badge>
             ) : null}
             {live && live.pending_draft_count > 0 ? (
               <Badge tone="override" mono>
