@@ -1,4 +1,4 @@
-# Envoy declarative policy configuration (ADR 0003, ADR 0004, ADR 0005, & ADR 0006).
+# Envoy declarative policy configuration (ADR 0003, ADR 0004, ADR 0005, ADR 0006, & ADR 0011).
 # Pre-seeded with global behavioral defaults, Primary Policy Profiles, composable Modifier Overlays, and optional per-chat overrides.
 
 defaults:
@@ -8,6 +8,10 @@ defaults:
     - "08:00-23:30"
   allow_emergency_quiet_hours_bypass: false
   availability_jitter: 20m
+  takeover_cooldown:
+    outgoing_message: 15m
+    read_receipt: 2m
+    draft: 3m
   burst_settle:
     base_min: 1s
     base_max: 2500ms
@@ -427,6 +431,8 @@ modifiers:
       max_delay: 5s
       availability_windows:
         - "00:00-23:59"
+    takeover_cooldown:
+      outgoing_message: 0s
 
   shadow:
     description: "Forces shadow_draft mode so every reply queues for owner approval before sending."

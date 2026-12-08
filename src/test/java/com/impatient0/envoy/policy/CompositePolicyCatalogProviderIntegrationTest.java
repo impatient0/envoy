@@ -541,6 +541,73 @@ class CompositePolicyCatalogProviderIntegrationTest {
         assertThat(restartedService.quarantineWarnings()).isEmpty();
     }
 
+    @Test
+    void layersTakeoverCooldownOverridesWithProvenanceExportAndQuarantine() {
+        overrideService.patchScope(
+                ScopeType.DEFAULTS,
+                "global",
+                Map.of("takeover_cooldown.draft", StringNode.valueOf("4m")),
+                "admin");
+        overrideService.patchScope(
+                ScopeType.PRIMARY_PROFILE,
+                "friend",
+                Map.of("takeover_cooldown.read_receipt", StringNode.valueOf("90s")),
+                "admin");
+        overrideService.patchScope(
+                ScopeType.CHAT,
+                "700",
+                Map.of("takeover_cooldown.outgoing_message", StringNode.valueOf("0s")),
+                "admin");
+
+        ResolvedPolicy chat700 = resolver.resolve(700L, List.of("friend"));
+        assertThat(chat700.takeoverCooldownFor("outgoing_message")).isEqualTo(Duration.ZERO);
+        assertThat(chat700.takeoverCooldownFor("read_receipt")).isEqualTo(Duration.ofSeconds(90));
+        assertThat(chat700.takeoverCooldownFor("draft")).isEqualTo(Duration.ofMinutes(4));
+
+        ResolvedChatProvenance resolvedProv = overrideService.inspectResolvedChat(700L, List.of("friend"));
+        assertThat(findField(resolvedProv.fields(), "takeover_cooldown.outgoing_message").sourceTier())
+                .isEqualTo(SourceTier.SQLITE_OVERRIDE);
+        assertThat(findField(resolvedProv.fields(), "takeover_cooldown.outgoing_message").effectiveValue().asString())
+                .isEqualTo("0s");
+        assertThat(findField(resolvedProv.fields(), "takeover_cooldown.read_receipt").sourceTier())
+                .isEqualTo(SourceTier.SQLITE_OVERRIDE);
+        assertThat(findField(resolvedProv.fields(), "takeover_cooldown.draft").sourceTier())
+                .isEqualTo(SourceTier.SQLITE_OVERRIDE);
+
+        PolicySnapshotView snapshot = overrideService.inspectAll();
+        ScopeProvenance friendProv = snapshot.primaryProfiles().get("friend");
+        assertThat(findField(friendProv.fields(), "takeover_cooldown.draft").effectiveValue().asString())
+                .isEqualTo("4m");
+        assertThat(findField(friendProv.fields(), "takeover_cooldown.draft").sourceTier())
+                .isEqualTo(SourceTier.DEFAULT);
+        assertThat(findField(friendProv.fields(), "takeover_cooldown.read_receipt").sourceTier())
+                .isEqualTo(SourceTier.SQLITE_OVERRIDE);
+
+        String exportedYaml = compositeProvider.exportEffectiveYaml();
+        PolicyCatalog exported = policyLoader.loadYaml(exportedYaml);
+        assertThat(exported.defaults().takeoverCooldown().draft()).isEqualTo(Duration.ofMinutes(4));
+        assertThat(exported.primaryProfiles().get("friend").takeoverCooldown().readReceipt())
+                .isEqualTo(Duration.ofSeconds(90));
+        assertThat(exported.chatOverrides().get(700L).takeoverCooldown().outgoingMessage())
+                .isEqualTo(Duration.ZERO);
+
+        // Quarantines malformed SQLite takeover_cooldown row cleanly on startup composition.
+        overrideRepo.upsert(new PolicyOverride(
+                "chat",
+                "700",
+                "takeover_cooldown.draft",
+                "\"-5s\"",
+                clock.instant(),
+                "legacy"));
+        CompositePolicyCatalogProvider quarantinedProvider = new CompositePolicyCatalogProvider(
+                reloadingProvider, overrideRepo, policyLoader, JSON_MAPPER, clock);
+        assertThat(quarantinedProvider.quarantineWarnings())
+                .extracting(w -> w.scopeType() + ":" + w.scopeKey() + ":" + w.fieldPath())
+                .containsExactly("chat:700:takeover_cooldown.draft");
+        ResolvedPolicy afterQuarantine = new PolicyResolver(quarantinedProvider).resolve(700L, List.of("friend"));
+        assertThat(afterQuarantine.takeoverCooldownFor("draft")).isEqualTo(Duration.ofMinutes(4));
+    }
+
     private static FieldProvenance findField(List<FieldProvenance> fields, String path) {
         return fields.stream()
                 .filter(f -> f.fieldPath().equals(path))

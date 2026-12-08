@@ -1162,7 +1162,11 @@ public class PolicyOverrideService {
                         policy.focus().warmMinDelay(),
                         policy.focus().warmMaxDelay(),
                         policy.focus().highFocusMeanHold(),
-                        policy.focus().lowFocusMeanHold()));
+                        policy.focus().lowFocusMeanHold()),
+                new TakeoverCooldown.Patch(
+                        policy.takeoverCooldown().outgoingMessage(),
+                        policy.takeoverCooldown().readReceipt(),
+                        policy.takeoverCooldown().draft()));
 
         PolicyCatalog singleChatCatalog = new PolicyCatalog(
                 catalogProvider.baselineCatalog().defaults(),

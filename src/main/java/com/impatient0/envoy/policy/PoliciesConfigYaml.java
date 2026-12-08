@@ -29,6 +29,7 @@ final class PoliciesConfigYaml {
             @JsonProperty("availability_windows") List<String> availabilityWindows,
             @JsonProperty("allow_emergency_quiet_hours_bypass") Boolean allowEmergencyQuietHoursBypass,
             @JsonProperty("availability_jitter") String availabilityJitter,
+            @JsonProperty("takeover_cooldown") TakeoverCooldownYaml takeoverCooldown,
             @JsonProperty("burst_settle") BurstSettleYaml burstSettle,
             @JsonProperty("focus") FocusYaml focus,
             @JsonProperty("urgent_min_delay") String urgentMinDelay,
@@ -91,6 +92,12 @@ final class PoliciesConfigYaml {
     record ToolpackYaml(@JsonProperty("tools") List<String> tools) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
+    record TakeoverCooldownYaml(
+            @JsonProperty("outgoing_message") String outgoingMessage,
+            @JsonProperty("read_receipt") String readReceipt,
+            @JsonProperty("draft") String draft) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     record FocusPatchYaml(
             @JsonProperty("half_life") String halfLife,
             @JsonProperty("peer_message_boost") Double peerMessageBoost,
@@ -124,7 +131,8 @@ final class PoliciesConfigYaml {
             @JsonProperty("initial_history_budget_tokens") Integer initialHistoryBudgetTokens,
             @JsonProperty("dynamic_context_budget_tokens") Integer dynamicContextBudgetTokens,
             @JsonProperty("typing_patience") Double typingPatience,
-            @JsonProperty("focus") FocusPatchYaml focus) {}
+            @JsonProperty("focus") FocusPatchYaml focus,
+            @JsonProperty("takeover_cooldown") TakeoverCooldownYaml takeoverCooldown) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record ModifierYaml(
@@ -150,7 +158,8 @@ final class PoliciesConfigYaml {
             @JsonProperty("initial_history_budget_tokens") Integer initialHistoryBudgetTokens,
             @JsonProperty("dynamic_context_budget_tokens") Integer dynamicContextBudgetTokens,
             @JsonProperty("typing_patience") Double typingPatience,
-            @JsonProperty("focus") FocusPatchYaml focus) {}
+            @JsonProperty("focus") FocusPatchYaml focus,
+            @JsonProperty("takeover_cooldown") TakeoverCooldownYaml takeoverCooldown) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record PolicyPatchYaml(
@@ -174,7 +183,8 @@ final class PoliciesConfigYaml {
             @JsonProperty("initial_history_budget_tokens") Integer initialHistoryBudgetTokens,
             @JsonProperty("dynamic_context_budget_tokens") Integer dynamicContextBudgetTokens,
             @JsonProperty("typing_patience") Double typingPatience,
-            @JsonProperty("focus") FocusPatchYaml focus) {}
+            @JsonProperty("focus") FocusPatchYaml focus,
+            @JsonProperty("takeover_cooldown") TakeoverCooldownYaml takeoverCooldown) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record PickupCurveYaml(

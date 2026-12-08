@@ -192,6 +192,7 @@ public final class PolicyLoader {
 
         PolicyCatalog.Defaults.BurstSettle burstSettle = buildBurstSettle(raw == null ? null : raw.burstSettle());
         PolicyCatalog.Defaults.Focus focus = buildFocus(raw == null ? null : raw.focus());
+        TakeoverCooldown takeoverCooldown = buildTakeoverCooldown(raw == null ? null : raw.takeoverCooldown());
 
         Duration urgentMinDelay = (raw != null && raw.urgentMinDelay() != null)
                 ? DurationParser.parseNonNegative(raw.urgentMinDelay(), "defaults.urgent_min_delay")
@@ -257,7 +258,26 @@ public final class PolicyLoader {
                 initialHistoryBudgetTokens,
                 dynamicContextBudgetTokens,
                 allowUntaggedActiveMode,
-                typingPatience);
+                typingPatience,
+                takeoverCooldown);
+    }
+
+    private static TakeoverCooldown buildTakeoverCooldown(PoliciesConfigYaml.TakeoverCooldownYaml raw) {
+        if (raw == null) {
+            return TakeoverCooldown.standard();
+        }
+        Duration outgoingMessage = raw.outgoingMessage() != null
+                ? DurationParser.parseNonNegative(
+                        raw.outgoingMessage(), "defaults.takeover_cooldown.outgoing_message")
+                : TakeoverCooldown.DEFAULT_OUTGOING_MESSAGE;
+        Duration readReceipt = raw.readReceipt() != null
+                ? DurationParser.parseNonNegative(
+                        raw.readReceipt(), "defaults.takeover_cooldown.read_receipt")
+                : TakeoverCooldown.DEFAULT_READ_RECEIPT;
+        Duration draft = raw.draft() != null
+                ? DurationParser.parseNonNegative(raw.draft(), "defaults.takeover_cooldown.draft")
+                : TakeoverCooldown.DEFAULT_DRAFT;
+        return new TakeoverCooldown(outgoingMessage, readReceipt, draft);
     }
 
     private static PolicyCatalog.Defaults.BurstSettle buildBurstSettle(PoliciesConfigYaml.BurstSettleYaml bs) {
@@ -476,6 +496,8 @@ public final class PolicyLoader {
         if (focusPatch != null) {
             defaults.focus().applyPatch(focusPatch);
         }
+        TakeoverCooldown.Patch takeoverCooldownPatch =
+                buildTakeoverCooldownPatch(raw.takeoverCooldown(), prefix + ".takeover_cooldown");
 
         return new PolicyCatalog.PrimaryProfile(
                 name,
@@ -503,7 +525,8 @@ public final class PolicyLoader {
                 dynamicContextBudgetTokens,
                 typingPatience,
                 raw.description(),
-                focusPatch);
+                focusPatch,
+                takeoverCooldownPatch);
     }
 
     private void validateUntaggedFailClosed(
@@ -576,7 +599,8 @@ public final class PolicyLoader {
                         raw.initialHistoryBudgetTokens(),
                         raw.dynamicContextBudgetTokens(),
                         raw.typingPatience(),
-                        raw.focus()),
+                        raw.focus(),
+                        raw.takeoverCooldown()),
                 toolpacks,
                 defaults);
         if (patch.focus() != null) {
@@ -628,6 +652,8 @@ public final class PolicyLoader {
                 ? null
                 : validateTypingPatience(raw.typingPatience(), prefix + ".typing_patience");
         PolicyCatalog.FocusPatch focusPatch = buildFocusPatch(raw.focus(), prefix + ".focus", defaults.focus());
+        TakeoverCooldown.Patch takeoverCooldownPatch =
+                buildTakeoverCooldownPatch(raw.takeoverCooldown(), prefix + ".takeover_cooldown");
 
         return new PolicyCatalog.PolicyPatch(
                 raw.mode(),
@@ -650,7 +676,25 @@ public final class PolicyLoader {
                 raw.initialHistoryBudgetTokens(),
                 raw.dynamicContextBudgetTokens(),
                 typingPatience,
-                focusPatch);
+                focusPatch,
+                takeoverCooldownPatch);
+    }
+
+    private static TakeoverCooldown.Patch buildTakeoverCooldownPatch(
+            PoliciesConfigYaml.TakeoverCooldownYaml raw, String prefix) {
+        if (raw == null) {
+            return null;
+        }
+        Duration outgoingMessage = raw.outgoingMessage() != null
+                ? DurationParser.parseNonNegative(raw.outgoingMessage(), prefix + ".outgoing_message")
+                : null;
+        Duration readReceipt = raw.readReceipt() != null
+                ? DurationParser.parseNonNegative(raw.readReceipt(), prefix + ".read_receipt")
+                : null;
+        Duration draft = raw.draft() != null
+                ? DurationParser.parseNonNegative(raw.draft(), prefix + ".draft")
+                : null;
+        return new TakeoverCooldown.Patch(outgoingMessage, readReceipt, draft);
     }
 
     private static PolicyCatalog.FocusPatch buildFocusPatch(

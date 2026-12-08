@@ -360,6 +360,86 @@ class TgCadenceWebhookControllerTest {
                 }
                 """.getBytes(StandardCharsets.UTF_8);
         postSigned(ts, blankTriggerReason).andExpect(status().isBadRequest());
+
+        // Cadence Protocol v1.6 §3.3: human_takeover_until must be a non-negative integer when non-null.
+        byte[] negativeTakeoverUntil = """
+                {
+                  "event": "human_takeover",
+                  "chat_id": 123,
+                  "trigger_reason": "draft",
+                  "last_human_activity_at": 1732560000,
+                  "human_takeover_until": -1
+                }
+                """.getBytes(StandardCharsets.UTF_8);
+        postSigned(ts, negativeTakeoverUntil).andExpect(status().isBadRequest());
+
+        byte[] stringTakeoverUntil = """
+                {
+                  "event": "human_takeover",
+                  "chat_id": 123,
+                  "trigger_reason": "draft",
+                  "last_human_activity_at": 1732560000,
+                  "human_takeover_until": "1732560005"
+                }
+                """.getBytes(StandardCharsets.UTF_8);
+        postSigned(ts, stringTakeoverUntil).andExpect(status().isBadRequest());
+
+        byte[] floatTakeoverUntil = """
+                {
+                  "event": "human_takeover",
+                  "chat_id": 123,
+                  "trigger_reason": "draft",
+                  "last_human_activity_at": 1732560000,
+                  "human_takeover_until": 1732560005.5
+                }
+                """.getBytes(StandardCharsets.UTF_8);
+        postSigned(ts, floatTakeoverUntil).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void acceptsDraftHumanTakeoverWithOptionalHumanTakeoverUntil() throws Exception {
+        String ts = String.valueOf(NOW.getEpochSecond());
+        long untilEpoch = NOW.plusSeconds(5).getEpochSecond();
+
+        byte[] draftTakeover = """
+                {
+                  "event": "human_takeover",
+                  "chat_id": 911,
+                  "trigger_reason": "draft",
+                  "last_human_activity_at": %d,
+                  "human_takeover_until": %d
+                }
+                """.formatted(NOW.getEpochSecond(), untilEpoch).getBytes(StandardCharsets.UTF_8);
+        postSigned(ts, draftTakeover)
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("accepted"))
+                .andExpect(jsonPath("$.chat_id").value(911));
+
+        ConnectorActivityCache.CachedConnectorState cached =
+                connectorActivityCache.findByChatId(911L).orElseThrow();
+        assertThat(cached.humanActiveInChatRecently()).isTrue();
+        assertThat(cached.humanTakeoverUntil()).isEqualTo(untilEpoch);
+        assertThat(connectorActivityCache.activeMechanicalTakeoverUntil(911L, NOW))
+                .contains(Instant.ofEpochSecond(untilEpoch));
+
+        byte[] nullTakeoverUntil = """
+                {
+                  "event": "human_takeover",
+                  "chat_id": 912,
+                  "trigger_reason": "read_receipt",
+                  "last_human_activity_at": %d,
+                  "human_takeover_until": null
+                }
+                """.formatted(NOW.getEpochSecond()).getBytes(StandardCharsets.UTF_8);
+        postSigned(ts, nullTakeoverUntil)
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.chat_id").value(912));
+
+        ConnectorActivityCache.CachedConnectorState cachedNull =
+                connectorActivityCache.findByChatId(912L).orElseThrow();
+        assertThat(cachedNull.humanActiveInChatRecently()).isTrue();
+        assertThat(cachedNull.humanTakeoverUntil()).isNull();
+        assertThat(connectorActivityCache.activeMechanicalTakeoverUntil(912L, NOW)).isEmpty();
     }
 
     @Test

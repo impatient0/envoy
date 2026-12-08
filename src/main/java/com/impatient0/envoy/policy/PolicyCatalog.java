@@ -90,7 +90,8 @@ public record PolicyCatalog(
             int initialHistoryBudgetTokens,
             int dynamicContextBudgetTokens,
             boolean allowUntaggedActiveMode,
-            double typingPatience) {
+            double typingPatience,
+            TakeoverCooldown takeoverCooldown) {
 
         public static final Duration DEFAULT_AVAILABILITY_JITTER = Duration.ofMinutes(20);
         public static final Duration DEFAULT_URGENT_MIN_DELAY = Duration.ofSeconds(1);
@@ -165,6 +166,50 @@ public record PolicyCatalog(
             if (!Double.isFinite(typingPatience) || typingPatience < 0.0 || typingPatience > 1.0) {
                 throw new PolicyValidationException("defaults.typing_patience must be in [0.0, 1.0]");
             }
+            Objects.requireNonNull(takeoverCooldown, "defaults.takeover_cooldown must not be null");
+        }
+
+        public Defaults(
+                List<AvailabilityWindow> availabilityWindows,
+                boolean allowEmergencyQuietHoursBypass,
+                Duration availabilityJitter,
+                BurstSettle burstSettle,
+                Focus focus,
+                Duration urgentMinDelay,
+                Duration urgentMaxDelay,
+                Duration emergencyMinDelay,
+                Duration emergencyMaxDelay,
+                SemanticClassifier semanticClassifier,
+                Duration recentInChatWindow,
+                Integer styleSampleTurns,
+                String sttModel,
+                boolean sttExtractTone,
+                String visionSummaryModel,
+                int initialHistoryBudgetTokens,
+                int dynamicContextBudgetTokens,
+                boolean allowUntaggedActiveMode,
+                double typingPatience) {
+            this(
+                    availabilityWindows,
+                    allowEmergencyQuietHoursBypass,
+                    availabilityJitter,
+                    burstSettle,
+                    focus,
+                    urgentMinDelay,
+                    urgentMaxDelay,
+                    emergencyMinDelay,
+                    emergencyMaxDelay,
+                    semanticClassifier,
+                    recentInChatWindow,
+                    styleSampleTurns,
+                    sttModel,
+                    sttExtractTone,
+                    visionSummaryModel,
+                    initialHistoryBudgetTokens,
+                    dynamicContextBudgetTokens,
+                    allowUntaggedActiveMode,
+                    typingPatience,
+                    TakeoverCooldown.standard());
         }
 
         public Defaults(
@@ -227,7 +272,8 @@ public record PolicyCatalog(
                     DEFAULT_INITIAL_HISTORY_BUDGET_TOKENS,
                     DEFAULT_DYNAMIC_CONTEXT_BUDGET_TOKENS,
                     DEFAULT_ALLOW_UNTAGGED_ACTIVE_MODE,
-                    DEFAULT_TYPING_PATIENCE);
+                    DEFAULT_TYPING_PATIENCE,
+                    TakeoverCooldown.standard());
         }
 
         public Defaults withAvailabilityDefaults(
@@ -251,7 +297,8 @@ public record PolicyCatalog(
                     initialHistoryBudgetTokens,
                     dynamicContextBudgetTokens,
                     allowUntaggedActiveMode,
-                    typingPatience);
+                    typingPatience,
+                    takeoverCooldown);
         }
 
         public Defaults withAvailabilityJitter(Duration nextJitter) {
@@ -274,7 +321,8 @@ public record PolicyCatalog(
                     initialHistoryBudgetTokens,
                     dynamicContextBudgetTokens,
                     allowUntaggedActiveMode,
-                    typingPatience);
+                    typingPatience,
+                    takeoverCooldown);
         }
 
         public Defaults withSemanticClassifier(SemanticClassifier nextClassifier) {
@@ -297,7 +345,8 @@ public record PolicyCatalog(
                     initialHistoryBudgetTokens,
                     dynamicContextBudgetTokens,
                     allowUntaggedActiveMode,
-                    typingPatience);
+                    typingPatience,
+                    takeoverCooldown);
         }
 
         public Defaults withFocus(Focus nextFocus) {
@@ -320,7 +369,32 @@ public record PolicyCatalog(
                     initialHistoryBudgetTokens,
                     dynamicContextBudgetTokens,
                     allowUntaggedActiveMode,
-                    typingPatience);
+                    typingPatience,
+                    takeoverCooldown);
+        }
+
+        public Defaults withTakeoverCooldown(TakeoverCooldown nextTakeoverCooldown) {
+            return new Defaults(
+                    availabilityWindows,
+                    allowEmergencyQuietHoursBypass,
+                    availabilityJitter,
+                    burstSettle,
+                    focus,
+                    urgentMinDelay,
+                    urgentMaxDelay,
+                    emergencyMinDelay,
+                    emergencyMaxDelay,
+                    semanticClassifier,
+                    recentInChatWindow,
+                    styleSampleTurns,
+                    sttModel,
+                    sttExtractTone,
+                    visionSummaryModel,
+                    initialHistoryBudgetTokens,
+                    dynamicContextBudgetTokens,
+                    allowUntaggedActiveMode,
+                    typingPatience,
+                    nextTakeoverCooldown);
         }
 
         /**
@@ -681,7 +755,8 @@ public record PolicyCatalog(
             int dynamicContextBudgetTokens,
             double typingPatience,
             String description,
-            FocusPatch focus) {
+            FocusPatch focus,
+            TakeoverCooldown.Patch takeoverCooldown) {
 
         public PrimaryProfile {
             allowedHonchoScopes = List.copyOf(allowedHonchoScopes);
@@ -712,6 +787,64 @@ public record PolicyCatalog(
             }
             description = (description == null || description.isBlank()) ? null : description.trim();
             focus = focus == null ? FocusPatch.EMPTY : focus;
+            takeoverCooldown = takeoverCooldown == null ? TakeoverCooldown.Patch.EMPTY : takeoverCooldown;
+        }
+
+        public PrimaryProfile(
+                String name,
+                int priority,
+                PolicyMode mode,
+                boolean honchoSync,
+                List<String> allowedHonchoScopes,
+                String toolpack,
+                String model,
+                ReasoningEffort reasoningEffort,
+                CacheTtl cacheTtl,
+                Duration sessionIdleTtl,
+                List<String> coldStartVoiceNotes,
+                List<String> instructions,
+                PickupCurve pickupCurve,
+                MediaRules mediaRules,
+                boolean explicitAvailabilityWindows,
+                boolean explicitAllowEmergencyQuietHoursBypass,
+                EarlyReadMode earlyReadBeforeLlm,
+                Integer styleSampleTurns,
+                String sttModel,
+                boolean sttExtractTone,
+                String visionSummaryModel,
+                int initialHistoryBudgetTokens,
+                int dynamicContextBudgetTokens,
+                double typingPatience,
+                String description,
+                FocusPatch focus) {
+            this(
+                    name,
+                    priority,
+                    mode,
+                    honchoSync,
+                    allowedHonchoScopes,
+                    toolpack,
+                    model,
+                    reasoningEffort,
+                    cacheTtl,
+                    sessionIdleTtl,
+                    coldStartVoiceNotes,
+                    instructions,
+                    pickupCurve,
+                    mediaRules,
+                    explicitAvailabilityWindows,
+                    explicitAllowEmergencyQuietHoursBypass,
+                    earlyReadBeforeLlm,
+                    styleSampleTurns,
+                    sttModel,
+                    sttExtractTone,
+                    visionSummaryModel,
+                    initialHistoryBudgetTokens,
+                    dynamicContextBudgetTokens,
+                    typingPatience,
+                    description,
+                    focus,
+                    TakeoverCooldown.Patch.EMPTY);
         }
 
         public PrimaryProfile(
@@ -1062,7 +1195,8 @@ public record PolicyCatalog(
             Integer initialHistoryBudgetTokens,
             Integer dynamicContextBudgetTokens,
             Double typingPatience,
-            FocusPatch focus) {
+            FocusPatch focus,
+            TakeoverCooldown.Patch takeoverCooldown) {
 
         public PolicyPatch {
             allowedHonchoScopes = allowedHonchoScopes != null ? List.copyOf(allowedHonchoScopes) : null;
@@ -1100,6 +1234,56 @@ public record PolicyCatalog(
             if (focus != null && focus.isEmpty()) {
                 focus = null;
             }
+            if (takeoverCooldown != null && takeoverCooldown.isEmpty()) {
+                takeoverCooldown = null;
+            }
+        }
+
+        public PolicyPatch(
+                PolicyMode mode,
+                Boolean honchoSync,
+                List<String> allowedHonchoScopes,
+                String toolpack,
+                String model,
+                ReasoningEffort reasoningEffort,
+                CacheTtl cacheTtl,
+                Duration sessionIdleTtl,
+                List<String> coldStartVoiceNotes,
+                List<String> instructions,
+                PickupCurve.Patch pickupCurve,
+                MediaRules.Patch mediaRules,
+                EarlyReadMode earlyReadBeforeLlm,
+                Integer styleSampleTurns,
+                String sttModel,
+                Boolean sttExtractTone,
+                String visionSummaryModel,
+                Integer initialHistoryBudgetTokens,
+                Integer dynamicContextBudgetTokens,
+                Double typingPatience,
+                FocusPatch focus) {
+            this(
+                    mode,
+                    honchoSync,
+                    allowedHonchoScopes,
+                    toolpack,
+                    model,
+                    reasoningEffort,
+                    cacheTtl,
+                    sessionIdleTtl,
+                    coldStartVoiceNotes,
+                    instructions,
+                    pickupCurve,
+                    mediaRules,
+                    earlyReadBeforeLlm,
+                    styleSampleTurns,
+                    sttModel,
+                    sttExtractTone,
+                    visionSummaryModel,
+                    initialHistoryBudgetTokens,
+                    dynamicContextBudgetTokens,
+                    typingPatience,
+                    focus,
+                    null);
         }
 
         public PolicyPatch(
