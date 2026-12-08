@@ -10,9 +10,7 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **Slice S1 — Block 1–3 Prompt Framing Overhaul, `owner (human)` / `envoy (proxy)` Labels, & Directive Hygiene (Wave 1, Gear 2)** ([ADR 0012 §1](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [`src/main/java/com/impatient0/envoy/runner/PromptAssembler.java`](../src/main/java/com/impatient0/envoy/runner/PromptAssembler.java), [`src/main/resources/prompts/dm-runtime-rules.md`](../src/main/resources/prompts/dm-runtime-rules.md), [`config/policies.yaml`](../config/policies.yaml)):
-  Overhaul Block 2 headers in `PromptAssembler` (`## Owner's Writing Style in This Chat (Imitate This Voice)` and `## About <display_name> (Contact Memory Snapshot)`), render bulleted owner-framed descriptors (omitting sticker habits when `send_sticker` is not in the shaped toolpack), replace `- Peer: ""` with clean `[Owner initiated]` formatting, update Block 3 speaker labels to `owner (human):` (mid-session `[owner phone reply] owner (human):`) and `envoy (proxy):`, rebalance `dm-runtime-rules.md` (adding explicit Block 2 style-priority over Block 3 `envoy (proxy)` turns, concise per-bubble `reply_to_msg_id` guidance, natural conversational reciprocity, and a guard against premature `record_directive_outcome` on hedging lead-ins), enrich `primary_profiles.friend.instructions` in `config/policies.yaml`, and update affected unit tests;
-  verify with `./mvnw test`.
+- _(None — pull from `Ready, unblocked` or ground the next milestone.)_
 
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
@@ -26,22 +24,17 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 - **Distinguish `clamp_reason` (`takeover_blackout` / `both`) in `OverviewPage` Pending Wakes drill-down modal** ([ADR 0011 §5](adr/0011-cadence-v1-6-behavioral-takeover-blackouts-and-per-bubble-replies.md), [`frontend/src/features/overview/OverviewPage.tsx`](../frontend/src/features/overview/OverviewPage.tsx)):
   Update the Pending Wakes drill-down modal in `OverviewPage` to display `Takeover blackout` and `Quiet hours + takeover` badges from `PendingWakeSummary.clamp_reason` alongside `Quiet hours` instead of checking only `quiet_hours_clamped`;
   verify with `npm --prefix frontend test && npm --prefix frontend run build`.
+- **Simplify `send_message.bubbles[].reply_to_msg_id` tool-schema description in `dialog-tools.yaml`** ([ADR 0012 §1](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [`src/main/resources/tools/dialog-tools.yaml`](../src/main/resources/tools/dialog-tools.yaml)):
+  Align the dense single-sentence `reply_to_msg_id` description in `dialog-tools.yaml` with the simplified guidance introduced in `src/main/resources/prompts/dm-runtime-rules.md` and update `PromptAssemblerTest`;
+  verify with `./mvnw test`.
 
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
 
-- **Slice S3 — Cadence Protocol `v1.7` `StyleProfile` Cutover, Async LLM Style Curator, Flyway `V8` `chat_style_profiles`, & Lightweight Admin Refresh Endpoints (Wave 2, Gear 2)** ([ADR 0012 §2–3](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [`docs/cadence-protocol.md`](cadence-protocol.md), [`src/main/java/com/impatient0/envoy/mcp/StyleProfile.java`](../src/main/java/com/impatient0/envoy/mcp/StyleProfile.java), [`src/main/java/com/impatient0/envoy/mcp/TgCadenceReadOnlyClient.java`](../src/main/java/com/impatient0/envoy/mcp/TgCadenceReadOnlyClient.java), [`src/main/java/com/impatient0/envoy/policy/PolicyOverrideSchema.java`](../src/main/java/com/impatient0/envoy/policy/PolicyOverrideSchema.java), [`src/main/java/com/impatient0/envoy/runner/PromptAssembler.java`](../src/main/java/com/impatient0/envoy/runner/PromptAssembler.java), [`src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java`](../src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java), [`src/main/java/com/impatient0/envoy/admin/AdminContactsController.java`](../src/main/java/com/impatient0/envoy/admin/AdminContactsController.java), [`src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java`](../src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java)):
-  Gated on Slice S1 merging to `main` (and coordinated deployment / loopback testing with sibling `tg-cadence` Slice S2 implementing Cadence Protocol `v1.7` `get_style_profile`).
-  Cut Envoy's `StyleProfile` DTO and `/mcp/ro` client over to `v1.7` (`metrics`, `latest_owner_msg_id`, `candidates[]`, retiring `descriptors` and `sample_turns`), add Flyway `V8__chat_style_profiles.sql` + Jdbi repository, add `defaults.style_curator` to `config/policies.yaml` and `PolicyOverrideSchema` (`model` `""` disabled / `"same"` / explicit slug, `reasoning_effort`, `timeout`, `max_candidate_snippets`, `max_prompt_gap_sec`, `target_excerpts`, `refresh_min_new_turns`, `refresh_interval`), implement async `StyleProfileCuratorService` with strict raw-candidate `msg_id` validation and deterministic verbatim excerpt reconstruction + `3–5` pragmatic voice notes, integrate unified Block 2 curated/fallback rendering and targeted `CacheSession` eviction (immediate upgrade on fallback -> first curated and manual refresh; next-cold-wake on routine staleness refresh), expose authenticated `GET` and `POST /refresh` under `/admin/api/contacts/{chatId}/style-profile`, and update `ReplayEvalCli` (`--envoy-db` `chat_style_profiles` + `v1.7` `--style-profile-json`);
-  verify with `./mvnw test` (and full gate if shared `/admin/api/**` DTOs affect `frontend/`).
+- _(None.)_
 
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
-
-- **Google Gemini (`LlmPreset.GOOGLE`) reasoning telemetry (`thoughtsTokenCount`) and multi-round `thoughtSignature` preservation** ([ADR 0003 §2](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [`src/main/java/com/impatient0/envoy/llm/OpenAiCompletionsLlmClient.java`](../src/main/java/com/impatient0/envoy/llm/OpenAiCompletionsLlmClient.java), [`src/main/java/com/impatient0/envoy/llm/LlmPreset.java`](../src/main/java/com/impatient0/envoy/llm/LlmPreset.java)):
-  - **Open decision:**
-    Live Google AI Studio traces confirm Gemini 4 Hydrogen runs with thinking enabled (`thoughtsTokenCount > 0`) and attaches `thoughtSignature` to `functionCall` parts, yet Envoy's OpenAI-compat route logs `reasoning_tokens=0`, omits thought summaries in Prompt Inspector, and strips `thought_signature` on multi-round tool calls;
-    decide whether to extend `OpenAiCompletionsLlmClient` for Google's OpenAI-compat extensions (`extra_content.google.thought_signature`, `extra_body.google.thinking_config.include_thoughts`) or add a thin native `GoogleGeminiLlmClient` calling `/v1beta/models/{model}:generateContent` alongside `AnthropicMessagesLlmClient`.
 
 - **Owner Control Protocol `v2` `/mcp` Tool-Surface Consolidation (`16 -> ~11-12` tools)** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`docs/roadmap.md`](roadmap.md#owner-control-plane-decoupling)):
   - **Open decision:**
