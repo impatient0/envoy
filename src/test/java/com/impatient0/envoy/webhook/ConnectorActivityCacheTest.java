@@ -85,6 +85,71 @@ class ConnectorActivityCacheTest {
                 .isCloseTo(26.0, within(1e-6));
     }
 
+    @Test
+    void storesHumanTakeoverUntilAndDecaysHumanActiveFlagOnExpiry() {
+        MutableClock clock = new MutableClock(T0);
+        ConnectorActivityCache cache = new ConnectorActivityCache(clock);
+        Instant fuseDeadline = T0.plusSeconds(5);
+
+        cache.recordHumanTakeover(new HumanTakeoverWebhookPayload(
+                "human_takeover", 101L, "draft", T0.getEpochSecond(), fuseDeadline.getEpochSecond()));
+
+        ConnectorActivityCache.CachedConnectorState active = cache.findByChatId(101L).orElseThrow();
+        assertThat(active.humanActiveInChatRecently()).isTrue();
+        assertThat(active.humanTakeoverUntil()).isEqualTo(fuseDeadline.getEpochSecond());
+        assertThat(active.lastHumanMessageAt()).isNull();
+        assertThat(cache.activeMechanicalTakeoverUntil(101L, clock.instant())).contains(fuseDeadline);
+
+        // Still active 1 second before deadline, even across daemon_activity / peer_message updates.
+        clock.advance(Duration.ofSeconds(4));
+        cache.recordDaemonActivity(new DaemonActivityWebhookPayload(
+                "daemon_activity", 101L, true, false, "viewport_hold", 10.0, null, null, null,
+                clock.instant().getEpochSecond()));
+        assertThat(cache.findByChatId(101L).orElseThrow().humanActiveInChatRecently()).isTrue();
+        assertThat(cache.activeMechanicalTakeoverUntil(101L, clock.instant())).contains(fuseDeadline);
+
+        // At exact deadline (now >= Instant.ofEpochSecond(humanTakeoverUntil)), humanActiveInChatRecently decays to false.
+        clock.advance(Duration.ofSeconds(1));
+        assertThat(cache.activeMechanicalTakeoverUntil(101L, clock.instant())).isEmpty();
+        assertThat(cache.activeEntries().get(101L).humanActiveInChatRecently()).isFalse();
+        assertThat(cache.findByChatId(101L).orElseThrow().humanActiveInChatRecently()).isFalse();
+
+        // read_chat reconciliation also decays expired human_takeover_until immediately.
+        Instant pastDeadline = clock.instant();
+        ReadChatResponse readWithExpiredFuse = new ReadChatResponse(
+                101L, "Alice", "alice", "online", null, false, 0, true, T0.getEpochSecond(),
+                null, null, List.of(), false, null, null, false, null, false, "idle", null,
+                pastDeadline.getEpochSecond());
+        ConnectorActivityCache.CachedConnectorState reconciledExpired =
+                cache.reconcileFromReadChat(101L, readWithExpiredFuse, clock.instant());
+        assertThat(reconciledExpired.humanActiveInChatRecently()).isFalse();
+        assertThat(cache.activeMechanicalTakeoverUntil(101L, clock.instant())).isEmpty();
+
+        // read_chat with a future human_takeover_until stays active until that timestamp passes.
+        Instant nextDeadline = clock.instant().plusSeconds(5);
+        ReadChatResponse readWithActiveFuse = new ReadChatResponse(
+                101L, "Alice", "alice", "online", null, false, 0, true, T0.getEpochSecond(),
+                null, null, List.of(), false, null, null, false, null, false, "idle", null,
+                nextDeadline.getEpochSecond());
+        ConnectorActivityCache.CachedConnectorState reconciledActive =
+                cache.reconcileFromReadChat(101L, readWithActiveFuse, clock.instant());
+        assertThat(reconciledActive.humanActiveInChatRecently()).isTrue();
+        assertThat(cache.activeMechanicalTakeoverUntil(101L, clock.instant())).contains(nextDeadline);
+
+        clock.advance(Duration.ofSeconds(6));
+        assertThat(cache.findByChatId(101L).orElseThrow().humanActiveInChatRecently()).isFalse();
+        assertThat(cache.activeMechanicalTakeoverUntil(101L, clock.instant())).isEmpty();
+
+        // Null human_takeover_until clears stale deadline and retains legacy boolean until reconciled.
+        cache.recordHumanTakeover(new HumanTakeoverWebhookPayload(
+                "human_takeover", 101L, "outgoing_message", clock.instant().getEpochSecond()));
+        ConnectorActivityCache.CachedConnectorState legacy = cache.findByChatId(101L).orElseThrow();
+        assertThat(legacy.humanActiveInChatRecently()).isTrue();
+        assertThat(legacy.humanTakeoverUntil()).isNull();
+        assertThat(legacy.lastHumanMessageAt()).isEqualTo(clock.instant().getEpochSecond());
+        assertThat(cache.activeMechanicalTakeoverUntil(101L, clock.instant())).isEmpty();
+    }
+
     private static final class MutableClock extends Clock {
         private Instant now;
 

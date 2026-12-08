@@ -70,6 +70,8 @@ public final class ConnectorActivityCache {
                     ? payload.lastDaemonInChatAt()
                     : (prev == null ? null : prev.lastDaemonInChatAt());
             Double nextViewportHold = payload.daemonInChat() ? payload.viewportHoldRemainingSec() : null;
+            boolean humanActive = prev != null && prev.effectiveHumanActiveInChatRecently(now);
+            Long humanTakeoverUntil = prev == null ? null : prev.humanTakeoverUntil();
             CachedConnectorState next = new CachedConnectorState(
                     payload.chatId(),
                     prev == null ? null : prev.displayName(),
@@ -80,7 +82,7 @@ public final class ConnectorActivityCache {
                     prev == null ? 0 : prev.unreadCount(),
                     payload.daemonInChat(),
                     nextLastDaemonInChatAt,
-                    prev != null && prev.humanActiveInChatRecently(),
+                    humanActive,
                     prev == null ? null : prev.lastHumanMessageAt(),
                     payload.activeOutboundJob(),
                     prev == null ? null : prev.lastAbortedDraft(),
@@ -90,7 +92,8 @@ public final class ConnectorActivityCache {
                     nextLatestMsgId,
                     payload.timestamp(),
                     now,
-                    now);
+                    now,
+                    humanTakeoverUntil);
             entries.put(payload.chatId(), next);
             return next;
         }
@@ -135,6 +138,9 @@ public final class ConnectorActivityCache {
                 latestMsgId = response.nextAfterMsgId();
             }
 
+            Long humanTakeoverUntil = response.humanTakeoverUntil();
+            boolean humanActive = response.humanActiveInChatRecently()
+                    && (humanTakeoverUntil == null || now.isBefore(Instant.ofEpochSecond(humanTakeoverUntil)));
             CachedConnectorState next = new CachedConnectorState(
                     chatId,
                     response.displayName(),
@@ -145,7 +151,7 @@ public final class ConnectorActivityCache {
                     response.unreadCount(),
                     daemonInChat,
                     lastDaemonInChatAt,
-                    response.humanActiveInChatRecently(),
+                    humanActive,
                     response.lastHumanMessageAt(),
                     activeOutboundJob,
                     response.lastAbortedDraft(),
@@ -155,7 +161,8 @@ public final class ConnectorActivityCache {
                     latestMsgId,
                     connectorTimestamp,
                     now,
-                    motorUpdatedAt);
+                    motorUpdatedAt,
+                    humanTakeoverUntil);
             entries.put(chatId, next);
             return next;
         }
@@ -175,6 +182,8 @@ public final class ConnectorActivityCache {
             Long nextLatestMsgId = payload.message() != null && payload.message().msgId() > 0
                     ? payload.message().msgId()
                     : (prev == null ? null : prev.latestMsgId());
+            boolean humanActive = prev != null && prev.effectiveHumanActiveInChatRecently(now);
+            Long humanTakeoverUntil = prev == null ? null : prev.humanTakeoverUntil();
             CachedConnectorState next = new CachedConnectorState(
                     payload.chatId(),
                     payload.displayName() != null
@@ -191,7 +200,7 @@ public final class ConnectorActivityCache {
                     payload.lastDaemonInChatAt() != null
                             ? payload.lastDaemonInChatAt()
                             : (prev == null ? null : prev.lastDaemonInChatAt()),
-                    prev != null && prev.humanActiveInChatRecently(),
+                    humanActive,
                     prev == null ? null : prev.lastHumanMessageAt(),
                     prev == null ? null : prev.activeOutboundJob(),
                     payload.abortedDraft() != null
@@ -203,7 +212,8 @@ public final class ConnectorActivityCache {
                     nextLatestMsgId,
                     prev == null ? null : prev.connectorTimestamp(),
                     now,
-                    prev == null ? now : prev.motorUpdatedAt());
+                    prev == null ? now : prev.motorUpdatedAt(),
+                    humanTakeoverUntil);
             entries.put(payload.chatId(), next);
         }
     }
@@ -219,8 +229,11 @@ public final class ConnectorActivityCache {
         synchronized (this) {
             CachedConnectorState prev = entries.get(payload.chatId());
             Long humanMessageAt = "outgoing_message".equals(payload.triggerReason())
-                    ? payload.lastHumanActivityAt()
+                    ? Long.valueOf(payload.lastHumanActivityAt())
                     : (prev == null ? null : prev.lastHumanMessageAt());
+            Long humanTakeoverUntil = payload.humanTakeoverUntil();
+            boolean humanActive = humanTakeoverUntil == null
+                    || now.isBefore(Instant.ofEpochSecond(humanTakeoverUntil));
             CachedConnectorState next = new CachedConnectorState(
                     payload.chatId(),
                     prev == null ? null : prev.displayName(),
@@ -231,7 +244,7 @@ public final class ConnectorActivityCache {
                     prev == null ? 0 : prev.unreadCount(),
                     false,
                     prev == null ? null : prev.lastDaemonInChatAt(),
-                    true,
+                    humanActive,
                     humanMessageAt,
                     null,
                     prev == null ? null : prev.lastAbortedDraft(),
@@ -241,7 +254,8 @@ public final class ConnectorActivityCache {
                     prev == null ? null : prev.latestMsgId(),
                     payload.lastHumanActivityAt(),
                     now,
-                    now);
+                    now,
+                    humanTakeoverUntil);
             entries.put(payload.chatId(), next);
         }
     }
@@ -250,7 +264,32 @@ public final class ConnectorActivityCache {
         if (chatId <= 0) {
             return Optional.empty();
         }
-        return Optional.ofNullable(entries.get(chatId));
+        CachedConnectorState state = entries.get(chatId);
+        if (state == null) {
+            return Optional.empty();
+        }
+        CachedConnectorState decayed = state.decayed(clock.instant());
+        if (decayed != state) {
+            entries.put(chatId, decayed);
+        }
+        return Optional.of(decayed);
+    }
+
+    /**
+     * Returns the connector's active {@code ~5s} mechanical write-collision fuse deadline for
+     * {@code chatId} as of {@code now} when {@code human_takeover_until} is set and still in the
+     * future (ADR 0011 §1, §3).
+     */
+    public synchronized Optional<Instant> activeMechanicalTakeoverUntil(long chatId, Instant now) {
+        if (chatId <= 0) {
+            return Optional.empty();
+        }
+        CachedConnectorState state = entries.get(chatId);
+        if (state == null) {
+            return Optional.empty();
+        }
+        Instant effectiveNow = now != null ? now : clock.instant();
+        return state.activeMechanicalTakeoverUntil(effectiveNow);
     }
 
     /**
@@ -258,11 +297,16 @@ public final class ConnectorActivityCache {
      * outbound job, or non-idle motor phase) for zero-RPC {@code GlobalLiveSummary} enrichment.
      */
     public synchronized Map<Long, CachedConnectorState> activeEntries() {
+        Instant now = clock.instant();
         Map<Long, CachedConnectorState> active = new LinkedHashMap<>();
         for (Map.Entry<Long, CachedConnectorState> entry : entries.entrySet()) {
             CachedConnectorState state = entry.getValue();
             if (state != null && state.hasActiveConnectorWork()) {
-                active.put(entry.getKey(), state);
+                CachedConnectorState decayed = state.decayed(now);
+                if (decayed != state) {
+                    entry.setValue(decayed);
+                }
+                active.put(entry.getKey(), decayed);
             }
         }
         return Map.copyOf(active);
@@ -296,13 +340,117 @@ public final class ConnectorActivityCache {
             Long latestMsgId,
             Long connectorTimestamp,
             Instant updatedAt,
-            Instant motorUpdatedAt) {
+            Instant motorUpdatedAt,
+            Long humanTakeoverUntil) {
+
+        public CachedConnectorState(
+                long chatId,
+                String displayName,
+                String username,
+                String onlineStatus,
+                Long lastSeen,
+                boolean isTyping,
+                int unreadCount,
+                boolean daemonInChat,
+                Long lastDaemonInChatAt,
+                boolean humanActiveInChatRecently,
+                Long lastHumanMessageAt,
+                OutboundJobRecord activeOutboundJob,
+                AbortedDraftSummary lastAbortedDraft,
+                boolean daemonTyping,
+                String motorPhase,
+                Double viewportHoldRemainingSec,
+                Long latestMsgId,
+                Long connectorTimestamp,
+                Instant updatedAt,
+                Instant motorUpdatedAt) {
+            this(
+                    chatId,
+                    displayName,
+                    username,
+                    onlineStatus,
+                    lastSeen,
+                    isTyping,
+                    unreadCount,
+                    daemonInChat,
+                    lastDaemonInChatAt,
+                    humanActiveInChatRecently,
+                    lastHumanMessageAt,
+                    activeOutboundJob,
+                    lastAbortedDraft,
+                    daemonTyping,
+                    motorPhase,
+                    viewportHoldRemainingSec,
+                    latestMsgId,
+                    connectorTimestamp,
+                    updatedAt,
+                    motorUpdatedAt,
+                    null);
+        }
 
         public boolean hasActiveConnectorWork() {
             return daemonInChat
                     || daemonTyping
                     || activeOutboundJob != null
                     || (motorPhase != null && !motorPhase.isBlank() && !"idle".equals(motorPhase));
+        }
+
+        /**
+         * Decays {@code humanActiveInChatRecently} against {@code humanTakeoverUntil}, treating it
+         * as {@code false} once {@code now >= Instant.ofEpochSecond(humanTakeoverUntil)} (ADR 0011 §1).
+         */
+        public boolean effectiveHumanActiveInChatRecently(Instant now) {
+            if (!humanActiveInChatRecently) {
+                return false;
+            }
+            if (humanTakeoverUntil == null || now == null) {
+                return true;
+            }
+            return now.isBefore(Instant.ofEpochSecond(humanTakeoverUntil));
+        }
+
+        /**
+         * Returns the connector's active mechanical takeover fuse deadline when
+         * {@code humanActiveInChatRecently} is {@code true} and
+         * {@code now < Instant.ofEpochSecond(humanTakeoverUntil)} (ADR 0011 §1, §3).
+         */
+        public Optional<Instant> activeMechanicalTakeoverUntil(Instant now) {
+            if (!humanActiveInChatRecently || humanTakeoverUntil == null) {
+                return Optional.empty();
+            }
+            Instant until = Instant.ofEpochSecond(humanTakeoverUntil);
+            if (now != null && !now.isBefore(until)) {
+                return Optional.empty();
+            }
+            return Optional.of(until);
+        }
+
+        CachedConnectorState decayed(Instant now) {
+            if (!humanActiveInChatRecently || effectiveHumanActiveInChatRecently(now)) {
+                return this;
+            }
+            return new CachedConnectorState(
+                    chatId,
+                    displayName,
+                    username,
+                    onlineStatus,
+                    lastSeen,
+                    isTyping,
+                    unreadCount,
+                    daemonInChat,
+                    lastDaemonInChatAt,
+                    false,
+                    lastHumanMessageAt,
+                    activeOutboundJob,
+                    lastAbortedDraft,
+                    daemonTyping,
+                    motorPhase,
+                    viewportHoldRemainingSec,
+                    latestMsgId,
+                    connectorTimestamp,
+                    updatedAt,
+                    motorUpdatedAt,
+                    humanTakeoverUntil);
         }
 
         /**

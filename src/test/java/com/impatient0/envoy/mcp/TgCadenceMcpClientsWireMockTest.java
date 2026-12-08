@@ -271,7 +271,7 @@ class TgCadenceMcpClientsWireMockTest {
             assertThat(chat.messages()).hasSize(1);
             assertThat(chat.messages().getFirst().text()).isEqualTo("yo");
 
-            // Cadence Protocol v1.5 §5: ReadChatResponse optional motor telemetry fields deserialize cleanly.
+            // Cadence Protocol v1.5–v1.6 §5: ReadChatResponse optional motor telemetry + human_takeover_until deserialize cleanly.
             stubToolResult("/mcp/dialog", dialogToken, "read_chat", """
                     {
                       "chat_id": 42,
@@ -280,7 +280,8 @@ class TgCadenceMcpClientsWireMockTest {
                       "online_status": "online",
                       "is_typing": false,
                       "unread_count": 0,
-                      "human_active_in_chat_recently": false,
+                      "human_active_in_chat_recently": true,
+                      "human_takeover_until": 1732560015,
                       "daemon_in_chat": true,
                       "last_daemon_in_chat_at": 1732560010,
                       "daemon_typing": true,
@@ -295,6 +296,8 @@ class TgCadenceMcpClientsWireMockTest {
             assertThat(chatV15.daemonTyping()).isTrue();
             assertThat(chatV15.motorPhase()).isEqualTo("viewport_hold");
             assertThat(chatV15.viewportHoldRemainingSec()).isEqualTo(37.5);
+            assertThat(chatV15.humanActiveInChatRecently()).isTrue();
+            assertThat(chatV15.humanTakeoverUntil()).isEqualTo(1_732_560_015L);
 
             OutboundJobQueuedResponse queued =
                     client.sendMessage(List.of("hey!", "on my way"), true, 0.6, 100L);

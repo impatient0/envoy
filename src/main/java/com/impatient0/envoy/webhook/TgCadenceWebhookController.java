@@ -175,10 +175,11 @@ public class TgCadenceWebhookController {
         }
 
         log.debug(
-                "Accepted human_takeover webhook for chat_id={} (trigger_reason={}, last_human_activity_at={})",
+                "Accepted human_takeover webhook for chat_id={} (trigger_reason={}, last_human_activity_at={}, human_takeover_until={})",
                 payload.chatId(),
                 payload.triggerReason(),
-                payload.lastHumanActivityAt());
+                payload.lastHumanActivityAt(),
+                payload.humanTakeoverUntil());
 
         return accepted(payload.chatId());
     }
@@ -282,6 +283,15 @@ public class TgCadenceWebhookController {
                 || !lastActivityNode.canConvertToLong()
                 || lastActivityNode.asLong() < 0) {
             return "last_human_activity_at must be a non-negative integer";
+        }
+        // Cadence Protocol v1.6 §3.3, ADR 0011 §1: Optional mechanical fuse expiry timestamp.
+        JsonNode takeoverUntilNode = root.get("human_takeover_until");
+        if (takeoverUntilNode != null
+                && !takeoverUntilNode.isNull()
+                && (!isIntegral(takeoverUntilNode)
+                        || !takeoverUntilNode.canConvertToLong()
+                        || takeoverUntilNode.asLong() < 0)) {
+            return "human_takeover_until must be a non-negative integer";
         }
         return null;
     }
