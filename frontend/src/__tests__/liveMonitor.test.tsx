@@ -621,6 +621,166 @@ describe('LiveMonitorTab', () => {
     expect(await screen.findByText('Jumping in briefly!')).toBeTruthy();
     expect(onContactChanged).toHaveBeenCalled();
   });
+
+  it('renders takeover-blackout banner, clears blackout via DELETE, and keeps Force Wake enabled unless mechanical fuse is hot', async () => {
+    delete (globalThis as { EventSource?: unknown }).EventSource;
+
+    const futureIso = new Date(Date.now() + 9 * 60_000).toISOString();
+    let cleared = false;
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/admin/api/contacts/100042/live')) {
+        return jsonResponse({
+          ...SAMPLE_LIVE,
+          takeover_blackout_until: cleared ? null : futureIso,
+          takeover_blackout_reason: cleared ? null : 'draft',
+          connector: {
+            ...SAMPLE_LIVE.connector,
+            human_active_in_chat_recently: false,
+            human_takeover_until: null,
+          },
+        });
+      }
+      if (url.includes('/admin/api/contacts/100042/messages')) {
+        return jsonResponse(SAMPLE_MESSAGES);
+      }
+      if (url.endsWith('/admin/api/contacts/100042/takeover-blackout') && method === 'DELETE') {
+        cleared = true;
+        return jsonResponse({ chat_id: 100042, cleared: true, reclamped_wakes: 2 });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />);
+
+    expect(await screen.findByText('Takeover blackout active')).toBeTruthy();
+    expect(screen.getByText('Owner typing draft')).toBeTruthy();
+
+    // Force Wake remains enabled during Envoy behavioral blackout (ADR 0011 §3).
+    const wakeBtn = screen.getByRole('button', { name: /Force Wake/i }) as HTMLButtonElement;
+    expect(wakeBtn.disabled).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: /Clear Blackout/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Takeover blackout cleared · reclamped 2 wake\(s\)\./i)).toBeTruthy();
+    });
+
+    const deleteCall = fetchMock.mock.calls.find(
+      ([u, i]) =>
+        String(u).endsWith('/admin/api/contacts/100042/takeover-blackout') &&
+        (i?.method ?? 'GET').toUpperCase() === 'DELETE',
+    );
+    expect(deleteCall).toBeTruthy();
+    expect((deleteCall?.[1]?.headers as Record<string, string>)['X-Envoy-Admin-Request']).toBe('1');
+    expect(screen.queryByText('Takeover blackout active')).toBeNull();
+  });
+
+  it('blocks Force Wake when connector ~5s mechanical fuse is hot', async () => {
+    delete (globalThis as { EventSource?: unknown }).EventSource;
+
+    const fuseUntil = Math.floor(Date.now() / 1000) + 5;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/admin/api/contacts/100042/live')) {
+        return jsonResponse({
+          ...SAMPLE_LIVE,
+          connector: {
+            ...SAMPLE_LIVE.connector,
+            human_active_in_chat_recently: true,
+            human_takeover_until: fuseUntil,
+          },
+        });
+      }
+      if (url.includes('/admin/api/contacts/100042/messages')) {
+        return jsonResponse(SAMPLE_MESSAGES);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />);
+
+    expect(await screen.findByText('Owner active recently')).toBeTruthy();
+    const wakeBtn = screen.getByRole('button', { name: /Force Wake/i }) as HTMLButtonElement;
+    expect(wakeBtn.disabled).toBe(true);
+    expect(wakeBtn.title).toBe('Owner active in chat recently');
+  });
+
+  it('renders wake clamp-cause badges and structured outbound bubbles with per-bubble quote chips', async () => {
+    delete (globalThis as { EventSource?: unknown }).EventSource;
+
+    const wakeFuture1 = new Date(Date.now() + 20 * 60_000).toISOString();
+    const wakeFuture2 = new Date(Date.now() + 10 * 60_000).toISOString();
+    const wakeFuture3 = new Date(Date.now() + 45 * 60_000).toISOString();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/admin/api/contacts/100042/live')) {
+        return jsonResponse({
+          ...SAMPLE_LIVE,
+          pending_wakes: [
+            {
+              id: 10,
+              chat_id: 100042,
+              reason: 'incoming_burst',
+              urgency: 'normal',
+              wake_at: wakeFuture1,
+              raw_wake_at: '2026-12-07T00:05:00Z',
+              quiet_hours_clamped: true,
+              clamp_reason: 'quiet_hours',
+            },
+            {
+              id: 11,
+              chat_id: 100042,
+              reason: 'incoming_burst',
+              urgency: 'normal',
+              wake_at: wakeFuture2,
+              raw_wake_at: '2026-12-07T00:05:00Z',
+              quiet_hours_clamped: false,
+              clamp_reason: 'takeover_blackout',
+            },
+            {
+              id: 12,
+              chat_id: 100042,
+              reason: 'incoming_burst',
+              urgency: 'normal',
+              wake_at: wakeFuture3,
+              raw_wake_at: '2026-12-07T00:05:00Z',
+              quiet_hours_clamped: true,
+              clamp_reason: 'both',
+            },
+          ],
+          connector: {
+            ...SAMPLE_LIVE.connector,
+            active_outbound_job: {
+              job_id: 'job-v16-1',
+              chat_id: 100042,
+              job_type: 'send_message',
+              status: 'typing',
+              bubbles: [
+                { text: 'First quoted reply', reply_to_msg_id: 401 },
+                { text: 'Second unquoted follow-up', reply_to_msg_id: null },
+              ],
+            },
+          },
+        });
+      }
+      if (url.includes('/admin/api/contacts/100042/messages')) {
+        return jsonResponse(SAMPLE_MESSAGES);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />);
+
+    expect(await screen.findByText('Quiet hours')).toBeTruthy();
+    expect(screen.getByText('Takeover blackout')).toBeTruthy();
+    expect(screen.getByText('Quiet hours + takeover')).toBeTruthy();
+    expect(screen.getByText('↩ #401')).toBeTruthy();
+    expect(screen.getByText('First quoted reply')).toBeTruthy();
+    expect(screen.getByText('Second unquoted follow-up')).toBeTruthy();
+  });
 });
 
 describe('ContactsPage & OverviewPage live integration', () => {
@@ -684,6 +844,73 @@ describe('ContactsPage & OverviewPage live integration', () => {
     fireEvent.click(screen.getByRole('button', { name: /Live \/ Active/i }));
     expect(screen.getByText('Alex K')).toBeTruthy();
     expect(screen.queryByText('Idle Contact')).toBeNull();
+  });
+
+  it('renders takeover-blackout live badge on ContactsPage only when blackout is active in the future', async () => {
+    const futureIso = new Date(Date.now() + 12 * 60_000).toISOString();
+    const pastIso = new Date(Date.now() - 60_000).toISOString();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/admin/api/live/summary')) {
+        return jsonResponse({
+          ...SAMPLE_SUMMARY,
+          active_chats: [
+            {
+              ...SAMPLE_SUMMARY.active_chats[0]!,
+              chat_id: 100042,
+              takeover_blackout_until: futureIso,
+              takeover_blackout_reason: 'outgoing_message',
+            },
+            {
+              ...SAMPLE_SUMMARY.active_chats[0]!,
+              chat_id: 100999,
+              takeover_blackout_until: pastIso,
+              takeover_blackout_reason: 'read_receipt',
+            },
+          ],
+        });
+      }
+      if (url.includes('/admin/api/contacts')) {
+        return jsonResponse({
+          contacts: [
+            {
+              chat_id: 100042,
+              configured: true,
+              tags: ['friend'],
+              policy_profile: 'friend',
+              policy_mode: 'autonomous',
+              autonomy_paused: false,
+              display_name: 'Alex K',
+              availability_windows: [],
+              allow_emergency_quiet_hours_bypass: false,
+            },
+            {
+              chat_id: 100999,
+              configured: true,
+              tags: ['colleague'],
+              policy_profile: 'colleague',
+              policy_mode: 'autonomous',
+              autonomy_paused: false,
+              display_name: 'Expired Blackout',
+              availability_windows: [],
+              allow_emergency_quiet_hours_bypass: false,
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <MemoryRouter>
+        <ContactsPage policies={MINIMAL_POLICIES} onPoliciesRefresh={async () => {}} />
+      </MemoryRouter>,
+    );
+
+    const blackoutBadges = await screen.findAllByText(/^Blackout · /);
+    expect(blackoutBadges).toHaveLength(1);
+    expect(blackoutBadges[0]!.getAttribute('title')).toContain('outgoing_message');
   });
 
   it('opens clickable live KPI drill-down on OverviewPage', async () => {

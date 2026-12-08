@@ -28,6 +28,7 @@ import type {
   ContactMessagesPage,
   LiveChatMessage,
   PendingDraftSummary,
+  PendingWakeSummary,
   TurnDecisionSummary,
   TurnEvent,
 } from '../../api/types';
@@ -94,6 +95,36 @@ function formatMotorPhase(motorPhase: string | null | undefined): string | null 
       return 'Offline teardown';
     default:
       return motorPhase;
+  }
+}
+
+function formatTakeoverReason(reason: string | null | undefined): string {
+  switch (reason) {
+    case 'outgoing_message':
+      return 'Owner outgoing message';
+    case 'read_receipt':
+      return 'Owner read receipt';
+    case 'draft':
+      return 'Owner typing draft';
+    default:
+      return reason ? reason.replace(/_/g, ' ') : 'Human takeover';
+  }
+}
+
+function resolveClampCause(
+  wake: PendingWakeSummary,
+): { reason: 'quiet_hours' | 'takeover_blackout' | 'both'; label: string } | null {
+  switch (wake.clamp_reason) {
+    case 'quiet_hours':
+      return { reason: 'quiet_hours', label: 'Quiet hours' };
+    case 'takeover_blackout':
+      return { reason: 'takeover_blackout', label: 'Takeover blackout' };
+    case 'both':
+      return { reason: 'both', label: 'Quiet hours + takeover' };
+    default:
+      return wake.quiet_hours_clamped
+        ? { reason: 'quiet_hours', label: 'Quiet hours' }
+        : null;
   }
 }
 
@@ -325,7 +356,7 @@ export function LiveMonitorTab({
   const [steeringHint, setSteeringHint] = useState('');
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [cancelOutboundJob, setCancelOutboundJob] = useState(true);
-  const [actionBusy, setActionBusy] = useState<'wake' | 'cancel' | 'evict' | null>(null);
+  const [actionBusy, setActionBusy] = useState<'wake' | 'cancel' | 'evict' | 'clear_blackout' | null>(null);
   const [draftBusyId, setDraftBusyId] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<{
     tone: 'ok' | 'warn' | 'danger';
@@ -672,7 +703,12 @@ export function LiveMonitorTab({
         live.connector.viewport_hold_remaining_sec !== null &&
         live.connector.viewport_hold_remaining_sec !== undefined &&
         live.connector.viewport_hold_remaining_sec > 0) ||
-        (live.peer_typing && live.peer_typing_expires_at)),
+        (live.peer_typing && live.peer_typing_expires_at) ||
+        (live.takeover_blackout_until && parseTimestampMs(live.takeover_blackout_until) > nowMs) ||
+        (live.connector.reachable &&
+          live.connector.human_active_in_chat_recently &&
+          live.connector.human_takeover_until != null &&
+          nowMs < live.connector.human_takeover_until * 1000)),
   );
 
   useEffect(() => {
@@ -780,6 +816,31 @@ export function LiveMonitorTab({
       setActionFeedback({
         tone: 'danger',
         message: err instanceof AdminApiError ? err.message : 'Failed to evict session.',
+      });
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleClearBlackout = async () => {
+    setActionBusy('clear_blackout');
+    setActionFeedback(null);
+    try {
+      const res = await adminApi.clearTakeoverBlackout(chatId);
+      setActionFeedback({
+        tone: 'ok',
+        message: res.cleared
+          ? `Takeover blackout cleared${res.reclamped_wakes > 0 ? ` · reclamped ${res.reclamped_wakes} wake(s)` : ''}.`
+          : 'No active takeover blackout to clear.',
+      });
+      await loadAll('manual');
+      await onContactChanged?.();
+    } catch (err) {
+      setActionFeedback({
+        tone: 'danger',
+        message:
+          err instanceof AdminApiError ? err.message : 'Failed to clear takeover blackout.',
+        code: err instanceof AdminApiError ? err.code : null,
       });
     } finally {
       setActionBusy(null);
@@ -924,6 +985,21 @@ export function LiveMonitorTab({
       ? Math.max(0, live.connector.viewport_hold_remaining_sec - elapsedSinceSnapshotSec)
       : null;
 
+  const takeoverBlackoutUntilMs = parseTimestampMs(live?.takeover_blackout_until);
+  const isTakeoverBlackoutActive = Boolean(
+    live?.takeover_blackout_until && takeoverBlackoutUntilMs > nowMs,
+  );
+  const takeoverBlackoutCountdown = isTakeoverBlackoutActive
+    ? formatCountdown(live?.takeover_blackout_until, nowMs)
+    : null;
+  // ADR 0011 §1, §3: Connector mechanical fuse (~5s) decays at human_takeover_until; Envoy blackout does not block Force Wake.
+  const isConnectorHumanActiveRecently = Boolean(
+    live?.connector.reachable &&
+      live.connector.human_active_in_chat_recently &&
+      (live.connector.human_takeover_until == null ||
+        nowMs < live.connector.human_takeover_until * 1000),
+  );
+
   const wakeDisabledReason = !live
     ? null
     : live.policy_mode === 'ignore'
@@ -936,7 +1012,7 @@ export function LiveMonitorTab({
             ? 'Turn already running — cancel first'
             : isComposingHoldActive
               ? 'Composing hold active — release or send first'
-              : live.connector.reachable && live.connector.human_active_in_chat_recently
+              : isConnectorHumanActiveRecently
                 ? 'Owner active in chat recently'
                 : null;
 
@@ -982,6 +1058,39 @@ export function LiveMonitorTab({
         </Banner>
       ) : null}
 
+      {isTakeoverBlackoutActive && live?.takeover_blackout_until ? (
+        <Banner tone="warn">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold">Takeover blackout active</span>
+                <Badge tone="warn" mono>
+                  {takeoverBlackoutCountdown ?? 'active'}
+                </Badge>
+                <Badge tone="neutral">
+                  {formatTakeoverReason(live.takeover_blackout_reason)}
+                </Badge>
+              </div>
+              <div className="text-xs opacity-90">
+                Non-emergency autonomous wakes deferred until{' '}
+                {formatShortTimestamp(live.takeover_blackout_until)}. Force Wake clears this
+                blackout automatically.
+              </div>
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="whitespace-nowrap shrink-0"
+              loading={actionBusy === 'clear_blackout'}
+              disabled={actionBusy !== null}
+              onClick={() => void handleClearBlackout()}
+            >
+              Clear Blackout
+            </Button>
+          </div>
+        </Banner>
+      ) : null}
+
       {/* Top Status, Telemetry & Controls Strip (ADR 0009 §3 Option A) */}
       {live ? (
         <Card>
@@ -1015,7 +1124,7 @@ export function LiveMonitorTab({
                       : 'In viewport'}
                   </Badge>
                 ) : null}
-                {live.connector.reachable && live.connector.human_active_in_chat_recently ? (
+                {isConnectorHumanActiveRecently ? (
                   <Badge tone="warn">Owner active recently</Badge>
                 ) : null}
                 {live.warm_session && !live.warm_session.expired ? (
@@ -1155,7 +1264,10 @@ export function LiveMonitorTab({
                   {live.pending_burst
                     ? `Settling ${live.pending_burst.message_count} msg(s)${live.pending_burst.extended_by_typing ? ' (peer typing)' : ''}`
                     : nextWake
-                      ? `Next wake: ${formatCountdown(nextWake.wake_at) ?? 'soon'}${nextWake.quiet_hours_clamped ? ' (quiet hours)' : ''}`
+                      ? (() => {
+                          const clampCause = resolveClampCause(nextWake);
+                          return `Next wake: ${formatCountdown(nextWake.wake_at, nowMs) ?? 'soon'}${clampCause ? ` (${clampCause.label.toLowerCase()})` : ''}`;
+                        })()
                       : 'No burst or wake queued'}
                 </div>
               </SubtlePanel>
@@ -1180,7 +1292,10 @@ export function LiveMonitorTab({
                   icon={<Zap className="w-3.5 h-3.5" />}
                   loading={actionBusy === 'wake'}
                   disabled={actionBusy !== null || wakeDisabledReason !== null}
-                  title={wakeDisabledReason ?? 'Trigger immediate turn (bypasses quiet hours)'}
+                  title={
+                    wakeDisabledReason ??
+                    'Trigger immediate turn (bypasses quiet hours & takeover blackout)'
+                  }
                   onClick={() => void handleForceWake()}
                 >
                   Force Wake
@@ -1430,9 +1545,14 @@ export function LiveMonitorTab({
                           className={`text-xs space-y-1 ${masked ? 'blur-sm select-none' : ''}`}
                         >
                           {activeOutboundJob.bubbles.map((b, i) => (
-                            <p key={i} className="whitespace-pre-wrap">
-                              {b}
-                            </p>
+                            <div key={i} className="flex flex-wrap items-baseline gap-1.5">
+                              {b.reply_to_msg_id !== null && b.reply_to_msg_id !== undefined ? (
+                                <Badge tone="neutral" mono>
+                                  ↩ #{b.reply_to_msg_id}
+                                </Badge>
+                              ) : null}
+                              <p className="whitespace-pre-wrap">{b.text}</p>
+                            </div>
                           ))}
                         </div>
                       ) : null}
@@ -1753,7 +1873,7 @@ export function LiveMonitorTab({
           <Card>
             <CardHeader
               title="Pending Wakes & Active Directives"
-              description="Scheduled wake queue (showing quiet-hours clamping) and active mission directives."
+              description="Scheduled wake queue (showing quiet-hours and takeover-blackout clamping) and active mission directives."
             />
             <CardBody className="space-y-4">
               <div className="space-y-2">
@@ -1765,29 +1885,35 @@ export function LiveMonitorTab({
                   <div className="text-xs text-[var(--ink-muted)]">No pending wakes scheduled.</div>
                 ) : (
                   <div className="space-y-2">
-                    {live.pending_wakes.map((w, idx) => (
-                      <SubtlePanel key={w.id ?? idx} className="p-2.5 space-y-1 text-xs">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <Badge tone={w.quiet_hours_clamped ? 'warn' : 'accent'}>
-                              {w.urgency}
-                            </Badge>
-                            <span className="font-mono text-[11px]">{w.reason}</span>
-                          </div>
-                          <span className="font-mono font-medium">
-                            {formatCountdown(w.wake_at) ?? formatShortTimestamp(w.wake_at)}
-                          </span>
-                        </div>
-                        <div className="text-[11px] font-mono text-[var(--ink-muted)] flex flex-wrap gap-x-3">
-                          <span>wake: {formatShortTimestamp(w.wake_at)}</span>
-                          {w.quiet_hours_clamped && w.raw_wake_at ? (
-                            <span className="text-[var(--warn-ink)]">
-                              clamped from {formatShortTimestamp(w.raw_wake_at)}
+                    {live.pending_wakes.map((w, idx) => {
+                      const clampCause = resolveClampCause(w);
+                      return (
+                        <SubtlePanel key={w.id ?? idx} className="p-2.5 space-y-1 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge tone={clampCause ? 'warn' : 'accent'}>
+                                {w.urgency}
+                              </Badge>
+                              {clampCause ? (
+                                <Badge tone="warn">{clampCause.label}</Badge>
+                              ) : null}
+                              <span className="font-mono text-[11px]">{w.reason}</span>
+                            </div>
+                            <span className="font-mono font-medium">
+                              {formatCountdown(w.wake_at, nowMs) ?? formatShortTimestamp(w.wake_at)}
                             </span>
-                          ) : null}
-                        </div>
-                      </SubtlePanel>
-                    ))}
+                          </div>
+                          <div className="text-[11px] font-mono text-[var(--ink-muted)] flex flex-wrap gap-x-3">
+                            <span>wake: {formatShortTimestamp(w.wake_at)}</span>
+                            {clampCause && w.raw_wake_at ? (
+                              <span className="text-[var(--warn-ink)]">
+                                clamped from {formatShortTimestamp(w.raw_wake_at)}
+                              </span>
+                            ) : null}
+                          </div>
+                        </SubtlePanel>
+                      );
+                    })}
                   </div>
                 )}
               </div>

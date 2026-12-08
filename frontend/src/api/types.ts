@@ -540,6 +540,7 @@ export interface PendingWakeSummary {
   wake_at: string;
   raw_wake_at?: string | null;
   quiet_hours_clamped: boolean;
+  clamp_reason?: 'quiet_hours' | 'takeover_blackout' | 'both' | null;
   created_at?: string | null;
 }
 
@@ -607,11 +608,16 @@ export interface TurnEvent {
   at: string;
 }
 
+export interface OutboundBubble {
+  text: string;
+  reply_to_msg_id?: number | null;
+}
+
 export interface OutboundJobRecord {
   job_id: string;
   chat_id: number;
   job_type?: string | null;
-  bubbles?: string[] | null;
+  bubbles?: OutboundBubble[] | null;
   status: string;
   sent_msg_ids?: number[] | null;
   error?: string | null;
@@ -638,6 +644,7 @@ export interface ConnectorLiveState {
   daemon_in_chat: boolean;
   last_daemon_in_chat_at?: number | null;
   human_active_in_chat_recently: boolean;
+  human_takeover_until?: number | null;
   last_human_message_at?: number | null;
   active_outbound_job?: OutboundJobRecord | null;
   last_aborted_draft?: AbortedDraftSummary | null;
@@ -677,6 +684,8 @@ export interface ActiveChatSummary {
   sending_outbound?: boolean;
   viewport_hold_remaining_sec?: number | null;
   composing_hold_active?: boolean;
+  takeover_blackout_until?: string | null;
+  takeover_blackout_reason?: string | null;
 }
 
 export interface GlobalLiveSummaryResponse {
@@ -723,6 +732,8 @@ export interface ContactLiveSnapshot {
   last_interruption?: string | null;
   last_interruption_at?: string | null;
   connector: ConnectorLiveState;
+  takeover_blackout_until?: string | null;
+  takeover_blackout_reason?: string | null;
 }
 
 export interface MediaMetadata {
@@ -774,6 +785,7 @@ export interface ContactMessagesPage {
   daemon_in_chat: boolean;
   last_daemon_in_chat_at?: number | null;
   human_active_in_chat_recently: boolean;
+  human_takeover_until?: number | null;
   last_human_message_at?: number | null;
   has_more: boolean;
   next_before_msg_id?: number | null;
@@ -839,4 +851,10 @@ export interface DiscardDraftResult {
   draft_id: string;
   chat_id: number;
   status: string;
+}
+
+export interface ClearTakeoverBlackoutResult {
+  chat_id: number;
+  cleared: boolean;
+  reclamped_wakes: number;
 }

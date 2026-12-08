@@ -11,13 +11,14 @@ export const DEFAULTS_SECTIONS: readonly SectionDef[] = [
   {
     id: 'availability',
     label: 'Availability & Safety',
-    description: 'Fail-closed untagged guard, quiet-hours windows, jitter, and default typing patience.',
+    description: 'Fail-closed untagged guard, quiet-hours windows, jitter, takeover blackout cooldowns, and default typing patience.',
     match: (p) =>
       p === 'allow_untagged_active_mode' ||
       p === 'typing_patience' ||
       p === 'availability_windows' ||
       p === 'allow_emergency_quiet_hours_bypass' ||
-      p === 'availability_jitter',
+      p === 'availability_jitter' ||
+      p.startsWith('takeover_cooldown.'),
   },
   {
     id: 'burst',
@@ -83,8 +84,12 @@ export const TIER_POLICY_SECTIONS: readonly SectionDef[] = [
     id: 'pickup',
     label: 'Pickup & Windows',
     description:
-      'Reply delay curve, behavioral focus & dwell, urgency multiplier, quiet-hours availability windows, and typing patience.',
-    match: (p) => p === 'typing_patience' || p.startsWith('pickup_curve.') || p.startsWith('focus.'),
+      'Reply delay curve, behavioral focus & dwell, urgency multiplier, quiet-hours availability windows, takeover blackout cooldowns, and typing patience.',
+    match: (p) =>
+      p === 'typing_patience' ||
+      p.startsWith('pickup_curve.') ||
+      p.startsWith('focus.') ||
+      p.startsWith('takeover_cooldown.'),
   },
   {
     id: 'media',
