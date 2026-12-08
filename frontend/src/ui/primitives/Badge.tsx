@@ -28,7 +28,7 @@ export function Badge({ tone = 'neutral', mono = false, children, title }: Badge
       title={title}
       className={[
         'inline-flex items-center justify-center h-6 px-2.5 rounded-[var(--radius-pill)]',
-        'text-[12px] font-medium leading-none whitespace-nowrap select-none',
+        'text-[12px] font-medium leading-none whitespace-nowrap select-none tabular-nums',
         mono ? 'font-mono' : '',
         TONE_CLASSES[tone],
       ].join(' ')}
