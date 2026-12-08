@@ -1,9 +1,30 @@
-import type { ActiveTurnPhase } from '../../api/types';
+import type { ActiveTurnPhase, PendingWakeSummary } from '../../api/types';
 import type { BadgeTone } from '../../ui/primitives';
 
 export interface StateDisplay {
   label: string;
   tone: BadgeTone;
+}
+
+export interface ClampCause {
+  reason: 'quiet_hours' | 'takeover_blackout' | 'both';
+  label: string;
+}
+
+// ADR 0011 §5: Classify pending-wake clamping cause for Live Monitor & Overview badges.
+export function resolveClampCause(wake: PendingWakeSummary): ClampCause | null {
+  switch (wake.clamp_reason) {
+    case 'quiet_hours':
+      return { reason: 'quiet_hours', label: 'Quiet hours' };
+    case 'takeover_blackout':
+      return { reason: 'takeover_blackout', label: 'Takeover blackout' };
+    case 'both':
+      return { reason: 'both', label: 'Quiet hours + takeover' };
+    default:
+      return wake.quiet_hours_clamped
+        ? { reason: 'quiet_hours', label: 'Quiet hours' }
+        : null;
+  }
 }
 
 export function formatTurnPhase(phase: ActiveTurnPhase | null | undefined): string | null {
