@@ -22,8 +22,10 @@ import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.SearchChatHistoryResponse;
+import com.impatient0.envoy.mcp.StyleCandidateMessage;
+import com.impatient0.envoy.mcp.StyleCandidateSnippet;
+import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.mcp.StyleProfile;
-import com.impatient0.envoy.mcp.StyleSampleTurn;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.runner.DialogToolCatalog;
@@ -249,10 +251,16 @@ class HistoricalReplayEvaluatorWireMockTest {
 
         StyleProfile frozenStyle = new StyleProfile(
                 12,
-                List.of("короткие сообщения", "без точек в конце"),
+                22L,
                 List.of("👍"),
                 List.of("🔥"),
-                List.of(new StyleSampleTurn("ты где?", List.of("еду уже"))));
+                new StyleMetrics(1.8, 14, 0.9, 0.0, 0.05, 0.0, 0.15),
+                List.of(new StyleCandidateSnippet(
+                        "s1",
+                        "reply",
+                        List.of(
+                                new StyleCandidateMessage(21L, "peer", 1_764_310_000L, "ты где?", null, null, null, List.of()),
+                                new StyleCandidateMessage(22L, "owner", 1_764_310_010L, "еду уже", null, null, null, List.of())))));
 
         HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
                 catalog, toolCatalog, new PromptAssembler(), promptResources, router, runnerProperties, JSON_MAPPER);
@@ -304,8 +312,9 @@ class HistoricalReplayEvaluatorWireMockTest {
         // Block 1 & Block 2 system prompt is byte-identical across turns and includes frozen StyleProfile
         assertThat(req0.path("messages").get(0)).isEqualTo(req2.path("messages").get(0));
         assertThat(req0.path("messages").get(0).toString())
-                .contains("короткие сообщения")
-                .contains("ты где?");
+                .contains("12 authentic owner turns")
+                .contains("ты где?")
+                .contains("еду уже");
 
         // Verify Turn 0 initial Block 3 contains media_artifacts transcript enrichment and stops at msg #3
         JsonNode req0Block3 = req0.path("messages").get(1);

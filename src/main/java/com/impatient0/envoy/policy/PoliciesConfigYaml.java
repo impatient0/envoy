@@ -37,6 +37,7 @@ final class PoliciesConfigYaml {
             @JsonProperty("emergency_min_delay") String emergencyMinDelay,
             @JsonProperty("emergency_max_delay") String emergencyMaxDelay,
             @JsonProperty("semantic_classifier") SemanticClassifierYaml semanticClassifier,
+            @JsonProperty("style_curator") StyleCuratorYaml styleCurator,
             @JsonProperty("recent_in_chat_window") String recentInChatWindow,
             @JsonProperty("style_sample_turns") Integer styleSampleTurns,
             @JsonProperty("stt_model") String sttModel,
@@ -88,6 +89,16 @@ final class PoliciesConfigYaml {
             @JsonProperty("low") Double low,
             @JsonProperty("normal") Double normal,
             @JsonProperty("high") Double high) {}
+
+    record StyleCuratorYaml(
+            @JsonProperty("model") String model,
+            @JsonProperty("reasoning_effort") ReasoningEffort reasoningEffort,
+            @JsonProperty("timeout") String timeout,
+            @JsonProperty("max_candidate_snippets") Integer maxCandidateSnippets,
+            @JsonProperty("max_prompt_gap_sec") Integer maxPromptGapSec,
+            @JsonProperty("target_excerpts") Integer targetExcerpts,
+            @JsonProperty("refresh_min_new_turns") Integer refreshMinNewTurns,
+            @JsonProperty("refresh_interval") String refreshInterval) {}
 
     record ToolpackYaml(@JsonProperty("tools") List<String> tools) {}
 

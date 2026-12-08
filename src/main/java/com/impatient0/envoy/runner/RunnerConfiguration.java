@@ -11,12 +11,14 @@ import com.impatient0.envoy.media.MediaProperties;
 import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.MediaPolicyEvaluator;
+import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.ScheduledWakeService;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
+import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
@@ -70,6 +72,31 @@ public class RunnerConfiguration {
     @Bean
     public CacheSessionStore cacheSessionStore() {
         return new CacheSessionStore();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(StyleProfileCuratorService.class)
+    public StyleProfileCuratorService styleProfileCuratorService(
+            ObjectProvider<ChatStyleProfileRepository> styleProfileRepositoryProvider,
+            ObjectProvider<TgCadenceReadOnlyOperations> readOnlyClientProvider,
+            ObjectProvider<LlmRouter> llmRouterProvider,
+            ObjectProvider<PolicyCatalogProvider> catalogProviderProvider,
+            CacheSessionStore sessionStore,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        ChatStyleProfileRepository repo = styleProfileRepositoryProvider.getIfAvailable();
+        PolicyCatalogProvider catalogProvider = catalogProviderProvider.getIfAvailable();
+        if (repo == null || catalogProvider == null) {
+            return null;
+        }
+        return new StyleProfileCuratorService(
+                repo,
+                readOnlyClientProvider.getIfAvailable(),
+                llmRouterProvider.getIfAvailable(),
+                catalogProvider,
+                sessionStore,
+                jsonMapper,
+                clock);
     }
 
     @Bean
@@ -161,6 +188,7 @@ public class RunnerConfiguration {
             ObjectProvider<PolicyOverrideService> policyOverrideServiceProvider,
             ObjectProvider<ChatActivityTracker> activityTrackerProvider,
             ObjectProvider<IncomingBurstSettler> burstSettlerProvider,
+            ObjectProvider<StyleProfileCuratorService> styleCuratorServiceProvider,
             @Value("${envoy.scheduler.token-refresh-margin:60s}") Duration tokenRefreshMargin,
             @Value("${envoy.scheduler.token-ttl-sec:900}") int tokenTtlSec,
             JsonMapper jsonMapper,
@@ -225,6 +253,7 @@ public class RunnerConfiguration {
                 policyOverrideServiceProvider.getIfAvailable(),
                 activityTrackerProvider.getIfAvailable(),
                 pendingBurstChecker,
+                styleCuratorServiceProvider.getIfAvailable(),
                 jsonMapper,
                 clock);
     }

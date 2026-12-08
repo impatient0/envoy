@@ -501,26 +501,78 @@ class TgCadenceMcpClientsWireMockTest {
             assertThat(roChat.displayName()).isEqualTo("Bob");
             assertThat(roChat.lastHumanMessageAt()).isEqualTo(1_732_560_100L);
 
-            // get_style_profile returns wrapped StyleProfile or null on cold start.
+            // get_style_profile returns wrapped v1.7 StyleProfile or null on cold start.
             stubToolResult("/mcp/ro", roToken, "get_style_profile", """
                     {
                       "result": {
                         "sample_size_turns": 5,
-                        "descriptors": ["concise", "lowercase"],
+                        "latest_owner_msg_id": 42,
                         "top_emojis": ["😅"],
                         "top_reactions": ["👍"],
-                        "sample_turns": [
-                          { "peer_prompt": "yo?", "owner_bubbles": ["yep", "omw"] }
+                        "metrics": {
+                          "mean_bubbles": 2.0,
+                          "median_bubble_chars": 12,
+                          "lowercase_frac": 0.9,
+                          "trailing_period_frac": 0.0,
+                          "emoji_rate": 0.1,
+                          "sticker_share": 0.0,
+                          "reaction_rate": 0.2
+                        },
+                        "candidates": [
+                          {
+                            "snippet_id": "s1",
+                            "kind": "reply",
+                            "messages": [
+                              {
+                                "msg_id": 40,
+                                "role": "peer",
+                                "timestamp": 1732560000,
+                                "text": "yo?",
+                                "reply_to_msg_id": null,
+                                "media_type": null,
+                                "sticker_emoji": null,
+                                "reactions": []
+                              },
+                              {
+                                "msg_id": 41,
+                                "role": "owner",
+                                "timestamp": 1732560010,
+                                "text": "yep",
+                                "reply_to_msg_id": null,
+                                "media_type": null,
+                                "sticker_emoji": null,
+                                "reactions": []
+                              },
+                              {
+                                "msg_id": 42,
+                                "role": "owner",
+                                "timestamp": 1732560012,
+                                "text": "omw",
+                                "reply_to_msg_id": null,
+                                "media_type": null,
+                                "sticker_emoji": null,
+                                "reactions": []
+                              }
+                            ]
+                          }
                         ]
                       }
                     }
                     """, false);
-            var style = ro.getStyleProfile(88L, 6).orElseThrow();
+            var style = ro.getStyleProfile(88L, 90, 6, 1800).orElseThrow();
             assertThat(style.sampleSizeTurns()).isEqualTo(5);
-            assertThat(style.descriptors()).containsExactly("concise", "lowercase");
-            assertThat(style.sampleTurns()).hasSize(1);
+            assertThat(style.latestOwnerMsgId()).isEqualTo(42L);
+            assertThat(style.metrics()).isNotNull();
+            assertThat(style.metrics().meanBubbles()).isEqualTo(2.0);
+            assertThat(style.candidates()).hasSize(1);
+            assertThat(style.candidates().getFirst().snippetId()).isEqualTo("s1");
+            assertThat(style.candidates().getFirst().messages()).hasSize(3);
 
             assertThatThrownBy(() -> ro.getStyleProfile(88L, 0))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> ro.getStyleProfile(88L, 0, 6, 1800))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> ro.getStyleProfile(88L, 90, 6, 30))
                     .isInstanceOf(IllegalArgumentException.class);
 
             stubToolResult("/mcp/ro", roToken, "get_style_profile", """
@@ -549,7 +601,9 @@ class TgCadenceMcpClientsWireMockTest {
                 .withHeader("Authorization", equalTo("Bearer " + roToken))
                 .withRequestBody(matchingJsonPath("$.params.name", equalTo("get_style_profile")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.chat_id", equalTo("88")))
-                .withRequestBody(matchingJsonPath("$.params.arguments.max_samples", equalTo("6"))));
+                .withRequestBody(matchingJsonPath("$.params.arguments.lookback_days", equalTo("90")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.max_candidates", equalTo("6")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.max_prompt_gap_sec", equalTo("1800"))));
     }
 
     @Test

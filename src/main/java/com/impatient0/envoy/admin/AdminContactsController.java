@@ -3,16 +3,24 @@ package com.impatient0.envoy.admin;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.honcho.HonchoPeerIdResolver;
+import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.mission.ContactControlService;
 import com.impatient0.envoy.mission.LiveContactService;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideService;
+import com.impatient0.envoy.policy.PolicyResolver;
+import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.LastPromptSnapshot;
+import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.state.AdminContactFavoriteRepository;
+import com.impatient0.envoy.state.ChatStyleProfile;
+import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.CuratedStyleProfile;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -20,6 +28,7 @@ import java.util.Optional;
 import java.util.Set;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -30,6 +39,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Contact listing, detail provenance inspection, settings patching, and pause/resume REST endpoints
@@ -49,6 +60,10 @@ public class AdminContactsController {
     private final LastPromptSnapshotStore promptSnapshotStore;
     private final AdminContactFavoriteRepository favoriteRepository;
     private final LiveContactService liveContactService;
+    private final ChatStyleProfileRepository styleProfileRepository;
+    private final StyleProfileCuratorService styleProfileCuratorService;
+    private final PolicyResolver policyResolver;
+    private final JsonMapper jsonMapper;
     private final Clock clock;
 
     public AdminContactsController(
@@ -70,6 +85,30 @@ public class AdminContactsController {
                 clockProvider);
     }
 
+    public AdminContactsController(
+            ContactControlService contactControlService,
+            ContactSettingsService contactSettingsService,
+            PolicyOverrideService policyOverrideService,
+            ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider,
+            ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
+            ObjectProvider<AdminContactFavoriteRepository> favoriteRepositoryProvider,
+            ObjectProvider<LiveContactService> liveContactServiceProvider,
+            ObjectProvider<Clock> clockProvider) {
+        this(
+                contactControlService,
+                contactSettingsService,
+                policyOverrideService,
+                honchoPeerIdResolverProvider,
+                promptSnapshotStoreProvider,
+                favoriteRepositoryProvider,
+                liveContactServiceProvider,
+                null,
+                null,
+                null,
+                null,
+                clockProvider);
+    }
+
     @Autowired
     public AdminContactsController(
             ContactControlService contactControlService,
@@ -79,6 +118,10 @@ public class AdminContactsController {
             ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
             ObjectProvider<AdminContactFavoriteRepository> favoriteRepositoryProvider,
             ObjectProvider<LiveContactService> liveContactServiceProvider,
+            ObjectProvider<ChatStyleProfileRepository> styleProfileRepositoryProvider,
+            ObjectProvider<StyleProfileCuratorService> styleProfileCuratorServiceProvider,
+            ObjectProvider<PolicyResolver> policyResolverProvider,
+            ObjectProvider<JsonMapper> jsonMapperProvider,
             ObjectProvider<Clock> clockProvider) {
         this.contactControlService = Objects.requireNonNull(
                 contactControlService, "contactControlService must not be null");
@@ -98,6 +141,18 @@ public class AdminContactsController {
         this.liveContactService = liveContactServiceProvider == null
                 ? null
                 : liveContactServiceProvider.getIfAvailable();
+        this.styleProfileRepository = styleProfileRepositoryProvider == null
+                ? null
+                : styleProfileRepositoryProvider.getIfAvailable();
+        this.styleProfileCuratorService = styleProfileCuratorServiceProvider == null
+                ? null
+                : styleProfileCuratorServiceProvider.getIfAvailable();
+        this.policyResolver = policyResolverProvider == null
+                ? null
+                : policyResolverProvider.getIfAvailable();
+        this.jsonMapper = jsonMapperProvider == null
+                ? JsonMapper.builder().build()
+                : jsonMapperProvider.getIfAvailable(() -> JsonMapper.builder().build());
         this.clock = clockProvider == null
                 ? Clock.systemUTC()
                 : clockProvider.getIfAvailable(Clock::systemUTC);
@@ -168,6 +223,78 @@ public class AdminContactsController {
                 : promptSnapshotStore.findByChatId(chatId);
         return snapshot.map(s -> new ContactPromptResponse(chatId, true, s))
                 .orElseGet(() -> new ContactPromptResponse(chatId, false, null));
+    }
+
+    /**
+     * Read-only inspection of the persisted curated style profile, status, timestamps, and metrics
+     * for {@code chatId} (ADR 0012 §3.6). Never triggers LLM curation or MCP reads.
+     */
+    @GetMapping("/{chatId}/style-profile")
+    public ContactStyleProfileResponse getContactStyleProfile(@PathVariable("chatId") long chatId) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        return buildStyleProfileResponse(chatId);
+    }
+
+    /**
+     * Triggers an async manual style profile curation refresh for {@code chatId}, evicting any active
+     * {@code CacheSession} immediately upon completion (ADR 0012 §3.5–§3.6).
+     */
+    @PostMapping("/{chatId}/style-profile/refresh")
+    public ResponseEntity<ContactStyleProfileResponse> refreshContactStyleProfile(
+            @PathVariable("chatId") long chatId) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        if (styleProfileCuratorService == null) {
+            throw new IllegalStateException("StyleProfileCuratorService is not configured");
+        }
+        ContactSettings settings = contactSettingsService.getOrDefault(chatId);
+        ResolvedPolicy resolvedPolicy = policyResolver == null
+                ? null
+                : policyResolver.resolve(chatId, settings.tags());
+        styleProfileCuratorService.triggerManualRefresh(chatId, resolvedPolicy);
+        return ResponseEntity.accepted().body(buildStyleProfileResponse(chatId));
+    }
+
+    private ContactStyleProfileResponse buildStyleProfileResponse(long chatId) {
+        if (styleProfileRepository == null) {
+            return new ContactStyleProfileResponse(
+                    chatId, false, "none", null, null, 0, null, null, null, false, null);
+        }
+        Optional<ChatStyleProfile> rowOpt = styleProfileRepository.findByChatId(chatId);
+        if (rowOpt.isEmpty()) {
+            return new ContactStyleProfileResponse(
+                    chatId, false, "none", null, null, 0, null, null, null, false, null);
+        }
+        ChatStyleProfile row = rowOpt.get();
+        CuratedStyleProfile curated = parseJsonSafely(row.curatedJson(), CuratedStyleProfile.class);
+        StyleMetrics metrics = parseJsonSafely(row.metricsJson(), StyleMetrics.class);
+        boolean available = curated != null && !curated.excerpts().isEmpty();
+        return new ContactStyleProfileResponse(
+                chatId,
+                available,
+                row.status(),
+                curated,
+                metrics,
+                row.sourceSampleTurns(),
+                row.sourceLatestMsgId(),
+                row.curatedModel(),
+                row.curatedAt(),
+                row.pinned(),
+                row.updatedAt());
+    }
+
+    private <T> T parseJsonSafely(String raw, Class<T> type) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return jsonMapper.readValue(raw, type);
+        } catch (JacksonException ex) {
+            return null;
+        }
     }
 
     @PatchMapping("/{chatId}")
@@ -266,4 +393,18 @@ public class AdminContactsController {
             @JsonProperty("chat_id") long chatId,
             @JsonProperty("available") boolean available,
             @JsonProperty("snapshot") LastPromptSnapshot snapshot) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ContactStyleProfileResponse(
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("available") boolean available,
+            @JsonProperty("status") String status,
+            @JsonProperty("curated") CuratedStyleProfile curated,
+            @JsonProperty("metrics") StyleMetrics metrics,
+            @JsonProperty("source_sample_turns") int sourceSampleTurns,
+            @JsonProperty("source_latest_msg_id") Long sourceLatestMsgId,
+            @JsonProperty("curated_model") String curatedModel,
+            @JsonProperty("curated_at") Instant curatedAt,
+            @JsonProperty("pinned") boolean pinned,
+            @JsonProperty("updated_at") Instant updatedAt) {}
 }

@@ -25,8 +25,17 @@ public interface TgCadenceReadOnlyOperations {
         return Optional.empty();
     }
 
-    default Optional<StyleProfile> getStyleProfile(long chatId, Integer maxSamples) {
+    default Optional<StyleProfile> getStyleProfile(long chatId, Integer maxCandidates) {
         return getStyleProfile(chatId);
+    }
+
+    /**
+     * Fetches Cadence Protocol {@code v1.7} {@code get_style_profile} with optional lookback,
+     * candidate pool cap, and prompt-gap bound (ADR 0012 §2).
+     */
+    default Optional<StyleProfile> getStyleProfile(
+            long chatId, Integer lookbackDays, Integer maxCandidates, Integer maxPromptGapSec) {
+        return getStyleProfile(chatId, maxCandidates);
     }
 
     default PacingHistoryResponse getPacingHistory() {

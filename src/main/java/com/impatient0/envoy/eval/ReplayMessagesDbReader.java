@@ -4,8 +4,11 @@ import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.policy.PolicyMode;
+import com.impatient0.envoy.runner.ResolvedStyleProfile;
+import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader.Filter;
+import com.impatient0.envoy.state.ChatStyleProfile;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.PolicyOverride;
 import java.nio.file.Files;
@@ -213,7 +216,11 @@ public final class ReplayMessagesDbReader {
         List<ContactHistory> contacts = contactsById.values().stream()
                 .map(ContactBuilder::build)
                 .toList();
-        return new ReplayDataset(contacts, totalMessages, envoyOverlay.policyOverrides());
+        return new ReplayDataset(
+                contacts,
+                totalMessages,
+                envoyOverlay.policyOverrides(),
+                envoyOverlay.curatedStyleProfiles());
     }
 
     private EnvoyOverlay loadEnvoyOverlay(Path envoyDbPath) throws SQLException {
@@ -228,6 +235,7 @@ public final class ReplayMessagesDbReader {
         Map<Long, EnvoyChatSettings> settings = new LinkedHashMap<>();
         List<PolicyOverride> policyOverrides = List.of();
         Map<Long, Map<Long, MediaArtifact>> artifactsByChat = new LinkedHashMap<>();
+        Map<Long, ResolvedStyleProfile> curatedStyleProfiles = new LinkedHashMap<>();
 
         try (Connection conn = DriverManager.getConnection(jdbcUrl, config.toProperties())) {
             Set<String> tables = readTableNames(conn);
@@ -288,10 +296,38 @@ public final class ReplayMessagesDbReader {
                     }
                 }
             }
+            if (tables.contains("chat_style_profiles")) {
+                try (PreparedStatement stmt = conn.prepareStatement("""
+                        SELECT chat_id, curated_json, metrics_json, status,
+                               source_sample_turns, source_latest_msg_id,
+                               curated_model, curated_at, pinned, updated_at
+                        FROM chat_style_profiles
+                        ORDER BY chat_id ASC
+                        """);
+                        ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        long chatId = rs.getLong("chat_id");
+                        ChatStyleProfile row = new ChatStyleProfile(
+                                chatId,
+                                rs.getString("curated_json"),
+                                rs.getString("metrics_json"),
+                                rs.getString("status"),
+                                rs.getInt("source_sample_turns"),
+                                getNullableLong(rs, "source_latest_msg_id"),
+                                rs.getString("curated_model"),
+                                parseInstant(rs.getString("curated_at")),
+                                rs.getInt("pinned") != 0,
+                                parseInstant(rs.getString("updated_at")));
+                        StyleProfileCuratorService.parsePersistedResolvedProfile(row, jsonMapper)
+                                .ifPresent(resolved -> curatedStyleProfiles.put(chatId, resolved));
+                    }
+                }
+            }
         }
         Map<Long, PolicyMode> chatModeOverrides =
                 MessagesDbTraceReader.extractChatModeOverrides(policyOverrides, jsonMapper);
-        return new EnvoyOverlay(settings, policyOverrides, chatModeOverrides, artifactsByChat);
+        return new EnvoyOverlay(
+                settings, policyOverrides, chatModeOverrides, artifactsByChat, curatedStyleProfiles);
     }
 
     private static Set<String> readTableColumns(Connection conn, String tableName) throws SQLException {
@@ -441,15 +477,24 @@ public final class ReplayMessagesDbReader {
     public record ReplayDataset(
             List<ContactHistory> contacts,
             int totalMessages,
-            List<PolicyOverride> policyOverrides) {
+            List<PolicyOverride> policyOverrides,
+            Map<Long, ResolvedStyleProfile> curatedStyleProfiles) {
 
         public ReplayDataset(List<ContactHistory> contacts, int totalMessages) {
-            this(contacts, totalMessages, List.of());
+            this(contacts, totalMessages, List.of(), Map.of());
+        }
+
+        public ReplayDataset(
+                List<ContactHistory> contacts,
+                int totalMessages,
+                List<PolicyOverride> policyOverrides) {
+            this(contacts, totalMessages, policyOverrides, Map.of());
         }
 
         public ReplayDataset {
             contacts = contacts == null ? List.of() : List.copyOf(contacts);
             policyOverrides = policyOverrides == null ? List.of() : List.copyOf(policyOverrides);
+            curatedStyleProfiles = curatedStyleProfiles == null ? Map.of() : Map.copyOf(curatedStyleProfiles);
         }
     }
 
@@ -459,9 +504,10 @@ public final class ReplayMessagesDbReader {
             Map<Long, EnvoyChatSettings> chatSettings,
             List<PolicyOverride> policyOverrides,
             Map<Long, PolicyMode> chatModeOverrides,
-            Map<Long, Map<Long, MediaArtifact>> mediaArtifactsByChat) {
+            Map<Long, Map<Long, MediaArtifact>> mediaArtifactsByChat,
+            Map<Long, ResolvedStyleProfile> curatedStyleProfiles) {
         static EnvoyOverlay empty() {
-            return new EnvoyOverlay(Map.of(), List.of(), Map.of(), Map.of());
+            return new EnvoyOverlay(Map.of(), List.of(), Map.of(), Map.of(), Map.of());
         }
     }
 

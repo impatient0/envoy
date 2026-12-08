@@ -23,8 +23,10 @@ import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.SearchChatHistoryResponse;
+import com.impatient0.envoy.mcp.StyleCandidateMessage;
+import com.impatient0.envoy.mcp.StyleCandidateSnippet;
+import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.mcp.StyleProfile;
-import com.impatient0.envoy.mcp.StyleSampleTurn;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
 import com.impatient0.envoy.media.JailedDocumentStore;
 import com.impatient0.envoy.media.WebSearchClient;
@@ -232,10 +234,16 @@ class DialogTurnWakeIntegrationTest {
                 chatId,
                 Optional.of(new StyleProfile(
                         6,
-                        List.of("warm", "lowercase"),
+                        51L,
                         List.of("🙌"),
                         List.of(),
-                        List.of(new StyleSampleTurn("morning", List.of("gm!"))))));
+                        new StyleMetrics(1.5, 10, 0.9, 0.0, 0.1, 0.0, 0.0),
+                        List.of(new StyleCandidateSnippet(
+                                "s1",
+                                "reply",
+                                List.of(
+                                        new StyleCandidateMessage(50L, "peer", 1_764_310_000L, "morning", null, null, null, List.of()),
+                                        new StyleCandidateMessage(51L, "owner", 1_764_310_010L, "gm!", null, null, null, List.of())))))));
         fakeDialog.nextReadChat = new ReadChatResponse(
                 chatId,
                 "Alice",
@@ -282,8 +290,7 @@ class DialogTurnWakeIntegrationTest {
         assertThat(llmReq.get("tools").toString()).doesNotContain("\"recall_memory\"");
         assertThat(llmReq.get("messages").get(0).get("content").get(1).get("text").asString())
                 .contains("## Owner's Writing Style in This Chat (Imitate This Voice)")
-                .contains("- The owner: warm")
-                .contains("- The owner: lowercase")
+                .contains("Observed baseline (6 authentic owner turns):")
                 .contains("gm!");
     }
 

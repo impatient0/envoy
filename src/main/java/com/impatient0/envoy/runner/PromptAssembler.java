@@ -6,14 +6,16 @@ import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
+import com.impatient0.envoy.mcp.StyleCandidateMessage;
+import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.mcp.StyleProfile;
-import com.impatient0.envoy.mcp.StyleSampleTurn;
 import com.impatient0.envoy.policy.PolicyOverrideService.InstructionOriginGroup;
 import com.impatient0.envoy.policy.PolicyOverrideService.PolicyOrigin;
 import com.impatient0.envoy.policy.PolicyOverrideService.PromptPolicyOrigins;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.OriginSource;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.TextSpan;
+import com.impatient0.envoy.state.CuratedStyleExcerpt;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
@@ -69,6 +71,8 @@ public final class PromptAssembler {
             "runtime:chat_context", "envoy.db · chat_settings + tg-cadence", "runtime");
     private static final OriginSource SRC_STYLE_PROFILE = new OriginSource(
             "runtime:style_profile", "tg-cadence · get_style_profile", "runtime");
+    private static final OriginSource SRC_CURATED_STYLE_PROFILE = new OriginSource(
+            "runtime:style_profile_curated", "envoy.db · chat_style_profiles (curated)", "runtime");
     private static final OriginSource SRC_HONCHO_MEMORY = new OriginSource(
             "runtime:honcho_tier2", "Honcho · Tier 2 memory", "runtime");
     private static final OriginSource SRC_DIRECTIVES = new OriginSource(
@@ -131,7 +135,7 @@ public final class PromptAssembler {
 
     /**
      * Block 2 — Session-pinned per-chat prefix with active shaped toolpack names so unactionable
-     * style descriptors (such as sticker habits without {@code send_sticker}) are omitted (ADR 0003 §1, ADR 0012 §1).
+     * style habits (such as sticker habits without {@code send_sticker}) are omitted (ADR 0003 §1, ADR 0012 §1).
      */
     public String buildBlock2(
             long chatId,
@@ -148,6 +152,30 @@ public final class PromptAssembler {
                 username,
                 policy,
                 frozenStyleProfile,
+                memorySnapshot,
+                activeDirectives,
+                null,
+                activeToolNames).text();
+    }
+
+    /**
+     * Block 2 using the unified {@link ResolvedStyleProfile} view (curated or mechanical fallback; ADR 0012 §3.4).
+     */
+    public String buildBlock2Resolved(
+            long chatId,
+            String displayName,
+            String username,
+            ResolvedPolicy policy,
+            ResolvedStyleProfile resolvedStyleProfile,
+            ContactMemorySnapshot memorySnapshot,
+            List<Directive> activeDirectives,
+            Collection<String> activeToolNames) {
+        return buildBlock2ResolvedWithSpans(
+                chatId,
+                displayName,
+                username,
+                policy,
+                resolvedStyleProfile,
                 memorySnapshot,
                 activeDirectives,
                 null,
@@ -191,6 +219,34 @@ public final class PromptAssembler {
             List<Directive> activeDirectives,
             PromptPolicyOrigins policyOrigins,
             Collection<String> activeToolNames) {
+        ResolvedStyleProfile resolved = ResolvedStyleProfile.fromMechanical(
+                frozenStyleProfile, policy.styleSampleTurns());
+        return buildBlock2ResolvedWithSpans(
+                chatId,
+                displayName,
+                username,
+                policy,
+                resolved,
+                memorySnapshot,
+                activeDirectives,
+                policyOrigins,
+                activeToolNames);
+    }
+
+    /**
+     * Unified Block 2 renderer with parallel turn-time origin-trace spans supporting both curated
+     * {@code chat_style_profiles} and mechanical {@code v1.7} fallback (ADR 0007 §7, ADR 0012 §1, §3.4).
+     */
+    public AssembledBlock buildBlock2ResolvedWithSpans(
+            long chatId,
+            String displayName,
+            String username,
+            ResolvedPolicy policy,
+            ResolvedStyleProfile resolvedStyleProfile,
+            ContactMemorySnapshot memorySnapshot,
+            List<Directive> activeDirectives,
+            PromptPolicyOrigins policyOrigins,
+            Collection<String> activeToolNames) {
         Objects.requireNonNull(policy, "policy must not be null");
         PromptPolicyOrigins effectiveOrigins =
                 policyOrigins != null ? policyOrigins : PromptPolicyOrigins.fromBaseline(policy);
@@ -223,39 +279,15 @@ public final class PromptAssembler {
         sources.put(modeSrc.sourceId(), modeSrc);
         spans.add(new TextSpan(modeLine, modeSrc.sourceId()));
 
-        // ADR 0012 §1: explicitly separate owner voice guidance from peer metadata/memory and omit unactionable sticker descriptors.
+        // ADR 0012 §1, §3.4: unified Block 2 style renderer (curated or mechanical v1.7 fallback),
+        // omitting unactionable sticker habits whenever send_sticker is absent from the shaped toolpack.
         boolean hasStickerTool = activeToolNames != null && activeToolNames.contains("send_sticker");
         StringBuilder styleSb = new StringBuilder();
         styleSb.append("## Owner's Writing Style in This Chat (Imitate This Voice)\n");
         OriginSource styleSrc;
-        if (frozenStyleProfile != null) {
-            styleSrc = SRC_STYLE_PROFILE;
-            styleSb.append("Sampled authentic owner turns: ").append(frozenStyleProfile.sampleSizeTurns()).append('\n');
-            List<String> filteredDescriptors = filterStyleDescriptors(frozenStyleProfile.descriptors(), hasStickerTool);
-            if (!filteredDescriptors.isEmpty()) {
-                styleSb.append("Observed habits of the owner:\n");
-                for (String descriptor : filteredDescriptors) {
-                    styleSb.append(formatOwnerDescriptorBullet(descriptor)).append('\n');
-                }
-            }
-            if (!frozenStyleProfile.topReactions().isEmpty()) {
-                styleSb.append("Top reactions: ").append(String.join(" ", frozenStyleProfile.topReactions())).append('\n');
-            }
-            if (!frozenStyleProfile.sampleTurns().isEmpty()) {
-                styleSb.append("Authentic micro-pair examples:\n");
-                for (StyleSampleTurn sample : frozenStyleProfile.sampleTurns()) {
-                    if (sample == null) {
-                        continue;
-                    }
-                    // ADR 0012 §1: render unprompted owner turns cleanly; never emit `- Peer: ""`.
-                    if (sample.peerPrompt() == null || sample.peerPrompt().isBlank()) {
-                        styleSb.append("- [Owner initiated]\n");
-                    } else {
-                        styleSb.append("- Peer: \"").append(sanitizeInline(sample.peerPrompt())).append("\"\n");
-                    }
-                    styleSb.append("  Owner: ").append(formatBubblesInline(sample.ownerBubbles())).append('\n');
-                }
-            }
+        if (resolvedStyleProfile != null) {
+            styleSrc = resolvedStyleProfile.curated() ? SRC_CURATED_STYLE_PROFILE : SRC_STYLE_PROFILE;
+            renderUnifiedStyleSection(styleSb, resolvedStyleProfile, hasStickerTool);
         } else if (!policy.coldStartVoiceNotes().isEmpty()) {
             styleSrc = toOriginSource(effectiveOrigins.fieldOrigins().get("cold_start_voice_notes"), policy);
             styleSb.append("(No prior owner sample turns available; cold-start fallback voice notes:)\n");
@@ -804,17 +836,142 @@ public final class PromptAssembler {
         return minutes + "m";
     }
 
-    private static List<String> filterStyleDescriptors(List<String> descriptors, boolean hasStickerTool) {
-        if (descriptors == null || descriptors.isEmpty()) {
+    private static final List<String> CANONICAL_SLOT_ORDER = List.of(
+            "multi_bubble_reply",
+            "reply",
+            "owner_opener",
+            "quote_reply",
+            "concise_or_reaction");
+
+    private static void renderUnifiedStyleSection(
+            StringBuilder styleSb, ResolvedStyleProfile style, boolean hasStickerTool) {
+        // (a) 1-line factual baseline formatted from StyleMetrics (omitting sticker habits when !hasStickerTool).
+        StyleMetrics metrics = style.metrics();
+        if (metrics != null) {
+            styleSb.append(formatMetricsBaselineLine(style.sampleSizeTurns(), metrics, hasStickerTool)).append('\n');
+        } else {
+            styleSb.append("Sampled authentic owner turns: ").append(style.sampleSizeTurns()).append('\n');
+        }
+        if (!style.topReactions().isEmpty()) {
+            styleSb.append("Top reactions: ").append(String.join(" ", style.topReactions())).append('\n');
+        }
+        if (!style.topEmojis().isEmpty()) {
+            styleSb.append("Top emojis: ").append(String.join(" ", style.topEmojis())).append('\n');
+        }
+
+        // (b) Curated pragmatic_notes bullets (when present), filtering unactionable sticker habits.
+        List<String> filteredNotes = filterPragmaticNotes(style.pragmaticNotes(), hasStickerTool);
+        if (!filteredNotes.isEmpty()) {
+            styleSb.append("Voice & pragmatic notes:\n");
+            for (String note : filteredNotes) {
+                styleSb.append(formatOwnerNoteBullet(note)).append('\n');
+            }
+        }
+
+        // (c) Reconstructed verbatim excerpts grouped by slot with (reply to #...) and reaction markers intact.
+        if (!style.excerpts().isEmpty()) {
+            Map<String, List<CuratedStyleExcerpt>> grouped = groupExcerptsBySlot(style.excerpts());
+            if (!grouped.isEmpty()) {
+                styleSb.append("Verbatim style excerpts:\n");
+                for (Map.Entry<String, List<CuratedStyleExcerpt>> entry : grouped.entrySet()) {
+                    styleSb.append("[").append(entry.getKey()).append("]\n");
+                    for (CuratedStyleExcerpt excerpt : entry.getValue()) {
+                        renderExcerpt(styleSb, excerpt);
+                    }
+                }
+            }
+        }
+    }
+
+    static String formatMetricsBaselineLine(
+            int sampleSizeTurns, StyleMetrics m, boolean hasStickerTool) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(
+                Locale.ROOT,
+                "Observed baseline (%d authentic owner turns): %.2f bubbles/turn, median %.0f chars/bubble, %d%% lowercase, %d%% trailing periods, %d%% emoji rate",
+                sampleSizeTurns,
+                m.meanBubbles(),
+                m.medianBubbleChars(),
+                Math.round(m.lowercaseFrac() * 100.0),
+                Math.round(m.trailingPeriodFrac() * 100.0),
+                Math.round(m.emojiRate() * 100.0)));
+        if (hasStickerTool) {
+            sb.append(String.format(Locale.ROOT, ", %d%% stickers", Math.round(m.stickerShare() * 100.0)));
+        }
+        sb.append(String.format(Locale.ROOT, ", %d%% reaction rate.", Math.round(m.reactionRate() * 100.0)));
+        return sb.toString();
+    }
+
+    private static Map<String, List<CuratedStyleExcerpt>> groupExcerptsBySlot(List<CuratedStyleExcerpt> excerpts) {
+        Map<String, List<CuratedStyleExcerpt>> raw = new LinkedHashMap<>();
+        for (CuratedStyleExcerpt excerpt : excerpts) {
+            if (excerpt == null || excerpt.messages().isEmpty()) {
+                continue;
+            }
+            String slot = (excerpt.slot() == null || excerpt.slot().isBlank())
+                    ? "reply"
+                    : excerpt.slot().strip();
+            raw.computeIfAbsent(slot, ignored -> new ArrayList<>()).add(excerpt);
+        }
+        Map<String, List<CuratedStyleExcerpt>> ordered = new LinkedHashMap<>();
+        for (String canonical : CANONICAL_SLOT_ORDER) {
+            List<CuratedStyleExcerpt> items = raw.remove(canonical);
+            if (items != null && !items.isEmpty()) {
+                ordered.put(canonical, items);
+            }
+        }
+        ordered.putAll(raw);
+        return ordered;
+    }
+
+    private static void renderExcerpt(StringBuilder styleSb, CuratedStyleExcerpt excerpt) {
+        List<StyleCandidateMessage> msgs = excerpt.messages();
+        if (msgs.isEmpty()) {
+            return;
+        }
+        boolean startsWithOwner = "owner".equalsIgnoreCase(msgs.getFirst().role());
+        if (startsWithOwner) {
+            // ADR 0012 §1: render unprompted owner turns cleanly; never emit `- Peer: ""`.
+            styleSb.append("- [Owner initiated]\n");
+        } else {
+            styleSb.append("- Exchange:\n");
+        }
+        for (StyleCandidateMessage msg : msgs) {
+            styleSb.append("  [#").append(msg.msgId()).append("] ");
+            styleSb.append("owner".equalsIgnoreCase(msg.role()) ? "owner (human): " : "peer: ");
+            if (msg.replyToMsgId() != null) {
+                styleSb.append("(reply to #").append(msg.replyToMsgId()).append(") ");
+            }
+            if (msg.mediaType() != null && !msg.mediaType().isBlank()) {
+                styleSb.append("[media: ").append(msg.mediaType());
+                if (msg.stickerEmoji() != null && !msg.stickerEmoji().isBlank()) {
+                    styleSb.append(' ').append(msg.stickerEmoji());
+                }
+                styleSb.append("] ");
+            }
+            if (msg.text() != null && !msg.text().isEmpty()) {
+                styleSb.append(msg.text());
+            } else if (msg.mediaType() == null || msg.mediaType().isBlank()) {
+                styleSb.append("[empty]");
+            }
+            if (!msg.reactions().isEmpty()) {
+                styleSb.append(" [reactions: ").append(formatReactions(msg.reactions())).append(']');
+            }
+            styleSb.append('\n');
+        }
+    }
+
+    private static List<String> filterPragmaticNotes(List<String> notes, boolean hasStickerTool) {
+        if (notes == null || notes.isEmpty()) {
             return List.of();
         }
         List<String> filtered = new ArrayList<>();
-        for (String raw : descriptors) {
+        for (String raw : notes) {
             if (raw == null || raw.isBlank()) {
                 continue;
             }
             String trimmed = raw.strip();
-            // ADR 0012 §1: omit unactionable sticker descriptors whenever send_sticker is absent from the shaped toolpack.
+            // ADR 0012 §1: omit unactionable sticker notes whenever send_sticker is absent from the shaped toolpack.
             if (!hasStickerTool && trimmed.toLowerCase(Locale.ROOT).contains("sticker")) {
                 continue;
             }
@@ -823,11 +980,14 @@ public final class PromptAssembler {
         return filtered;
     }
 
-    private static String formatOwnerDescriptorBullet(String descriptor) {
-        if (descriptor.toLowerCase(Locale.ROOT).contains("the owner")) {
-            return "- " + descriptor;
+    private static String formatOwnerNoteBullet(String note) {
+        if (note.startsWith("- ")) {
+            note = note.substring(2).strip();
         }
-        return "- The owner: " + descriptor;
+        if (note.toLowerCase(Locale.ROOT).contains("the owner")) {
+            return "- " + note;
+        }
+        return "- The owner: " + note;
     }
 
     private static String sanitizeInline(String text) {

@@ -197,11 +197,15 @@ class TgCadenceCrossSdkLoopbackTest {
         assertThat(roAlice.lastHumanMessageAt()).isNotNull().isPositive();
         assertThat(roAlice.messages()).extracting(MessageRecord::msgId).contains(10L, 11L, 12L);
 
-        // Cold-start unknown chat returns Optional.empty(), seeded chat returns stratified StyleProfile bounded by maxSamples.
+        // Cold-start unknown chat returns Optional.empty(), seeded chat returns stratified v1.7 StyleProfile bounded by maxCandidates.
         assertThat(readOnlyClient.getStyleProfile(555_555L, 3)).isEmpty();
         StyleProfile aliceStyle = readOnlyClient.getStyleProfile(101L, 3).orElseThrow();
         assertThat(aliceStyle.sampleSizeTurns()).isGreaterThanOrEqualTo(3);
-        assertThat(aliceStyle.sampleTurns()).isNotEmpty().hasSizeLessThanOrEqualTo(3);
+        assertThat(aliceStyle.latestOwnerMsgId()).isNotNull().isPositive();
+        assertThat(aliceStyle.metrics()).isNotNull();
+        assertThat(aliceStyle.candidates()).isNotEmpty().hasSizeLessThanOrEqualTo(3);
+        assertThat(aliceStyle.candidates().getFirst().snippetId()).isNotBlank();
+        assertThat(aliceStyle.candidates().getFirst().messages()).isNotEmpty();
 
         // ADR 0008 §2 / Cadence Protocol v1.4 §4.2: get_pacing_history omits denylisted 404 without oracle,
         // returns non-plaintext chronological metadata, and truncates newest-first while sorting ascending.

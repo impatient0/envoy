@@ -82,6 +82,7 @@ class StateRepositoriesIntegrationTest {
         assertThat(tables).containsExactly(
                 "admin_contact_favorites",
                 "chat_settings",
+                "chat_style_profiles",
                 "directives",
                 "honcho_watermarks",
                 "media_artifacts",

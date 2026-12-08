@@ -30,8 +30,10 @@ import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.SearchChatHistoryResponse;
+import com.impatient0.envoy.mcp.StyleCandidateMessage;
+import com.impatient0.envoy.mcp.StyleCandidateSnippet;
+import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.mcp.StyleProfile;
-import com.impatient0.envoy.mcp.StyleSampleTurn;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
 import com.impatient0.envoy.mcp.TgCadenceToolException;
 import com.impatient0.envoy.mcp.WritePolicyReason;
@@ -594,8 +596,17 @@ class DialogTurnRunnerFocusPacingTest {
             this.lastStyleChatId = chatId;
             this.lastStyleMaxSamples = maxSamples;
             return Optional.of(new StyleProfile(
-                    10, List.of("en"), List.of("casual"), List.of(),
-                    List.of(new StyleSampleTurn("hey", List.of("yo")))));
+                    10,
+                    2L,
+                    List.of("casual"),
+                    List.of(),
+                    new StyleMetrics(1.0, 2, 1.0, 0.0, 0.0, 0.0, 0.0),
+                    List.of(new StyleCandidateSnippet(
+                            "s1",
+                            "reply",
+                            List.of(
+                                    new StyleCandidateMessage(1L, "peer", 1_764_310_000L, "hey", null, null, null, List.of()),
+                                    new StyleCandidateMessage(2L, "owner", 1_764_310_010L, "yo", null, null, null, List.of()))))));
         }
     }
 

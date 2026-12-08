@@ -57,6 +57,15 @@ defaults:
       low: 0.25
       normal: 0.65
       high: 0.90
+  style_curator:
+    model: ""
+    reasoning_effort: low
+    timeout: 30s
+    max_candidate_snippets: 40
+    max_prompt_gap_sec: 1800
+    target_excerpts: 8
+    refresh_min_new_turns: 25
+    refresh_interval: 14d
   recent_in_chat_window: 10s
   style_sample_turns: 8
   stt_model: google/gemini-3-flash-preview

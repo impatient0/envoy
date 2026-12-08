@@ -80,20 +80,35 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
 
     @Override
     public Optional<StyleProfile> getStyleProfile(long chatId) {
-        return getStyleProfile(chatId, null);
+        return getStyleProfile(chatId, null, null, null);
     }
 
     @Override
-    public Optional<StyleProfile> getStyleProfile(long chatId, Integer maxSamples) {
+    public Optional<StyleProfile> getStyleProfile(long chatId, Integer maxCandidates) {
+        return getStyleProfile(chatId, null, maxCandidates, null);
+    }
+
+    @Override
+    public Optional<StyleProfile> getStyleProfile(
+            long chatId, Integer lookbackDays, Integer maxCandidates, Integer maxPromptGapSec) {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chatId must be positive");
         }
-        if (maxSamples != null && maxSamples <= 0) {
-            throw new IllegalArgumentException("maxSamples must be positive");
+        // Cadence Protocol v1.7 §4.2: enforce documented parameter bounds fail-fast on the client.
+        if (lookbackDays != null && (lookbackDays < 1 || lookbackDays > 365)) {
+            throw new IllegalArgumentException("lookbackDays must be in [1, 365]");
+        }
+        if (maxCandidates != null && (maxCandidates < 1 || maxCandidates > 100)) {
+            throw new IllegalArgumentException("maxCandidates must be in [1, 100]");
+        }
+        if (maxPromptGapSec != null && (maxPromptGapSec < 60 || maxPromptGapSec > 86400)) {
+            throw new IllegalArgumentException("maxPromptGapSec must be in [60, 86400]");
         }
         Map<String, Object> args = new HashMap<>();
         args.put("chat_id", chatId);
-        putIfNonNull(args, "max_samples", maxSamples);
+        putIfNonNull(args, "lookback_days", lookbackDays);
+        putIfNonNull(args, "max_candidates", maxCandidates);
+        putIfNonNull(args, "max_prompt_gap_sec", maxPromptGapSec);
         return session.executeWithStaleSessionRetry(
                 "get_style_profile",
                 client -> McpTransportSupport.callOptionalTool(

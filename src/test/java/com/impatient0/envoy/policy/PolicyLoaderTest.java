@@ -805,6 +805,50 @@ class PolicyLoaderTest {
                 .hasMessageContaining("outgoing_message");
     }
 
+    @Test
+    void loadsStyleCuratorDefaultsRoundTripsYamlAndValidatesBounds() throws Exception {
+        PolicyCatalog repoCatalog = loader.load(Path.of("config/policies.yaml"));
+        PolicyCatalog.Defaults.StyleCurator sc = repoCatalog.defaults().styleCurator();
+        assertThat(sc.model()).isEmpty();
+        assertThat(sc.reasoningEffort()).isEqualTo(ReasoningEffort.LOW);
+        assertThat(sc.timeout()).isEqualTo(Duration.ofSeconds(30));
+        assertThat(sc.maxCandidateSnippets()).isEqualTo(40);
+        assertThat(sc.maxPromptGapSec()).isEqualTo(1800);
+        assertThat(sc.targetExcerpts()).isEqualTo(8);
+        assertThat(sc.refreshMinNewTurns()).isEqualTo(25);
+        assertThat(sc.refreshInterval()).isEqualTo(Duration.ofDays(14));
+
+        String customYaml = """
+                defaults:
+                  style_curator:
+                    model: anthropic/claude-sonnet-5.5
+                    reasoning_effort: medium
+                    timeout: 45s
+                    max_candidate_snippets: 50
+                    max_prompt_gap_sec: 3600
+                    target_excerpts: 6
+                    refresh_min_new_turns: 15
+                    refresh_interval: 7d
+                """ + baselineYaml();
+        PolicyCatalog loaded = loader.loadYaml(customYaml);
+        String serialized = new PolicyYamlSerializer().toYaml(loaded);
+        PolicyCatalog roundTripped = loader.loadYaml(serialized);
+        assertThat(roundTripped.defaults().styleCurator()).isEqualTo(loaded.defaults().styleCurator());
+
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  style_curator:\n    max_candidate_snippets: 101\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("max_candidate_snippets");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  style_curator:\n    max_prompt_gap_sec: 30\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("max_prompt_gap_sec");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  style_curator:\n    target_excerpts: 0\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("target_excerpts");
+    }
+
     private static String baselineYaml() {
         return """
                 toolpacks:

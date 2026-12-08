@@ -133,6 +133,23 @@ public final class PolicyOverrideSchema {
                 "Typing patience (0..1) used when the classifier predicts normal patience.");
         register(defaults, "semantic_classifier.patience_values.high", FieldType.DOUBLE,
                 "Typing patience (0..1) used when the classifier predicts high patience.");
+        // ADR 0012 §3.2: global async LLM Style Curator configuration (blank model disables curation).
+        register(defaults, "style_curator.model", FieldType.STRING_ALLOW_BLANK,
+                "LLM model slug for async per-chat style curation (blank disables, 'same' inherits contact model).");
+        register(defaults, "style_curator.reasoning_effort", FieldType.REASONING_EFFORT,
+                "Reasoning effort forwarded to the style curator LLM.");
+        register(defaults, "style_curator.timeout", FieldType.DURATION,
+                "HTTP request timeout for async style curator LLM calls.");
+        register(defaults, "style_curator.max_candidate_snippets", FieldType.INTEGER,
+                "Maximum number of gap-bounded candidate snippets requested from get_style_profile (1..100).");
+        register(defaults, "style_curator.max_prompt_gap_sec", FieldType.INTEGER,
+                "Maximum peer-to-owner silence gap in seconds when pairing candidate prompts (60..86400).");
+        register(defaults, "style_curator.target_excerpts", FieldType.INTEGER,
+                "Maximum number of verbatim curated excerpts retained per chat.");
+        register(defaults, "style_curator.refresh_min_new_turns", FieldType.INTEGER,
+                "Minimum new authentic owner turns required before re-running style curation after refresh_interval.");
+        register(defaults, "style_curator.refresh_interval", FieldType.DURATION,
+                "Minimum interval between automatic background style curation refreshes.");
         register(defaults, "recent_in_chat_window", FieldType.DURATION,
                 "Window after last activity during which the peer is still considered recently in-chat.");
         register(defaults, "style_sample_turns", FieldType.INTEGER,
