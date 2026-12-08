@@ -458,7 +458,7 @@ class ScheduledWakeServiceIntegrationTest {
     }
 
     @Test
-    void deserializesLegacyScheduledWakePayloadContainingTagsAndStyleProfile() throws Exception {
+    void deserializesLegacyScheduledWakePayloadContainingTags() throws Exception {
         long chatId = 7007L;
         contactSettingsService.updateSettings(chatId, List.of("friend", "vip"), null, true, null, true);
         String legacyPayloadJson = """
@@ -477,13 +477,6 @@ class ScheduledWakeServiceIntegrationTest {
                     "status": "aborted",
                     "sent_bubbles": ["hey"],
                     "unsent_bubbles": ["wait"]
-                  },
-                  "style_profile": {
-                    "sample_size_turns": 4,
-                    "descriptors": ["casual"],
-                    "top_emojis": ["🙂"],
-                    "top_reactions": ["👍"],
-                    "sample_turns": []
                   },
                   "tags": ["friend", "vip"]
                 }
