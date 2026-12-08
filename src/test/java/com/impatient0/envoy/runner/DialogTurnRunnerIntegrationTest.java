@@ -27,8 +27,10 @@ import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.SearchChatHistoryResponse;
 import com.impatient0.envoy.mcp.SearchMatch;
+import com.impatient0.envoy.mcp.StyleCandidateMessage;
+import com.impatient0.envoy.mcp.StyleCandidateSnippet;
+import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.mcp.StyleProfile;
-import com.impatient0.envoy.mcp.StyleSampleTurn;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
 import com.impatient0.envoy.mcp.TgCadenceToolException;
 import com.impatient0.envoy.mcp.WritePolicyReason;
@@ -261,10 +263,28 @@ class DialogTurnRunnerIntegrationTest {
                 clock.instant(), clock.instant(), null));
 
         StyleProfile styleV1 = new StyleProfile(
-                12, List.of("casual lowercase"), List.of("😅"), List.of("👍"),
-                List.of(new StyleSampleTurn("u free?", List.of("yeah", "wbu"))));
+                12,
+                52L,
+                List.of("😅"),
+                List.of("👍"),
+                new StyleMetrics(2.0, 8, 1.0, 0.0, 0.1, 0.0, 0.2),
+                List.of(new StyleCandidateSnippet(
+                        "s1",
+                        "reply",
+                        List.of(
+                                new StyleCandidateMessage(50L, "peer", 1_764_310_000L, "u free?", null, null, null, List.of()),
+                                new StyleCandidateMessage(51L, "owner", 1_764_310_010L, "yeah", null, null, null, List.of()),
+                                new StyleCandidateMessage(52L, "owner", 1_764_310_012L, "wbu", null, null, null, List.of())))));
         StyleProfile styleV2ShouldBeIgnored = new StyleProfile(
-                20, List.of("FORMAL UPPERCASE"), List.of(), List.of(), List.of());
+                20,
+                99L,
+                List.of(),
+                List.of(),
+                new StyleMetrics(1.0, 16, 0.0, 1.0, 0.0, 0.0, 0.0),
+                List.of(new StyleCandidateSnippet(
+                        "s2",
+                        "owner_initiated",
+                        List.of(new StyleCandidateMessage(99L, "owner", 1_764_315_000L, "FORMAL UPPERCASE", null, null, null, List.of())))));
         stubbedStyles.put(chatId, styleV1);
 
         AbortedDraftSummary abort = new AbortedDraftSummary(
@@ -295,7 +315,7 @@ class DialogTurnRunnerIntegrationTest {
         assertThat(turn1Snap.terminalAction()).isEqualTo("send_message");
         assertThat(turn1Snap.toolRounds()).isEqualTo(1);
         assertThat(turn1Snap.toolNames()).contains("send_message", "read_chat");
-        assertThat(turn1Snap.block2().text()).contains("casual lowercase").contains("dir-1");
+        assertThat(turn1Snap.block2().text()).contains("12 authentic owner turns").contains("u free?").contains("dir-1");
         assertThat(turn1Snap.block3().messageCount()).isPositive();
         assertThat(turn1Snap.block4().text()).contains("job-abort-1");
         assertThat(turn1Snap.block4().cached()).isFalse();
@@ -332,7 +352,7 @@ class DialogTurnRunnerIntegrationTest {
         assertThat(req2.get("messages").get(0)).isEqualTo(req1.get("messages").get(0));
         assertThat(req1.get("tools").toString()).doesNotContain("\"recall_memory\"");
         String block2Text = req2.get("messages").get(0).get("content").get(1).get("text").asString();
-        assertThat(block2Text).contains("casual lowercase").contains("Ask if they can make it at 7pm.");
+        assertThat(block2Text).contains("12 authentic owner turns").contains("yeah").contains("Ask if they can make it at 7pm.");
         assertThat(block2Text).doesNotContain("FORMAL UPPERCASE");
 
         // Turn 1 Block 4 had aborted_draft + edit diff; Turn 2 Block 4 must NOT re-surface job-abort-1.

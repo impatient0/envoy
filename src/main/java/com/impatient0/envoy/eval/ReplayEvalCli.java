@@ -393,8 +393,8 @@ public final class ReplayEvalCli {
 
                 Options:
                   --db <path>                               Path to read-only tg-cadence messages.db (required)
-                  --envoy-db <path>                         Optional read-only Envoy envoy.db (chat_settings + media_artifacts)
-                  --style-profile-json <path>               Optional JSON StyleProfile exported from tg-cadence
+                  --envoy-db <path>                         Optional read-only Envoy envoy.db (chat_settings + media_artifacts + chat_style_profiles)
+                  --style-profile-json <path>               Optional Cadence v1.7 JSON StyleProfile exported from tg-cadence
                   --policies <path>                         Path to policies.yaml (default: config/policies.yaml)
                   --app-config <path>                       Optional override for application.yaml LLM routing
                   --timezone <zone>                         IANA zone or offset (default: +03:00)

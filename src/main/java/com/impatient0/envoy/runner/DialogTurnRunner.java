@@ -32,6 +32,7 @@ import com.impatient0.envoy.media.WebSearchException;
 import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.EarlyReadMode;
 import com.impatient0.envoy.policy.MediaPolicyEvaluator;
+import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
@@ -67,6 +68,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -129,6 +131,7 @@ public final class DialogTurnRunner implements TurnHandler {
     private final PolicyOverrideService policyOverrideService;
     private final ChatActivityTracker activityTracker;
     private final LongPredicate pendingBurstChecker;
+    private final StyleProfileCuratorService styleCuratorService;
     private final ConcurrentHashMap<Long, Instant> lastVisibleActionByChat = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, CachedDialogEndpoint> cachedEndpointsByChat = new ConcurrentHashMap<>();
     private final JsonMapper jsonMapper;
@@ -866,6 +869,84 @@ public final class DialogTurnRunner implements TurnHandler {
             LongPredicate pendingBurstChecker,
             JsonMapper jsonMapper,
             Clock clock) {
+        this(
+                policyResolver,
+                toolpackShaper,
+                toolCatalog,
+                dialogClientOpener,
+                llmRouter,
+                promptAssembler,
+                promptResources,
+                sessionStore,
+                memoryProvider,
+                escalationHandler,
+                shadowDraftNotifier,
+                directiveRepository,
+                surfacedAbortRepository,
+                shadowDraftRepository,
+                turnTelemetryRepository,
+                runnerProperties,
+                jailedDocumentStore,
+                webSearchClient,
+                tokenMinter,
+                tgCadenceReadOnly,
+                defaultDialogMcpBaseUrl,
+                tokenRefreshMargin,
+                tokenTtlSec,
+                directiveOutcomeRecorder,
+                inboundMediaPipeline,
+                mediaArtifactRepository,
+                focusPacingEngine,
+                turnPacingClassifier,
+                contactSettingsService,
+                metrics,
+                promptSnapshotStore,
+                policyOverrideService,
+                activityTracker,
+                pendingBurstChecker,
+                null,
+                jsonMapper,
+                clock);
+    }
+
+    public DialogTurnRunner(
+            PolicyResolver policyResolver,
+            ToolpackShaper toolpackShaper,
+            DialogToolCatalog toolCatalog,
+            DialogClientOpener dialogClientOpener,
+            LlmRouter llmRouter,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            CacheSessionStore sessionStore,
+            ContactMemoryProvider memoryProvider,
+            EscalationHandler escalationHandler,
+            ShadowDraftNotifier shadowDraftNotifier,
+            DirectiveRepository directiveRepository,
+            SurfacedAbortRepository surfacedAbortRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            RunnerProperties runnerProperties,
+            JailedDocumentStore jailedDocumentStore,
+            WebSearchClient webSearchClient,
+            DialogTokenMinter tokenMinter,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            String defaultDialogMcpBaseUrl,
+            Duration tokenRefreshMargin,
+            int tokenTtlSec,
+            DirectiveOutcomeRecorder directiveOutcomeRecorder,
+            InboundMediaPipeline inboundMediaPipeline,
+            MediaArtifactRepository mediaArtifactRepository,
+            FocusPacingEngine focusPacingEngine,
+            TurnPacingClassifier turnPacingClassifier,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics metrics,
+            LastPromptSnapshotStore promptSnapshotStore,
+            PolicyOverrideService policyOverrideService,
+            ChatActivityTracker activityTracker,
+            LongPredicate pendingBurstChecker,
+            StyleProfileCuratorService styleCuratorService,
+            JsonMapper jsonMapper,
+            Clock clock) {
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
         this.toolpackShaper = Objects.requireNonNull(toolpackShaper, "toolpackShaper must not be null");
         this.toolCatalog = Objects.requireNonNull(toolCatalog, "toolCatalog must not be null");
@@ -908,6 +989,7 @@ public final class DialogTurnRunner implements TurnHandler {
         this.policyOverrideService = policyOverrideService;
         this.activityTracker = activityTracker;
         this.pendingBurstChecker = pendingBurstChecker != null ? pendingBurstChecker : ignored -> false;
+        this.styleCuratorService = styleCuratorService;
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.directiveOutcomeRecorder = directiveOutcomeRecorder != null
@@ -1161,8 +1243,8 @@ public final class DialogTurnRunner implements TurnHandler {
             List<LlmContentPart.ImagePart> activeImages = collectActiveImages(mediaPlan.activeImagePartsByMsgId());
 
             if (session == null) {
-                // ADR 0005 §1, §5: peer_message omits style_profile; fetch once per cold-start session via /mcp/ro.
-                StyleProfile effectiveStyle = fetchStyleProfileSafely(chatId, policy.styleSampleTurns());
+                // ADR 0005 §1, §5 / ADR 0012 §3: resolve curated profile or fetch v1.7 mechanical fallback once per cold wake.
+                WakeStyleResolution effectiveStyle = resolveStyleForColdWake(chatId, policy);
                 session = wakeNewSession(
                         chatId,
                         latest.displayName(),
@@ -1513,8 +1595,8 @@ public final class DialogTurnRunner implements TurnHandler {
             List<LlmContentPart.ImagePart> activeImages = collectActiveImages(mediaPlan.activeImagePartsByMsgId());
 
             if (session == null) {
-                // ADR 0005 §1, §5: scheduled wakes omit cached style_profile; fetch once per cold-start session via /mcp/ro.
-                StyleProfile effectiveStyle = fetchStyleProfileSafely(chatId, policy.styleSampleTurns());
+                // ADR 0005 §1, §5 / ADR 0012 §3: resolve curated profile or fetch v1.7 mechanical fallback once per cold wake.
+                WakeStyleResolution effectiveStyle = resolveStyleForColdWake(chatId, policy);
                 session = wakeNewSession(
                         chatId,
                         displayName,
@@ -1673,17 +1755,52 @@ public final class DialogTurnRunner implements TurnHandler {
         return trimmed + "/mcp/dialog";
     }
 
-    private StyleProfile fetchStyleProfileSafely(long chatId, Integer maxSamples) {
+    private WakeStyleResolution resolveStyleForColdWake(long chatId, ResolvedPolicy policy) {
+        PolicyCatalog.Defaults.StyleCurator curatorConfig =
+                policyResolver.catalogProvider().current().defaults().styleCurator();
+        if (styleCuratorService != null && styleCuratorService.isEnabledFor(policy)) {
+            Optional<ResolvedStyleProfile> curated = styleCuratorService.resolveCuratedForBlock2(chatId);
+            if (curated.isPresent()) {
+                // ADR 0012 §3.5: cold wake never blocks on LLM curation; trigger staleness check async if due.
+                styleCuratorService.maybeTriggerBackgroundCurationOnColdWake(chatId, policy, null);
+                return new WakeStyleResolution(null, curated.get());
+            }
+            int fallbackCap = policy.styleSampleTurns() != null
+                    ? policy.styleSampleTurns()
+                    : PolicyCatalog.Defaults.DEFAULT_STYLE_SAMPLE_TURNS;
+            int fetchCandidates = Math.max(fallbackCap, curatorConfig.maxCandidateSnippets());
+            StyleProfile raw = fetchStyleProfileSafely(
+                    chatId, fetchCandidates, curatorConfig.maxPromptGapSec());
+            if (raw != null) {
+                styleCuratorService.maybeTriggerBackgroundCurationOnColdWake(chatId, policy, raw);
+            }
+            return new WakeStyleResolution(
+                    raw, ResolvedStyleProfile.fromMechanical(raw, policy.styleSampleTurns()));
+        }
+
+        StyleProfile raw = fetchStyleProfileSafely(
+                chatId, policy.styleSampleTurns(), curatorConfig.maxPromptGapSec());
+        return new WakeStyleResolution(
+                raw, ResolvedStyleProfile.fromMechanical(raw, policy.styleSampleTurns()));
+    }
+
+    private StyleProfile fetchStyleProfileSafely(long chatId, Integer maxCandidates, Integer maxPromptGapSec) {
         if (tgCadenceReadOnly == null) {
             return null;
         }
         try {
-            return tgCadenceReadOnly.getStyleProfile(chatId, maxSamples).orElse(null);
+            return tgCadenceReadOnly
+                    .getStyleProfile(chatId, null, maxCandidates, maxPromptGapSec)
+                    .orElse(null);
         } catch (RuntimeException ex) {
             log.warn("Failed to fetch StyleProfile via /mcp/ro for chat_id={}, falling back to cold-start notes", chatId, ex);
             return null;
         }
     }
+
+    private record WakeStyleResolution(
+            StyleProfile rawStyleProfile,
+            ResolvedStyleProfile resolvedStyleProfile) {}
 
     private OutboundWaitResult awaitActiveOutboundSendAndRefreshRead(
             DialogTurnContext context,
@@ -2368,7 +2485,7 @@ public final class DialogTurnRunner implements TurnHandler {
             String displayName,
             String username,
             String externalPeerId,
-            StyleProfile styleProfile,
+            WakeStyleResolution wakeStyle,
             ResolvedPolicy policy,
             List<Directive> activeDirectives,
             List<String> shapedToolNames,
@@ -2380,6 +2497,8 @@ public final class DialogTurnRunner implements TurnHandler {
             Map<Long, MediaArtifact> mediaArtifacts,
             Set<Long> activeVisualMsgIds,
             List<LlmContentPart.ImagePart> activeImages) {
+        StyleProfile styleProfile = wakeStyle == null ? null : wakeStyle.rawStyleProfile();
+        ResolvedStyleProfile resolvedStyleProfile = wakeStyle == null ? null : wakeStyle.resolvedStyleProfile();
         PromptAssembler.AssembledBlock assembledBlock1 =
                 promptAssembler.buildBlock1WithSpans(promptResources.runtimeRules(), promptResources.ownerProfile());
         String block1 = assembledBlock1.text();
@@ -2387,12 +2506,12 @@ public final class DialogTurnRunner implements TurnHandler {
                 .loadOnWake(chatId, externalPeerId, policy)
                 .orElse(null);
         PolicyOverrideService.PromptPolicyOrigins policyOrigins = resolvePolicyOriginsForWake(chatId, policy);
-        PromptAssembler.AssembledBlock assembledBlock2 = promptAssembler.buildBlock2WithSpans(
+        PromptAssembler.AssembledBlock assembledBlock2 = promptAssembler.buildBlock2ResolvedWithSpans(
                 chatId,
                 displayName,
                 username,
                 policy,
-                styleProfile,
+                resolvedStyleProfile,
                 memorySnapshot,
                 activeDirectives,
                 policyOrigins,

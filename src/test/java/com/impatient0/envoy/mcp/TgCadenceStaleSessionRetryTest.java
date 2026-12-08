@@ -248,10 +248,19 @@ class TgCadenceStaleSessionRetryTest {
                     {
                       "result": {
                         "sample_size_turns": 3,
-                        "descriptors": ["brief"],
+                        "latest_owner_msg_id": 15,
                         "top_emojis": [],
                         "top_reactions": [],
-                        "sample_turns": []
+                        "metrics": {
+                          "mean_bubbles": 1.0,
+                          "median_bubble_chars": 8,
+                          "lowercase_frac": 1.0,
+                          "trailing_period_frac": 0.0,
+                          "emoji_rate": 0.0,
+                          "sticker_share": 0.0,
+                          "reaction_rate": 0.0
+                        },
+                        "candidates": []
                       }
                     }
                     """);

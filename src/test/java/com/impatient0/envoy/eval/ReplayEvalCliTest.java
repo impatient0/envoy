@@ -79,11 +79,27 @@ class ReplayEvalCliTest {
         Files.writeString(styleJsonPath, """
                 {
                   "sample_size_turns": 5,
-                  "descriptors": ["теплый тон"],
+                  "latest_owner_msg_id": 2,
                   "top_emojis": ["🔥"],
                   "top_reactions": ["👍"],
-                  "sample_turns": [
-                    {"peer_prompt": "привет!", "owner_bubbles": ["даров"]}
+                  "metrics": {
+                    "mean_bubbles": 1.5,
+                    "median_bubble_chars": 12,
+                    "lowercase_frac": 0.9,
+                    "trailing_period_frac": 0.0,
+                    "emoji_rate": 0.1,
+                    "sticker_share": 0.0,
+                    "reaction_rate": 0.2
+                  },
+                  "candidates": [
+                    {
+                      "snippet_id": "s1",
+                      "kind": "reply",
+                      "messages": [
+                        {"msg_id": 1, "role": "peer", "timestamp": 1764310000, "text": "привет!", "reply_to_msg_id": null, "media_type": null, "sticker_emoji": null, "reactions": []},
+                        {"msg_id": 2, "role": "owner", "timestamp": 1764310010, "text": "даров", "reply_to_msg_id": null, "media_type": null, "sticker_emoji": null, "reactions": []}
+                      ]
+                    }
                   ]
                 }
                 """, StandardCharsets.UTF_8);
@@ -323,6 +339,68 @@ class ReplayEvalCliTest {
                 new PrintStream(out, true, StandardCharsets.UTF_8),
                 new PrintStream(err, true, StandardCharsets.UTF_8));
         assertThat(missingDbFile).isEqualTo(1);
+    }
+
+    @Test
+    void readsCachedChatStyleProfilesFromEnvoyDbWhenFlagSupplied() throws Exception {
+        Path dbPath = tempDir.resolve("messages-curated.db");
+        Path envoyDbPath = tempDir.resolve("envoy-curated.db");
+        createSampleDb(dbPath, envoyDbPath);
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + envoyDbPath.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE chat_style_profiles (
+                        chat_id INTEGER PRIMARY KEY,
+                        curated_json TEXT,
+                        metrics_json TEXT,
+                        status TEXT NOT NULL,
+                        source_sample_turns INTEGER NOT NULL DEFAULT 0,
+                        source_latest_msg_id INTEGER,
+                        curated_model TEXT,
+                        curated_at TEXT,
+                        pinned INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL
+                    )
+                    """);
+            st.execute("""
+                    INSERT INTO chat_style_profiles (
+                        chat_id, curated_json, metrics_json, status,
+                        source_sample_turns, source_latest_msg_id, curated_model, curated_at, pinned, updated_at
+                    ) VALUES (
+                        101,
+                        '{"pragmatic_notes":["uses brisk lowercase banter"],"excerpts":[{"snippet_id":"s1","slot":"multi_bubble_reply","why":"test","messages":[{"msg_id":1,"role":"peer","timestamp":1764586800,"text":"привет","reply_to_msg_id":null,"media_type":null,"sticker_emoji":null,"reactions":[]},{"msg_id":2,"role":"owner","timestamp":1764586820,"text":"даров!!","reply_to_msg_id":null,"media_type":null,"sticker_emoji":null,"reactions":[]}]}],"top_emojis":[],"top_reactions":["👍"]}',
+                        '{"mean_bubbles":2.0,"median_bubble_chars":14,"lowercase_frac":0.95,"trailing_period_frac":0.0,"emoji_rate":0.05,"sticker_share":0.0,"reaction_rate":0.10}',
+                        'ready',
+                        12,
+                        2,
+                        'anthropic/claude-sonnet-5.5',
+                        '2026-12-08T10:00:00Z',
+                        0,
+                        '2026-12-08T10:00:00Z'
+                    )
+                    """);
+        }
+
+        ByteArrayOutputStream jsonOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream jsonErr = new ByteArrayOutputStream();
+        int code = ReplayEvalCli.run(
+                new String[] {
+                    "--db", dbPath.toString(),
+                    "--envoy-db", envoyDbPath.toString(),
+                    "--chat-id", "101",
+                    "--windows", "1",
+                    "--turns-per-window", "2",
+                    "--format", "json",
+                    "--dry-run-prompts"
+                },
+                new PrintStream(jsonOut, true, StandardCharsets.UTF_8),
+                new PrintStream(jsonErr, true, StandardCharsets.UTF_8));
+
+        assertThat(code).isZero();
+        assertThat(jsonErr.toString(StandardCharsets.UTF_8)).isEmpty();
+        JsonNode reportJson = JSON_MAPPER.readTree(jsonOut.toString(StandardCharsets.UTF_8));
+        assertThat(reportJson.path("windows").get(0).path("used_frozen_style_profile").asBoolean()).isTrue();
     }
 
     private static void createSampleDb(Path dbPath, Path envoyDbPath) throws Exception {

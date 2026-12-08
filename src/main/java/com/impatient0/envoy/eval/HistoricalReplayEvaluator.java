@@ -35,6 +35,7 @@ import com.impatient0.envoy.runner.DialogToolCatalog;
 import com.impatient0.envoy.runner.DialogTurnRunner;
 import com.impatient0.envoy.runner.PromptAssembler;
 import com.impatient0.envoy.runner.PromptResourceLoader;
+import com.impatient0.envoy.runner.ResolvedStyleProfile;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.runner.TokenEstimator;
 import java.time.Instant;
@@ -146,8 +147,11 @@ public final class HistoricalReplayEvaluator {
         List<TurnResult> allTurnResults = new ArrayList<>();
 
         for (int windowIdx = 0; windowIdx < sampled.size(); windowIdx++) {
+            CandidateWindow window = sampled.get(windowIdx);
+            ResolvedStyleProfile curatedFromDb =
+                    dataset.curatedStyleProfiles().get(window.contact().contact().chatId());
             WindowExecutionOutcome outcome = evaluateWindow(
-                    sampled.get(windowIdx), windowIdx, config, effectiveShaper);
+                    window, windowIdx, config, effectiveShaper, curatedFromDb);
             windowSummaries.add(outcome.summary());
             allTurnResults.addAll(outcome.turns());
         }
@@ -181,21 +185,30 @@ public final class HistoricalReplayEvaluator {
     }
 
     private WindowExecutionOutcome evaluateWindow(
-            CandidateWindow window, int windowIndex, EvalConfig config, ToolpackShaper effectiveShaper)
+            CandidateWindow window,
+            int windowIndex,
+            EvalConfig config,
+            ToolpackShaper effectiveShaper,
+            ResolvedStyleProfile curatedFromDb)
             throws InterruptedException {
         ContactHistory contact = window.contact().contact();
         ResolvedPolicy policy = window.contact().policy();
         ZoneId zoneId = config.timezone();
 
         StyleProfile styleProfile = config.styleProfileSource().forChat(contact.chatId());
+        // ADR 0012 §3.6: explicit --style-profile-json benchmarks mechanical v1.7 fallback;
+        // otherwise use cached chat_style_profiles loaded from --envoy-db when available.
+        ResolvedStyleProfile resolvedStyle = styleProfile != null
+                ? ResolvedStyleProfile.fromMechanical(styleProfile, policy.styleSampleTurns())
+                : curatedFromDb;
         List<String> shapedToolNames = effectiveShaper.shapeTools(policy, false, false, false, false);
         String block1 = promptAssembler.buildBlock1(promptResources.runtimeRules(), promptResources.ownerProfile());
-        String block2 = promptAssembler.buildBlock2(
+        String block2 = promptAssembler.buildBlock2Resolved(
                 contact.chatId(),
                 contact.displayName(),
                 contact.username(),
                 policy,
-                styleProfile,
+                resolvedStyle,
                 null,
                 List.of(),
                 shapedToolNames);
@@ -376,7 +389,7 @@ public final class HistoricalReplayEvaluator {
                 policy.primaryTag(),
                 policy.model(),
                 policy.reasoningEffort().yamlValue(),
-                styleProfile != null,
+                resolvedStyle != null,
                 shapedToolNames,
                 block1Tokens,
                 block2Tokens,

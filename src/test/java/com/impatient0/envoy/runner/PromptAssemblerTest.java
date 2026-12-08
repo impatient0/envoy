@@ -5,11 +5,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
+import com.impatient0.envoy.mcp.MessageReaction;
+import com.impatient0.envoy.mcp.StyleCandidateMessage;
+import com.impatient0.envoy.mcp.StyleCandidateSnippet;
+import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.mcp.StyleProfile;
-import com.impatient0.envoy.mcp.StyleSampleTurn;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.state.CuratedStyleExcerpt;
+import com.impatient0.envoy.state.CuratedStyleProfile;
 import com.impatient0.envoy.state.Directive;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -184,21 +189,34 @@ class PromptAssemblerTest {
     }
 
     @Test
-    void buildBlock2FramesOwnerStyleAndContactMemoryAndOmitsUnactionableStickerDescriptors() {
+    void buildBlock2FramesOwnerStyleAndContactMemoryAndOmitsUnactionableStickerHabits() {
         ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         StyleProfile styleProfile = new StyleProfile(
                 18,
-                List.of(
-                        "Frequently sends 2-3 short bubbles",
-                        "Occasionally sends stickers.",
-                        "The owner rarely uses trailing periods"),
+                303L,
                 List.of("😅"),
                 List.of("👍"),
+                new StyleMetrics(2.15, 19, 0.85, 0.05, 0.10, 0.14, 0.20),
                 List.of(
-                        new StyleSampleTurn("yo free tonight?", List.of("yeah", "around 8?")),
-                        new StyleSampleTurn("", List.of("btw check this out")),
-                        new StyleSampleTurn(null, List.of("u alive?"))));
+                        new StyleCandidateSnippet(
+                                "s1",
+                                "reply",
+                                List.of(
+                                        new StyleCandidateMessage(100L, "peer", 1_764_320_000L, "yo free tonight?", null, null, null, List.of()),
+                                        new StyleCandidateMessage(101L, "owner", 1_764_320_010L, "yeah", null, null, null, List.of()),
+                                        new StyleCandidateMessage(102L, "owner", 1_764_320_012L, "around 8?", null, null, null, List.of(new MessageReaction("🔥", 1, false))))),
+                        new StyleCandidateSnippet(
+                                "s2",
+                                "owner_initiated",
+                                List.of(
+                                        new StyleCandidateMessage(201L, "owner", 1_764_321_000L, "btw check this out", null, null, null, List.of()))),
+                        new StyleCandidateSnippet(
+                                "s3",
+                                "quote_reply",
+                                List.of(
+                                        new StyleCandidateMessage(301L, "peer", 1_764_322_000L, "still good for friday?", null, null, null, List.of()),
+                                        new StyleCandidateMessage(303L, "owner", 1_764_322_015L, "100%", 301L, null, null, List.of())))));
         ContactMemorySnapshot memory = new ContactMemorySnapshot("Lives in Berlin.", "Close college friend.");
 
         String withoutStickerTool = assembler.buildBlock2(
@@ -216,15 +234,14 @@ class PromptAssemblerTest {
                 .doesNotContain("## Frozen Style Profile")
                 .contains("## About Alice (Contact Memory Snapshot)")
                 .doesNotContain("## Contact Memory Snapshot (Tier 2)")
-                .contains("Observed habits of the owner:")
-                .contains("- The owner: Frequently sends 2-3 short bubbles")
-                .contains("- The owner rarely uses trailing periods")
-                .doesNotContain("- The owner: The owner rarely uses trailing periods")
-                .doesNotContain("Descriptors:")
-                .doesNotContain("Occasionally sends stickers.")
-                .contains("- Peer: \"yo free tonight?\"")
-                .contains("- [Owner initiated]\n  Owner: [\"btw check this out\"]")
-                .contains("- [Owner initiated]\n  Owner: [\"u alive?\"]")
+                .contains("Observed baseline (18 authentic owner turns): 2.15 bubbles/turn, median 19 chars/bubble, 85% lowercase, 5% trailing periods, 10% emoji rate, 20% reaction rate.")
+                .doesNotContain("stickers")
+                .contains("[multi_bubble_reply]")
+                .contains("[#100] peer: yo free tonight?")
+                .contains("[#102] owner (human): around 8? [reactions: 🔥]")
+                .contains("[owner_opener]\n- [Owner initiated]\n  [#201] owner (human): btw check this out")
+                .contains("[quote_reply]")
+                .contains("[#303] owner (human): (reply to #301) 100%")
                 .doesNotContain("- Peer: \"\"");
 
         String withStickerTool = assembler.buildBlock2(
@@ -239,7 +256,7 @@ class PromptAssemblerTest {
 
         assertThat(withStickerTool)
                 .contains("## About This Contact (Contact Memory Snapshot)")
-                .contains("- The owner: Occasionally sends stickers.");
+                .contains("14% stickers");
 
         String nullDisplayName = assembler.buildBlock2(
                 101L,
@@ -251,7 +268,7 @@ class PromptAssemblerTest {
                 List.of());
         assertThat(nullDisplayName)
                 .contains("## About This Contact (Contact Memory Snapshot)")
-                .doesNotContain("Occasionally sends stickers.");
+                .doesNotContain("stickers");
     }
 
     @Test
@@ -294,5 +311,54 @@ class PromptAssemblerTest {
         return new MessageRecord(
                 101L, msgId, isOutgoing ? 1L : 2L, isOutgoing, origin, text,
                 null, null, null, timestamp, null, null, List.of(), timestamp);
+    }
+
+    @Test
+    void buildBlock2ResolvedRendersCuratedNotesAndGroupedVerbatimExcerpts() {
+        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+                .resolve(101L, List.of("friend"));
+        CuratedStyleProfile curated = new CuratedStyleProfile(
+                List.of(
+                        "Switches into casual English slang mid-sentence",
+                        "Uses stickers sparingly when teasing"),
+                List.of(
+                        new CuratedStyleExcerpt(
+                                "s2",
+                                "quote_reply",
+                                "direct reply",
+                                List.of(
+                                        new StyleCandidateMessage(201L, "peer", 1_764_320_000L, "you free?", null, null, null, List.of()),
+                                        new StyleCandidateMessage(202L, "owner", 1_764_320_010L, "Impossiburu", 201L, null, null, List.of(new MessageReaction("👍", 1, false))))),
+                        new CuratedStyleExcerpt(
+                                "s1",
+                                "owner_opener",
+                                "casual opener",
+                                List.of(
+                                        new StyleCandidateMessage(105L, "owner", 1_764_310_000L, "yo", null, null, null, List.of()),
+                                        new StyleCandidateMessage(106L, "owner", 1_764_310_002L, "coffee?", null, null, null, List.of())))),
+                List.of("😂"),
+                List.of("👍"));
+        ResolvedStyleProfile resolved = ResolvedStyleProfile.fromCurated(
+                42,
+                new StyleMetrics(2.33, 24, 0.12, 0.04, 0.03, 0.06, 0.08),
+                curated);
+
+        String withoutSticker = assembler.buildBlock2Resolved(
+                101L, "Alice", "alice", policy, resolved, null, List.of(), List.of("read_chat", "send_message"));
+
+        assertThat(withoutSticker)
+                .contains("## Owner's Writing Style in This Chat (Imitate This Voice)")
+                .contains("Observed baseline (42 authentic owner turns): 2.33 bubbles/turn, median 24 chars/bubble, 12% lowercase, 4% trailing periods, 3% emoji rate, 8% reaction rate.")
+                .doesNotContain("stickers")
+                .doesNotContain("Uses stickers sparingly")
+                .contains("Voice & pragmatic notes:\n- The owner: Switches into casual English slang mid-sentence")
+                .contains("[owner_opener]\n- [Owner initiated]\n  [#105] owner (human): yo\n  [#106] owner (human): coffee?")
+                .contains("[quote_reply]\n- Exchange:\n  [#201] peer: you free?\n  [#202] owner (human): (reply to #201) Impossiburu [reactions: 👍]");
+
+        String withSticker = assembler.buildBlock2Resolved(
+                101L, "Alice", "alice", policy, resolved, null, List.of(), List.of("read_chat", "send_sticker"));
+        assertThat(withSticker)
+                .contains("6% stickers")
+                .contains("- The owner: Uses stickers sparingly when teasing");
     }
 }

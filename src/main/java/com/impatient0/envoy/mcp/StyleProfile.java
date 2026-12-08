@@ -5,20 +5,21 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
 
 /**
- * Per-dialog authentic owner style profile ({@code tg-cadence} {@code StyleProfile}).
+ * Per-dialog authentic owner style profile ({@code tg-cadence} {@code StyleProfile},
+ * Cadence Protocol {@code v1.7}, ADR 0012 §2).
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record StyleProfile(
         @JsonProperty("sample_size_turns") int sampleSizeTurns,
-        @JsonProperty("descriptors") List<String> descriptors,
+        @JsonProperty("latest_owner_msg_id") Long latestOwnerMsgId,
         @JsonProperty("top_emojis") List<String> topEmojis,
         @JsonProperty("top_reactions") List<String> topReactions,
-        @JsonProperty("sample_turns") List<StyleSampleTurn> sampleTurns) {
+        @JsonProperty("metrics") StyleMetrics metrics,
+        @JsonProperty("candidates") List<StyleCandidateSnippet> candidates) {
 
     public StyleProfile {
-        descriptors = descriptors == null ? List.of() : List.copyOf(descriptors);
         topEmojis = topEmojis == null ? List.of() : List.copyOf(topEmojis);
         topReactions = topReactions == null ? List.of() : List.copyOf(topReactions);
-        sampleTurns = sampleTurns == null ? List.of() : List.copyOf(sampleTurns);
+        candidates = candidates == null ? List.of() : List.copyOf(candidates);
     }
 }

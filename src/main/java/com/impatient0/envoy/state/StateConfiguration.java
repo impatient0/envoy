@@ -124,6 +124,11 @@ public class StateConfiguration {
     }
 
     @Bean
+    public ChatStyleProfileRepository chatStyleProfileRepository(Jdbi jdbi) {
+        return jdbi.onDemand(ChatStyleProfileRepository.class);
+    }
+
+    @Bean
     @ConditionalOnMissingBean(PolicyOverrideService.class)
     public PolicyOverrideService policyOverrideService(
             PolicyCatalogProvider policyCatalogProvider,

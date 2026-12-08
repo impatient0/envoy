@@ -209,6 +209,8 @@ public final class PolicyLoader {
 
         PolicyCatalog.Defaults.SemanticClassifier semanticClassifier =
                 buildSemanticClassifier(raw == null ? null : raw.semanticClassifier());
+        PolicyCatalog.Defaults.StyleCurator styleCurator =
+                buildStyleCurator(raw == null ? null : raw.styleCurator());
 
         Duration recentInChatWindow = (raw != null && raw.recentInChatWindow() != null)
                 ? DurationParser.parseNonNegative(raw.recentInChatWindow(), "defaults.recent_in_chat_window")
@@ -259,7 +261,8 @@ public final class PolicyLoader {
                 dynamicContextBudgetTokens,
                 allowUntaggedActiveMode,
                 typingPatience,
-                takeoverCooldown);
+                takeoverCooldown,
+                styleCurator);
     }
 
     private static TakeoverCooldown buildTakeoverCooldown(PoliciesConfigYaml.TakeoverCooldownYaml raw) {
@@ -408,6 +411,44 @@ public final class PolicyLoader {
                 raw.low() != null ? raw.low() : fallback.low(),
                 raw.normal() != null ? raw.normal() : fallback.normal(),
                 raw.high() != null ? raw.high() : fallback.high());
+    }
+
+    private static PolicyCatalog.Defaults.StyleCurator buildStyleCurator(
+            PoliciesConfigYaml.StyleCuratorYaml sc) {
+        if (sc == null) {
+            return PolicyCatalog.Defaults.StyleCurator.standard();
+        }
+        String model = sc.model() != null ? sc.model().trim() : "";
+        ReasoningEffort reasoningEffort = sc.reasoningEffort() != null
+                ? sc.reasoningEffort()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_REASONING_EFFORT;
+        Duration timeout = sc.timeout() != null
+                ? DurationParser.parsePositive(sc.timeout(), "defaults.style_curator.timeout")
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_TIMEOUT;
+        int maxCandidateSnippets = sc.maxCandidateSnippets() != null
+                ? sc.maxCandidateSnippets()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_CANDIDATE_SNIPPETS;
+        int maxPromptGapSec = sc.maxPromptGapSec() != null
+                ? sc.maxPromptGapSec()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_PROMPT_GAP_SEC;
+        int targetExcerpts = sc.targetExcerpts() != null
+                ? sc.targetExcerpts()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_TARGET_EXCERPTS;
+        int refreshMinNewTurns = sc.refreshMinNewTurns() != null
+                ? sc.refreshMinNewTurns()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_REFRESH_MIN_NEW_TURNS;
+        Duration refreshInterval = sc.refreshInterval() != null
+                ? DurationParser.parseNonNegative(sc.refreshInterval(), "defaults.style_curator.refresh_interval")
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_REFRESH_INTERVAL;
+        return new PolicyCatalog.Defaults.StyleCurator(
+                model,
+                reasoningEffort,
+                timeout,
+                maxCandidateSnippets,
+                maxPromptGapSec,
+                targetExcerpts,
+                refreshMinNewTurns,
+                refreshInterval);
     }
 
     private Map<String, List<String>> buildToolpacks(Map<String, PoliciesConfigYaml.ToolpackYaml> rawToolpacks) {

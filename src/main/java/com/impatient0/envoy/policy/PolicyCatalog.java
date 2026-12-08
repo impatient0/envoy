@@ -91,7 +91,8 @@ public record PolicyCatalog(
             int dynamicContextBudgetTokens,
             boolean allowUntaggedActiveMode,
             double typingPatience,
-            TakeoverCooldown takeoverCooldown) {
+            TakeoverCooldown takeoverCooldown,
+            StyleCurator styleCurator) {
 
         public static final Duration DEFAULT_AVAILABILITY_JITTER = Duration.ofMinutes(20);
         public static final Duration DEFAULT_URGENT_MIN_DELAY = Duration.ofSeconds(1);
@@ -167,6 +168,52 @@ public record PolicyCatalog(
                 throw new PolicyValidationException("defaults.typing_patience must be in [0.0, 1.0]");
             }
             Objects.requireNonNull(takeoverCooldown, "defaults.takeover_cooldown must not be null");
+            Objects.requireNonNull(styleCurator, "defaults.style_curator must not be null");
+        }
+
+        public Defaults(
+                List<AvailabilityWindow> availabilityWindows,
+                boolean allowEmergencyQuietHoursBypass,
+                Duration availabilityJitter,
+                BurstSettle burstSettle,
+                Focus focus,
+                Duration urgentMinDelay,
+                Duration urgentMaxDelay,
+                Duration emergencyMinDelay,
+                Duration emergencyMaxDelay,
+                SemanticClassifier semanticClassifier,
+                Duration recentInChatWindow,
+                Integer styleSampleTurns,
+                String sttModel,
+                boolean sttExtractTone,
+                String visionSummaryModel,
+                int initialHistoryBudgetTokens,
+                int dynamicContextBudgetTokens,
+                boolean allowUntaggedActiveMode,
+                double typingPatience,
+                TakeoverCooldown takeoverCooldown) {
+            this(
+                    availabilityWindows,
+                    allowEmergencyQuietHoursBypass,
+                    availabilityJitter,
+                    burstSettle,
+                    focus,
+                    urgentMinDelay,
+                    urgentMaxDelay,
+                    emergencyMinDelay,
+                    emergencyMaxDelay,
+                    semanticClassifier,
+                    recentInChatWindow,
+                    styleSampleTurns,
+                    sttModel,
+                    sttExtractTone,
+                    visionSummaryModel,
+                    initialHistoryBudgetTokens,
+                    dynamicContextBudgetTokens,
+                    allowUntaggedActiveMode,
+                    typingPatience,
+                    takeoverCooldown,
+                    StyleCurator.standard());
         }
 
         public Defaults(
@@ -273,7 +320,8 @@ public record PolicyCatalog(
                     DEFAULT_DYNAMIC_CONTEXT_BUDGET_TOKENS,
                     DEFAULT_ALLOW_UNTAGGED_ACTIVE_MODE,
                     DEFAULT_TYPING_PATIENCE,
-                    TakeoverCooldown.standard());
+                    TakeoverCooldown.standard(),
+                    StyleCurator.standard());
         }
 
         public Defaults withAvailabilityDefaults(
@@ -298,7 +346,8 @@ public record PolicyCatalog(
                     dynamicContextBudgetTokens,
                     allowUntaggedActiveMode,
                     typingPatience,
-                    takeoverCooldown);
+                    takeoverCooldown,
+                    styleCurator);
         }
 
         public Defaults withAvailabilityJitter(Duration nextJitter) {
@@ -322,7 +371,8 @@ public record PolicyCatalog(
                     dynamicContextBudgetTokens,
                     allowUntaggedActiveMode,
                     typingPatience,
-                    takeoverCooldown);
+                    takeoverCooldown,
+                    styleCurator);
         }
 
         public Defaults withSemanticClassifier(SemanticClassifier nextClassifier) {
@@ -346,7 +396,8 @@ public record PolicyCatalog(
                     dynamicContextBudgetTokens,
                     allowUntaggedActiveMode,
                     typingPatience,
-                    takeoverCooldown);
+                    takeoverCooldown,
+                    styleCurator);
         }
 
         public Defaults withFocus(Focus nextFocus) {
@@ -370,7 +421,8 @@ public record PolicyCatalog(
                     dynamicContextBudgetTokens,
                     allowUntaggedActiveMode,
                     typingPatience,
-                    takeoverCooldown);
+                    takeoverCooldown,
+                    styleCurator);
         }
 
         public Defaults withTakeoverCooldown(TakeoverCooldown nextTakeoverCooldown) {
@@ -394,7 +446,33 @@ public record PolicyCatalog(
                     dynamicContextBudgetTokens,
                     allowUntaggedActiveMode,
                     typingPatience,
-                    nextTakeoverCooldown);
+                    nextTakeoverCooldown,
+                    styleCurator);
+        }
+
+        public Defaults withStyleCurator(StyleCurator nextStyleCurator) {
+            return new Defaults(
+                    availabilityWindows,
+                    allowEmergencyQuietHoursBypass,
+                    availabilityJitter,
+                    burstSettle,
+                    focus,
+                    urgentMinDelay,
+                    urgentMaxDelay,
+                    emergencyMinDelay,
+                    emergencyMaxDelay,
+                    semanticClassifier,
+                    recentInChatWindow,
+                    styleSampleTurns,
+                    sttModel,
+                    sttExtractTone,
+                    visionSummaryModel,
+                    initialHistoryBudgetTokens,
+                    dynamicContextBudgetTokens,
+                    allowUntaggedActiveMode,
+                    typingPatience,
+                    takeoverCooldown,
+                    nextStyleCurator);
         }
 
         /**
@@ -725,6 +803,73 @@ public record PolicyCatalog(
                                 "defaults.semantic_classifier label weight '" + field + "' must be in [0.0, 1.0]");
                     }
                 }
+            }
+        }
+
+        /**
+         * Global async LLM Style Curator configuration under {@code defaults.style_curator} (ADR 0012 §3.2).
+         * Empty {@code model} disables curation fail-closed; {@code "same"} inherits the contact's resolved primary model.
+         */
+        public record StyleCurator(
+                String model,
+                ReasoningEffort reasoningEffort,
+                Duration timeout,
+                int maxCandidateSnippets,
+                int maxPromptGapSec,
+                int targetExcerpts,
+                int refreshMinNewTurns,
+                Duration refreshInterval) {
+
+            public static final ReasoningEffort DEFAULT_REASONING_EFFORT = ReasoningEffort.LOW;
+            public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
+            public static final int DEFAULT_MAX_CANDIDATE_SNIPPETS = 40;
+            public static final int DEFAULT_MAX_PROMPT_GAP_SEC = 1800;
+            public static final int DEFAULT_TARGET_EXCERPTS = 8;
+            public static final int DEFAULT_REFRESH_MIN_NEW_TURNS = 25;
+            public static final Duration DEFAULT_REFRESH_INTERVAL = Duration.ofDays(14);
+
+            public StyleCurator {
+                model = model == null ? "" : model.trim();
+                Objects.requireNonNull(
+                        reasoningEffort, "defaults.style_curator.reasoning_effort must not be null");
+                Objects.requireNonNull(timeout, "defaults.style_curator.timeout must not be null");
+                if (timeout.isNegative() || timeout.isZero()) {
+                    throw new PolicyValidationException("defaults.style_curator.timeout must be positive");
+                }
+                if (maxCandidateSnippets < 1 || maxCandidateSnippets > 100) {
+                    throw new PolicyValidationException(
+                            "defaults.style_curator.max_candidate_snippets must be in [1, 100]");
+                }
+                if (maxPromptGapSec < 60 || maxPromptGapSec > 86400) {
+                    throw new PolicyValidationException(
+                            "defaults.style_curator.max_prompt_gap_sec must be in [60, 86400]");
+                }
+                if (targetExcerpts <= 0) {
+                    throw new PolicyValidationException(
+                            "defaults.style_curator.target_excerpts must be positive");
+                }
+                if (refreshMinNewTurns < 0) {
+                    throw new PolicyValidationException(
+                            "defaults.style_curator.refresh_min_new_turns must not be negative");
+                }
+                Objects.requireNonNull(
+                        refreshInterval, "defaults.style_curator.refresh_interval must not be null");
+                if (refreshInterval.isNegative()) {
+                    throw new PolicyValidationException(
+                            "defaults.style_curator.refresh_interval must not be negative");
+                }
+            }
+
+            public static StyleCurator standard() {
+                return new StyleCurator(
+                        "",
+                        DEFAULT_REASONING_EFFORT,
+                        DEFAULT_TIMEOUT,
+                        DEFAULT_MAX_CANDIDATE_SNIPPETS,
+                        DEFAULT_MAX_PROMPT_GAP_SEC,
+                        DEFAULT_TARGET_EXCERPTS,
+                        DEFAULT_REFRESH_MIN_NEW_TURNS,
+                        DEFAULT_REFRESH_INTERVAL);
             }
         }
     }

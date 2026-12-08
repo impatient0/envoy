@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.impatient0.envoy.policy.PolicyOverrideSchema.FieldSpec;
 import com.impatient0.envoy.policy.PolicyOverrideSchema.ScopeType;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -215,5 +216,34 @@ class PolicyOverrideSchemaTest {
                     .isInstanceOf(PolicyValidationException.class)
                     .hasMessageContaining("container object");
         }
+    }
+
+    @Test
+    void registersStyleCuratorDefaultsLeafPathsAndRejectsContainerPath() {
+        List<String> styleCuratorFields = List.of(
+                "style_curator.model",
+                "style_curator.reasoning_effort",
+                "style_curator.timeout",
+                "style_curator.max_candidate_snippets",
+                "style_curator.max_prompt_gap_sec",
+                "style_curator.target_excerpts",
+                "style_curator.refresh_min_new_turns",
+                "style_curator.refresh_interval");
+
+        for (String field : styleCuratorFields) {
+            assertThat(PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, field).fieldPath())
+                    .isEqualTo(field);
+            for (ScopeType tier : List.of(ScopeType.PRIMARY_PROFILE, ScopeType.MODIFIER, ScopeType.CHAT)) {
+                assertThatThrownBy(() -> PolicyOverrideSchema.validateFieldPath(tier, field))
+                        .isInstanceOf(PolicyValidationException.class);
+            }
+        }
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, "style_curator"))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("container object");
+
+        FieldSpec blankModel = PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, "style_curator.model");
+        assertThat(PolicyOverrideSchema.validateAndNormalizeValue(blankModel, StringNode.valueOf(""), JSON_MAPPER).asString())
+                .isEmpty();
     }
 }
