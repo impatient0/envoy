@@ -38,6 +38,11 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
 
+- **Google Gemini (`LlmPreset.GOOGLE`) reasoning telemetry (`thoughtsTokenCount`) and multi-round `thoughtSignature` preservation** ([ADR 0003 §2](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [`src/main/java/com/impatient0/envoy/llm/OpenAiCompletionsLlmClient.java`](../src/main/java/com/impatient0/envoy/llm/OpenAiCompletionsLlmClient.java), [`src/main/java/com/impatient0/envoy/llm/LlmPreset.java`](../src/main/java/com/impatient0/envoy/llm/LlmPreset.java)):
+  - **Open decision:**
+    Live Google AI Studio traces confirm Gemini 4 Hydrogen runs with thinking enabled (`thoughtsTokenCount > 0`) and attaches `thoughtSignature` to `functionCall` parts, yet Envoy's OpenAI-compat route logs `reasoning_tokens=0`, omits thought summaries in Prompt Inspector, and strips `thought_signature` on multi-round tool calls;
+    decide whether to extend `OpenAiCompletionsLlmClient` for Google's OpenAI-compat extensions (`extra_content.google.thought_signature`, `extra_body.google.thinking_config.include_thoughts`) or add a thin native `GoogleGeminiLlmClient` calling `/v1beta/models/{model}:generateContent` alongside `AnthropicMessagesLlmClient`.
+
 - **Owner Control Protocol `v2` `/mcp` Tool-Surface Consolidation (`16 -> ~11-12` tools)** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`docs/roadmap.md`](roadmap.md#owner-control-plane-decoupling)):
   - **Open decision:**
     Slice E4 (3-Tier Behavioral Control Dashboard) has landed on `main`;
