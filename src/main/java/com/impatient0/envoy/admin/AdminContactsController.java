@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.honcho.HonchoPeerIdResolver;
 import com.impatient0.envoy.mission.ContactControlService;
+import com.impatient0.envoy.mission.LiveContactService;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
@@ -18,6 +19,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -45,6 +48,7 @@ public class AdminContactsController {
     private final HonchoPeerIdResolver honchoPeerIdResolver;
     private final LastPromptSnapshotStore promptSnapshotStore;
     private final AdminContactFavoriteRepository favoriteRepository;
+    private final LiveContactService liveContactService;
     private final Clock clock;
 
     public AdminContactsController(
@@ -54,6 +58,27 @@ public class AdminContactsController {
             ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider,
             ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
             ObjectProvider<AdminContactFavoriteRepository> favoriteRepositoryProvider,
+            ObjectProvider<Clock> clockProvider) {
+        this(
+                contactControlService,
+                contactSettingsService,
+                policyOverrideService,
+                honchoPeerIdResolverProvider,
+                promptSnapshotStoreProvider,
+                favoriteRepositoryProvider,
+                null,
+                clockProvider);
+    }
+
+    @Autowired
+    public AdminContactsController(
+            ContactControlService contactControlService,
+            ContactSettingsService contactSettingsService,
+            PolicyOverrideService policyOverrideService,
+            ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider,
+            ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
+            ObjectProvider<AdminContactFavoriteRepository> favoriteRepositoryProvider,
+            ObjectProvider<LiveContactService> liveContactServiceProvider,
             ObjectProvider<Clock> clockProvider) {
         this.contactControlService = Objects.requireNonNull(
                 contactControlService, "contactControlService must not be null");
@@ -70,6 +95,9 @@ public class AdminContactsController {
         this.favoriteRepository = favoriteRepositoryProvider == null
                 ? null
                 : favoriteRepositoryProvider.getIfAvailable();
+        this.liveContactService = liveContactServiceProvider == null
+                ? null
+                : liveContactServiceProvider.getIfAvailable();
         this.clock = clockProvider == null
                 ? Clock.systemUTC()
                 : clockProvider.getIfAvailable(Clock::systemUTC);
@@ -176,6 +204,23 @@ public class AdminContactsController {
     @PostMapping("/{chatId}/resume")
     public ContactControlService.ContactSummary resumeContact(@PathVariable("chatId") long chatId) {
         return contactControlService.resumeChat(chatId, true);
+    }
+
+    /**
+     * Clears any active behavioral takeover blackout for {@code chatId}, re-clamps pending wakes
+     * against current recurring availability windows, and pushes an SSE snapshot update
+     * (ADR 0011 §3, §5).
+     */
+    @DeleteMapping("/{chatId}/takeover-blackout")
+    public LiveContactService.ClearTakeoverBlackoutResult clearTakeoverBlackout(
+            @PathVariable("chatId") long chatId) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        if (liveContactService == null) {
+            throw new IllegalStateException("LiveContactService is not configured");
+        }
+        return liveContactService.clearTakeoverBlackout(chatId);
     }
 
     private ContactDetailResponse toDetailResponse(

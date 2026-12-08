@@ -54,6 +54,7 @@ import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.ShadowDraft;
 import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
@@ -1060,6 +1061,241 @@ class LiveContactServiceTest {
                     .containsExactly("mission_followup");
             assertThat(hintedMsgIds).contains(500L);
             assertThat(snapshotChats).contains(802L);
+        }
+    }
+
+    @Test
+    void globalLiveSummaryAndContactLiveExposeBlackoutsAndClampReasonsWithZeroRpc() throws Exception {
+        // 901: active blackout only (no turn, no wake, no burst) -> included in GlobalLiveSummary with zero RPCs.
+        // 902: pending wake clamped by takeover_blackout only (daytime 12:00Z = 15:00 +03:00).
+        // 903: pending wake clamped by quiet_hours only (03:30 +03:00 -> 10:00 +03:00).
+        // 904: pending wake clamped by both (03:30 +03:00 with blackout until 03:45 +03:00 -> 10:00 +03:00).
+        contactSettingsService.updateSettings(901L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(902L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(903L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(904L, List.of("friend"), null, false, null, false);
+
+        TakeoverBlackoutRegistry blackoutRegistry = new TakeoverBlackoutRegistry(clock);
+        blackoutRegistry.record(901L, Duration.ofMinutes(3), "draft");
+        blackoutRegistry.record(902L, Duration.ofMinutes(15), "outgoing_message");
+
+        Instant nightRaw = Instant.parse("2026-12-01T00:30:00Z"); // 03:30 +03:00 (quiet hours)
+        Instant morningOpen = Instant.parse("2026-12-01T07:00:00Z"); // 10:00 +03:00
+        blackoutRegistry.record(904L, Duration.ofMinutes(15), "outgoing_message"); // T0 + 15m (or check night)
+
+        wakeRepository.insert(new ScheduledWake(
+                null, 902L, "incoming_burst", T0.plus(Duration.ofMinutes(15)), T0.plusSeconds(30),
+                "pending", "normal", null, null, "{}", T0, T0));
+        wakeRepository.insert(new ScheduledWake(
+                null, 903L, "incoming_burst", morningOpen, nightRaw,
+                "pending", "normal", null, null, "{}", T0, T0));
+        wakeRepository.insert(new ScheduledWake(
+                null, 904L, "incoming_burst", morningOpen, nightRaw,
+                "pending", "normal", null, null, "{}", T0, T0));
+
+        TgCadenceReadOnlyOperations forbiddenRo = new TgCadenceReadOnlyOperations() {
+            @Override
+            public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                throw new AssertionError("getGlobalLiveSummary must never call connector");
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                throw new AssertionError("getGlobalLiveSummary must never call connector");
+            }
+        };
+
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
+            MacroAvailabilityPlanner planner = new MacroAvailabilityPlanner(
+                    policyResolver.catalogProvider(), runnerProperties);
+            LiveContactService service = new LiveContactService(
+                    contactSettingsService,
+                    policyResolver,
+                    coordinator,
+                    activityTracker,
+                    null,
+                    sessionStore,
+                    promptSnapshotStore,
+                    focusPacingEngine,
+                    null,
+                    wakeRepository,
+                    shadowDraftRepository,
+                    directiveRepository,
+                    telemetryRepository,
+                    mediaArtifactRepository,
+                    forbiddenRo,
+                    null,
+                    new ConnectorActivityCache(clock),
+                    null,
+                    null,
+                    blackoutRegistry,
+                    planner,
+                    runnerProperties,
+                    JSON_MAPPER,
+                    clock);
+
+            LiveContactService.GlobalLiveSummary summary = service.getGlobalLiveSummary();
+            assertThat(summary.activeChats())
+                    .extracting(LiveContactService.ActiveChatSummary::chatId)
+                    .containsExactly(901L, 902L, 903L, 904L);
+
+            LiveContactService.ActiveChatSummary c901 = summary.activeChats().get(0);
+            assertThat(c901.takeoverBlackoutUntil()).isEqualTo(T0.plus(Duration.ofMinutes(3)));
+            assertThat(c901.takeoverBlackoutReason()).isEqualTo("draft");
+
+            LiveContactService.PendingWakeSummary w902 = summary.pendingWakes().stream()
+                    .filter(w -> w.chatId() == 902L)
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(w902.clampReason()).isEqualTo(MacroAvailabilityPlanner.CLAMP_REASON_TAKEOVER_BLACKOUT);
+            assertThat(w902.quietHoursClamped()).isFalse();
+
+            LiveContactService.PendingWakeSummary w903 = summary.pendingWakes().stream()
+                    .filter(w -> w.chatId() == 903L)
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(w903.clampReason()).isEqualTo(MacroAvailabilityPlanner.CLAMP_REASON_QUIET_HOURS);
+            assertThat(w903.quietHoursClamped()).isTrue();
+
+            LiveContactService.PendingWakeSummary w904 = summary.pendingWakes().stream()
+                    .filter(w -> w.chatId() == 904L)
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(w904.clampReason()).isEqualTo(MacroAvailabilityPlanner.CLAMP_REASON_BOTH);
+            assertThat(w904.quietHoursClamped()).isTrue();
+
+            LiveContactService.ContactLiveSnapshot snap901 = service.getContactLiveSnapshotCached(901L);
+            assertThat(snap901.takeoverBlackoutUntil()).isEqualTo(T0.plus(Duration.ofMinutes(3)));
+            assertThat(snap901.takeoverBlackoutReason()).isEqualTo("draft");
+        }
+    }
+
+    @Test
+    void forceWakeAutoClearsBlackoutAndClearTakeoverBlackoutReclampsAndNotifiesSse() throws Exception {
+        contactSettingsService.updateSettings(910L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(911L, List.of("friend"), null, false, null, false);
+
+        LiveMonitorEventBus eventBus = new LiveMonitorEventBus();
+        List<Long> sseSnapshots = new CopyOnWriteArrayList<>();
+        eventBus.addListener(new LiveMonitorEventBus.Listener() {
+            @Override
+            public void onSnapshotChanged(long chatId) {
+                sseSnapshots.add(chatId);
+            }
+
+            @Override
+            public void onMessagesHint(long chatId, long latestMsgId) {}
+        });
+
+        TakeoverBlackoutRegistry blackoutRegistry = new TakeoverBlackoutRegistry(clock, eventBus);
+        blackoutRegistry.record(910L, Duration.ofMinutes(15), "outgoing_message");
+        blackoutRegistry.record(911L, Duration.ofMinutes(15), "outgoing_message");
+
+        // Connector mechanical fuse is OFF on 910 (so Force Wake clears Envoy's 15m blackout and dispatches),
+        // and HOT on 911 (so Force Wake returns 409 human_active_recently).
+        TgCadenceReadOnlyOperations ro = new TgCadenceReadOnlyOperations() {
+            @Override
+            public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                return new ReadChatResponse(
+                        chatId, "Peer", "peer", "offline", null, false, 1,
+                        chatId == 911L, null,
+                        null, null, List.of(), false, null, null, false, null);
+            }
+        };
+
+        CountDownLatch dispatched910 = new CountDownLatch(1);
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+            if (ctx.chatId() == 910L) {
+                dispatched910.countDown();
+            }
+            ctx.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+        })) {
+            MacroAvailabilityPlanner planner = new MacroAvailabilityPlanner(
+                    policyResolver.catalogProvider(), runnerProperties);
+            try (ScheduledWakeService wakeService = new ScheduledWakeService(
+                    new SchedulerProperties(),
+                    policyResolver,
+                    sessionStore,
+                    wakeRepository,
+                    coordinator,
+                    focusPacingEngine,
+                    planner,
+                    new LlmUrgencyClassifier(
+                            new com.impatient0.envoy.llm.LlmRouter(
+                                    new com.impatient0.envoy.llm.LlmProperties(),
+                                    new com.impatient0.envoy.llm.OpenAiCompletionsLlmClient(
+                                            java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1)),
+                                    new com.impatient0.envoy.llm.AnthropicMessagesLlmClient(
+                                            java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1))),
+                            policyResolver.catalogProvider()),
+                    mcpProperties,
+                    JSON_MAPPER,
+                    clock,
+                    contactSettingsService,
+                    com.impatient0.envoy.observability.EnvoyMetrics.noop(),
+                    eventBus,
+                    null,
+                    blackoutRegistry,
+                    null)) {
+
+                LiveContactService service = new LiveContactService(
+                        contactSettingsService,
+                        policyResolver,
+                        coordinator,
+                        activityTracker,
+                        null,
+                        sessionStore,
+                        promptSnapshotStore,
+                        focusPacingEngine,
+                        wakeService,
+                        wakeRepository,
+                        shadowDraftRepository,
+                        directiveRepository,
+                        telemetryRepository,
+                        mediaArtifactRepository,
+                        ro,
+                        null,
+                        null,
+                        eventBus,
+                        null,
+                        blackoutRegistry,
+                        planner,
+                        runnerProperties,
+                        JSON_MAPPER,
+                        clock);
+
+                // 911: mechanical fuse hot -> 409 human_active_recently, blackout preserved.
+                assertConflictCode(() -> service.forceWake(911L, null), "human_active_recently");
+                assertThat(blackoutRegistry.isBlackedOut(911L)).isTrue();
+
+                // 910: mechanical fuse cold -> Force Wake auto-clears behavioral blackout & dispatches.
+                LiveContactService.ForceWakeResult wakeResult = service.forceWake(910L, null);
+                assertThat(wakeResult.dispatched()).isTrue();
+                assertThat(blackoutRegistry.isBlackedOut(910L)).isFalse();
+                assertThat(dispatched910.await(3, TimeUnit.SECONDS)).isTrue();
+
+                // 911: clearTakeoverBlackout clears registry, reclamps pending wakes, and emits SSE update.
+                Instant rawTarget = T0.plusSeconds(45);
+                long wake911 = wakeRepository.insert(new ScheduledWake(
+                        null, 911L, "incoming_burst", T0.plus(Duration.ofMinutes(15)), rawTarget,
+                        "pending", "normal", null, null, "{}", T0, T0));
+                sseSnapshots.clear();
+
+                LiveContactService.ClearTakeoverBlackoutResult clearRes = service.clearTakeoverBlackout(911L);
+                assertThat(clearRes.chatId()).isEqualTo(911L);
+                assertThat(clearRes.cleared()).isTrue();
+                assertThat(clearRes.reclampedWakes()).isEqualTo(1);
+                assertThat(blackoutRegistry.isBlackedOut(911L)).isFalse();
+                assertThat(wakeRepository.findById(wake911).orElseThrow().wakeAt()).isEqualTo(rawTarget);
+                assertThat(sseSnapshots).contains(911L);
+            }
         }
     }
 

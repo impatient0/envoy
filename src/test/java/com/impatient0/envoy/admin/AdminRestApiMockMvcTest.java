@@ -26,6 +26,7 @@ import com.impatient0.envoy.llm.LlmToolDefinition;
 import com.impatient0.envoy.llm.LlmUsage;
 import com.impatient0.envoy.mission.ContactControlService;
 import com.impatient0.envoy.mission.EnvoyStatusService;
+import com.impatient0.envoy.mission.LiveContactService;
 import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
@@ -107,6 +108,9 @@ class AdminRestApiMockMvcTest {
     @Autowired
     private LastPromptSnapshotStore lastPromptSnapshotStore;
 
+    @Autowired
+    private LiveContactService liveContactService;
+
     @TestConfiguration
     static class MockServicesConfig {
 
@@ -164,6 +168,11 @@ class AdminRestApiMockMvcTest {
         @Bean
         LastPromptSnapshotStore lastPromptSnapshotStore() {
             return new LastPromptSnapshotStore();
+        }
+
+        @Bean
+        LiveContactService liveContactService() {
+            return mock(LiveContactService.class);
         }
     }
 
@@ -515,6 +524,29 @@ class AdminRestApiMockMvcTest {
                 .andExpect(jsonPath("$.snapshot.block3.messages[0].parts[1].mime_type").value("image/png"))
                 .andExpect(jsonPath("$.snapshot.block4.text").value("<turn_state>now</turn_state>"))
                 .andExpect(jsonPath("$.snapshot.block4.cached").value(false));
+    }
+
+    @Test
+    void clearsTakeoverBlackoutViaAdminContactsEndpoint() throws Exception {
+        mockMvc.perform(delete("/admin/api/contacts/1001/takeover-blackout"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(delete("/admin/api/contacts/0/takeover-blackout")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("chat_id must be a positive integer"));
+
+        when(liveContactService.clearTakeoverBlackout(1001L))
+                .thenReturn(new LiveContactService.ClearTakeoverBlackoutResult(1001L, true, 2));
+
+        mockMvc.perform(delete("/admin/api/contacts/1001/takeover-blackout")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_id").value(1001))
+                .andExpect(jsonPath("$.cleared").value(true))
+                .andExpect(jsonPath("$.reclamped_wakes").value(2));
+
+        verify(liveContactService).clearTakeoverBlackout(1001L);
     }
 
     private static String extractCookieValue(String setCookieHeader) {

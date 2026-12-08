@@ -3504,11 +3504,13 @@ public final class DialogTurnRunner implements TurnHandler {
             code = switch (reason) {
                 case PEER_PREEMPTED -> "peer_preempted";
                 case OPERATOR_CANCELLED -> "operator_cancelled";
+                case HUMAN_TAKEOVER -> "human_takeover";
                 case SHUTDOWN -> "shutdown";
             };
             message = switch (reason) {
                 case PEER_PREEMPTED -> "Preempted by newer peer message";
                 case OPERATOR_CANCELLED -> "Cancelled by operator";
+                case HUMAN_TAKEOVER -> "Cancelled by owner takeover";
                 case SHUTDOWN -> "Interrupted by coordinator shutdown";
             };
         }

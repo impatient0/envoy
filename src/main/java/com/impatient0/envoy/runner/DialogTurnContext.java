@@ -14,11 +14,12 @@ import java.util.function.Supplier;
 public final class DialogTurnContext {
 
     /**
-     * Typed reason for an in-flight turn cancellation (ADR 0010 §2).
+     * Typed reason for an in-flight turn cancellation (ADR 0010 §2, ADR 0011 §3).
      */
     public enum CancelReason {
         PEER_PREEMPTED,
         OPERATOR_CANCELLED,
+        HUMAN_TAKEOVER,
         SHUTDOWN
     }
 

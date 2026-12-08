@@ -23,6 +23,10 @@ import java.util.function.DoubleSupplier;
  */
 public class MacroAvailabilityPlanner {
 
+    public static final String CLAMP_REASON_QUIET_HOURS = "quiet_hours";
+    public static final String CLAMP_REASON_TAKEOVER_BLACKOUT = "takeover_blackout";
+    public static final String CLAMP_REASON_BOTH = "both";
+
     private final PolicyCatalogProvider catalogProvider;
     private final RunnerProperties runnerProperties;
     private final DoubleSupplier randomDouble;
@@ -70,6 +74,24 @@ public class MacroAvailabilityPlanner {
         return AvailabilityWindow.contains(effective, zdt.toLocalTime());
     }
 
+    public boolean isAvailable(ResolvedPolicy policy, long chatId, Instant instant) {
+        return isAvailable(policy, chatId, instant, null);
+    }
+
+    /**
+     * Unified availability check combining recurring {@code availability_windows} and one-time
+     * Envoy behavioral takeover blackouts (ADR 0011 §3).
+     */
+    public boolean isAvailable(
+            ResolvedPolicy policy, long chatId, Instant instant, Instant blackoutUntil) {
+        Objects.requireNonNull(policy, "policy must not be null");
+        Objects.requireNonNull(instant, "instant must not be null");
+        if (blackoutUntil != null && instant.isBefore(blackoutUntil)) {
+            return false;
+        }
+        return isInsideAvailability(policy, chatId, instant);
+    }
+
     public Instant clampToAvailability(ResolvedPolicy policy, long chatId, Instant targetInstant) {
         Objects.requireNonNull(policy, "policy must not be null");
         Objects.requireNonNull(targetInstant, "targetInstant must not be null");
@@ -99,13 +121,61 @@ public class MacroAvailabilityPlanner {
         return tomorrow.atTime(earliestTomorrow).atZone(zoneId).toInstant();
     }
 
+    /**
+     * Clamps {@code targetInstant} past {@code blackoutUntil} (when active) and into the next
+     * recurring availability window (ADR 0011 §3).
+     */
+    public Instant clampToAvailability(
+            ResolvedPolicy policy, long chatId, Instant targetInstant, Instant blackoutUntil) {
+        Objects.requireNonNull(policy, "policy must not be null");
+        Objects.requireNonNull(targetInstant, "targetInstant must not be null");
+        Instant effectiveTarget = (blackoutUntil != null && blackoutUntil.isAfter(targetInstant))
+                ? blackoutUntil
+                : targetInstant;
+        return clampToAvailability(policy, chatId, effectiveTarget);
+    }
+
+    /**
+     * Classifies why a wake's materialized {@code effectiveWakeAt} was delayed past
+     * {@code rawWakeAt}, returning {@code "quiet_hours"}, {@code "takeover_blackout"},
+     * {@code "both"}, or {@code null} when unclamped (ADR 0011 §3, §5).
+     */
+    public String classifyClampReason(
+            ResolvedPolicy policy,
+            long chatId,
+            Instant rawWakeAt,
+            Instant effectiveWakeAt,
+            Instant blackoutUntil) {
+        Objects.requireNonNull(policy, "policy must not be null");
+        if (rawWakeAt == null || effectiveWakeAt == null || !effectiveWakeAt.isAfter(rawWakeAt)) {
+            return null;
+        }
+        boolean blackoutApplied = blackoutUntil != null && rawWakeAt.isBefore(blackoutUntil);
+        boolean quietHoursApplied = !isInsideAvailability(policy, chatId, rawWakeAt)
+                || (blackoutApplied
+                        && !isInsideAvailability(policy, chatId, blackoutUntil)
+                        && effectiveWakeAt.isAfter(blackoutUntil));
+        if (blackoutApplied && quietHoursApplied) {
+            return CLAMP_REASON_BOTH;
+        }
+        if (blackoutApplied) {
+            return CLAMP_REASON_TAKEOVER_BLACKOUT;
+        }
+        return CLAMP_REASON_QUIET_HOURS;
+    }
+
     public Instant planWake(
             ResolvedPolicy policy, long chatId, Instant now, Duration pickupDelay) {
+        return planWake(policy, chatId, now, pickupDelay, null);
+    }
+
+    public Instant planWake(
+            ResolvedPolicy policy, long chatId, Instant now, Duration pickupDelay, Instant blackoutUntil) {
         Objects.requireNonNull(policy, "policy must not be null");
         Objects.requireNonNull(now, "now must not be null");
         Duration safeDelay = (pickupDelay == null || pickupDelay.isNegative()) ? Duration.ZERO : pickupDelay;
         Instant rawWakeAt = now.plus(safeDelay);
-        return clampToAvailability(policy, chatId, rawWakeAt);
+        return clampToAvailability(policy, chatId, rawWakeAt, blackoutUntil);
     }
 
     public Instant sampleAcceleratedRawWake(
@@ -136,11 +206,16 @@ public class MacroAvailabilityPlanner {
 
     public Instant planAcceleratedWake(
             ResolvedPolicy policy, long chatId, Instant now, WakeUrgency urgency) {
+        return planAcceleratedWake(policy, chatId, now, urgency, null);
+    }
+
+    public Instant planAcceleratedWake(
+            ResolvedPolicy policy, long chatId, Instant now, WakeUrgency urgency, Instant blackoutUntil) {
         Instant rawWakeAt = sampleAcceleratedRawWake(policy, now, urgency);
         if (urgency == WakeUrgency.EMERGENCY && policy.allowEmergencyQuietHoursBypass()) {
             return rawWakeAt;
         }
-        return clampToAvailability(policy, chatId, rawWakeAt);
+        return clampToAvailability(policy, chatId, rawWakeAt, blackoutUntil);
     }
 
     private long sampleDelayMs(Duration minDelay, Duration maxDelay) {

@@ -12,6 +12,7 @@ import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.CacheSessionStore;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
+import com.impatient0.envoy.runner.DialogTurnContext;
 import com.impatient0.envoy.runner.DialogTurnTrigger;
 import com.impatient0.envoy.state.ComposingHoldRegistry;
 import com.impatient0.envoy.state.ContactSettings;
@@ -19,6 +20,8 @@ import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.ScheduledWake;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
+import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
+import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import com.impatient0.envoy.webhook.HumanTakeoverWebhookPayload;
 import com.impatient0.envoy.webhook.IncomingBurstDispatcher;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
@@ -86,6 +89,8 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
     private final EnvoyMetrics metrics;
     private final LiveMonitorEventBus liveMonitorEventBus;
     private final ComposingHoldRegistry composingHoldRegistry;
+    private final TakeoverBlackoutRegistry takeoverBlackoutRegistry;
+    private final ConnectorActivityCache connectorActivityCache;
     private final java.util.function.LongConsumer composingHoldReleaseListener = this::onComposingHoldReleased;
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final ConcurrentHashMap<Long, Object> chatLocks = new ConcurrentHashMap<>();
@@ -247,7 +252,48 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                 contactSettingsService,
                 metrics,
                 liveMonitorEventBus,
-                composingHoldRegistry);
+                composingHoldRegistry,
+                null,
+                null);
+    }
+
+    public ScheduledWakeService(
+            SchedulerProperties properties,
+            PolicyResolver policyResolver,
+            CacheSessionStore sessionStore,
+            ScheduledWakeRepository wakeRepository,
+            DialogActorCoordinator coordinator,
+            FocusPacingEngine focusPacingEngine,
+            MacroAvailabilityPlanner availabilityPlanner,
+            LlmUrgencyClassifier urgencyClassifier,
+            TgCadenceMcpProperties mcpProperties,
+            JsonMapper jsonMapper,
+            Clock clock,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics metrics,
+            LiveMonitorEventBus liveMonitorEventBus,
+            ComposingHoldRegistry composingHoldRegistry,
+            TakeoverBlackoutRegistry takeoverBlackoutRegistry,
+            ConnectorActivityCache connectorActivityCache) {
+        this(
+                properties,
+                policyResolver,
+                sessionStore,
+                wakeRepository,
+                coordinator,
+                focusPacingEngine,
+                availabilityPlanner,
+                urgencyClassifier,
+                mcpProperties,
+                jsonMapper,
+                clock,
+                new DefaultWakeupScheduler(),
+                contactSettingsService,
+                metrics,
+                liveMonitorEventBus,
+                composingHoldRegistry,
+                takeoverBlackoutRegistry,
+                connectorActivityCache);
     }
 
     public ScheduledWakeService(
@@ -398,6 +444,46 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             EnvoyMetrics metrics,
             LiveMonitorEventBus liveMonitorEventBus,
             ComposingHoldRegistry composingHoldRegistry) {
+        this(
+                properties,
+                policyResolver,
+                sessionStore,
+                wakeRepository,
+                coordinator,
+                focusPacingEngine,
+                availabilityPlanner,
+                urgencyClassifier,
+                mcpProperties,
+                jsonMapper,
+                clock,
+                wakeupScheduler,
+                contactSettingsService,
+                metrics,
+                liveMonitorEventBus,
+                composingHoldRegistry,
+                null,
+                null);
+    }
+
+    public ScheduledWakeService(
+            SchedulerProperties properties,
+            PolicyResolver policyResolver,
+            CacheSessionStore sessionStore,
+            ScheduledWakeRepository wakeRepository,
+            DialogActorCoordinator coordinator,
+            FocusPacingEngine focusPacingEngine,
+            MacroAvailabilityPlanner availabilityPlanner,
+            LlmUrgencyClassifier urgencyClassifier,
+            TgCadenceMcpProperties mcpProperties,
+            JsonMapper jsonMapper,
+            Clock clock,
+            WakeupScheduler wakeupScheduler,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics metrics,
+            LiveMonitorEventBus liveMonitorEventBus,
+            ComposingHoldRegistry composingHoldRegistry,
+            TakeoverBlackoutRegistry takeoverBlackoutRegistry,
+            ConnectorActivityCache connectorActivityCache) {
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
         this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore must not be null");
@@ -414,6 +500,8 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
         this.metrics = metrics == null ? EnvoyMetrics.noop() : metrics;
         this.liveMonitorEventBus = liveMonitorEventBus;
         this.composingHoldRegistry = composingHoldRegistry;
+        this.takeoverBlackoutRegistry = takeoverBlackoutRegistry;
+        this.connectorActivityCache = connectorActivityCache;
         if (this.composingHoldRegistry != null) {
             this.composingHoldRegistry.addReleaseListener(composingHoldReleaseListener);
         }
@@ -458,10 +546,11 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                     payload.lastDaemonInChatAt(),
                     now);
 
+            Instant blackoutUntil = activeBlackoutUntil(chatId);
             boolean immediateInChat = payload.daemonInChat();
             boolean immediateZeroDelay = policy.pickupCurve().minDelay().isZero()
                     && policy.pickupCurve().maxDelay().isZero()
-                    && availabilityPlanner.isInsideAvailability(policy, chatId, now);
+                    && availabilityPlanner.isAvailable(policy, chatId, now, blackoutUntil);
             // ADR 0010 §4: Never take the immediate bypass while a Dashboard composing hold is active;
             // persist/coalesce into scheduled_wakes so pollDueWakes holds it until release/expiry.
             boolean composingHoldActive = composingHoldRegistry != null && composingHoldRegistry.isHeld(chatId);
@@ -485,7 +574,8 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                 Duration pickupDelay = focusPacingEngine.samplePickupDelay(policy, focus, false);
                 Duration safeDelay = (pickupDelay == null || pickupDelay.isNegative()) ? Duration.ZERO : pickupDelay;
                 Instant rawWakeAt = now.plus(safeDelay);
-                Instant candidateWakeAt = availabilityPlanner.clampToAvailability(policy, chatId, rawWakeAt);
+                Instant candidateWakeAt = availabilityPlanner.clampToAvailability(
+                        policy, chatId, rawWakeAt, blackoutUntil);
                 DelayedBurstWakePayload wakePayload = new DelayedBurstWakePayload(
                         defaultDialogMcpUrl(),
                         payload.burstMessages(),
@@ -535,8 +625,10 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                 Instant nextRawWakeAt = candidateRawWakeAt.isBefore(existingRawWakeAt)
                         ? candidateRawWakeAt
                         : existingRawWakeAt;
-                Instant candidateWakeAt = availabilityPlanner.clampToAvailability(policy, chatId, nextRawWakeAt);
-                Instant effectiveWakeAt = candidateWakeAt.isBefore(existing.wakeAt())
+                Instant candidateWakeAt = availabilityPlanner.clampToAvailability(
+                        policy, chatId, nextRawWakeAt, blackoutUntil);
+                Instant effectiveWakeAt = (candidateWakeAt.isBefore(existing.wakeAt())
+                        || (blackoutUntil != null && existing.wakeAt().isBefore(blackoutUntil)))
                         ? candidateWakeAt
                         : existing.wakeAt();
                 wakeRepository.coalesceWake(
@@ -583,18 +675,44 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
     public void onHumanTakeover(HumanTakeoverWebhookPayload payload) {
         Objects.requireNonNull(payload, "payload must not be null");
         long chatId = payload.chatId();
-        // ADR 0005 §1, §2; ADR 0006 §4: Cancel pending incoming_burst wakes, zero focus,
-        // and clear Envoy's pause latch strictly on manual outgoing_message (never read_receipt).
+        boolean cancelledAnyWake;
+        boolean cancelledInFlightTurn;
+        boolean activatedBlackout = false;
+        // ADR 0005 §1, §2; ADR 0006 §4; ADR 0011 §3 (Invariant 1):
+        // Cancel pending incoming_burst wakes, zero focus, cancel any pre-commit in-flight turn
+        // with CancelReason.HUMAN_TAKEOVER, activate Envoy's 3-tier behavioral blackout when positive,
+        // and clear autonomy_paused strictly on manual outgoing_message (never read_receipt or draft).
         synchronized (lockFor(chatId)) {
+            Instant now = clock.instant();
             int cancelled = wakeRepository.cancelPendingByChatIdAndReason(
-                    chatId, REASON_INCOMING_BURST, clock.instant());
+                    chatId, REASON_INCOMING_BURST, now);
+            cancelledAnyWake = cancelled > 0;
             metrics.recordWakeLifecycle("cancelled", cancelled);
             focusPacingEngine.resetOnTakeover(chatId);
+            cancelledInFlightTurn = coordinator.cancelIfPreemptible(
+                    chatId, DialogTurnContext.CancelReason.HUMAN_TAKEOVER);
+
+            ContactSettings settings = contactSettingsService != null
+                    ? contactSettingsService.getOrDefault(chatId)
+                    : ContactSettings.defaultFor(chatId);
             if (contactSettingsService != null
                     && payload.triggerReason() != null
                     && "outgoing_message".equalsIgnoreCase(payload.triggerReason().strip())) {
                 contactSettingsService.resumeChat(chatId);
+                settings = contactSettingsService.getOrDefault(chatId);
             }
+
+            if (takeoverBlackoutRegistry != null) {
+                ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
+                Duration cooldown = policy.takeoverCooldownFor(payload.triggerReason());
+                if (cooldown != null && !cooldown.isZero() && !cooldown.isNegative()) {
+                    takeoverBlackoutRegistry.record(chatId, cooldown, payload.triggerReason());
+                    activatedBlackout = true;
+                }
+            }
+        }
+        if (cancelledAnyWake || cancelledInFlightTurn || !activatedBlackout) {
+            publishSnapshotChanged(chatId);
         }
     }
 
@@ -699,14 +817,16 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                     ? contactSettingsService.getOrDefault(chatId)
                     : ContactSettings.defaultFor(chatId);
             ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
+            Instant blackoutUntil = activeBlackoutUntil(chatId);
 
             for (ScheduledWake wake : pending) {
                 Instant rawWakeAt = wake.rawWakeAt() != null ? wake.rawWakeAt() : wake.wakeAt();
                 Instant baseInstant = rawWakeAt.isAfter(now) ? rawWakeAt : now;
                 WakeUrgency urgency = WakeUrgency.fromDbValue(wake.urgency());
-                Instant effectiveWakeAt = shouldBypassQuietHours(wake.reason(), urgency, policy)
-                        ? baseInstant
-                        : availabilityPlanner.clampToAvailability(policy, chatId, baseInstant);
+                boolean bypass = shouldBypassAvailability(wake.reason(), urgency, policy);
+                Instant effectiveWakeAt = bypass
+                        ? applyMechanicalFuseFloor(chatId, wake.reason(), baseInstant, now)
+                        : availabilityPlanner.clampToAvailability(policy, chatId, baseInstant, blackoutUntil);
                 if (!effectiveWakeAt.equals(wake.wakeAt())) {
                     if (wakeRepository.updatePendingWakeAt(wake.id(), effectiveWakeAt, now) > 0) {
                         updatedCount++;
@@ -1060,17 +1180,42 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                     trigger = null;
                 } else {
                 // Dispatch-time availability guard: direct policies.yaml mtime edits tightening
-                // quiet hours re-clamp non-bypass wakes instead of firing during quiet hours (ADR 0007 §3, ADR 0009 §1).
+                // quiet hours or active Envoy behavioral takeover blackouts re-clamp non-bypass
+                // wakes; emergency bypass wakes still honor tg-cadence's ~5s mechanical fuse
+                // (ADR 0007 §3, ADR 0009 §1, ADR 0011 §3 Invariant 2).
                 ContactSettings settings = contactSettingsService != null
                         ? contactSettingsService.getOrDefault(current.chatId())
                         : ContactSettings.defaultFor(current.chatId());
                 ResolvedPolicy policy = policyResolver.resolve(current.chatId(), settings.tags());
                 WakeUrgency urgency = WakeUrgency.fromDbValue(current.urgency());
-                boolean emergencyBypass = shouldBypassQuietHours(current.reason(), urgency, policy);
-                if (!emergencyBypass && !availabilityPlanner.isInsideAvailability(policy, current.chatId(), claimTime)) {
+                boolean availabilityBypass = shouldBypassAvailability(current.reason(), urgency, policy);
+                Instant blackoutUntil = activeBlackoutUntil(current.chatId());
+                Instant mechanicalFuseFloor = availabilityBypass
+                        ? activeMechanicalTakeoverFloor(current.chatId(), current.reason(), claimTime)
+                        : null;
+                if (mechanicalFuseFloor != null && claimTime.isBefore(mechanicalFuseFloor)) {
                     Instant rawWakeAt = current.rawWakeAt() != null ? current.rawWakeAt() : current.wakeAt();
                     Instant baseInstant = rawWakeAt.isAfter(claimTime) ? rawWakeAt : claimTime;
-                    Instant reclamped = availabilityPlanner.clampToAvailability(policy, current.chatId(), baseInstant);
+                    Instant reclamped = baseInstant.isBefore(mechanicalFuseFloor)
+                            ? mechanicalFuseFloor
+                            : baseInstant;
+                    if (reclamped.isAfter(claimTime)) {
+                        wakeRepository.updatePendingWakeAt(current.id(), reclamped, claimTime);
+                        reclampedWakeAt = reclamped;
+                        reclampNow = claimTime;
+                        log.info(
+                                "Deferred emergency wake behind connector mechanical fuse chat_id={} wake_id={} old_wake_at={} new_wake_at={}",
+                                current.chatId(),
+                                current.id(),
+                                current.wakeAt(),
+                                reclamped);
+                    }
+                } else if (!availabilityBypass
+                        && !availabilityPlanner.isAvailable(policy, current.chatId(), claimTime, blackoutUntil)) {
+                    Instant rawWakeAt = current.rawWakeAt() != null ? current.rawWakeAt() : current.wakeAt();
+                    Instant baseInstant = rawWakeAt.isAfter(claimTime) ? rawWakeAt : claimTime;
+                    Instant reclamped = availabilityPlanner.clampToAvailability(
+                            policy, current.chatId(), baseInstant, blackoutUntil);
                     if (reclamped.isAfter(claimTime)) {
                         wakeRepository.updatePendingWakeAt(current.id(), reclamped, claimTime);
                         reclampedWakeAt = reclamped;
@@ -1164,10 +1309,21 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                     ? acceleratedRaw
                     : existingRawWakeAt;
             WakeUrgency mergedUrgency = WakeUrgency.max(WakeUrgency.fromDbValue(current.urgency()), classified);
-            Instant candidateWakeAt = shouldBypassQuietHours(current.reason(), mergedUrgency, policy)
-                    ? nextRawWakeAt
-                    : availabilityPlanner.clampToAvailability(policy, chatId, nextRawWakeAt);
-            effectiveWakeAt = candidateWakeAt.isBefore(current.wakeAt()) ? candidateWakeAt : current.wakeAt();
+            Instant blackoutUntil = activeBlackoutUntil(chatId);
+            boolean bypass = shouldBypassAvailability(current.reason(), mergedUrgency, policy);
+            Instant fuseFloor = bypass
+                    ? activeMechanicalTakeoverFloor(chatId, current.reason(), now)
+                    : null;
+            // ADR 0011 §3 (Invariant 2): Auto-detected EMERGENCY bypasses behavioral blackout/quiet hours
+            // when enabled, but never schedules earlier than tg-cadence's ~5s mechanical takeover fuse.
+            Instant candidateWakeAt = bypass
+                    ? applyMechanicalFuseFloor(chatId, current.reason(), nextRawWakeAt, now)
+                    : availabilityPlanner.clampToAvailability(policy, chatId, nextRawWakeAt, blackoutUntil);
+            boolean currentBelowBlackout = !bypass && blackoutUntil != null && current.wakeAt().isBefore(blackoutUntil);
+            boolean currentBelowFuse = fuseFloor != null && current.wakeAt().isBefore(fuseFloor);
+            effectiveWakeAt = (candidateWakeAt.isBefore(current.wakeAt()) || currentBelowBlackout || currentBelowFuse)
+                    ? candidateWakeAt
+                    : current.wakeAt();
             acceleratedAt = now;
             wakeRepository.coalesceWake(
                     wakeId,
@@ -1228,9 +1384,10 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                     : ContactSettings.defaultFor(chatId);
             ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
             WakeUrgency urgency = WakeUrgency.fromDbValue(current.urgency());
-            Instant nextWakeAt = shouldBypassQuietHours(current.reason(), urgency, policy)
+            Instant blackoutUntil = activeBlackoutUntil(chatId);
+            Instant nextWakeAt = shouldBypassAvailability(current.reason(), urgency, policy)
                     ? nextRawWakeAt
-                    : availabilityPlanner.clampToAvailability(policy, chatId, nextRawWakeAt);
+                    : availabilityPlanner.clampToAvailability(policy, chatId, nextRawWakeAt, blackoutUntil);
             if (wakeRepository.rescheduleDispatchedToPending(wakeId, nextWakeAt, nextRawWakeAt, now) > 0) {
                 metrics.recordWakeLifecycle("deferred");
                 log.info(
@@ -1257,13 +1414,38 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
         }
     }
 
-    private static boolean shouldBypassQuietHours(
+    private Instant activeBlackoutUntil(long chatId) {
+        return takeoverBlackoutRegistry != null
+                ? takeoverBlackoutRegistry.activeUntil(chatId).orElse(null)
+                : null;
+    }
+
+    private Instant activeMechanicalTakeoverFloor(long chatId, String reason, Instant now) {
+        if (connectorActivityCache == null
+                || reason == null
+                || !REASON_INCOMING_BURST.equals(reason.strip())) {
+            return null;
+        }
+        return connectorActivityCache.activeMechanicalTakeoverUntil(chatId, now).orElse(null);
+    }
+
+    private Instant applyMechanicalFuseFloor(
+            long chatId, String reason, Instant targetInstant, Instant now) {
+        Instant floor = activeMechanicalTakeoverFloor(chatId, reason, now);
+        if (floor != null && floor.isAfter(targetInstant)) {
+            return floor;
+        }
+        return targetInstant;
+    }
+
+    private static boolean shouldBypassAvailability(
             String reason, WakeUrgency urgency, ResolvedPolicy policy) {
         if (urgency != WakeUrgency.EMERGENCY) {
             return false;
         }
-        // ADR 0009 §1: allow_emergency_quiet_hours_bypass governs auto-detected incoming_burst
-        // emergencies only; owner-initiated immediate wakes (reason != "incoming_burst") always bypass.
+        // ADR 0009 §1, ADR 0011 §3: allow_emergency_quiet_hours_bypass governs auto-detected
+        // incoming_burst emergencies (covering both quiet hours and behavioral takeover blackouts);
+        // owner-initiated immediate wakes (reason != "incoming_burst") always bypass.
         if (reason != null && !reason.isBlank() && !REASON_INCOMING_BURST.equals(reason.strip())) {
             return true;
         }

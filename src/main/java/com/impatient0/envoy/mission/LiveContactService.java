@@ -24,6 +24,7 @@ import com.impatient0.envoy.runner.DialogTurnContext;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
+import com.impatient0.envoy.scheduler.MacroAvailabilityPlanner;
 import com.impatient0.envoy.scheduler.ScheduledWakeService;
 import com.impatient0.envoy.state.ComposingHoldRegistry;
 import com.impatient0.envoy.state.ContactSettings;
@@ -37,6 +38,7 @@ import com.impatient0.envoy.state.ScheduledWake;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.ShadowDraft;
 import com.impatient0.envoy.state.ShadowDraftRepository;
+import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
@@ -100,6 +102,8 @@ public class LiveContactService {
     private final ConnectorActivityCache connectorActivityCache;
     private final LiveMonitorEventBus liveMonitorEventBus;
     private final ComposingHoldRegistry composingHoldRegistry;
+    private final TakeoverBlackoutRegistry takeoverBlackoutRegistry;
+    private final MacroAvailabilityPlanner availabilityPlanner;
     private final RunnerProperties runnerProperties;
     private final JsonMapper jsonMapper;
     private final Clock clock;
@@ -218,6 +222,58 @@ public class LiveContactService {
             RunnerProperties runnerProperties,
             JsonMapper jsonMapper,
             Clock clock) {
+        this(
+                contactSettingsService,
+                policyResolver,
+                coordinator,
+                activityTracker,
+                burstSettler,
+                sessionStore,
+                promptSnapshotStore,
+                focusPacingEngine,
+                wakeService,
+                wakeRepository,
+                shadowDraftRepository,
+                directiveRepository,
+                turnTelemetryRepository,
+                mediaArtifactRepository,
+                tgCadenceReadOnly,
+                controlClient,
+                connectorActivityCache,
+                liveMonitorEventBus,
+                composingHoldRegistry,
+                null,
+                null,
+                runnerProperties,
+                jsonMapper,
+                clock);
+    }
+
+    public LiveContactService(
+            ContactSettingsService contactSettingsService,
+            PolicyResolver policyResolver,
+            DialogActorCoordinator coordinator,
+            ChatActivityTracker activityTracker,
+            IncomingBurstSettler burstSettler,
+            CacheSessionStore sessionStore,
+            LastPromptSnapshotStore promptSnapshotStore,
+            FocusPacingEngine focusPacingEngine,
+            ScheduledWakeService wakeService,
+            ScheduledWakeRepository wakeRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            DirectiveRepository directiveRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            MediaArtifactRepository mediaArtifactRepository,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            TgCadenceControlClient controlClient,
+            ConnectorActivityCache connectorActivityCache,
+            LiveMonitorEventBus liveMonitorEventBus,
+            ComposingHoldRegistry composingHoldRegistry,
+            TakeoverBlackoutRegistry takeoverBlackoutRegistry,
+            MacroAvailabilityPlanner availabilityPlanner,
+            RunnerProperties runnerProperties,
+            JsonMapper jsonMapper,
+            Clock clock) {
         this.contactSettingsService = Objects.requireNonNull(
                 contactSettingsService, "contactSettingsService must not be null");
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
@@ -241,6 +297,8 @@ public class LiveContactService {
         this.connectorActivityCache = connectorActivityCache;
         this.liveMonitorEventBus = liveMonitorEventBus;
         this.composingHoldRegistry = composingHoldRegistry;
+        this.takeoverBlackoutRegistry = takeoverBlackoutRegistry;
+        this.availabilityPlanner = availabilityPlanner;
         this.runnerProperties = runnerProperties == null ? new RunnerProperties() : runnerProperties;
         this.jsonMapper = jsonMapper == null ? JsonMapper.builder().build() : jsonMapper;
         this.clock = clock == null ? Clock.systemUTC() : clock;
@@ -258,12 +316,23 @@ public class LiveContactService {
         for (ContactSettings settings : contactSettingsService.listAll()) {
             settingsByChat.put(settings.chatId(), settings);
         }
+        Map<Long, ResolvedPolicy> resolvedPoliciesByChat = new LinkedHashMap<>();
+
+        // ADR 0011 §2, §5: Include chats with active behavioral blackouts in GlobalLiveSummary with zero RPCs.
+        Map<Long, TakeoverBlackoutRegistry.BlackoutState> activeBlackouts = takeoverBlackoutRegistry != null
+                ? takeoverBlackoutRegistry.activeEntries()
+                : Map.of();
 
         List<ScheduledWake> pendingWakeRows = wakeRepository.findAllPending();
         Map<Long, List<PendingWakeSummary>> wakesByChat = new LinkedHashMap<>();
         List<PendingWakeSummary> pendingWakeSummaries = new ArrayList<>(pendingWakeRows.size());
         for (ScheduledWake wake : pendingWakeRows) {
-            PendingWakeSummary summary = toPendingWakeSummary(wake);
+            ContactSettings wakeSettings = settingsByChat.getOrDefault(
+                    wake.chatId(), ContactSettings.defaultFor(wake.chatId()));
+            ResolvedPolicy wakePolicy = resolvedPoliciesByChat.computeIfAbsent(
+                    wake.chatId(), id -> policyResolver.resolve(id, wakeSettings.tags()));
+            PendingWakeSummary summary = toPendingWakeSummary(
+                    wake, wakePolicy, activeBlackouts.get(wake.chatId()));
             pendingWakeSummaries.add(summary);
             wakesByChat.computeIfAbsent(wake.chatId(), k -> new ArrayList<>()).add(summary);
         }
@@ -305,24 +374,33 @@ public class LiveContactService {
         allActiveIds.addAll(warmSessionChats);
         allActiveIds.addAll(activeConnectorStates.keySet());
         allActiveIds.addAll(composingHoldChats);
+        allActiveIds.addAll(activeBlackouts.keySet());
 
         List<ActiveChatSummary> activeChats = allActiveIds.stream()
                 .sorted()
-                .map(chatId -> buildActiveChatSummary(
-                        chatId,
-                        settingsByChat.getOrDefault(chatId, ContactSettings.defaultFor(chatId)),
-                        activeActors.contains(chatId),
-                        activePhases.get(chatId),
-                        burstSettler != null ? burstSettler.peekPendingBurst(chatId).orElse(null) : null,
-                        wakesByChat.getOrDefault(chatId, List.of()),
-                        draftsByChat.getOrDefault(chatId, List.of()),
-                        activeDirectivesCountByChat.getOrDefault(chatId, 0),
-                        warmSessionChats.contains(chatId),
-                        composingHoldChats.contains(chatId),
-                        connectorActivityCache != null
-                                ? connectorActivityCache.findByChatId(chatId).orElse(null)
-                                : null,
-                        now))
+                .map(chatId -> {
+                    ContactSettings chatSettings = settingsByChat.getOrDefault(
+                            chatId, ContactSettings.defaultFor(chatId));
+                    ResolvedPolicy chatPolicy = resolvedPoliciesByChat.computeIfAbsent(
+                            chatId, id -> policyResolver.resolve(id, chatSettings.tags()));
+                    return buildActiveChatSummary(
+                            chatId,
+                            chatSettings,
+                            chatPolicy,
+                            activeActors.contains(chatId),
+                            activePhases.get(chatId),
+                            burstSettler != null ? burstSettler.peekPendingBurst(chatId).orElse(null) : null,
+                            wakesByChat.getOrDefault(chatId, List.of()),
+                            draftsByChat.getOrDefault(chatId, List.of()),
+                            activeDirectivesCountByChat.getOrDefault(chatId, 0),
+                            warmSessionChats.contains(chatId),
+                            composingHoldChats.contains(chatId),
+                            activeBlackouts.get(chatId),
+                            connectorActivityCache != null
+                                    ? connectorActivityCache.findByChatId(chatId).orElse(null)
+                                    : null,
+                            now);
+                })
                 .toList();
 
         return new GlobalLiveSummary(
@@ -385,8 +463,11 @@ public class LiveContactService {
         boolean peerTyping = peerTypingExpiresAt != null
                 || (connector != null && connector.reachable() && connector.isTyping());
 
+        TakeoverBlackoutRegistry.BlackoutState blackout = takeoverBlackoutRegistry != null
+                ? takeoverBlackoutRegistry.activeBlackout(chatId).orElse(null)
+                : null;
         List<PendingWakeSummary> pendingWakes = wakeRepository.findPendingByChatId(chatId).stream()
-                .map(LiveContactService::toPendingWakeSummary)
+                .map(wake -> toPendingWakeSummary(wake, policy, blackout))
                 .toList();
         List<PendingDraftSummary> pendingDrafts = shadowDraftRepository.findPendingByChatId(chatId).stream()
                 .map(this::toPendingDraftSummary)
@@ -464,7 +545,9 @@ public class LiveContactService {
                 activity == null ? null : activity.lastErrorAt(),
                 activity == null ? null : activity.lastInterruption(),
                 activity == null ? null : activity.lastInterruptionAt(),
-                connector);
+                connector,
+                blackout == null ? null : blackout.blackoutUntil(),
+                blackout == null ? null : blackout.triggerReason());
     }
 
     /**
@@ -597,6 +680,12 @@ public class LiveContactService {
             throw new LiveControlConflictException(
                     CODE_HUMAN_ACTIVE_RECENTLY,
                     "Cannot wake chat_id=" + chatId + ": owner was active in chat recently");
+        }
+
+        // ADR 0011 §3: Explicit operator Force Wake auto-clears Envoy's behavioral takeover blackout
+        // (only tg-cadence's ~5s mechanical fuse rejects with 409 human_active_recently above).
+        if (takeoverBlackoutRegistry != null) {
+            takeoverBlackoutRegistry.clear(chatId);
         }
 
         // ADR 0009 §3: Any non-blank steering hint rides strictly in uncached Block 4 (proactivePayloadJson)
@@ -830,6 +919,19 @@ public class LiveContactService {
     }
 
     /**
+     * Clears any active behavioral takeover blackout for {@code chatId}, re-clamps pending wakes
+     * against current recurring availability windows, and publishes an SSE snapshot update
+     * (ADR 0011 §3, §5).
+     */
+    public ClearTakeoverBlackoutResult clearTakeoverBlackout(long chatId) {
+        requirePositiveChatId(chatId);
+        boolean cleared = takeoverBlackoutRegistry != null && takeoverBlackoutRegistry.clear(chatId);
+        int reclampedWakes = wakeService != null ? wakeService.reclampPendingWakes(chatId) : 0;
+        publishSnapshotChanged(chatId);
+        return new ClearTakeoverBlackoutResult(chatId, cleared, reclampedWakes);
+    }
+
+    /**
      * Evicts any warm {@link CacheSession} for {@code chatId} (ADR 0009 §3).
      */
     public SessionEvictResult evictSession(long chatId) {
@@ -851,6 +953,7 @@ public class LiveContactService {
     private ActiveChatSummary buildActiveChatSummary(
             long chatId,
             ContactSettings settings,
+            ResolvedPolicy policy,
             boolean activeTurn,
             ChatActivityTracker.ActiveTurnPhase activePhase,
             IncomingBurstSettler.PendingBurstSnapshot pendingBurst,
@@ -859,9 +962,9 @@ public class LiveContactService {
             int activeDirectiveCount,
             boolean warmSession,
             boolean composingHoldActive,
+            TakeoverBlackoutRegistry.BlackoutState blackout,
             ConnectorActivityCache.CachedConnectorState cachedConnector,
             Instant now) {
-        ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
         FocusPacingEngine.FocusSnapshot focusSnapshot = focusPacingEngine.snapshot(policy, chatId, now);
         ChatActivityTracker.ChatActivity activity = activityTracker != null
                 ? activityTracker.findByChatId(chatId).orElse(null)
@@ -919,7 +1022,9 @@ public class LiveContactService {
                 motorPhase,
                 sendingOutbound,
                 viewportHoldRemainingSec,
-                composingHoldActive);
+                composingHoldActive,
+                blackout == null ? null : blackout.blackoutUntil(),
+                blackout == null ? null : blackout.triggerReason());
     }
 
     private ConnectorLiveState fetchConnectorLiveStateBestEffort(long chatId, boolean reconcileHumanMessage) {
@@ -1074,9 +1179,28 @@ public class LiveContactService {
         return "idle";
     }
 
-    private static PendingWakeSummary toPendingWakeSummary(ScheduledWake wake) {
+    private PendingWakeSummary toPendingWakeSummary(
+            ScheduledWake wake,
+            ResolvedPolicy policy,
+            TakeoverBlackoutRegistry.BlackoutState blackout) {
         Instant raw = wake.rawWakeAt() != null ? wake.rawWakeAt() : wake.wakeAt();
-        boolean clamped = raw != null && wake.wakeAt() != null && wake.wakeAt().isAfter(raw);
+        Instant blackoutUntil = blackout == null ? null : blackout.blackoutUntil();
+        String clampReason;
+        if (availabilityPlanner != null && policy != null) {
+            clampReason = availabilityPlanner.classifyClampReason(
+                    policy, wake.chatId(), raw, wake.wakeAt(), blackoutUntil);
+        } else if (raw != null && wake.wakeAt() != null && wake.wakeAt().isAfter(raw)) {
+            boolean blackoutApplied = blackoutUntil != null && raw.isBefore(blackoutUntil);
+            clampReason = blackoutApplied
+                    ? (wake.wakeAt().isAfter(blackoutUntil)
+                            ? MacroAvailabilityPlanner.CLAMP_REASON_BOTH
+                            : MacroAvailabilityPlanner.CLAMP_REASON_TAKEOVER_BLACKOUT)
+                    : MacroAvailabilityPlanner.CLAMP_REASON_QUIET_HOURS;
+        } else {
+            clampReason = null;
+        }
+        boolean quietHoursClamped = MacroAvailabilityPlanner.CLAMP_REASON_QUIET_HOURS.equals(clampReason)
+                || MacroAvailabilityPlanner.CLAMP_REASON_BOTH.equals(clampReason);
         return new PendingWakeSummary(
                 wake.id(),
                 wake.chatId(),
@@ -1084,8 +1208,9 @@ public class LiveContactService {
                 wake.urgency(),
                 wake.wakeAt(),
                 raw,
-                clamped,
-                wake.createdAt());
+                quietHoursClamped,
+                wake.createdAt(),
+                clampReason);
     }
 
     private static ActiveDirectiveSummary toActiveDirectiveSummary(Directive d) {
@@ -1216,7 +1341,75 @@ public class LiveContactService {
             @JsonProperty("motor_phase") String motorPhase,
             @JsonProperty("sending_outbound") boolean sendingOutbound,
             @JsonProperty("viewport_hold_remaining_sec") Double viewportHoldRemainingSec,
-            @JsonProperty("composing_hold_active") boolean composingHoldActive) {
+            @JsonProperty("composing_hold_active") boolean composingHoldActive,
+            @JsonProperty("takeover_blackout_until") Instant takeoverBlackoutUntil,
+            @JsonProperty("takeover_blackout_reason") String takeoverBlackoutReason) {
+
+        public ActiveChatSummary(
+                long chatId,
+                List<String> tags,
+                String policyProfile,
+                String policyMode,
+                boolean autonomyPaused,
+                String autonomyPausedReason,
+                String state,
+                boolean activeTurn,
+                int pendingCoordinatorCount,
+                ChatActivityTracker.ActiveTurnPhase activePhase,
+                IncomingBurstSettler.PendingBurstSnapshot pendingBurst,
+                Instant nextPendingWakeAt,
+                boolean nextWakeQuietHoursClamped,
+                int pendingWakeCount,
+                int pendingDraftCount,
+                int activeDirectiveCount,
+                boolean warmSession,
+                double focus,
+                String lastNoopReason,
+                Instant lastNoopAt,
+                String lastError,
+                Instant lastErrorAt,
+                String lastInterruption,
+                Instant lastInterruptionAt,
+                boolean daemonInChat,
+                boolean daemonTyping,
+                String motorPhase,
+                boolean sendingOutbound,
+                Double viewportHoldRemainingSec,
+                boolean composingHoldActive) {
+            this(
+                    chatId,
+                    tags,
+                    policyProfile,
+                    policyMode,
+                    autonomyPaused,
+                    autonomyPausedReason,
+                    state,
+                    activeTurn,
+                    pendingCoordinatorCount,
+                    activePhase,
+                    pendingBurst,
+                    nextPendingWakeAt,
+                    nextWakeQuietHoursClamped,
+                    pendingWakeCount,
+                    pendingDraftCount,
+                    activeDirectiveCount,
+                    warmSession,
+                    focus,
+                    lastNoopReason,
+                    lastNoopAt,
+                    lastError,
+                    lastErrorAt,
+                    lastInterruption,
+                    lastInterruptionAt,
+                    daemonInChat,
+                    daemonTyping,
+                    motorPhase,
+                    sendingOutbound,
+                    viewportHoldRemainingSec,
+                    composingHoldActive,
+                    null,
+                    null);
+        }
 
         public ActiveChatSummary(
                 long chatId,
@@ -1433,10 +1626,90 @@ public class LiveContactService {
             @JsonProperty("last_error_at") Instant lastErrorAt,
             @JsonProperty("last_interruption") String lastInterruption,
             @JsonProperty("last_interruption_at") Instant lastInterruptionAt,
-            @JsonProperty("connector") ConnectorLiveState connector) {
+            @JsonProperty("connector") ConnectorLiveState connector,
+            @JsonProperty("takeover_blackout_until") Instant takeoverBlackoutUntil,
+            @JsonProperty("takeover_blackout_reason") String takeoverBlackoutReason) {
 
         public ContactLiveSnapshot {
             recentEvents = recentEvents == null ? List.of() : List.copyOf(recentEvents);
+        }
+
+        public ContactLiveSnapshot(
+                long chatId,
+                Instant timestamp,
+                boolean configured,
+                List<String> tags,
+                String policyProfile,
+                String policyMode,
+                String modeOverride,
+                String externalPeerId,
+                boolean autonomyPaused,
+                String autonomyPausedReason,
+                Instant pausedAt,
+                double typingPatienceBaseline,
+                String state,
+                boolean activeTurn,
+                int pendingCoordinatorCount,
+                ChatActivityTracker.ActiveTurnPhase activePhase,
+                FocusPacingEngine.FocusSnapshot focus,
+                IncomingBurstSettler.PendingBurstSnapshot pendingBurst,
+                boolean peerTyping,
+                Instant peerTypingExpiresAt,
+                boolean composingHoldActive,
+                Instant composingHoldExpiresAt,
+                List<PendingWakeSummary> pendingWakes,
+                WarmSessionSummary warmSession,
+                List<PendingDraftSummary> pendingDrafts,
+                List<ActiveDirectiveSummary> activeDirectives,
+                List<TurnDecisionSummary> recentDecisions,
+                List<ChatActivityTracker.TurnEvent> recentEvents,
+                boolean promptSnapshotAvailable,
+                String lastNoopReason,
+                Instant lastNoopAt,
+                String lastError,
+                Instant lastErrorAt,
+                String lastInterruption,
+                Instant lastInterruptionAt,
+                ConnectorLiveState connector) {
+            this(
+                    chatId,
+                    timestamp,
+                    configured,
+                    tags,
+                    policyProfile,
+                    policyMode,
+                    modeOverride,
+                    externalPeerId,
+                    autonomyPaused,
+                    autonomyPausedReason,
+                    pausedAt,
+                    typingPatienceBaseline,
+                    state,
+                    activeTurn,
+                    pendingCoordinatorCount,
+                    activePhase,
+                    focus,
+                    pendingBurst,
+                    peerTyping,
+                    peerTypingExpiresAt,
+                    composingHoldActive,
+                    composingHoldExpiresAt,
+                    pendingWakes,
+                    warmSession,
+                    pendingDrafts,
+                    activeDirectives,
+                    recentDecisions,
+                    recentEvents,
+                    promptSnapshotAvailable,
+                    lastNoopReason,
+                    lastNoopAt,
+                    lastError,
+                    lastErrorAt,
+                    lastInterruption,
+                    lastInterruptionAt,
+                    connector,
+                    null,
+                    null);
         }
 
         public ContactLiveSnapshot(
@@ -1765,7 +2038,30 @@ public class LiveContactService {
             @JsonProperty("wake_at") Instant wakeAt,
             @JsonProperty("raw_wake_at") Instant rawWakeAt,
             @JsonProperty("quiet_hours_clamped") boolean quietHoursClamped,
-            @JsonProperty("created_at") Instant createdAt) {}
+            @JsonProperty("created_at") Instant createdAt,
+            @JsonProperty("clamp_reason") String clampReason) {
+
+        public PendingWakeSummary(
+                Long id,
+                long chatId,
+                String reason,
+                String urgency,
+                Instant wakeAt,
+                Instant rawWakeAt,
+                boolean quietHoursClamped,
+                Instant createdAt) {
+            this(
+                    id,
+                    chatId,
+                    reason,
+                    urgency,
+                    wakeAt,
+                    rawWakeAt,
+                    quietHoursClamped,
+                    createdAt,
+                    quietHoursClamped ? MacroAvailabilityPlanner.CLAMP_REASON_QUIET_HOURS : null);
+        }
+    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WarmSessionSummary(
@@ -1895,6 +2191,12 @@ public class LiveContactService {
             @JsonProperty("expires_at") Instant expiresAt,
             @JsonProperty("ttl_sec") long ttlSec,
             @JsonProperty("cancelled_in_flight_turn") boolean cancelledInFlightTurn) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ClearTakeoverBlackoutResult(
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("cleared") boolean cleared,
+            @JsonProperty("reclamped_wakes") int reclampedWakes) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record SendHumanMessageResult(
