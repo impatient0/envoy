@@ -19,6 +19,7 @@ import com.impatient0.envoy.mcp.InboxStatusQuery;
 import com.impatient0.envoy.mcp.InboxStatusResponse;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
@@ -345,7 +346,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 .whenScenarioStateIs("round-5")
                 .willReturn(toolCallResponse(
                         "send_message",
-                        "{\"text\":[\"awesome, see u then!\"]}")));
+                        "{\"bubbles\":[{\"text\":\"awesome, see u then!\"}]}")));
 
         clock.advance(Duration.ofSeconds(65));
         IncomingBurstWebhookPayload burst = new IncomingBurstWebhookPayload(
@@ -476,7 +477,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 .inScenario("one-shot")
                 .whenScenarioStateIs(Scenario.STARTED)
                 .willSetStateTo("turn-2")
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"hey, dinner moved to 20:00 tonight!\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"hey, dinner moved to 20:00 tonight!\"}]}")));
 
         var proactiveTrigger = new DialogTurnTrigger.ProactiveWakeTrigger(
                 1L, chatId, "mission:mission-os1", "{\"mission_id\":\"mission-os1\",\"one_shot\":true}",
@@ -566,7 +567,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
 
         // 3. [human_takeover_active] during send_message must not resolve
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"schedule updated!\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"schedule updated!\"}]}")));
         fakeDialog.nextSendError = TgCadenceToolException.fromToolErrorText(
                 "send_message", "[human_takeover_active] owner replied");
         runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
@@ -602,7 +603,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 List.of(msg(normalChatId, 500L, "peer", "hi", t0.getEpochSecond() - 10)),
                 false, null, null);
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"hey, does Friday work?\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"hey, does Friday work?\"}]}")));
         var normalWake = new DialogTurnTrigger.ProactiveWakeTrigger(
                 2L, normalChatId, "directive:dir-normal", "{\"directive_id\":\"dir-normal\"}",
                 "http://127.0.0.1:8765/mcp/dialog", "tok-proactive-normal", t0.plusSeconds(900));
@@ -718,18 +719,13 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(String text, Boolean markRead, Double patience, Long replyToMsgId) {
-            return sendMessage(List.of(text), markRead, patience, replyToMsgId);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse sendMessage(List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
+        public OutboundJobQueuedResponse sendMessage(List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
             if (nextSendError != null) {
                 RuntimeException err = nextSendError;
                 nextSendError = null;
                 throw err;
             }
-            sentBubbles.add(List.copyOf(bubbles));
+            sentBubbles.add(bubbles.stream().map(OutboundBubble::text).toList());
             return new OutboundJobQueuedResponse("queued", "job-1", 1);
         }
 

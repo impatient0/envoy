@@ -21,6 +21,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.TgCadenceToolException;
 import com.impatient0.envoy.mission.DraftResolutionService;
@@ -259,8 +260,8 @@ class AdminLiveMonitorControllerMockMvcTest {
                         false,
                         1796550000L,
                         new OutboundJobRecord(
-                                "job-9", 201L, "send_message", List.of("hi"), Map.of(),
-                                50L, true, 0.7, null, "sending", List.of(), null, 1796558340L, 1796558350L),
+                                "job-9", 201L, "send_message", List.of(new OutboundBubble("hi")), Map.of(),
+                                50L, true, 0.7, "sending", List.of(), null, 1796558340L, 1796558350L),
                         new AbortedDraftSummary("job-8", "aborted", List.of("wait"), List.of("nvm"))));
         when(liveContactService.getContactLive(201L)).thenReturn(healthyLive);
 
@@ -316,8 +317,8 @@ class AdminLiveMonitorControllerMockMvcTest {
                 40L,
                 55L,
                 new OutboundJobRecord(
-                        "job-1", 301L, "send_message", List.of("on my way"), Map.of(),
-                        55L, true, 0.5, null, "queued", List.of(), null, 1796558300L, 1796558300L),
+                        "job-1", 301L, "send_message", List.of(new OutboundBubble("on my way")), Map.of(),
+                        55L, true, 0.5, "queued", List.of(), null, 1796558300L, 1796558300L),
                 null,
                 List.of(new LiveContactService.LiveChatMessage(
                         55L,

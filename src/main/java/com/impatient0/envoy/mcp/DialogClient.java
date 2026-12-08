@@ -13,50 +13,30 @@ public interface DialogClient extends AutoCloseable {
 
     SearchChatHistoryResponse searchChatHistory(String query, Integer limit);
 
-    OutboundJobQueuedResponse sendMessage(String text, Boolean markRead, Double patience, Long replyToMsgId);
+    /**
+     * Enqueues structured per-bubble message delivery on {@code /mcp/dialog}
+     * (Cadence Protocol v1.6 §4.3, ADR 0011 §1).
+     */
+    OutboundJobQueuedResponse sendMessage(
+            List<OutboundBubble> bubbles, Boolean markRead, Double patience);
 
     default OutboundJobQueuedResponse sendMessage(
-            String text,
+            List<OutboundBubble> bubbles,
             Boolean markRead,
             Double patience,
-            Long replyToMsgId,
             Double holdInChatSec,
             Double offlineDelaySec) {
-        return sendMessage(text, markRead, patience, replyToMsgId);
+        return sendMessage(bubbles, markRead, patience);
     }
 
     default OutboundJobQueuedResponse sendMessage(
-            String text,
+            List<OutboundBubble> bubbles,
             Boolean markRead,
             Double patience,
-            Long replyToMsgId,
             Double holdInChatSec,
             Double offlineDelaySec,
             Double typingCreditSec) {
-        return sendMessage(text, markRead, patience, replyToMsgId, holdInChatSec, offlineDelaySec);
-    }
-
-    OutboundJobQueuedResponse sendMessage(List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId);
-
-    default OutboundJobQueuedResponse sendMessage(
-            List<String> bubbles,
-            Boolean markRead,
-            Double patience,
-            Long replyToMsgId,
-            Double holdInChatSec,
-            Double offlineDelaySec) {
-        return sendMessage(bubbles, markRead, patience, replyToMsgId);
-    }
-
-    default OutboundJobQueuedResponse sendMessage(
-            List<String> bubbles,
-            Boolean markRead,
-            Double patience,
-            Long replyToMsgId,
-            Double holdInChatSec,
-            Double offlineDelaySec,
-            Double typingCreditSec) {
-        return sendMessage(bubbles, markRead, patience, replyToMsgId, holdInChatSec, offlineDelaySec);
+        return sendMessage(bubbles, markRead, patience, holdInChatSec, offlineDelaySec);
     }
 
     OutboundJobQueuedResponse sendReaction(long msgId, String emoji, Boolean markRead, Double patience);

@@ -14,6 +14,7 @@ import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
@@ -2970,25 +2971,23 @@ public final class DialogTurnRunner implements TurnHandler {
                 }
                 case "record_directive_outcome" -> handleRecordDirectiveOutcome(args, session, target);
                 case "send_message" -> {
-                    List<String> bubbles = extractBubbles(args.get("text"));
-                    if (bubbles.isEmpty()) {
-                        yield ToolExecutionOutcome.error("{\"error\":\"text must contain at least one non-blank bubble\"}");
+                    // ADR 0011 §4: validate structured bubbles: [{text, reply_to_msg_id?}].
+                    List<OutboundBubble> bubbles;
+                    try {
+                        bubbles = parseSendMessageBubbles(args.get("bubbles"));
+                    } catch (IllegalArgumentException ex) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", ex.getMessage())));
                     }
                     Boolean markRead = asBoolean(args.get("mark_read"));
-                    Object rawReplyTo = args.get("reply_to_msg_id");
-                    Long replyTo = asLong(rawReplyTo);
-                    if (rawReplyTo != null && (replyTo == null || replyTo <= 0L)) {
-                        yield ToolExecutionOutcome.error(
-                                "{\"error\":\"reply_to_msg_id must be a positive integer message ID\"}");
-                    }
                     // ADR 0002 §3, ADR 0005 §1: Pre-commit freshness guard before pacing classification & send_message.
                     if (context.isCancelled() || hasPendingBurst(target.chatId())) {
                         yield ToolExecutionOutcome.preemptedOutcome();
                     }
                     // ADR 0005 §2, §4: Classify post-send pacing outside the persona LLM and inject
                     // survival-sampled viewport hold & offline linger durations into /mcp/dialog.
+                    List<String> bubbleTexts = bubbles.stream().map(OutboundBubble::text).toList();
                     TurnPacingClassifier.PacingDecision pacing = turnPacingClassifier.classify(
-                            target.chatId(), recentContextLines(session), bubbles);
+                            target.chatId(), recentContextLines(session), bubbleTexts);
                     // Re-check freshness and atomically enter terminal write commitment right before committing send_message.
                     if (context.isCancelled()
                             || hasPendingBurst(target.chatId())
@@ -3009,7 +3008,6 @@ public final class DialogTurnRunner implements TurnHandler {
                             bubbles,
                             markRead,
                             effectivePatience,
-                            replyTo,
                             holdInChatSec,
                             offlineDelaySec,
                             typingCreditSec);
@@ -3320,6 +3318,41 @@ public final class DialogTurnRunner implements TurnHandler {
         } catch (JacksonException ex) {
             return "{}";
         }
+    }
+
+    /**
+     * Parses and validates structured {@code send_message.bubbles} payloads
+     * ({@code [{text, reply_to_msg_id?}]}, ADR 0011 §4).
+     */
+    public static List<OutboundBubble> parseSendMessageBubbles(Object raw) {
+        if (!(raw instanceof Collection<?> col) || col.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "bubbles must be a non-empty array of {text, reply_to_msg_id?} objects");
+        }
+        List<OutboundBubble> result = new ArrayList<>(col.size());
+        for (Object item : col) {
+            if (!(item instanceof Map<?, ?> map)) {
+                throw new IllegalArgumentException(
+                        "each bubble in bubbles must be an object with non-blank text");
+            }
+            Object rawText = map.get("text");
+            if (!(rawText instanceof String text) || text.isBlank()) {
+                throw new IllegalArgumentException(
+                        "each bubble in bubbles must include a non-blank text string");
+            }
+            Object rawReplyTo = map.get("reply_to_msg_id");
+            Long replyTo = asLong(rawReplyTo);
+            if (rawReplyTo != null
+                    && (replyTo == null
+                            || replyTo <= 0L
+                            || (rawReplyTo instanceof Double d && (!Double.isFinite(d) || Math.rint(d) != d))
+                            || (rawReplyTo instanceof Float f && (!Float.isFinite(f) || Math.rint(f) != f)))) {
+                throw new IllegalArgumentException(
+                        "reply_to_msg_id must be a positive integer message ID");
+            }
+            result.add(new OutboundBubble(text, replyTo));
+        }
+        return List.copyOf(result);
     }
 
     private static List<String> extractBubbles(Object raw) {

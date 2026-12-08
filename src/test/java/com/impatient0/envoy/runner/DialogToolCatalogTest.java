@@ -87,11 +87,23 @@ class DialogToolCatalogTest {
                 .contains("OMIT completely");
 
         LlmToolDefinition sendMessage = catalog.resolve(List.of("send_message")).getFirst();
+        assertThat(sendMessage.inputSchema().get("required")).isEqualTo(List.of("bubbles"));
         @SuppressWarnings("unchecked")
         Map<String, Object> sendMessageProps = (Map<String, Object>) sendMessage.inputSchema().get("properties");
-        assertThat(sendMessageProps).containsOnlyKeys("text", "reply_to_msg_id", "mark_read");
+        assertThat(sendMessageProps).containsOnlyKeys("bubbles", "mark_read");
         @SuppressWarnings("unchecked")
-        Map<String, Object> replyToProp = (Map<String, Object>) sendMessageProps.get("reply_to_msg_id");
+        Map<String, Object> bubblesProp = (Map<String, Object>) sendMessageProps.get("bubbles");
+        assertThat(bubblesProp).containsEntry("type", "array");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> bubbleItemSchema = (Map<String, Object>) bubblesProp.get("items");
+        assertThat(bubbleItemSchema).containsEntry("type", "object");
+        assertThat(bubbleItemSchema).containsEntry("additionalProperties", false);
+        assertThat(bubbleItemSchema.get("required")).isEqualTo(List.of("text"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> bubbleItemProps = (Map<String, Object>) bubbleItemSchema.get("properties");
+        assertThat(bubbleItemProps).containsOnlyKeys("text", "reply_to_msg_id");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> replyToProp = (Map<String, Object>) bubbleItemProps.get("reply_to_msg_id");
         assertThat(String.valueOf(replyToProp.get("description")))
                 .contains("You MUST set reply_to_msg_id")
                 .contains("not the immediately preceding (very last) message")
@@ -113,11 +125,12 @@ class DialogToolCatalogTest {
         assertThat(json1).isEqualTo(json2);
 
         String sendMessageJson = insertionOrderMapper.writeValueAsString(first.resolve(List.of("send_message")));
+        assertThat(sendMessageJson.indexOf("\"bubbles\""))
+                .isGreaterThan(-1)
+                .isLessThan(sendMessageJson.indexOf("\"mark_read\""));
         assertThat(sendMessageJson.indexOf("\"text\""))
                 .isGreaterThan(-1)
                 .isLessThan(sendMessageJson.indexOf("\"reply_to_msg_id\""));
-        assertThat(sendMessageJson.indexOf("\"reply_to_msg_id\""))
-                .isLessThan(sendMessageJson.indexOf("\"mark_read\""));
 
         String escalateJson = insertionOrderMapper.writeValueAsString(first.resolve(List.of("escalate_to_owner")));
         assertThat(escalateJson.indexOf("\"reason\""))

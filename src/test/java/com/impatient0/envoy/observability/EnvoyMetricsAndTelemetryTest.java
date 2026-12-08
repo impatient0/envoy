@@ -20,6 +20,7 @@ import com.impatient0.envoy.mcp.LeaveChatResponse;
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
@@ -223,7 +224,7 @@ class EnvoyMetricsAndTelemetryTest {
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .inScenario("two-round")
                 .whenScenarioStateIs("Round2")
-                .willReturn(openRouterToolResponse("send_message", "{\"text\":[\"on it!\"]}", 150, 22, 80, 11, 0.0027)));
+                .willReturn(openRouterToolResponse("send_message", "{\"bubbles\":[{\"text\":\"on it!\"}]}", 150, 22, 80, 11, 0.0027)));
 
         long ts = clock.instant().getEpochSecond();
         dialogClient.nextReadChat = new ReadChatResponse(
@@ -524,12 +525,7 @@ class EnvoyMetricsAndTelemetryTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(String text, Boolean markRead, Double patience, Long replyToMsgId) {
-            return new OutboundJobQueuedResponse("queued", "job-send", 1);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse sendMessage(List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
+        public OutboundJobQueuedResponse sendMessage(List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
             return new OutboundJobQueuedResponse("queued", "job-send", 1);
         }
 
@@ -565,7 +561,7 @@ class EnvoyMetricsAndTelemetryTest {
 
         @Override
         public OutboundJobRecord getJobStatus(String jobId) {
-            return new OutboundJobRecord(jobId, nextReadChat.chatId(), "send_message", List.of(), null, null, true, 0.7, null, "sent", List.of(1L), null, 0L, 0L);
+            return new OutboundJobRecord(jobId, nextReadChat.chatId(), "send_message", List.of(), null, null, true, 0.7, "sent", List.of(1L), null, 0L, 0L);
         }
 
         @Override

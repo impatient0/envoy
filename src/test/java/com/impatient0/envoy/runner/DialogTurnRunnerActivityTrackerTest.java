@@ -16,6 +16,7 @@ import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.LeaveChatResponse;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.SearchChatHistoryResponse;
@@ -177,13 +178,7 @@ class DialogTurnRunnerActivityTrackerTest {
 
             @Override
             public OutboundJobQueuedResponse sendMessage(
-                    String text, Boolean markRead, Double patience, Long replyToMsgId) {
-                throw new UnsupportedOperationException();
-            }
-
-            @Override
-            public OutboundJobQueuedResponse sendMessage(
-                    List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
+                    List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
                 throw new UnsupportedOperationException();
             }
 
@@ -412,13 +407,7 @@ class DialogTurnRunnerActivityTrackerTest {
 
             @Override
             public OutboundJobQueuedResponse sendMessage(
-                    String text, Boolean markRead, Double patience, Long replyToMsgId) {
-                throw new UnsupportedOperationException();
-            }
-
-            @Override
-            public OutboundJobQueuedResponse sendMessage(
-                    List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
+                    List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
                 throw new UnsupportedOperationException();
             }
 
@@ -550,7 +539,7 @@ class DialogTurnRunnerActivityTrackerTest {
                         request.model(),
                         null,
                         null,
-                        List.of(new LlmToolCall("tc-1", "send_message", Map.of("text", List.of("hey")))),
+                        List.of(new LlmToolCall("tc-1", "send_message", Map.of("bubbles", List.of(Map.of("text", "hey"))))),
                         "tool_use",
                         new LlmUsage(100, 10, 0, 0, null, null, 0),
                         10L);
@@ -581,13 +570,7 @@ class DialogTurnRunnerActivityTrackerTest {
 
             @Override
             public OutboundJobQueuedResponse sendMessage(
-                    String text, Boolean markRead, Double patience, Long replyToMsgId) {
-                return sendMessage(List.of(text), markRead, patience, replyToMsgId);
-            }
-
-            @Override
-            public OutboundJobQueuedResponse sendMessage(
-                    List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
+                    List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
                 if (triggerTakeover.get()) {
                     throw new com.impatient0.envoy.mcp.TgCadenceToolException(
                             "send_message",

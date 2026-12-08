@@ -1,6 +1,7 @@
 package com.impatient0.envoy.mcp;
 
 import io.modelcontextprotocol.client.McpSyncClient;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,82 +48,45 @@ public final class DialogMcpClient implements DialogClient {
 
     @Override
     public OutboundJobQueuedResponse sendMessage(
-            String text, Boolean markRead, Double patience, Long replyToMsgId) {
-        return sendMessage(text, markRead, patience, replyToMsgId, null, null);
+            List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
+        return sendMessage(bubbles, markRead, patience, null, null, null);
     }
 
     @Override
     public OutboundJobQueuedResponse sendMessage(
-            String text,
+            List<OutboundBubble> bubbles,
             Boolean markRead,
             Double patience,
-            Long replyToMsgId,
             Double holdInChatSec,
             Double offlineDelaySec) {
-        return sendMessage(text, markRead, patience, replyToMsgId, holdInChatSec, offlineDelaySec, null);
+        return sendMessage(bubbles, markRead, patience, holdInChatSec, offlineDelaySec, null);
     }
 
     @Override
     public OutboundJobQueuedResponse sendMessage(
-            String text,
+            List<OutboundBubble> bubbles,
             Boolean markRead,
             Double patience,
-            Long replyToMsgId,
-            Double holdInChatSec,
-            Double offlineDelaySec,
-            Double typingCreditSec) {
-        Objects.requireNonNull(text, "text must not be null");
-        validateNonNegativeDuration(holdInChatSec, "holdInChatSec");
-        validateNonNegativeDuration(offlineDelaySec, "offlineDelaySec");
-        validateNonNegativeDuration(typingCreditSec, "typingCreditSec");
-        Map<String, Object> args = new HashMap<>();
-        args.put("text", text);
-        putIfNonNull(args, "mark_read", markRead);
-        putIfNonNull(args, "patience", patience);
-        putIfNonNull(args, "reply_to_msg_id", replyToMsgId);
-        // Cadence Protocol v1.1 §4.3 / ADR 0005 §1: runner-injected survival hold, offline linger, & typing credit.
-        putIfNonNull(args, "hold_in_chat_sec", holdInChatSec);
-        putIfNonNull(args, "offline_delay_sec", offlineDelaySec);
-        putIfNonNull(args, "typing_credit_sec", typingCreditSec);
-        return McpTransportSupport.callTool(
-                client, jsonMapper, "send_message", args, OutboundJobQueuedResponse.class);
-    }
-
-    @Override
-    public OutboundJobQueuedResponse sendMessage(
-            List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
-        return sendMessage(bubbles, markRead, patience, replyToMsgId, null, null, null);
-    }
-
-    @Override
-    public OutboundJobQueuedResponse sendMessage(
-            List<String> bubbles,
-            Boolean markRead,
-            Double patience,
-            Long replyToMsgId,
-            Double holdInChatSec,
-            Double offlineDelaySec) {
-        return sendMessage(bubbles, markRead, patience, replyToMsgId, holdInChatSec, offlineDelaySec, null);
-    }
-
-    @Override
-    public OutboundJobQueuedResponse sendMessage(
-            List<String> bubbles,
-            Boolean markRead,
-            Double patience,
-            Long replyToMsgId,
             Double holdInChatSec,
             Double offlineDelaySec,
             Double typingCreditSec) {
         Objects.requireNonNull(bubbles, "bubbles must not be null");
+        if (bubbles.isEmpty()) {
+            throw new IllegalArgumentException("bubbles must not be empty");
+        }
+        List<OutboundBubble> validatedBubbles = new ArrayList<>(bubbles.size());
+        for (OutboundBubble bubble : bubbles) {
+            validatedBubbles.add(Objects.requireNonNull(bubble, "bubbles entries must not be null"));
+        }
         validateNonNegativeDuration(holdInChatSec, "holdInChatSec");
         validateNonNegativeDuration(offlineDelaySec, "offlineDelaySec");
         validateNonNegativeDuration(typingCreditSec, "typingCreditSec");
         Map<String, Object> args = new HashMap<>();
-        args.put("text", List.copyOf(bubbles));
+        // Cadence Protocol v1.6 §4.3 / ADR 0011 §1: structured per-bubble quote-replies replace top-level text/reply_to_msg_id.
+        args.put("bubbles", List.copyOf(validatedBubbles));
         putIfNonNull(args, "mark_read", markRead);
         putIfNonNull(args, "patience", patience);
-        putIfNonNull(args, "reply_to_msg_id", replyToMsgId);
+        // Cadence Protocol v1.1 §4.3 / ADR 0005 §1: runner-injected survival hold, offline linger, & typing credit.
         putIfNonNull(args, "hold_in_chat_sec", holdInChatSec);
         putIfNonNull(args, "offline_delay_sec", offlineDelaySec);
         putIfNonNull(args, "typing_credit_sec", typingCreditSec);

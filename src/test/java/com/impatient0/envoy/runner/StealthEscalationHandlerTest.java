@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
@@ -406,18 +407,13 @@ class StealthEscalationHandlerTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(String text, Boolean markRead, Double patience, Long replyToMsgId) {
-            return sendMessage(List.of(text), markRead, patience, replyToMsgId);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse sendMessage(
-                List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
+        public OutboundJobQueuedResponse sendMessage(List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
             if (throwTakeoverOnSend) {
                 calls.add("send_takeover");
                 throw TgCadenceToolException.fromToolErrorText("send_message", "[human_takeover_active] owner replied");
             }
-            calls.add("send:" + bubbles + ":markRead=" + markRead + ":patience=" + patience);
+            calls.add("send:" + bubbles.stream().map(OutboundBubble::text).toList()
+                    + ":markRead=" + markRead + ":patience=" + patience);
             return new OutboundJobQueuedResponse("queued", "job-stall-1", 0);
         }
 
@@ -455,7 +451,7 @@ class StealthEscalationHandlerTest {
             String status = jobStatuses.isEmpty() ? defaultStatus : jobStatuses.poll();
             calls.add("status:" + jobId + "->" + status);
             return new OutboundJobRecord(
-                    jobId, 1L, "send_message", List.of(), null, null, false, 1.0, null, status, List.of(), null, 0L, 0L);
+                    jobId, 1L, "send_message", List.of(), null, null, false, 1.0, status, List.of(), null, 0L, 0L);
         }
 
         @Override

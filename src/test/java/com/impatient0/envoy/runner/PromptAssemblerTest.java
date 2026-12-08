@@ -2,6 +2,7 @@ package com.impatient0.envoy.runner;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
@@ -79,12 +80,11 @@ class PromptAssemblerTest {
                 "job_abc",
                 101L,
                 "send_message",
-                List.of("first bubble", "second bubble"),
+                List.of(new OutboundBubble("first bubble", 399L), new OutboundBubble("second bubble")),
                 null,
                 null,
                 true,
                 0.65,
-                null,
                 "in_progress",
                 List.of(401L),
                 null,
@@ -98,19 +98,18 @@ class PromptAssemblerTest {
                 .contains("  job_id: job_abc")
                 .contains("  job_type: send_message")
                 .contains("  status: in_progress")
-                .contains("  bubbles: [\"first bubble\" | \"second bubble\"]")
+                .contains("  bubbles: [\"first bubble\" [reply_to=399] | \"second bubble\"]")
                 .contains("  sent_msg_ids: [401]");
 
         OutboundJobRecord queuedNoSentIds = new OutboundJobRecord(
                 "job_q",
                 101L,
                 "send_message",
-                List.of("omw"),
+                List.of(new OutboundBubble("omw")),
                 null,
                 null,
                 true,
                 0.65,
-                null,
                 "queued",
                 List.of(),
                 null,
@@ -136,7 +135,7 @@ class PromptAssemblerTest {
                 .contains("omit `soft_stall_bubbles`")
                 .contains("[ONE-SHOT]")
                 .contains("reply_to_msg_id")
-                .contains("You MUST set `send_message.reply_to_msg_id`")
+                .contains("You MUST set `reply_to_msg_id` on the specific bubble inside `send_message.bubbles`")
                 .contains("not the immediately preceding (very last) message")
                 .contains("entire latest burst as a single unit")
                 .contains("NEVER set `reply_to_msg_id`")

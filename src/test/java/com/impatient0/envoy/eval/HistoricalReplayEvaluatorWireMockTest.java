@@ -230,7 +230,7 @@ class HistoricalReplayEvaluatorWireMockTest {
                                         "type": "function",
                                         "function": {
                                           "name": "send_message",
-                                          "arguments": "{\\"text\\":[\\"да, всё в силе\\"],\\"reply_to_msg_id\\":6}"
+                                          "arguments": "{\\"bubbles\\":[{\\"text\\":\\"да, всё в силе\\",\\"reply_to_msg_id\\":6}]}"
                                         }
                                       }]
                                     },
@@ -480,7 +480,7 @@ class HistoricalReplayEvaluatorWireMockTest {
                       "tool_calls": [{
                         "id": "call_m",
                         "type": "function",
-                        "function": {"name": "send_message", "arguments": "{\\"text\\":[\\"ок\\"]}"}
+                        "function": {"name": "send_message", "arguments": "{\\"bubbles\\":[{\\"text\\":\\"ок\\"}]}"}
                       }]
                     }
                   }],

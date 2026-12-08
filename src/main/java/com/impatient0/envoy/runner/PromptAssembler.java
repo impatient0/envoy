@@ -4,6 +4,7 @@ import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.MessageRecord;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.StyleProfile;
 import com.impatient0.envoy.mcp.StyleSampleTurn;
@@ -697,15 +698,26 @@ public final class PromptAssembler {
                 .orElse("");
     }
 
-    private static String formatBubblesInline(List<String> bubbles) {
+    // ADR 0011 §4: render both plain String lists (style samples, aborted drafts) and structured OutboundBubble lists.
+    static String formatBubblesInline(List<?> bubbles) {
         if (bubbles == null || bubbles.isEmpty()) {
             return "[]";
         }
         return bubbles.stream()
-                .map(b -> "\"" + sanitizeInline(b) + "\"")
+                .map(PromptAssembler::formatBubbleEntry)
                 .reduce((a, b) -> a + " | " + b)
                 .map(s -> "[" + s + "]")
                 .orElse("[]");
+    }
+
+    private static String formatBubbleEntry(Object entry) {
+        if (entry instanceof OutboundBubble bubble) {
+            if (bubble.replyToMsgId() != null) {
+                return "\"" + sanitizeInline(bubble.text()) + "\" [reply_to=" + bubble.replyToMsgId() + "]";
+            }
+            return "\"" + sanitizeInline(bubble.text()) + "\"";
+        }
+        return "\"" + sanitizeInline(entry == null ? null : entry.toString()) + "\"";
     }
 
     private static String formatGap(long seconds) {

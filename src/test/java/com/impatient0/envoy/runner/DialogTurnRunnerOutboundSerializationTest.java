@@ -25,6 +25,7 @@ import com.impatient0.envoy.mcp.InboxStatusResponse;
 import com.impatient0.envoy.mcp.LeaveChatResponse;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
@@ -136,7 +137,7 @@ class DialogTurnRunnerOutboundSerializationTest {
         contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"got it\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"got it\"}]}")));
 
         ScriptedDialogClient dialog = new ScriptedDialogClient(chatId);
         OutboundJobRecord activeJob = sendJob("job-send-1", chatId, "in_progress", List.of("one sec"));
@@ -210,7 +211,7 @@ class DialogTurnRunnerOutboundSerializationTest {
         contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"revised reply\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"revised reply\"}]}")));
 
         ScriptedDialogClient dialog = new ScriptedDialogClient(chatId);
         OutboundJobRecord activeJob = sendJob("job-abort-1", chatId, "in_progress", List.of("nevermind that"));
@@ -390,7 +391,7 @@ class DialogTurnRunnerOutboundSerializationTest {
         contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"on my way\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"on my way\"}]}")));
 
         AtomicReference<Instant> virtualNow = new AtomicReference<>(T0);
         Clock liveClock = new MutableClock(virtualNow);
@@ -634,12 +635,13 @@ class DialogTurnRunnerOutboundSerializationTest {
 
     private static OutboundJobRecord sendJob(String jobId, long chatId, String status, List<String> bubbles) {
         return new OutboundJobRecord(
-                jobId, chatId, "send_message", bubbles, null, null, true, 0.7, null, status, List.of(), null, 0L, 0L);
+                jobId, chatId, "send_message", bubbles.stream().map(OutboundBubble::new).toList(),
+                null, null, true, 0.7, status, List.of(), null, 0L, 0L);
     }
 
     private static OutboundJobRecord jobStatus(String jobId, long chatId, String status, List<Long> sentMsgIds) {
         return new OutboundJobRecord(
-                jobId, chatId, "send_message", List.of(), null, null, true, 0.7, null, status, sentMsgIds, null, 0L, 0L);
+                jobId, chatId, "send_message", List.of(), null, null, true, 0.7, status, sentMsgIds, null, 0L, 0L);
     }
 
     private static MessageRecord peerMsg(long chatId, long msgId, String text) {
@@ -788,25 +790,19 @@ class DialogTurnRunnerOutboundSerializationTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(String text, Boolean markRead, Double patience, Long replyToMsgId) {
-            return sendMessage(List.of(text), markRead, patience, replyToMsgId, null, null, null);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse sendMessage(List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
-            return sendMessage(bubbles, markRead, patience, replyToMsgId, null, null, null);
+        public OutboundJobQueuedResponse sendMessage(List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
+            return sendMessage(bubbles, markRead, patience, null, null, null);
         }
 
         @Override
         public OutboundJobQueuedResponse sendMessage(
-                List<String> bubbles,
+                List<OutboundBubble> bubbles,
                 Boolean markRead,
                 Double patience,
-                Long replyToMsgId,
                 Double holdInChatSec,
                 Double offlineDelaySec,
                 Double typingCreditSec) {
-            sendCalls.add(new SendCall(bubbles, typingCreditSec));
+            sendCalls.add(new SendCall(bubbles.stream().map(OutboundBubble::text).toList(), typingCreditSec));
             return new OutboundJobQueuedResponse("queued", "job-send-new", 1);
         }
 

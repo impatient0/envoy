@@ -21,6 +21,7 @@ import com.impatient0.envoy.mcp.InboxStatusResponse;
 import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
@@ -279,7 +280,7 @@ class DialogTurnRunnerIntegrationTest {
                 .whenScenarioStateIs(Scenario.STARTED)
                 .willSetStateTo("turn-2")
                 .willReturn(toolCallResponse(
-                        "send_message", "{\"text\":[\"yep!\",\"around 7 works?\"]}", 1500, 28, 1300, 0, 0.85)));
+                        "send_message", "{\"bubbles\":[{\"text\":\"yep!\"},{\"text\":\"around 7 works?\"}]}", 1500, 28, 1300, 0, 0.85)));
 
         IncomingBurstWebhookPayload burst1 = webhook(
                 chatId, List.of("friend"), true, 1, styleV1, abort,
@@ -429,7 +430,7 @@ class DialogTurnRunnerIntegrationTest {
                 msg(takeoverChatId, 400L, "peer", "hello?", 1_764_320_000L, null, List.of())));
         wireMock.resetAll();
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"hi!\"]}", 500, 10, 400, 0, null)));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"hi!\"}]}", 500, 10, 400, 0, null)));
         IncomingBurstWebhookPayload takeoverBurst = webhook(
                 takeoverChatId, List.of("friend"), true, 1, null, null, List.of());
         runner.handle(new DialogTurnContext(takeoverChatId, takeoverBurst, List.of(takeoverBurst), () -> false));
@@ -585,7 +586,7 @@ class DialogTurnRunnerIntegrationTest {
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .inScenario("enabled-tools")
                 .whenScenarioStateIs("round-5")
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"Plan is $100/mo and Java 25 is LTS.\"]}", 700, 15, 0, 0, null)));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"Plan is $100/mo and Java 25 is LTS.\"}]}", 700, 15, 0, 0, null)));
 
         IncomingBurstWebhookPayload enabledBurst = webhook(
                 enabledChatId, List.of("client"), true, 1, null, null, List.of());
@@ -799,7 +800,7 @@ class DialogTurnRunnerIntegrationTest {
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .inScenario("recall-available")
                 .whenScenarioStateIs("after-recall")
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"Friday at 3pm.\"]}", 450, 10, 0, 0, null)));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"Friday at 3pm.\"}]}", 450, 10, 0, 0, null)));
 
         IncomingBurstWebhookPayload availableBurst = webhook(
                 availableChatId, List.of("friend"), true, 1, null, null, List.of());
@@ -1042,7 +1043,7 @@ class DialogTurnRunnerIntegrationTest {
                 .inScenario("budget-evict")
                 .whenScenarioStateIs(Scenario.STARTED)
                 .willSetStateTo("turn-2")
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"в 19:00\"]}", 10_000, 10, 0, 0, null)));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"в 19:00\"}]}", 10_000, 10, 0, 0, null)));
 
         IncomingBurstWebhookPayload burst1 = webhook(
                 chatId, List.of("friend"), true, 2, null, null,
@@ -1229,13 +1230,13 @@ class DialogTurnRunnerIntegrationTest {
                 msg(chatId, 101L, "peer", "unrelated follow-up", 1_764_320_010L, null, List.of())));
 
         // Round 1 returns an invalid reply_to_msg_id -> runner returns tool error instead of silently dropping it.
-        // Round 2 retries with "#100" -> runner strips '#' and forwards replyToMsgId=100L to DialogClient.
+        // Round 2 retries with per-bubble "#100" and unquoted/quoted second bubble -> runner strips '#' and forwards structured OutboundBubbles.
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .inScenario("reply-to-hardening")
                 .whenScenarioStateIs(com.github.tomakehurst.wiremock.stubbing.Scenario.STARTED)
                 .willReturn(toolCallResponse(
                         "send_message",
-                        "{\"text\":[\"retrying\"],\"reply_to_msg_id\":\"bad-id\"}",
+                        "{\"bubbles\":[{\"text\":\"retrying\",\"reply_to_msg_id\":\"bad-id\"}]}",
                         400, 15, 0, 0, null))
                 .willSetStateTo("round-2"));
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
@@ -1243,7 +1244,7 @@ class DialogTurnRunnerIntegrationTest {
                 .whenScenarioStateIs("round-2")
                 .willReturn(toolCallResponse(
                         "send_message",
-                        "{\"text\":[\"answering earlier question\"],\"reply_to_msg_id\":\"#100\"}",
+                        "{\"bubbles\":[{\"text\":\"answering earlier question\",\"reply_to_msg_id\":\"#100\"},{\"text\":\"also answering second\",\"reply_to_msg_id\":101}]}",
                         450, 18, 0, 0, null)));
 
         IncomingBurstWebhookPayload burst = webhook(
@@ -1253,8 +1254,10 @@ class DialogTurnRunnerIntegrationTest {
                         new WebhookBurstMessage(101L, "unrelated follow-up", null, null, null, "2026-11-28T10:00:10Z", false, null)));
         runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
-        assertThat(fakeDialog.sentBubbles).containsExactly(List.of("answering earlier question"));
-        assertThat(fakeDialog.lastSendReplyToMsgId).isEqualTo(100L);
+        assertThat(fakeDialog.sentBubbles).containsExactly(List.of("answering earlier question", "also answering second"));
+        assertThat(fakeDialog.sentStructuredBubbles).containsExactly(List.of(
+                new OutboundBubble("answering earlier question", 100L),
+                new OutboundBubble("also answering second", 101L)));
     }
 
     private static com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder toolCallResponse(
@@ -1352,9 +1355,9 @@ class DialogTurnRunnerIntegrationTest {
         Integer lastReadLimit;
         Long lastReadAfterMsgId;
         Double lastSendPatience;
-        Long lastSendReplyToMsgId;
         boolean throwTakeoverOnSend;
         final List<List<String>> sentBubbles = new ArrayList<>();
+        final List<List<OutboundBubble>> sentStructuredBubbles = new ArrayList<>();
         final List<String> sentReactions = new ArrayList<>();
         final List<String> cancelledReasons = new ArrayList<>();
 
@@ -1377,19 +1380,14 @@ class DialogTurnRunnerIntegrationTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(String text, Boolean markRead, Double patience, Long replyToMsgId) {
-            return sendMessage(List.of(text), markRead, patience, replyToMsgId);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse sendMessage(List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
+        public OutboundJobQueuedResponse sendMessage(List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
             if (throwTakeoverOnSend) {
                 throw TgCadenceToolException.fromToolErrorText(
                         "send_message", "[human_takeover_active] owner replied");
             }
             lastSendPatience = patience;
-            lastSendReplyToMsgId = replyToMsgId;
-            sentBubbles.add(List.copyOf(bubbles));
+            sentStructuredBubbles.add(List.copyOf(bubbles));
+            sentBubbles.add(bubbles.stream().map(OutboundBubble::text).toList());
             return new OutboundJobQueuedResponse("job-send-1", "queued", bubbles.size());
         }
 
@@ -1422,7 +1420,7 @@ class DialogTurnRunnerIntegrationTest {
 
         @Override
         public OutboundJobRecord getJobStatus(String jobId) {
-            return new OutboundJobRecord(jobId, 7001L, "send_message", List.of(), null, null, true, 1.0, null, "sent", List.of(), null, 0L, 0L);
+            return new OutboundJobRecord(jobId, 7001L, "send_message", List.of(), null, null, true, 1.0, "sent", List.of(), null, 0L, 0L);
         }
 
         @Override

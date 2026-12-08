@@ -1,6 +1,7 @@
 package com.impatient0.envoy.runner;
 
 import com.impatient0.envoy.mcp.DialogClient;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.TgCadenceToolException;
@@ -138,10 +139,12 @@ public final class StealthEscalationHandler implements EscalationHandler {
     private void handleSoftStallEscalation(EscalationRequest request, DialogClient dialogClient) {
         OutboundJobQueuedResponse queued;
         try {
-            // ADR 0004 §4: mark incoming unread media read naturally when recentlyInChat enables Mode 2 Soft-Stall.
+            // ADR 0004 §4, ADR 0011 §1: mark incoming unread media read naturally and wrap plain soft-stall bubbles.
             boolean markRead = request.unreadCount() > 0;
             queued = dialogClient.sendMessage(
-                    request.softStallBubbles(), markRead, request.typingPatience(), null);
+                    request.softStallBubbles().stream().map(OutboundBubble::new).toList(),
+                    markRead,
+                    request.typingPatience());
         } catch (TgCadenceToolException ex) {
             if (ex.isSilentAbort()) {
                 // ADR 0004 §4: clean silent abort on [human_takeover_active] (no pause, no cancel, no Hermes alert).

@@ -131,7 +131,7 @@ class ReplayEvalCliTest {
                                         "type": "function",
                                         "function": {
                                           "name": "send_message",
-                                          "arguments": "{\\"text\\":[\\"супер\\",\\"до вечера\\"]}"
+                                          "arguments": "{\\"bubbles\\":[{\\"text\\":\\"супер\\"},{\\"text\\":\\"до вечера\\"}]}"
                                         }
                                       }]
                                     },

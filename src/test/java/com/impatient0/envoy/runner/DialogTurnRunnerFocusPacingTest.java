@@ -25,6 +25,7 @@ import com.impatient0.envoy.mcp.LeaveChatResponse;
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
@@ -240,7 +241,7 @@ class DialogTurnRunnerFocusPacingTest {
 
         // 1. Short LLM delay (800ms) < char-scaled beat (~1.514s for 11 chars) -> typingCreditSec == null
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"on my way!\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"on my way!\"}]}")));
 
         StateConfiguration stateConfig = new StateConfiguration();
         Jdbi jdbi = stateConfig.jdbi(dataSource);
@@ -326,7 +327,7 @@ class DialogTurnRunnerFocusPacingTest {
         simulatedLlmLatency.set(Duration.ofMillis(1900));
         wireMock.resetAll();
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"on my way!\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"on my way!\"}]}")));
 
         fakeDialog.nextReadChat = readChat(chatLongDelay, List.of("friend"), 1, true,
                 List.of(peerMsg(chatLongDelay, 78L, "you coming?")));
@@ -381,7 +382,6 @@ class DialogTurnRunnerFocusPacingTest {
                         80L,
                         true,
                         null,
-                        null,
                         "in_progress",
                         List.of(),
                         null,
@@ -412,7 +412,7 @@ class DialogTurnRunnerFocusPacingTest {
         contactSettingsService.updateSettings(chatFloored, List.of("friend"), null, true, null, true);
         wireMock.resetAll();
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"got it\"]}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"got it\"}]}")));
 
         String seventyChars = "x".repeat(70); // read_beat = 1.2 + 70 / 35 = 3.2s
         fakeDialog.nextReadChat = readChat(chatCredited, List.of("friend"), 1, true,
@@ -492,7 +492,7 @@ class DialogTurnRunnerFocusPacingTest {
     void clientInChatOnlyGatingAndPostSendMessageSurvivalHoldInjection() throws Exception {
         long chatClient = 9004L;
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"text\":[\"sure, what time?\"],\"mark_read\":true}")));
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"sure, what time?\"}],\"mark_read\":true}")));
 
         // Cold-start client (daemon_in_chat=false): in_chat_only MUST NOT call pre-LLM mark_as_read
         fakeDialog.nextReadChat = readChat(chatClient, List.of("client"), 1, false,
@@ -507,7 +507,7 @@ class DialogTurnRunnerFocusPacingTest {
         assertThat(pacingClassifyCalls.get()).isEqualTo(1);
         assertThat(fakeDialog.sendCalls).hasSize(1);
         SendCall call = fakeDialog.sendCalls.getFirst();
-        assertThat(call.bubbles()).containsExactly("sure, what time?");
+        assertThat(call.bubbles()).containsExactly(new OutboundBubble("sure, what time?"));
         // Deterministic baseline: '?' -> dwell=HIGH (+0.60 boost), patience=NORMAL (preserves policy 0.65)
         assertThat(call.patience()).isEqualTo(0.65);
         assertThat(call.holdInChatSec()).isNotNull().isGreaterThan(8.0);
@@ -568,10 +568,9 @@ class DialogTurnRunnerFocusPacingTest {
             Double typingDelaySec) {}
     private record LeaveChatCall(Double afterSec, Double offlineDelaySec) {}
     private record SendCall(
-            List<String> bubbles,
+            List<OutboundBubble> bubbles,
             Boolean markRead,
             Double patience,
-            Long replyTo,
             Double holdInChatSec,
             Double offlineDelaySec,
             Double typingCreditSec) {}
@@ -623,37 +622,30 @@ class DialogTurnRunnerFocusPacingTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(String text, Boolean markRead, Double patience, Long replyToMsgId) {
-            return sendMessage(List.of(text), markRead, patience, replyToMsgId, null, null);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse sendMessage(List<String> bubbles, Boolean markRead, Double patience, Long replyToMsgId) {
-            return sendMessage(bubbles, markRead, patience, replyToMsgId, null, null);
+        public OutboundJobQueuedResponse sendMessage(List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
+            return sendMessage(bubbles, markRead, patience, null, null);
         }
 
         @Override
         public OutboundJobQueuedResponse sendMessage(
-                List<String> bubbles,
+                List<OutboundBubble> bubbles,
                 Boolean markRead,
                 Double patience,
-                Long replyToMsgId,
                 Double holdInChatSec,
                 Double offlineDelaySec) {
-            return sendMessage(bubbles, markRead, patience, replyToMsgId, holdInChatSec, offlineDelaySec, null);
+            return sendMessage(bubbles, markRead, patience, holdInChatSec, offlineDelaySec, null);
         }
 
         @Override
         public OutboundJobQueuedResponse sendMessage(
-                List<String> bubbles,
+                List<OutboundBubble> bubbles,
                 Boolean markRead,
                 Double patience,
-                Long replyToMsgId,
                 Double holdInChatSec,
                 Double offlineDelaySec,
                 Double typingCreditSec) {
             sendCalls.add(new SendCall(
-                    bubbles, markRead, patience, replyToMsgId, holdInChatSec, offlineDelaySec, typingCreditSec));
+                    bubbles, markRead, patience, holdInChatSec, offlineDelaySec, typingCreditSec));
             return new OutboundJobQueuedResponse("queued", "job-send", 1);
         }
 
@@ -721,7 +713,7 @@ class DialogTurnRunnerFocusPacingTest {
 
         @Override
         public OutboundJobRecord getJobStatus(String jobId) {
-            return new OutboundJobRecord(jobId, nextReadChat.chatId(), "send_message", List.of(), null, null, true, 0.7, null, "sent", List.of(1L), null, 0L, 0L);
+            return new OutboundJobRecord(jobId, nextReadChat.chatId(), "send_message", List.of(), null, null, true, 0.7, "sent", List.of(1L), null, 0L, 0L);
         }
 
         @Override
