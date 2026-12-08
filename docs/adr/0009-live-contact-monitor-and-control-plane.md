@@ -6,7 +6,7 @@ description: Defines the Envoy-only Live Contact Monitor and Control Plane (stea
 
 ## Status
 
-Accepted (refines [ADR 0007 §3](0007-policy-overrides-admin-api-and-dashboard.md) pending-wake re-clamping and extends the Dashboard admin surface of [ADR 0007 §5–§7](0007-policy-overrides-admin-api-and-dashboard.md) while preserving [ADR 0002](0002-java25-stack-and-system-topology.md) transport isolation and [ADR 0003](0003-memory-prompt-caching-and-honcho-isolation.md) / [ADR 0008](0008-pacing-workbench-and-three-tier-focus.md) provenance invariants).
+Accepted (refines [ADR 0007 §3](0007-policy-overrides-admin-api-and-dashboard.md) pending-wake re-clamping and extends the Dashboard admin surface of [ADR 0007 §5–§7](0007-policy-overrides-admin-api-and-dashboard.md) while preserving [ADR 0002](0002-java25-stack-and-system-topology.md) transport isolation and [ADR 0003](0003-memory-prompt-caching-and-honcho-isolation.md) / [ADR 0008](0008-pacing-workbench-and-three-tier-focus.md) provenance invariants; extended by [ADR 0010](0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md) and [ADR 0011](0011-cadence-v1-6-behavioral-takeover-blackouts-and-per-bubble-replies.md)).
 
 ## Context
 
@@ -76,7 +76,7 @@ All Live Monitor `v1` endpoints live under the existing `ENVOY_ADMIN_TOKEN`-auth
 
 ### 4. Post-`v1` Deferred Capabilities (SSE Push, Live Typing, & Cadence Protocol `v1.5`)
 
-Two capabilities remain intentionally outside Live Monitor `v1` (tracked in [`docs/backlog.md`](../backlog.md)):
+Two capabilities remained intentionally outside Live Monitor `v1` and were subsequently delivered in [ADR 0010](0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md):
 
 - **Peer & Envoy live typing status, SSE live push, and high-frequency signals:**
   Sequenced behind Live Monitor `v1`;
@@ -106,4 +106,4 @@ Two capabilities remain intentionally outside Live Monitor `v1` (tracked in [`do
 
 ## Consequences
 
-Envoy enforces a single quiet-hours bypass boundary across Hermes `"immediate"` outreach, auto-detected emergencies, and Dashboard Force Wake, eliminates the `pauseChat` in-flight turn race, and provides an Envoy-only, zero-migration Live Contact Monitor and Control Plane over `/admin/api/**` and `/mcp/ro` `read_chat` while keeping SSE push, connector typing sub-phases, and clean `origin = "human"` manual takeover gated in [`docs/backlog.md`](../backlog.md).
+Envoy enforces a single quiet-hours bypass boundary across Hermes `"immediate"` outreach, auto-detected emergencies, and Dashboard Force Wake, eliminates the `pauseChat` in-flight turn race, and provides an Envoy-only, zero-migration Live Contact Monitor and Control Plane over `/admin/api/**` and `/mcp/ro` `read_chat` while deferring SSE push, connector typing sub-phases, and clean `origin = "human"` manual takeover to Cadence Protocol `v1.5` ([ADR 0010](0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md)).

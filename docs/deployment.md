@@ -68,7 +68,7 @@ networks:
 ## 3. Production Configuration Reference
 
 Every variable below maps to a `${...}` placeholder in [`src/main/resources/application.yaml`](../src/main/resources/application.yaml) (except `ENVOY_JVM_HEAP`, which is consumed directly by the [`Dockerfile`](../Dockerfile) entrypoint);
-unlisted variables (`*_BASE_URL`, `ENVOY_MCP_ENDPOINT`, `ENVOY_ADMIN_SESSION_TTL`, `ENVOY_LLM_DEFAULT_PROVIDER`, `ENVOY_SCHEDULER_ENABLED`, `ENVOY_MISSION_DEADLINE_SWEEP_ENABLED`, `ENVOY_OWNER_PROFILE_PATH`, `ENVOY_WEB_SEARCH_PROVIDER`) normally keep their defaults.
+unlisted variables (`*_BASE_URL`, `ENVOY_MCP_ENDPOINT`, `ENVOY_ADMIN_SESSION_TTL`, `ENVOY_ADMIN_LIVE_STREAM_HEARTBEAT_INTERVAL`, `ENVOY_ADMIN_COMPOSING_HOLD_TTL`, `ENVOY_LLM_DEFAULT_PROVIDER`, `ENVOY_SCHEDULER_ENABLED`, `ENVOY_MISSION_DEADLINE_SWEEP_ENABLED`, `ENVOY_OWNER_PROFILE_PATH`, `ENVOY_WEB_SEARCH_PROVIDER`) normally keep their defaults.
 Hostnames in the table are examples for a shared container network.
 
 | Variable | Required | Production value / source | Secret |
@@ -129,7 +129,7 @@ generate each value once, keep it in your secret store, and render both sides fr
 
 ## 5. Cadence Connector Wiring
 
-Steps for the reference `tg-cadence` connector (other Cadence Protocol `v1.4` connectors expose equivalent settings):
+Steps for the reference `tg-cadence` connector (other Cadence Protocol `v1.6` connectors expose equivalent settings):
 1. **Inbound webhooks & optional static safety fuses:**
    Set `WEBHOOK_URL=http://envoy:8770/webhooks/tg-cadence` and `WEBHOOK_SECRET` equal to Envoy's `TG_CADENCE_WEBHOOK_SECRET`.
    Optionally set `DENYLISTED_CHAT_IDS` (non-ingested privacy blocklist), `ALLOWED_CHAT_IDS` (strict visibility whitelist), or `READ_ONLY_MODE=true` (global write kill switch) in the connector's environment.
