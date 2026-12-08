@@ -11,15 +11,13 @@ concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative
 
 ## Post-MVP Validation & Quality (M5)
 
-- **Per-Chat Sticker & Emoji Pragmatics Library (`send_sticker` + Context-Grounded Emojis, Cadence Protocol + Envoy)** ([`docs/cadence-protocol.md`](cadence-protocol.md)):
+- **Per-Chat Sticker & Emoji Pragmatics Library (`send_sticker` + Context-Grounded Emojis, Cadence Protocol `v1.7` + Envoy)** ([`docs/cadence-protocol.md`](cadence-protocol.md)):
   Adds context-aware sticker sending and emoji usage without relying on bare symbol lists or frequency counts, since authentic sticker and emoji usage (for example, ironic `✨` versus sincere warmth) depends heavily on local memes, meta-irony, and per-chat history.
   Expected multi-slice scope (ground via `/ground` before dispatch):
   - **Connector sticker/emoji context sampling & `send_sticker` (`tg-cadence` / Cadence Protocol):**
     mirror stable sticker identifiers/pack metadata alongside surrounding message context windows in `messages.db`, expose a read-only `/mcp/ro` helper for sampling historical owner-sent stickers and recurring emojis with their surrounding turns per chat, and add a scoped `/mcp/dialog` `send_sticker` write tool respecting normal pacing, `human_takeover`, and `READ_ONLY_MODE` invariants.
   - **Envoy per-chat sticker & emoji pragmatics library and bounded tool exposure:**
     periodically or on-demand summarize each owner-used sticker's visual appearance and each recurring emoji's pragmatic/ironic register into a compact per-chat catalog, ground a bounded subset in Block 2 (or via a read-only lookup tool) without bloating cache prefixes, and expose `send_sticker` only when a chat actually has a grounded sticker library.
-- **Per-Bubble `reply_to_msg_id` in Multi-Bubble Bursts (Cadence Protocol + Envoy):**
-  Extends `send_message` beyond the current single per-burst `reply_to_msg_id` so a single multi-bubble reply can quote-reply to different peer messages across bubbles (for example, answering two interleaved topics in one natural burst).
 
 ## Multi-Messenger Transport Decoupling (Cadence Protocol v2)
 
