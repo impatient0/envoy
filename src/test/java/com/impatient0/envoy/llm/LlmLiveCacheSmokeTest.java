@@ -39,7 +39,7 @@ class LlmLiveCacheSmokeTest {
             baseUrl = switch (preset) {
                 case OPENROUTER -> "https://openrouter.ai/api/v1";
                 case ANTHROPIC -> "https://api.anthropic.com";
-                case GOOGLE -> "https://generativelanguage.googleapis.com/v1beta/openai";
+                case GOOGLE -> "https://generativelanguage.googleapis.com/v1beta";
                 case MOONSHOT -> "https://api.moonshot.ai/v1";
                 case AITUNNEL -> "https://api.aitunnel.ru/v1";
             };
@@ -73,7 +73,8 @@ class LlmLiveCacheSmokeTest {
         LlmRouter router = new LlmRouter(
                 props,
                 new OpenAiCompletionsLlmClient(httpClient, mapper, Duration.ofSeconds(60)),
-                new AnthropicMessagesLlmClient(httpClient, mapper, Duration.ofSeconds(60)));
+                new AnthropicMessagesLlmClient(httpClient, mapper, Duration.ofSeconds(60)),
+                new GoogleGeminiLlmClient(httpClient, mapper, Duration.ofSeconds(60)));
 
         // Pad Block 1 above provider minimum cacheable prefix thresholds (> 2,048 tokens).
         String paddedPrefix = "Envoy DM protocol rule reference paragraph for prefix caching verification.\n".repeat(260);

@@ -49,6 +49,10 @@ class LlmConfigurationSpringTest {
         assertThat(llmProperties.getProviders())
                 .containsKeys("openrouter", "anthropic", "google", "moonshot", "aitunnel");
         assertThat(llmProperties.getProviders().get("google").getPreset()).isEqualTo(LlmPreset.GOOGLE);
+        assertThat(llmProperties.getProviders().get("google").getPreset().protocol())
+                .isEqualTo(LlmPreset.Protocol.GOOGLE_GEMINI);
+        assertThat(llmProperties.getProviders().get("google").getBaseUrl())
+                .isEqualTo("https://generativelanguage.googleapis.com/v1beta");
 
         ResolvedLlmRoute kimiRoute = llmRouter.resolveRoute("moonshotai/kimi-k3.1-pro");
         assertThat(kimiRoute.providerName()).isEqualTo("openrouter");

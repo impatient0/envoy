@@ -1262,6 +1262,70 @@ class DialogTurnRunnerIntegrationTest {
                 new OutboundBubble("also answering second", 101L)));
     }
 
+    @Test
+    void propagatesThoughtSignatureAcrossMultiRoundToolCalls() throws Exception {
+        long chatId = 5009L;
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        fakeDialog.nextReadChat = readChat(chatId, 1, null, List.of(
+                msg(chatId, 100L, "peer", "where is the link?", 1_764_320_000L, null, List.of())));
+
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .inScenario("thought-sig-round")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willSetStateTo("round-2")
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "resp-sig-r1",
+                                  "model": "google/gemini-3-flash",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "tool_calls": [{
+                                        "id": "call_sig_search",
+                                        "type": "function",
+                                        "function": {
+                                          "name": "search_chat_history",
+                                          "arguments": "{\\"query\\":\\"doc link\\"}"
+                                        },
+                                        "extra_content": {
+                                          "google": {
+                                            "thought_signature": "sig_runner_round1"
+                                          }
+                                        }
+                                      }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                  }],
+                                  "usage": { "prompt_tokens": 500, "completion_tokens": 20 }
+                                }
+                                """)));
+
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .inScenario("thought-sig-round")
+                .whenScenarioStateIs("round-2")
+                .willReturn(toolCallResponse(
+                        "send_message",
+                        "{\"bubbles\":[{\"text\":\"found it\"}]}",
+                        600, 12, 0, 500, null)));
+
+        IncomingBurstWebhookPayload burst = webhook(
+                chatId, List.of("friend"), true, 1, null, null,
+                List.of(new WebhookBurstMessage(100L, "where is the link?", null, null, null, "2026-11-28T10:00:00Z", false, null)));
+        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+
+        assertThat(fakeDialog.sentBubbles).containsExactly(List.of("found it"));
+        var events = wireMock.getAllServeEvents();
+        assertThat(events).hasSize(2);
+        JsonNode round2Req = JSON_MAPPER.readTree(events.get(0).getRequest().getBodyAsString());
+        JsonNode assistantMsg = round2Req.path("messages").get(2);
+        assertThat(assistantMsg.path("tool_calls").get(0)
+                .path("extra_content").path("google").path("thought_signature").asString())
+                .isEqualTo("sig_runner_round1");
+    }
+
     private static com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder toolCallResponse(
             String toolName, String argsJson, int inTok, int outTok, int cacheCreate, int cacheRead, Double costRub) {
         String escapedArgs = argsJson.replace("\\", "\\\\").replace("\"", "\\\"");

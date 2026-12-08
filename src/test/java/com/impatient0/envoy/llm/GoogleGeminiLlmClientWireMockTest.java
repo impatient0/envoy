@@ -1,0 +1,470 @@
+package com.impatient0.envoy.llm;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.impatient0.envoy.policy.CacheTtl;
+import com.impatient0.envoy.policy.ReasoningEffort;
+import com.impatient0.envoy.runner.DialogToolCatalog;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+class GoogleGeminiLlmClientWireMockTest {
+
+    private static final JsonMapper JSON_MAPPER = LlmConfiguration.deterministicJsonMapper();
+
+    @RegisterExtension
+    static WireMockExtension wireMock = WireMockExtension.newInstance()
+            .options(wireMockConfig().dynamicPort())
+            .build();
+
+    private LlmProperties properties;
+    private LlmRouter router;
+    private GoogleGeminiLlmClient geminiClient;
+
+    @BeforeEach
+    void setUp() {
+        wireMock.resetAll();
+        properties = new LlmProperties();
+        properties.setDefaultProvider("google");
+        properties.setConnectTimeout(Duration.ofSeconds(5));
+        properties.setRequestTimeout(Duration.ofSeconds(10));
+
+        LlmProperties.ProviderConfig googleCfg = new LlmProperties.ProviderConfig();
+        googleCfg.setPreset(LlmPreset.GOOGLE);
+        googleCfg.setBaseUrl(wireMock.baseUrl() + "/v1beta");
+        googleCfg.setApiKey("gem-secret-key");
+        googleCfg.setMaxTokens(1024);
+        properties.getProviders().put("google", googleCfg);
+
+        LlmProperties.ProviderConfig legacyGoogleCfg = new LlmProperties.ProviderConfig();
+        legacyGoogleCfg.setPreset(LlmPreset.GOOGLE);
+        legacyGoogleCfg.setBaseUrl(wireMock.baseUrl() + "/legacy/v1beta/openai/");
+        legacyGoogleCfg.setApiKey("gem-legacy-key");
+        legacyGoogleCfg.setMaxTokens(1024);
+        properties.getProviders().put("google-legacy", legacyGoogleCfg);
+
+        HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+        geminiClient = new GoogleGeminiLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10));
+        router = new LlmRouter(
+                properties,
+                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
+                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
+                geminiClient);
+    }
+
+    @Test
+    void resolvesNativeEndpointsAndStripsLegacyOpenAiSuffixGracefully() throws Exception {
+        assertThat(GoogleGeminiLlmClient.resolveEndpoint(
+                        "https://generativelanguage.googleapis.com/v1beta", "gemini-4-hydrogen"))
+                .isEqualTo(URI.create("https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent"));
+        assertThat(GoogleGeminiLlmClient.resolveEndpoint(
+                        "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-hydrogen"))
+                .isEqualTo(URI.create("https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent"));
+        assertThat(GoogleGeminiLlmClient.resolveEndpoint(
+                        "https://generativelanguage.googleapis.com/v1beta/openai/", "models/gemini-4-hydrogen"))
+                .isEqualTo(URI.create("https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent"));
+
+        wireMock.stubFor(post(urlEqualTo("/legacy/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "responseId": "resp-legacy-1",
+                                  "modelVersion": "gemini-4-hydrogen",
+                                  "candidates": [{
+                                    "content": { "role": "model", "parts": [{ "text": "ok" }] },
+                                    "finishReason": "STOP"
+                                  }],
+                                  "usageMetadata": { "promptTokenCount": 10, "candidatesTokenCount": 2 }
+                                }
+                                """)));
+
+        LlmResponse response = router.complete(basicRequest("google-legacy:gemini-4-hydrogen", ReasoningEffort.NONE));
+        assertThat(response.textContent()).isEqualTo("ok");
+
+        wireMock.verify(postRequestedFor(urlEqualTo("/legacy/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .withHeader("x-goog-api-key", equalTo("gem-legacy-key"))
+                .withHeader("Content-Type", equalTo("application/json")));
+    }
+
+    @Test
+    void serializesSystemInstructionToolSchemaOrderMultimodalPartsAndParsesUsageAndThoughts() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "responseId": "resp-mm-1",
+                                  "modelVersion": "gemini-4-hydrogen",
+                                  "candidates": [{
+                                    "content": {
+                                      "role": "model",
+                                      "parts": [
+                                        { "thought": true, "text": "Analyzing photo and voice note" },
+                                        { "thought": true, "text": "Checking tone before reply" },
+                                        { "text": "Draft note" },
+                                        {
+                                          "functionCall": {
+                                            "name": "send_message",
+                                            "args": { "bubbles": [{ "text": "nice shot!", "reply_to_msg_id": 862321 }] }
+                                          },
+                                          "thoughtSignature": "sig_part_0_xyz"
+                                        }
+                                      ]
+                                    },
+                                    "finishReason": "STOP"
+                                  }],
+                                  "usageMetadata": {
+                                    "promptTokenCount": 2400,
+                                    "cachedContentTokenCount": 1900,
+                                    "candidatesTokenCount": 55,
+                                    "thoughtsTokenCount": 310
+                                  }
+                                }
+                                """)));
+
+        DialogToolCatalog catalog = new DialogToolCatalog();
+        List<LlmToolDefinition> tools = catalog.resolve(List.of("escalate_to_owner", "send_message"));
+
+        LlmRequest req = new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "google:gemini-4-hydrogen",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.MEDIUM,
+                tools,
+                List.of(
+                        new PromptBlock("Block 1 static rules", true),
+                        new PromptBlock("Block 2 persona profile", true)),
+                List.of(new LlmMessage(
+                        LlmMessage.Role.USER,
+                        List.of(
+                                new LlmContentPart.TextPart("See media"),
+                                new LlmContentPart.ImagePart("image/jpeg", "AQID"),
+                                new LlmContentPart.AudioPart("ogg", "BAUG"),
+                                new LlmContentPart.AudioPart("mp3", "BwgJ")),
+                        false,
+                        null)),
+                512);
+
+        LlmResponse resp = router.complete(req);
+
+        assertThat(resp.id()).isEqualTo("resp-mm-1");
+        assertThat(resp.model()).isEqualTo("gemini-4-hydrogen");
+        assertThat(resp.textContent()).isEqualTo("Draft note");
+        assertThat(resp.reasoningContent()).isEqualTo("Analyzing photo and voice note\nChecking tone before reply");
+        assertThat(resp.stopReason()).isEqualTo("STOP");
+
+        assertThat(resp.usage().inputTokens()).isEqualTo(2400);
+        assertThat(resp.usage().outputTokens()).isEqualTo(55);
+        assertThat(resp.usage().cacheReadInputTokens()).isEqualTo(1900);
+        assertThat(resp.usage().reasoningTokens()).isEqualTo(310);
+        assertThat(resp.usage().cacheCreationInputTokens()).isZero();
+
+        assertThat(resp.toolCalls()).hasSize(1);
+        LlmToolCall call = resp.toolCalls().getFirst();
+        assertThat(call.id()).isEqualTo("call_0");
+        assertThat(call.name()).isEqualTo("send_message");
+        assertThat(call.thoughtSignature()).isEqualTo("sig_part_0_xyz");
+        assertThat(call.arguments()).containsKey("bubbles");
+
+        String rawReq = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
+        JsonNode root = JSON_MAPPER.readTree(rawReq);
+
+        // systemInstruction.parts[]
+        JsonNode sysParts = root.path("systemInstruction").path("parts");
+        assertThat(sysParts).hasSize(2);
+        assertThat(sysParts.get(0).path("text").asString()).isEqualTo("Block 1 static rules");
+        assertThat(sysParts.get(1).path("text").asString()).isEqualTo("Block 2 persona profile");
+
+        // tools[].functionDeclarations[].parameters preserves authored LinkedHashMap property order (ADR 0003 §1)
+        JsonNode decls = root.path("tools").get(0).path("functionDeclarations");
+        assertThat(decls).hasSize(2);
+        assertThat(decls.get(0).path("parameters").path("properties").propertyNames())
+                .containsExactly("reason", "summary", "suggested_reply", "soft_stall_bubbles");
+        JsonNode sendProps = decls.get(1).path("parameters").path("properties");
+        assertThat(sendProps.propertyNames()).containsExactly("bubbles", "mark_read");
+        assertThat(sendProps.path("bubbles").path("items").path("properties").propertyNames())
+                .containsExactly("text", "reply_to_msg_id");
+
+        // USER multimodal inlineData parts
+        JsonNode userContent = root.path("contents").get(0);
+        assertThat(userContent.path("role").asString()).isEqualTo("user");
+        JsonNode parts = userContent.path("parts");
+        assertThat(parts).hasSize(4);
+        assertThat(parts.get(0).path("text").asString()).isEqualTo("See media");
+        assertThat(parts.get(1).path("inlineData").path("mimeType").asString()).isEqualTo("image/jpeg");
+        assertThat(parts.get(1).path("inlineData").path("data").asString()).isEqualTo("AQID");
+        assertThat(parts.get(2).path("inlineData").path("mimeType").asString()).isEqualTo("audio/ogg");
+        assertThat(parts.get(2).path("inlineData").path("data").asString()).isEqualTo("BAUG");
+        assertThat(parts.get(3).path("inlineData").path("mimeType").asString()).isEqualTo("audio/mpeg");
+        assertThat(parts.get(3).path("inlineData").path("data").asString()).isEqualTo("BwgJ");
+
+        // generationConfig
+        assertThat(root.path("generationConfig").path("maxOutputTokens").asInt()).isEqualTo(512);
+        assertThat(root.path("generationConfig").path("thinkingConfig").path("thinkingLevel").asString())
+                .isEqualTo("medium");
+    }
+
+    @Test
+    void mapsReasoningEffortAndOmitsThinkingConfigOnNone() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "responseId": "resp-effort",
+                                  "modelVersion": "gemini-4-hydrogen",
+                                  "candidates": [{
+                                    "content": { "role": "model", "parts": [{ "text": "ok" }] },
+                                    "finishReason": "STOP"
+                                  }]
+                                }
+                                """)));
+
+        for (ReasoningEffort effort : ReasoningEffort.values()) {
+            wireMock.resetRequests();
+            router.complete(basicRequest("google:gemini-4-hydrogen", effort));
+            JsonNode root = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+            JsonNode genCfg = root.path("generationConfig");
+            if (effort == ReasoningEffort.NONE) {
+                assertThat(genCfg.has("thinkingConfig")).isFalse();
+            } else {
+                assertThat(genCfg.path("thinkingConfig").path("thinkingLevel").asString())
+                        .isEqualTo(effort.yamlValue());
+            }
+        }
+    }
+
+    @Test
+    void roundTripsMultiRoundFunctionCallAndThoughtSignatureWithToolResults() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "responseId": "resp-r1",
+                                  "modelVersion": "gemini-4-hydrogen",
+                                  "candidates": [{
+                                    "content": {
+                                      "role": "model",
+                                      "parts": [
+                                        {
+                                          "functionCall": {
+                                            "name": "search_chat_history",
+                                            "args": { "query": "dinner" }
+                                          },
+                                          "thoughtSignature": "sig_round1_token"
+                                        },
+                                        {
+                                          "functionCall": {
+                                            "id": "explicit_id_1",
+                                            "name": "read_chat",
+                                            "args": { "limit": 5 }
+                                          }
+                                        }
+                                      ]
+                                    },
+                                    "finishReason": "STOP"
+                                  }],
+                                  "usageMetadata": { "promptTokenCount": 100, "candidatesTokenCount": 20 }
+                                }
+                                """)));
+
+        LlmResponse round1 = router.complete(basicRequest("google:gemini-4-hydrogen", ReasoningEffort.HIGH));
+        assertThat(round1.toolCalls()).hasSize(2);
+        LlmToolCall c0 = round1.toolCalls().get(0);
+        LlmToolCall c1 = round1.toolCalls().get(1);
+        assertThat(c0.id()).isEqualTo("call_0");
+        assertThat(c0.thoughtSignature()).isEqualTo("sig_round1_token");
+        assertThat(c1.id()).isEqualTo("explicit_id_1");
+        assertThat(c1.thoughtSignature()).isNull();
+
+        wireMock.resetRequests();
+        wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "responseId": "resp-r2",
+                                  "modelVersion": "gemini-4-hydrogen",
+                                  "candidates": [{
+                                    "content": { "role": "model", "parts": [{ "text": "found it" }] },
+                                    "finishReason": "STOP"
+                                  }],
+                                  "usageMetadata": { "promptTokenCount": 180, "candidatesTokenCount": 8 }
+                                }
+                                """)));
+
+        LlmRequest round2 = new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "google:gemini-4-hydrogen",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.HIGH,
+                List.of(),
+                List.of(new PromptBlock("System", true)),
+                List.of(
+                        LlmMessage.userText("When did we have dinner?"),
+                        new LlmMessage(
+                                LlmMessage.Role.ASSISTANT,
+                                List.of(
+                                        new LlmContentPart.ToolUsePart(c0.id(), c0.name(), c0.arguments(), c0.thoughtSignature()),
+                                        new LlmContentPart.ToolUsePart(c1.id(), c1.name(), c1.arguments(), c1.thoughtSignature())),
+                                false,
+                                null),
+                        new LlmMessage(
+                                LlmMessage.Role.TOOL_RESULT,
+                                List.of(
+                                        new LlmContentPart.ToolResultPart(
+                                                c0.id(), c0.name(), "{\"matches\":[{\"id\":12}]}", false),
+                                        new LlmContentPart.ToolResultPart(
+                                                c1.id(), c1.name(), "plain error text", true)),
+                                false,
+                                null)),
+                1024);
+
+        LlmResponse resp2 = router.complete(round2);
+        assertThat(resp2.textContent()).isEqualTo("found it");
+
+        JsonNode req2 = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        JsonNode contents = req2.path("contents");
+        assertThat(contents).hasSize(3);
+
+        // Model turn preserves sibling thoughtSignature only when non-blank
+        JsonNode modelTurn = contents.get(1);
+        assertThat(modelTurn.path("role").asString()).isEqualTo("model");
+        assertThat(modelTurn.path("parts").get(0).path("functionCall").path("name").asString())
+                .isEqualTo("search_chat_history");
+        assertThat(modelTurn.path("parts").get(0).path("functionCall").path("args").path("query").asString())
+                .isEqualTo("dinner");
+        assertThat(modelTurn.path("parts").get(0).path("thoughtSignature").asString())
+                .isEqualTo("sig_round1_token");
+        assertThat(modelTurn.path("parts").get(1).path("functionCall").path("name").asString())
+                .isEqualTo("read_chat");
+        assertThat(modelTurn.path("parts").get(1).has("thoughtSignature")).isFalse();
+
+        // Tool results serialize as role="user" functionResponse objects
+        JsonNode toolResultTurn = contents.get(2);
+        assertThat(toolResultTurn.path("role").asString()).isEqualTo("user");
+        assertThat(toolResultTurn.path("parts")).hasSize(2);
+        assertThat(toolResultTurn.path("parts").get(0).path("functionResponse").path("name").asString())
+                .isEqualTo("search_chat_history");
+        assertThat(toolResultTurn.path("parts").get(0).path("functionResponse").path("response").path("matches").get(0).path("id").asInt())
+                .isEqualTo(12);
+        assertThat(toolResultTurn.path("parts").get(1).path("functionResponse").path("name").asString())
+                .isEqualTo("read_chat");
+        assertThat(toolResultTurn.path("parts").get(1).path("functionResponse").path("response").path("error").asString())
+                .isEqualTo("plain error text");
+    }
+
+    @Test
+    void classifiesHttpErrorsAndEnforcesPerRequestTimeout() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse().withStatus(429).withBody("{\"error\":\"quota exceeded\"}")));
+
+        assertThatThrownBy(() -> router.complete(basicRequest("google:gemini-4-hydrogen", ReasoningEffort.LOW)))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> {
+                    LlmException llmEx = (LlmException) ex;
+                    assertThat(llmEx.statusCode()).isEqualTo(429);
+                    assertThat(llmEx.retryable()).isTrue();
+                    assertThat(llmEx.getMessage()).doesNotContain("gem-secret-key");
+                });
+
+        wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse().withStatus(400).withBody("{\"error\":\"bad request\"}")));
+
+        assertThatThrownBy(() -> router.complete(basicRequest("google:gemini-4-hydrogen", ReasoningEffort.LOW)))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> {
+                    LlmException llmEx = (LlmException) ex;
+                    assertThat(llmEx.statusCode()).isEqualTo(400);
+                    assertThat(llmEx.retryable()).isFalse();
+                });
+
+        wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse()
+                        .withFixedDelay(350)
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "responseId": "resp-timeout",
+                                  "modelVersion": "gemini-4-hydrogen",
+                                  "candidates": [{
+                                    "content": { "role": "model", "parts": [{ "text": "ok" }] },
+                                    "finishReason": "STOP"
+                                  }]
+                                }
+                                """)));
+
+        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+        GoogleGeminiLlmClient longDefaultClient =
+                new GoogleGeminiLlmClient(http, JSON_MAPPER, Duration.ofSeconds(5));
+        ResolvedLlmRoute route = router.resolveRoute("google:gemini-4-hydrogen");
+
+        LlmRequest shortOverride = withTimeout(basicRequest("google:gemini-4-hydrogen", ReasoningEffort.NONE), Duration.ofMillis(80));
+        assertThatThrownBy(() -> longDefaultClient.complete(shortOverride, route))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> {
+                    LlmException llmEx = (LlmException) ex;
+                    assertThat(llmEx.retryable()).isTrue();
+                    assertThat(llmEx.getCause()).isInstanceOf(HttpTimeoutException.class);
+                });
+
+        LlmRequest longOverride = withTimeout(basicRequest("google:gemini-4-hydrogen", ReasoningEffort.NONE), Duration.ofSeconds(5));
+        GoogleGeminiLlmClient shortDefaultClient =
+                new GoogleGeminiLlmClient(http, JSON_MAPPER, Duration.ofMillis(80));
+        assertThat(shortDefaultClient.complete(longOverride, route).textContent()).isEqualTo("ok");
+    }
+
+    private static LlmRequest basicRequest(String model, ReasoningEffort effort) {
+        return new LlmRequest(
+                42L,
+                "tg-chat-42",
+                model,
+                CacheTtl.FIVE_MINUTES,
+                effort,
+                List.of(),
+                List.of(new PromptBlock("System rules", true)),
+                List.of(LlmMessage.userText("hello")),
+                1024);
+    }
+
+    private static LlmRequest withTimeout(LlmRequest base, Duration timeout) {
+        return new LlmRequest(
+                base.chatId(),
+                base.stickySessionId(),
+                base.model(),
+                base.cacheTtl(),
+                base.reasoningEffort(),
+                base.tools(),
+                base.systemBlocks(),
+                base.messages(),
+                base.maxTokens(),
+                timeout);
+    }
+}

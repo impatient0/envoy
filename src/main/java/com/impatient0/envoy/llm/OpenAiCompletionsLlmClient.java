@@ -122,10 +122,7 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
                 body.put("prompt_cache_key", request.stickySessionId());
             }
             case MOONSHOT -> body.put("prompt_cache_key", request.stickySessionId());
-            case GOOGLE -> {
-                // Google Gemini OpenAI-compat uses automatic implicit prefix caching with no session_id field.
-            }
-            case ANTHROPIC -> throw new IllegalStateException("Unexpected Anthropic preset");
+            case ANTHROPIC, GOOGLE -> throw new IllegalStateException("Unexpected non-OpenAI preset: " + preset);
         }
 
         // ADR 0003 §2: preset-aware reasoning control (OpenRouter unified `reasoning`, Moonshot mutually exclusive
@@ -268,6 +265,13 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
                         tc.put("id", tu.id());
                         tc.put("type", "function");
                         tc.put("function", fn);
+                        if (tu.thoughtSignature() != null && !tu.thoughtSignature().isBlank()) {
+                            Map<String, Object> googleExtra = new LinkedHashMap<>();
+                            googleExtra.put("thought_signature", tu.thoughtSignature());
+                            Map<String, Object> extraContent = new LinkedHashMap<>();
+                            extraContent.put("google", googleExtra);
+                            tc.put("extra_content", extraContent);
+                        }
                         toolCalls.add(tc);
                     }
                 }
@@ -347,7 +351,10 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
                 }
                 Map<String, Object> args = parseToolArguments(tc.function().arguments(), providerName, tc.function().name());
                 String callId = (tc.id() == null || tc.id().isBlank()) ? "call_" + toolCalls.size() : tc.id();
-                toolCalls.add(new LlmToolCall(callId, tc.function().name(), args));
+                String thoughtSignature = (tc.extraContent() != null && tc.extraContent().google() != null)
+                        ? tc.extraContent().google().thoughtSignature()
+                        : null;
+                toolCalls.add(new LlmToolCall(callId, tc.function().name(), args, thoughtSignature));
             }
         }
 
@@ -443,13 +450,13 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
                     body.put("reasoning_effort", mapped);
                 }
             }
-            case GOOGLE, AITUNNEL -> {
-                // ADR 0003 §2: Google Gemini and AI Tunnel reject "none"; omit `reasoning_effort` on NONE.
+            case AITUNNEL -> {
+                // ADR 0003 §2: AI Tunnel rejects "none"; omit `reasoning_effort` on NONE.
                 if (effective != ReasoningEffort.NONE) {
                     body.put("reasoning_effort", effective.yamlValue());
                 }
             }
-            case ANTHROPIC -> throw new IllegalStateException("Unexpected Anthropic preset");
+            case ANTHROPIC, GOOGLE -> throw new IllegalStateException("Unexpected non-OpenAI preset: " + preset);
         }
     }
 
@@ -498,7 +505,16 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
     record WireToolCall(
             @JsonProperty("id") String id,
             @JsonProperty("type") String type,
-            @JsonProperty("function") WireFunctionCall function) {}
+            @JsonProperty("function") WireFunctionCall function,
+            @JsonProperty("extra_content") WireExtraContent extraContent) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record WireExtraContent(
+            @JsonProperty("google") WireGoogleExtra google) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record WireGoogleExtra(
+            @JsonProperty("thought_signature") String thoughtSignature) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     record WireFunctionCall(

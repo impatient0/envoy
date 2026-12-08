@@ -65,7 +65,8 @@ class LlmWireAdaptersWireMockTest {
         router = new LlmRouter(
                 properties,
                 new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
+                new GoogleGeminiLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
     }
 
     @Test
@@ -254,29 +255,29 @@ class LlmWireAdaptersWireMockTest {
 
     @Test
     void googlePresetUsesImplicitCachingWithoutCacheControlOrSessionId() throws Exception {
-        wireMock.stubFor(post(urlEqualTo("/google/v1beta/openai/chat/completions"))
+        wireMock.stubFor(post(urlEqualTo("/google/v1beta/models/gemini-3.8-flash:generateContent"))
                 .willReturn(aResponse()
                         .withStatus(200)
                         .withHeader("Content-Type", "application/json")
                         .withBody("""
                                 {
-                                  "id": "gem-1",
-                                  "model": "gemini-3.8-flash",
-                                  "choices": [{
-                                    "message": {
-                                      "role": "assistant",
-                                      "tool_calls": [{
-                                        "id": "call_g",
-                                        "type": "function",
-                                        "function": { "name": "noop", "arguments": "{}" }
+                                  "responseId": "gem-1",
+                                  "modelVersion": "gemini-3.8-flash",
+                                  "candidates": [{
+                                    "content": {
+                                      "role": "model",
+                                      "parts": [{
+                                        "functionCall": { "name": "noop", "args": {} },
+                                        "thoughtSignature": "sig_g1"
                                       }]
                                     },
-                                    "finish_reason": "tool_calls"
+                                    "finishReason": "STOP"
                                   }],
-                                  "usage": {
-                                    "prompt_tokens": 4500,
-                                    "completion_tokens": 12,
-                                    "prompt_tokens_details": { "cached_tokens": 4100 }
+                                  "usageMetadata": {
+                                    "promptTokenCount": 4500,
+                                    "candidatesTokenCount": 12,
+                                    "cachedContentTokenCount": 4100,
+                                    "thoughtsTokenCount": 33
                                   }
                                 }
                                 """)));
@@ -284,14 +285,16 @@ class LlmWireAdaptersWireMockTest {
         LlmResponse response = router.complete(sampleRequest("google:gemini-3.8-flash", CacheTtl.ONE_HOUR, ReasoningEffort.LOW));
 
         assertThat(response.usage().cacheReadInputTokens()).isEqualTo(4100);
+        assertThat(response.usage().reasoningTokens()).isEqualTo(33);
+        assertThat(response.toolCalls()).hasSize(1);
+        assertThat(response.toolCalls().getFirst().thoughtSignature()).isEqualTo("sig_g1");
         String rawReq = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
         assertThat(rawReq).doesNotContain("cache_control");
         assertThat(rawReq).doesNotContain("session_id");
         assertThat(rawReq).doesNotContain("prompt_cache_key");
-        wireMock.verify(postRequestedFor(urlEqualTo("/google/v1beta/openai/chat/completions"))
-                .withHeader("Authorization", equalTo("Bearer gg-secret-key"))
-                .withRequestBody(matchingJsonPath("$.model", equalTo("gemini-3.8-flash")))
-                .withRequestBody(matchingJsonPath("$.reasoning_effort", equalTo("low"))));
+        wireMock.verify(postRequestedFor(urlEqualTo("/google/v1beta/models/gemini-3.8-flash:generateContent"))
+                .withHeader("x-goog-api-key", equalTo("gg-secret-key"))
+                .withRequestBody(matchingJsonPath("$.generationConfig.thinkingConfig.thinkingLevel", equalTo("low"))));
     }
 
     @Test
@@ -440,19 +443,22 @@ class LlmWireAdaptersWireMockTest {
 
     @Test
     void googlePresetSerializesMultimodalBlocksWithoutCacheControl() throws Exception {
-        wireMock.stubFor(post(urlEqualTo("/google/v1beta/openai/chat/completions"))
+        wireMock.stubFor(post(urlEqualTo("/google/v1beta/models/gemini-3-flash:generateContent"))
                 .willReturn(aResponse()
                         .withStatus(200)
                         .withHeader("Content-Type", "application/json")
                         .withBody("""
                                 {
-                                  "id": "gem-mm",
-                                  "model": "gemini-3-flash",
-                                  "choices": [{
-                                    "message": { "role": "assistant", "content": "heard" },
-                                    "finish_reason": "stop"
+                                  "responseId": "gem-mm",
+                                  "modelVersion": "gemini-3-flash",
+                                  "candidates": [{
+                                    "content": {
+                                      "role": "model",
+                                      "parts": [{ "text": "heard" }]
+                                    },
+                                    "finishReason": "STOP"
                                   }],
-                                  "usage": { "prompt_tokens": 120, "completion_tokens": 3 }
+                                  "usageMetadata": { "promptTokenCount": 120, "candidatesTokenCount": 3 }
                                 }
                                 """)));
 
@@ -481,11 +487,11 @@ class LlmWireAdaptersWireMockTest {
         String rawReq = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
         assertThat(rawReq).doesNotContain("cache_control");
         JsonNode root = JSON_MAPPER.readTree(rawReq);
-        JsonNode content = root.get("messages").get(1).get("content");
-        assertThat(content.isArray()).isTrue();
-        assertThat(content.get(0).get("type").asString()).isEqualTo("text");
-        assertThat(content.get(1).get("type").asString()).isEqualTo("input_audio");
-        assertThat(content.get(1).get("input_audio").get("format").asString()).isEqualTo("wav");
+        JsonNode parts = root.get("contents").get(0).get("parts");
+        assertThat(parts.isArray()).isTrue();
+        assertThat(parts.get(0).get("text").asString()).isEqualTo("Transcribe");
+        assertThat(parts.get(1).get("inlineData").get("mimeType").asString()).isEqualTo("audio/wav");
+        assertThat(parts.get(1).get("inlineData").get("data").asString()).isEqualTo("UklGRg==");
     }
 
     @Test
@@ -695,7 +701,6 @@ class LlmWireAdaptersWireMockTest {
     void mapsReasoningEffortPerOpenAiCompatPresetAcrossAllLevels() throws Exception {
         stubOkChat("/openrouter/v1/chat/completions");
         stubOkChat("/moonshot/v1/chat/completions");
-        stubOkChat("/google/v1beta/openai/chat/completions");
         stubOkChat("/aitunnel/v1/chat/completions");
 
         // OpenRouter: unified `reasoning` object, never top-level `reasoning_effort` or `thinking`.
@@ -731,19 +736,17 @@ class LlmWireAdaptersWireMockTest {
             }
         }
 
-        // Google & AI Tunnel: omit `reasoning_effort` on NONE, pass `low|medium|high` on non-NONE.
-        for (String model : List.of("google:gemini-3.8-flash", "aitunnel:claude-sonnet-5.5")) {
-            for (ReasoningEffort effort : ReasoningEffort.values()) {
-                wireMock.resetRequests();
-                router.complete(sampleRequest(model, CacheTtl.FIVE_MINUTES, effort));
-                JsonNode req = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
-                assertThat(req.has("reasoning")).isFalse();
-                assertThat(req.has("thinking")).isFalse();
-                if (effort == ReasoningEffort.NONE) {
-                    assertThat(req.has("reasoning_effort")).isFalse();
-                } else {
-                    assertThat(req.get("reasoning_effort").asString()).isEqualTo(effort.yamlValue());
-                }
+        // AI Tunnel: omit `reasoning_effort` on NONE, pass `low|medium|high` on non-NONE.
+        for (ReasoningEffort effort : ReasoningEffort.values()) {
+            wireMock.resetRequests();
+            router.complete(sampleRequest("aitunnel:claude-sonnet-5.5", CacheTtl.FIVE_MINUTES, effort));
+            JsonNode req = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+            assertThat(req.has("reasoning")).isFalse();
+            assertThat(req.has("thinking")).isFalse();
+            if (effort == ReasoningEffort.NONE) {
+                assertThat(req.has("reasoning_effort")).isFalse();
+            } else {
+                assertThat(req.get("reasoning_effort").asString()).isEqualTo(effort.yamlValue());
             }
         }
     }
@@ -753,7 +756,6 @@ class LlmWireAdaptersWireMockTest {
         stubOkChat("/openrouter/v1/chat/completions");
         stubOkChat("/aitunnel/v1/chat/completions");
         stubOkChat("/moonshot/v1/chat/completions");
-        stubOkChat("/google/v1beta/openai/chat/completions");
 
         LlmMessage priorUser = LlmMessage.userText("Turn 1 history");
         LlmMessage assistantToolCall = new LlmMessage(
@@ -824,8 +826,9 @@ class LlmWireAdaptersWireMockTest {
             assertThat(turn2Block4Content.get(0).has("cache_control")).isFalse();
         }
 
-        // When useCacheControl is false (MOONSHOT, GOOGLE), non-multimodal USER messages serialize as plain strings.
-        for (String model : List.of("moonshot:kimi-k3.1-pro", "google:gemini-3.8-flash")) {
+        // When useCacheControl is false (MOONSHOT), non-multimodal USER messages serialize as plain strings.
+        String model = "moonshot:kimi-k3.1-pro";
+        {
             wireMock.resetRequests();
             LlmMessage multiTextUser = new LlmMessage(
                     LlmMessage.Role.USER,
@@ -985,6 +988,99 @@ class LlmWireAdaptersWireMockTest {
         JsonNode bubbleItemProps = sendProps.path("bubbles").path("items").path("properties");
         assertThat(bubbleItemProps.propertyNames())
                 .containsExactly("text", "reply_to_msg_id");
+    }
+
+    @Test
+    void openAiCompatRoundTripsExtraContentGoogleThoughtSignature() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-sig-1",
+                                  "model": "google/gemini-3-flash",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": null,
+                                      "tool_calls": [{
+                                        "id": "call_sig_1",
+                                        "type": "function",
+                                        "function": {
+                                          "name": "search_chat_history",
+                                          "arguments": "{\\"query\\":\\"dinner\\"}"
+                                        },
+                                        "extra_content": {
+                                          "google": {
+                                            "thought_signature": "sig_or_round1_xyz"
+                                          }
+                                        }
+                                      }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                  }],
+                                  "usage": { "prompt_tokens": 100, "completion_tokens": 15 }
+                                }
+                                """)));
+
+        LlmResponse round1 = router.complete(sampleRequest("openrouter:google/gemini-3-flash", CacheTtl.FIVE_MINUTES, ReasoningEffort.LOW));
+        assertThat(round1.toolCalls()).hasSize(1);
+        LlmToolCall call1 = round1.toolCalls().getFirst();
+        assertThat(call1.thoughtSignature()).isEqualTo("sig_or_round1_xyz");
+
+        wireMock.resetRequests();
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-sig-2",
+                                  "model": "google/gemini-3-flash",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": "done" },
+                                    "finish_reason": "stop"
+                                  }],
+                                  "usage": { "prompt_tokens": 140, "completion_tokens": 8 }
+                                }
+                                """)));
+
+        LlmRequest round2 = new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "openrouter:google/gemini-3-flash",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.LOW,
+                sampleTools(),
+                List.of(new PromptBlock("Block 1", true)),
+                List.of(
+                        LlmMessage.userText("Where did we eat?"),
+                        new LlmMessage(
+                                LlmMessage.Role.ASSISTANT,
+                                List.of(
+                                        new LlmContentPart.ToolUsePart(
+                                                call1.id(), call1.name(), call1.arguments(), call1.thoughtSignature()),
+                                        new LlmContentPart.ToolUsePart("call_nosig", "noop", Map.of())),
+                                false,
+                                null),
+                        new LlmMessage(
+                                LlmMessage.Role.TOOL_RESULT,
+                                List.of(
+                                        new LlmContentPart.ToolResultPart(call1.id(), call1.name(), "{\"matches\":[]}", false),
+                                        new LlmContentPart.ToolResultPart("call_nosig", "noop", "{\"ok\":true}", false)),
+                                false,
+                                null)),
+                1024);
+
+        router.complete(round2);
+        String sentBody = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
+        JsonNode root = JSON_MAPPER.readTree(sentBody);
+        JsonNode sentToolCalls = root.path("messages").get(2).path("tool_calls");
+        assertThat(sentToolCalls).hasSize(2);
+        assertThat(sentToolCalls.get(0).path("extra_content").path("google").path("thought_signature").asString())
+                .isEqualTo("sig_or_round1_xyz");
+        assertThat(sentToolCalls.get(1).has("extra_content")).isFalse();
     }
 
     private static LlmRequest withRequestTimeout(LlmRequest base, Duration timeout) {

@@ -46,11 +46,17 @@ public sealed interface LlmContentPart
         }
     }
 
-    record ToolUsePart(String id, String name, Map<String, Object> input) implements LlmContentPart {
+    record ToolUsePart(String id, String name, Map<String, Object> input, String thoughtSignature)
+            implements LlmContentPart {
         public ToolUsePart {
             Objects.requireNonNull(id, "id must not be null");
             Objects.requireNonNull(name, "name must not be null");
             input = input == null ? Map.of() : input;
+            thoughtSignature = (thoughtSignature == null || thoughtSignature.isBlank()) ? null : thoughtSignature;
+        }
+
+        public ToolUsePart(String id, String name, Map<String, Object> input) {
+            this(id, name, input, null);
         }
     }
 
