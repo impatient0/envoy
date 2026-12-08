@@ -14,6 +14,7 @@ import com.impatient0.envoy.simulator.OfflinePacingSimulator;
 import com.impatient0.envoy.state.ComposingHoldRegistry;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
+import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import jakarta.servlet.DispatcherType;
 import java.time.Clock;
 import java.util.EnumSet;
@@ -102,6 +103,16 @@ public class AdminConfiguration {
             ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider) {
         return new ComposingHoldRegistry(
                 properties.composingHoldTtl(),
+                clockProvider.getIfAvailable(Clock::systemUTC),
+                liveMonitorEventBusProvider.getIfAvailable());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(TakeoverBlackoutRegistry.class)
+    public TakeoverBlackoutRegistry takeoverBlackoutRegistry(
+            ObjectProvider<Clock> clockProvider,
+            ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider) {
+        return new TakeoverBlackoutRegistry(
                 clockProvider.getIfAvailable(Clock::systemUTC),
                 liveMonitorEventBusProvider.getIfAvailable());
     }
