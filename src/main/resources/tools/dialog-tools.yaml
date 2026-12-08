@@ -204,7 +204,7 @@ tools:
                 description: "Non-blank message bubble text."
               reply_to_msg_id:
                 type: integer
-                description: "Optional message ID to quote-reply to for this specific bubble. You MUST set reply_to_msg_id on a bubble whenever that bubble specifically answers an earlier peer message that is not the immediately preceding (very last) message in the chat (i.e., at least one peer or owner message sits after it—for example, returning to an earlier point in fast or interleaved threads, especially when active_outbound_job is mid-delivery, or answering multiple distinct peer messages across separate bubbles in one multi-topic burst), unless you are naturally responding to the entire latest burst as a single unit, OR whenever an active standing directive explicitly asks to quote-reply to a specific message or media item. NEVER set reply_to_msg_id when replying directly to the immediately preceding (very last) message in the chat with zero messages after it."
+                description: "Optional message ID to quote-reply to when this bubble targets an earlier peer message with at least one message after it, such as interleaved threads, a mid-delivery active_outbound_job, distinct earlier points in a multi-topic burst, or a directive requesting a quote-reply. Omit reply_to_msg_id when replying directly to the very last message in the chat or responding naturally to the latest peer burst as a single unit."
             required:
               - text
             additionalProperties: false
