@@ -187,4 +187,33 @@ class PolicyOverrideSchemaTest {
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("container object");
     }
+
+    @Test
+    void registersThreeTierTakeoverCooldownLeavesAndExcludesFromMcpWrites() {
+        java.util.List<String> takeoverFields = java.util.List.of(
+                "takeover_cooldown.outgoing_message",
+                "takeover_cooldown.read_receipt",
+                "takeover_cooldown.draft");
+
+        for (String field : takeoverFields) {
+            for (ScopeType scope : ScopeType.values()) {
+                FieldSpec spec = PolicyOverrideSchema.validateFieldPath(scope, field);
+                assertThat(spec.fieldPath()).isEqualTo(field);
+                assertThat(spec.type()).isEqualTo(PolicyOverrideSchema.FieldType.DURATION);
+                assertThat(PolicyOverrideSchema.validateAndNormalizeValue(
+                                spec, StringNode.valueOf("0s"), JSON_MAPPER).asString())
+                        .isEqualTo("0s");
+                assertThatThrownBy(() -> PolicyOverrideSchema.validateAndNormalizeValue(
+                                spec, StringNode.valueOf("-1s"), JSON_MAPPER))
+                        .isInstanceOf(PolicyValidationException.class);
+            }
+            assertThat(PolicyOverrideSchema.MCP_WRITABLE_CHAT_FIELDS).doesNotContain(field);
+        }
+
+        for (ScopeType scope : ScopeType.values()) {
+            assertThatThrownBy(() -> PolicyOverrideSchema.validateFieldPath(scope, "takeover_cooldown"))
+                    .isInstanceOf(PolicyValidationException.class)
+                    .hasMessageContaining("container object");
+        }
+    }
 }

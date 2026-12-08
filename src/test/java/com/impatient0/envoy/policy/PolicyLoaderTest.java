@@ -759,6 +759,52 @@ class PolicyLoaderTest {
                 .hasMessageContaining("media_grace");
     }
 
+    @Test
+    void loadsAndValidatesThreeTierTakeoverCooldownAndRoundTripsSparseYaml() {
+        PolicyLoader loader = new PolicyLoader();
+        PolicyCatalog repoCatalog = loader.load(Path.of("config/policies.yaml"));
+
+        assertThat(repoCatalog.defaults().takeoverCooldown())
+                .isEqualTo(new TakeoverCooldown(
+                        Duration.ofMinutes(15), Duration.ofMinutes(2), Duration.ofMinutes(3)));
+        assertThat(repoCatalog.modifiers().get("instant_pickup").patch().takeoverCooldown())
+                .isEqualTo(new TakeoverCooldown.Patch(Duration.ZERO, null, null));
+        assertThat(repoCatalog.primaryProfiles().get("friend").takeoverCooldown())
+                .isEqualTo(TakeoverCooldown.Patch.EMPTY);
+
+        String serialized = new PolicyYamlSerializer().toYaml(repoCatalog);
+        PolicyCatalog roundTripped = loader.loadYaml(serialized);
+        assertThat(roundTripped).isEqualTo(repoCatalog);
+
+        var tree = loader.parseYamlTree(serialized);
+        assertThat(tree.path("defaults").path("takeover_cooldown").path("outgoing_message").asString())
+                .isEqualTo("15m");
+        assertThat(tree.path("primary_profiles").path("friend").has("takeover_cooldown")).isFalse();
+        assertThat(tree.path("modifiers").path("instant_pickup").path("takeover_cooldown")
+                        .path("outgoing_message").asString())
+                .isEqualTo("0s");
+        assertThat(tree.path("modifiers").path("instant_pickup").path("takeover_cooldown")
+                        .has("read_receipt"))
+                .isFalse();
+
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  takeover_cooldown:\n    outgoing_message: -1s\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("outgoing_message");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml().replace("    model: none", "    model: none\n    takeover_cooldown:\n      read_receipt: -5s")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("read_receipt");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml() + "\nmodifiers:\n  bad:\n    priority: 10\n    takeover_cooldown:\n      draft: -1s\n"))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("draft");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml() + "\nchat_overrides:\n  42:\n    takeover_cooldown:\n      outgoing_message: -1s\n"))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("outgoing_message");
+    }
+
     private static String baselineYaml() {
         return """
                 toolpacks:

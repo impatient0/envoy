@@ -191,6 +191,7 @@ public final class PolicyResolver {
         private int dynamicContextBudgetTokens;
         private double typingPatience;
         private PolicyCatalog.Defaults.Focus focus;
+        private TakeoverCooldown takeoverCooldown;
 
         private PolicyAccumulator(
                 PolicyMode mode,
@@ -213,7 +214,8 @@ public final class PolicyResolver {
                 int initialHistoryBudgetTokens,
                 int dynamicContextBudgetTokens,
                 double typingPatience,
-                PolicyCatalog.Defaults.Focus focus) {
+                PolicyCatalog.Defaults.Focus focus,
+                TakeoverCooldown takeoverCooldown) {
             this.mode = mode;
             this.honchoSync = honchoSync;
             this.allowedHonchoScopes = allowedHonchoScopes;
@@ -235,11 +237,15 @@ public final class PolicyResolver {
             this.dynamicContextBudgetTokens = dynamicContextBudgetTokens;
             this.typingPatience = typingPatience;
             this.focus = focus;
+            this.takeoverCooldown = takeoverCooldown;
         }
 
         static PolicyAccumulator from(PolicyCatalog.Defaults defaults, PolicyCatalog.PrimaryProfile primary) {
             // ADR 0008 §1: Merge defaults.focus -> primary.focus before modifier and chat overlays.
             PolicyCatalog.Defaults.Focus primaryFocus = defaults.focus().applyPatch(primary.focus());
+            // ADR 0011 §2: Merge defaults.takeover_cooldown -> primary.takeover_cooldown before modifier and chat overlays.
+            TakeoverCooldown primaryTakeoverCooldown =
+                    defaults.takeoverCooldown().applyPatch(primary.takeoverCooldown());
             return new PolicyAccumulator(
                     primary.mode(),
                     primary.honchoSync(),
@@ -261,7 +267,8 @@ public final class PolicyResolver {
                     primary.initialHistoryBudgetTokens(),
                     primary.dynamicContextBudgetTokens(),
                     primary.typingPatience(),
-                    primaryFocus);
+                    primaryFocus,
+                    primaryTakeoverCooldown);
         }
 
         void apply(PolicyCatalog.PolicyPatch patch) {
@@ -331,6 +338,9 @@ public final class PolicyResolver {
             if (patch.focus() != null) {
                 focus = focus.applyPatch(patch.focus());
             }
+            if (patch.takeoverCooldown() != null) {
+                takeoverCooldown = takeoverCooldown.applyPatch(patch.takeoverCooldown());
+            }
         }
 
         ResolvedPolicy toResolvedPolicy(
@@ -360,7 +370,8 @@ public final class PolicyResolver {
                     initialHistoryBudgetTokens,
                     dynamicContextBudgetTokens,
                     typingPatience,
-                    focus);
+                    focus,
+                    takeoverCooldown);
         }
     }
 }

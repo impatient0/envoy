@@ -32,7 +32,8 @@ public record ResolvedPolicy(
         int initialHistoryBudgetTokens,
         int dynamicContextBudgetTokens,
         double typingPatience,
-        PolicyCatalog.Defaults.Focus focus) {
+        PolicyCatalog.Defaults.Focus focus,
+        TakeoverCooldown takeoverCooldown) {
 
     public ResolvedPolicy {
         Objects.requireNonNull(primaryTag, "primaryTag must not be null");
@@ -71,6 +72,62 @@ public record ResolvedPolicy(
             throw new PolicyValidationException("typingPatience must be in [0.0, 1.0]");
         }
         Objects.requireNonNull(focus, "focus must not be null");
+        Objects.requireNonNull(takeoverCooldown, "takeoverCooldown must not be null");
+    }
+
+    public ResolvedPolicy(
+            long chatId,
+            String primaryTag,
+            List<String> appliedModifiers,
+            boolean chatOverrideApplied,
+            PolicyMode mode,
+            boolean honchoSync,
+            List<String> allowedHonchoScopes,
+            String toolpack,
+            String model,
+            ReasoningEffort reasoningEffort,
+            CacheTtl cacheTtl,
+            Duration sessionIdleTtl,
+            List<String> coldStartVoiceNotes,
+            List<String> instructions,
+            PickupCurve pickupCurve,
+            MediaRules mediaRules,
+            EarlyReadMode earlyReadBeforeLlm,
+            Integer styleSampleTurns,
+            String sttModel,
+            boolean sttExtractTone,
+            String visionSummaryModel,
+            int initialHistoryBudgetTokens,
+            int dynamicContextBudgetTokens,
+            double typingPatience,
+            PolicyCatalog.Defaults.Focus focus) {
+        this(
+                chatId,
+                primaryTag,
+                appliedModifiers,
+                chatOverrideApplied,
+                mode,
+                honchoSync,
+                allowedHonchoScopes,
+                toolpack,
+                model,
+                reasoningEffort,
+                cacheTtl,
+                sessionIdleTtl,
+                coldStartVoiceNotes,
+                instructions,
+                pickupCurve,
+                mediaRules,
+                earlyReadBeforeLlm,
+                styleSampleTurns,
+                sttModel,
+                sttExtractTone,
+                visionSummaryModel,
+                initialHistoryBudgetTokens,
+                dynamicContextBudgetTokens,
+                typingPatience,
+                focus,
+                TakeoverCooldown.standard());
     }
 
     public ResolvedPolicy(
@@ -320,5 +377,14 @@ public record ResolvedPolicy(
 
     public boolean allowEmergencyQuietHoursBypass() {
         return pickupCurve.allowEmergencyQuietHoursBypass();
+    }
+
+    /**
+     * Resolves the 3-tier behavioral takeover blackout cooldown for {@code triggerReason}
+     * ({@code outgoing_message}, {@code read_receipt}, or {@code draft}); unknown triggers fall
+     * back safely to {@link Duration#ZERO} (ADR 0011 §2).
+     */
+    public Duration takeoverCooldownFor(String triggerReason) {
+        return takeoverCooldown.forTriggerReason(triggerReason);
     }
 }

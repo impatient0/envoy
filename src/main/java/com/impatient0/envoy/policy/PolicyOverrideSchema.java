@@ -48,6 +48,13 @@ public final class PolicyOverrideSchema {
                 "Permit emergency-classified messages to bypass quiet-hours clamping by default.");
         register(defaults, "availability_jitter", FieldType.DURATION,
                 "Random jitter added when wakes reopen at the start of an availability window.");
+        // ADR 0011 §2: 3-tier behavioral takeover blackout cooldowns (0s disables Envoy blackout for that trigger).
+        register(defaults, "takeover_cooldown.outgoing_message", FieldType.DURATION,
+                "Behavioral blackout cooldown applied after a manual owner outgoing message (0s disables Envoy blackout).");
+        register(defaults, "takeover_cooldown.read_receipt", FieldType.DURATION,
+                "Behavioral blackout cooldown applied after the owner reads the chat in Telegram (0s disables Envoy blackout).");
+        register(defaults, "takeover_cooldown.draft", FieldType.DURATION,
+                "Behavioral blackout cooldown applied after the owner starts typing an unsent Telegram draft (0s disables Envoy blackout).");
         register(defaults, "burst_settle.base_min", FieldType.DURATION,
                 "Minimum quiet settle delay after a peer message before starting a turn.");
         register(defaults, "burst_settle.base_max", FieldType.DURATION,
@@ -204,6 +211,13 @@ public final class PolicyOverrideSchema {
                 "Mean viewport hold duration after sending when focus is high.");
         register(chat, "focus.low_focus_mean_hold", FieldType.DURATION,
                 "Mean viewport hold duration after sending when focus is low.");
+        // ADR 0011 §2: 3-tier behavioral takeover blackout cooldowns (never MCP-writable).
+        register(chat, "takeover_cooldown.outgoing_message", FieldType.DURATION,
+                "Behavioral blackout cooldown applied after a manual owner outgoing message (0s disables Envoy blackout).");
+        register(chat, "takeover_cooldown.read_receipt", FieldType.DURATION,
+                "Behavioral blackout cooldown applied after the owner reads the chat in Telegram (0s disables Envoy blackout).");
+        register(chat, "takeover_cooldown.draft", FieldType.DURATION,
+                "Behavioral blackout cooldown applied after the owner starts typing an unsent Telegram draft (0s disables Envoy blackout).");
         register(chat, "media_rules.unknown_media_action", FieldType.MEDIA_ACTION,
                 "Fallback action when an unrecognized Telegram media type arrives.");
         registerMediaRuleFields(chat, "media_rules.photo", "photos");

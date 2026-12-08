@@ -747,4 +747,108 @@ class PolicyResolverTest {
         assertThat(chat777.focus().pickupExponent()).isEqualTo(2.1);
         assertThat(chat777.focus().maxHold()).isEqualTo(Duration.ofSeconds(240));
     }
+
+    @Test
+    void resolvesThreeTierTakeoverCooldownAndSafeUnknownTriggerFallback() {
+        PolicyCatalog repoCatalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
+        PolicyResolver repoResolver = new PolicyResolver(repoCatalog);
+
+        ResolvedPolicy friend = repoResolver.resolve(101L, List.of("friend"));
+        assertThat(friend.takeoverCooldownFor("outgoing_message")).isEqualTo(Duration.ofMinutes(15));
+        assertThat(friend.takeoverCooldownFor("read_receipt")).isEqualTo(Duration.ofMinutes(2));
+        assertThat(friend.takeoverCooldownFor("draft")).isEqualTo(Duration.ofMinutes(3));
+        assertThat(friend.takeoverCooldownFor("unknown_trigger")).isEqualTo(Duration.ZERO);
+        assertThat(friend.takeoverCooldownFor(null)).isEqualTo(Duration.ZERO);
+
+        // instant_pickup disables outgoing_message blackout (0s) while keeping read_receipt and draft defaults.
+        ResolvedPolicy instantFriend = repoResolver.resolve(102L, List.of("friend", "instant_pickup"));
+        assertThat(instantFriend.takeoverCooldownFor("outgoing_message")).isEqualTo(Duration.ZERO);
+        assertThat(instantFriend.takeoverCooldownFor("read_receipt")).isEqualTo(Duration.ofMinutes(2));
+        assertThat(instantFriend.takeoverCooldownFor("draft")).isEqualTo(Duration.ofMinutes(3));
+
+        // Explicit 3-tier inheritance: defaults -> primary -> modifiers -> chat_overrides.
+        PolicyLoader loader = new PolicyLoader();
+        String yaml = """
+                defaults:
+                  takeover_cooldown:
+                    outgoing_message: 15m
+                    read_receipt: 2m
+                    draft: 3m
+                toolpacks:
+                  none: { tools: [] }
+                primary_profiles:
+                  untagged:
+                    priority: 0
+                    mode: ignore
+                    honcho_sync: false
+                    allowed_honcho_scopes: []
+                    toolpack: none
+                    model: none
+                    reasoning_effort: none
+                    cache_ttl: 5m
+                    session_idle_ttl: 5m
+                    cold_start_voice_notes: []
+                    pickup_curve: { min_delay: 0s, max_delay: 0s, urgency_multiplier: 1.0 }
+                    media_rules:
+                      unknown_media_action: ignore
+                      photo: { action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      voice: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      audio: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video_note: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      gif: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      sticker: { static_action: ignore, animated_action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      document: { action: ignore, max_size_bytes: 0, allowed_extensions: [], allowed_mime_types: [], exceed_action: ignore, disallowed_action: ignore }
+                  friend:
+                    priority: 20
+                    mode: autonomous
+                    honcho_sync: true
+                    allowed_honcho_scopes: []
+                    toolpack: none
+                    model: openai/gpt-5.4-mini
+                    reasoning_effort: low
+                    cache_ttl: 5m
+                    session_idle_ttl: 5m
+                    cold_start_voice_notes: []
+                    takeover_cooldown:
+                      read_receipt: 4m
+                    pickup_curve: { min_delay: 30s, max_delay: 5m, urgency_multiplier: 0.5 }
+                    media_rules:
+                      unknown_media_action: ignore
+                      photo: { action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      voice: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      audio: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video_note: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      gif: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      sticker: { static_action: ignore, animated_action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      document: { action: ignore, max_size_bytes: 0, allowed_extensions: [], allowed_mime_types: [], exceed_action: ignore, disallowed_action: ignore }
+                modifiers:
+                  fast:
+                    priority: 10
+                    takeover_cooldown:
+                      outgoing_message: 0s
+                      draft: 1m
+                chat_overrides:
+                  777:
+                    takeover_cooldown:
+                      outgoing_message: 5m
+                """;
+        PolicyResolver customResolver = new PolicyResolver(loader.loadYaml(yaml));
+
+        ResolvedPolicy friendOnly = customResolver.resolve(1L, List.of("friend"));
+        assertThat(friendOnly.takeoverCooldownFor("outgoing_message")).isEqualTo(Duration.ofMinutes(15));
+        assertThat(friendOnly.takeoverCooldownFor("read_receipt")).isEqualTo(Duration.ofMinutes(4));
+        assertThat(friendOnly.takeoverCooldownFor("draft")).isEqualTo(Duration.ofMinutes(3));
+
+        ResolvedPolicy withMod = customResolver.resolve(2L, List.of("friend", "fast"));
+        assertThat(withMod.takeoverCooldownFor("outgoing_message")).isEqualTo(Duration.ZERO);
+        assertThat(withMod.takeoverCooldownFor("read_receipt")).isEqualTo(Duration.ofMinutes(4));
+        assertThat(withMod.takeoverCooldownFor("draft")).isEqualTo(Duration.ofMinutes(1));
+
+        ResolvedPolicy chat777 = customResolver.resolve(777L, List.of("friend", "fast"));
+        assertThat(chat777.takeoverCooldownFor("outgoing_message")).isEqualTo(Duration.ofMinutes(5));
+        assertThat(chat777.takeoverCooldownFor("read_receipt")).isEqualTo(Duration.ofMinutes(4));
+        assertThat(chat777.takeoverCooldownFor("draft")).isEqualTo(Duration.ofMinutes(1));
+    }
 }

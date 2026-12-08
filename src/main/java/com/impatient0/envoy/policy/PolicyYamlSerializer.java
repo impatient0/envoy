@@ -67,6 +67,10 @@ public final class PolicyYamlSerializer {
                 formatWindows(d.availabilityWindows()),
                 d.allowEmergencyQuietHoursBypass(),
                 formatDuration(d.availabilityJitter()),
+                new PoliciesConfigYaml.TakeoverCooldownYaml(
+                        formatDuration(d.takeoverCooldown().outgoingMessage()),
+                        formatDuration(d.takeoverCooldown().readReceipt()),
+                        formatDuration(d.takeoverCooldown().draft())),
                 new PoliciesConfigYaml.BurstSettleYaml(
                         formatDuration(d.burstSettle().baseMin()),
                         formatDuration(d.burstSettle().baseMax()),
@@ -152,7 +156,8 @@ public final class PolicyYamlSerializer {
                 p.initialHistoryBudgetTokens(),
                 p.dynamicContextBudgetTokens(),
                 p.typingPatience(),
-                toFocusPatchYaml(p.focus()));
+                toFocusPatchYaml(p.focus()),
+                toTakeoverCooldownPatchYaml(p.takeoverCooldown()));
     }
 
     private static PoliciesConfigYaml.ModifierYaml toModifierYaml(PolicyCatalog.ModifierOverlay m) {
@@ -180,7 +185,8 @@ public final class PolicyYamlSerializer {
                 p.initialHistoryBudgetTokens(),
                 p.dynamicContextBudgetTokens(),
                 p.typingPatience(),
-                toFocusPatchYaml(p.focus()));
+                toFocusPatchYaml(p.focus()),
+                toTakeoverCooldownPatchYaml(p.takeoverCooldown()));
     }
 
     private static PoliciesConfigYaml.PolicyPatchYaml toPolicyPatchYaml(PolicyCatalog.PolicyPatch p) {
@@ -205,7 +211,19 @@ public final class PolicyYamlSerializer {
                 p.initialHistoryBudgetTokens(),
                 p.dynamicContextBudgetTokens(),
                 p.typingPatience(),
-                toFocusPatchYaml(p.focus()));
+                toFocusPatchYaml(p.focus()),
+                toTakeoverCooldownPatchYaml(p.takeoverCooldown()));
+    }
+
+    private static PoliciesConfigYaml.TakeoverCooldownYaml toTakeoverCooldownPatchYaml(TakeoverCooldown.Patch t) {
+        // ADR 0011 §2: Emit sparse takeover_cooldown blocks on non-defaults tiers only when at least one field is set.
+        if (t == null || t.isEmpty()) {
+            return null;
+        }
+        return new PoliciesConfigYaml.TakeoverCooldownYaml(
+                formatDurationNullable(t.outgoingMessage()),
+                formatDurationNullable(t.readReceipt()),
+                formatDurationNullable(t.draft()));
     }
 
     private static PoliciesConfigYaml.FocusPatchYaml toFocusPatchYaml(PolicyCatalog.FocusPatch f) {
