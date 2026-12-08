@@ -168,6 +168,68 @@ class MacroAvailabilityPlannerTest {
                 .isEqualTo(night.plusSeconds(1));
     }
 
+    @Test
+    void unifiesBehavioralTakeoverBlackoutsWithRecurringAvailabilityAndClassifiesClampReasons() {
+        PolicyCatalog base = new PolicyLoader().load(Path.of("config/policies.yaml"));
+        PolicyCatalog catalog = withSchedulingDefaults(
+                base, Duration.ZERO, Duration.ofSeconds(10), Duration.ofSeconds(10));
+        RunnerProperties runnerProps = new RunnerProperties();
+        runnerProps.setTimezone("+03:00");
+        MacroAvailabilityPlanner planner = new MacroAvailabilityPlanner(catalog, runnerProps, () -> 0.5);
+
+        ResolvedPolicy daytimePolicy = policy(
+                base,
+                Duration.ZERO,
+                Duration.ZERO,
+                1.0,
+                List.of(AvailabilityWindow.parse("09:00-20:00")),
+                false);
+
+        // 12:00 local (+03:00) = 09:00Z (inside window)
+        Instant noon = Instant.parse("2026-11-28T09:00:00Z");
+        Instant blackoutUntil = noon.plus(Duration.ofMinutes(15));
+        assertThat(planner.isAvailable(daytimePolicy, 1L, noon, null)).isTrue();
+        assertThat(planner.isAvailable(daytimePolicy, 1L, noon, blackoutUntil)).isFalse();
+        assertThat(planner.isAvailable(daytimePolicy, 1L, blackoutUntil, blackoutUntil)).isTrue();
+
+        Instant clampedBlackout = planner.clampToAvailability(
+                daytimePolicy, 1L, noon.plusSeconds(30), blackoutUntil);
+        assertThat(clampedBlackout).isEqualTo(blackoutUntil);
+        assertThat(planner.classifyClampReason(
+                daytimePolicy, 1L, noon.plusSeconds(30), clampedBlackout, blackoutUntil))
+                .isEqualTo(MacroAvailabilityPlanner.CLAMP_REASON_TAKEOVER_BLACKOUT);
+
+        // Unclamped wake returns null clamp reason
+        assertThat(planner.classifyClampReason(
+                daytimePolicy, 1L, blackoutUntil, blackoutUntil, blackoutUntil))
+                .isNull();
+
+        // 03:17 local (+03:00) = 00:17Z -> quiet hours only when no blackout
+        Instant night = Instant.parse("2026-11-28T00:17:00Z");
+        Instant openMorning = Instant.parse("2026-11-28T06:00:00Z");
+        assertThat(planner.isAvailable(daytimePolicy, 1L, night, null)).isFalse();
+        assertThat(planner.clampToAvailability(daytimePolicy, 1L, night, null)).isEqualTo(openMorning);
+        assertThat(planner.classifyClampReason(daytimePolicy, 1L, night, openMorning, null))
+                .isEqualTo(MacroAvailabilityPlanner.CLAMP_REASON_QUIET_HOURS);
+
+        // 03:17 local with blackout until 03:32 local -> both quiet_hours and takeover_blackout
+        Instant nightBlackout = night.plus(Duration.ofMinutes(15));
+        assertThat(planner.clampToAvailability(daytimePolicy, 1L, night, nightBlackout))
+                .isEqualTo(openMorning);
+        assertThat(planner.classifyClampReason(daytimePolicy, 1L, night, openMorning, nightBlackout))
+                .isEqualTo(MacroAvailabilityPlanner.CLAMP_REASON_BOTH);
+
+        // 19:50 local (open) with blackout extending to 20:05 local (quiet hours) -> clamps to tomorrow 09:00 -> both
+        Instant nearClose = Instant.parse("2026-11-28T16:50:00Z"); // 19:50 +03:00
+        Instant pastCloseBlackout = Instant.parse("2026-11-28T17:05:00Z"); // 20:05 +03:00
+        Instant tomorrowOpen = Instant.parse("2026-11-29T06:00:00Z"); // 09:00 +03:00
+        assertThat(planner.clampToAvailability(daytimePolicy, 1L, nearClose, pastCloseBlackout))
+                .isEqualTo(tomorrowOpen);
+        assertThat(planner.classifyClampReason(
+                daytimePolicy, 1L, nearClose, tomorrowOpen, pastCloseBlackout))
+                .isEqualTo(MacroAvailabilityPlanner.CLAMP_REASON_BOTH);
+    }
+
     private static PolicyCatalog withSchedulingDefaults(
             PolicyCatalog base, Duration jitter, Duration urgentMin, Duration urgentMax) {
         PolicyCatalog.Defaults d = base.defaults();

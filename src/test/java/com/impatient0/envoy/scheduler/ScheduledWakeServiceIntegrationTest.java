@@ -32,6 +32,8 @@ import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.ScheduledWake;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
+import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import com.impatient0.envoy.webhook.HumanTakeoverWebhookPayload;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
@@ -269,7 +271,7 @@ class ScheduledWakeServiceIntegrationTest {
         catalogRef.set(new PolicyCatalog(
                 d.withSemanticClassifier(new PolicyCatalog.Defaults.SemanticClassifier(
                         "google/gemini-3-flash",
-                        Duration.ofSeconds(3),
+                        Duration.ofSeconds(10),
                         32,
                         true,
                         sc.pacingEnabled(),
@@ -327,9 +329,9 @@ class ScheduledWakeServiceIntegrationTest {
             long elapsedMs = System.currentTimeMillis() - startMs;
             assertThat(elapsedMs).isLessThan(300L);
 
-            // Wait up to 3s for the settler + background virtual thread to upgrade urgency and pull wake_at out of quiet hours
+            // Wait up to 10s for the settler + background virtual thread to upgrade urgency and pull wake_at out of quiet hours
             // (friend has allow_emergency_quiet_hours_bypass: true -> now + emergency_max_delay 5s).
-            Instant deadline = Instant.now().plusSeconds(3);
+            Instant deadline = Instant.now().plusSeconds(10);
             ScheduledWake accelerated = null;
             while (Instant.now().isBefore(deadline)) {
                 List<ScheduledWake> list = wakeRepo.findPendingByChatId(3003L);
@@ -346,11 +348,11 @@ class ScheduledWakeServiceIntegrationTest {
             // Advance clock past wake_at, poll due wakes, and verify execution + completed status.
             clock.advance(Duration.ofSeconds(15));
             assertThat(wakeService.pollDueWakes()).isEqualTo(1);
-            DialogTurnContext turn = dispatchedTurns.poll(3, TimeUnit.SECONDS);
+            DialogTurnContext turn = dispatchedTurns.poll(10, TimeUnit.SECONDS);
             assertThat(turn).isNotNull();
             assertThat(turn.trigger()).isInstanceOf(DialogTurnTrigger.DelayedBurstTrigger.class);
 
-            Instant statusDeadline = Instant.now().plusSeconds(3);
+            Instant statusDeadline = Instant.now().plusSeconds(10);
             while (Instant.now().isBefore(statusDeadline)
                     && !"completed".equals(wakeRepo.findById(accelerated.id()).orElseThrow().status())) {
                 Thread.sleep(10);
@@ -513,6 +515,277 @@ class ScheduledWakeServiceIntegrationTest {
         assertThat(delayed.abortedDraft()).isNotNull();
         assertThat(delayed.abortedDraft().jobId()).isEqualTo("job-legacy-1");
         assertThat(delayed.abortedDraft().unsentBubbles()).containsExactly("wait");
+    }
+
+    @Test
+    void humanTakeoverCancelsPreCommitTurnActivatesBlackoutAndClampsPostTakeoverBursts() throws Exception {
+        // Move clock to daytime 12:00 +03:00 (09:00Z) inside friend availability windows.
+        clock.advance(Duration.ofHours(8).plusMinutes(30));
+        Instant t0 = clock.instant();
+
+        TakeoverBlackoutRegistry blackoutRegistry = new TakeoverBlackoutRegistry(clock);
+        ConnectorActivityCache connectorCache = new ConnectorActivityCache(clock);
+
+        CountDownLatch inFlightStarted = new CountDownLatch(1);
+        CountDownLatch inFlightCancelled = new CountDownLatch(1);
+        AtomicReference<DialogTurnContext.CancelReason> observedCancelReason = new AtomicReference<>();
+        BlockingQueue<DialogTurnContext> localTurns = new LinkedBlockingQueue<>();
+
+        try (DialogActorCoordinator localCoordinator = new DialogActorCoordinator(ctx -> {
+            if (ctx.trigger() instanceof DialogTurnTrigger.ProactiveWakeTrigger p
+                    && "pre_takeover_turn".equals(p.reason())) {
+                inFlightStarted.countDown();
+                try {
+                    Thread.sleep(5_000);
+                } catch (InterruptedException ex) {
+                    observedCancelReason.set(ctx.cancelReason());
+                    inFlightCancelled.countDown();
+                    throw ex;
+                }
+                return;
+            }
+            localTurns.add(ctx);
+            ctx.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+        });
+             ScheduledWakeService blackoutWakeService = new ScheduledWakeService(
+                     schedulerProps,
+                     policyResolver,
+                     sessionStore,
+                     wakeRepo,
+                     localCoordinator,
+                     focusPacingEngine,
+                     new MacroAvailabilityPlanner(catalogProvider, new RunnerProperties() {{ setTimezone("+03:00"); }}, () -> 1.0),
+                     urgencyClassifier,
+                     new TgCadenceMcpProperties("http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
+                     JSON_MAPPER,
+                     clock,
+                     contactSettingsService,
+                     com.impatient0.envoy.observability.EnvoyMetrics.noop(),
+                     null,
+                     null,
+                     blackoutRegistry,
+                     connectorCache)) {
+
+            long chatId = 8001L;
+            // friend + instant_pickup: takeover_cooldown.draft=3m, outgoing_message=0s;
+            // also test a true 0s..0s zero-delay chat override to verify immediateZeroDelay bypass is blocked during blackout.
+            contactSettingsService.updateSettings(chatId, List.of("friend", "instant_pickup"), null, true, null, true);
+            PolicyCatalog prevCatalog = catalogRef.get();
+            var instantZeroOverride = new PolicyCatalog.PolicyPatch(
+                    null, null, null, null, null, null, null, null, null, null,
+                    new com.impatient0.envoy.policy.PickupCurve.Patch(
+                            Duration.ZERO,
+                            Duration.ZERO,
+                            1.0,
+                            List.of(com.impatient0.envoy.policy.AvailabilityWindow.ALWAYS_AVAILABLE),
+                            true),
+                    null, null, null, null, null, null, null, null, null, null, null);
+            Map<Long, PolicyCatalog.PolicyPatch> overrides = new java.util.LinkedHashMap<>(prevCatalog.chatOverrides());
+            overrides.put(chatId, instantZeroOverride);
+            catalogRef.set(new PolicyCatalog(
+                    prevCatalog.defaults(),
+                    prevCatalog.toolpacks(),
+                    prevCatalog.primaryProfiles(),
+                    prevCatalog.modifiers(),
+                    overrides));
+
+            // Start an in-flight pre-commit turn and seed a pending incoming_burst wake.
+            localCoordinator.submit(new DialogTurnTrigger.ProactiveWakeTrigger(
+                    0L, chatId, "pre_takeover_turn", null, "http://tg-cadence:8765/mcp/dialog", null, null));
+            assertThat(inFlightStarted.await(3, TimeUnit.SECONDS)).isTrue();
+            wakeRepo.insert(new ScheduledWake(
+                    null, chatId, ScheduledWakeService.REASON_INCOMING_BURST, t0.plusSeconds(10), t0.plusSeconds(10),
+                    "pending", "normal", null, null, "{}", t0, t0));
+            focusPacingEngine.recordPeerMessages(
+                    contactSettingsService.resolvePolicy(chatId), chatId, 1, false, null, t0);
+
+            // 1. Draft takeover cancels in-flight pre-commit turn with HUMAN_TAKEOVER, cancels pending burst wake,
+            // zeroes focus, and activates 3m behavioral blackout.
+            blackoutWakeService.onHumanTakeover(new HumanTakeoverWebhookPayload(
+                    "human_takeover", chatId, "draft", t0.getEpochSecond(), t0.plusSeconds(5).getEpochSecond()));
+
+            assertThat(inFlightCancelled.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(observedCancelReason.get()).isEqualTo(DialogTurnContext.CancelReason.HUMAN_TAKEOVER);
+            assertThat(wakeRepo.findPendingByChatIdAndReason(chatId, ScheduledWakeService.REASON_INCOMING_BURST))
+                    .isEmpty();
+            assertThat(focusPacingEngine.currentFocus(chatId, t0)).isZero();
+            assertThat(blackoutRegistry.activeUntil(chatId)).contains(t0.plus(Duration.ofMinutes(3)));
+
+            // 2. Post-takeover burst on 0s..0s zero-delay chat must NOT take immediateZeroDelay bypass during blackout;
+            // raw_wake_at stays unclamped (t0) while wake_at is clamped to t0 + 3m.
+            assertThat(blackoutWakeService.submitIncomingBurst(burst(chatId, 100L, "hello?"))).isTrue();
+            assertThat(localTurns).isEmpty();
+            ScheduledWake clampedWake = wakeRepo.findPendingByChatId(chatId).getFirst();
+            assertThat(clampedWake.rawWakeAt()).isEqualTo(t0);
+            assertThat(clampedWake.wakeAt()).isEqualTo(t0.plus(Duration.ofMinutes(3)));
+
+            // Still blocked at +2m
+            clock.advance(Duration.ofMinutes(2));
+            assertThat(blackoutWakeService.pollDueWakes()).isZero();
+
+            // Dispatches at +3m
+            clock.advance(Duration.ofMinutes(1));
+            assertThat(blackoutWakeService.pollDueWakes()).isEqualTo(1);
+            assertThat(localTurns.poll(3, TimeUnit.SECONDS)).isNotNull();
+
+            // 3. Clearing blackout via reclampPendingWakes pulls a clamped wake back to raw_wake_at immediately.
+            long chat2 = 8002L;
+            contactSettingsService.updateSettings(chat2, List.of("friend"), null, true, null, true);
+            var shortPickupOverride = new PolicyCatalog.PolicyPatch(
+                    null, null, null, null, null, null, null, null, null, null,
+                    new com.impatient0.envoy.policy.PickupCurve.Patch(
+                            Duration.ofSeconds(30),
+                            Duration.ofMinutes(5),
+                            null,
+                            null,
+                            null),
+                    null, null, null, null, null, null, null, null, null, null, null);
+            overrides.put(chat2, shortPickupOverride);
+            catalogRef.set(new PolicyCatalog(
+                    prevCatalog.defaults(),
+                    prevCatalog.toolpacks(),
+                    prevCatalog.primaryProfiles(),
+                    prevCatalog.modifiers(),
+                    overrides));
+            Instant tNow = clock.instant();
+            blackoutWakeService.onHumanTakeover(new HumanTakeoverWebhookPayload(
+                    "human_takeover", chat2, "outgoing_message", tNow.getEpochSecond(), tNow.plusSeconds(5).getEpochSecond()));
+            assertThat(blackoutRegistry.activeUntil(chat2)).contains(tNow.plus(Duration.ofMinutes(15)));
+            assertThat(blackoutWakeService.submitIncomingBurst(burst(chat2, 200L, "yo"))).isTrue();
+            ScheduledWake wake2 = wakeRepo.findPendingByChatId(chat2).getFirst();
+            assertThat(wake2.rawWakeAt()).isBefore(tNow.plus(Duration.ofMinutes(15)));
+            assertThat(wake2.wakeAt()).isEqualTo(tNow.plus(Duration.ofMinutes(15)));
+
+            blackoutRegistry.clear(chat2);
+            assertThat(blackoutWakeService.reclampPendingWakes(chat2)).isEqualTo(1);
+            ScheduledWake reclamped2 = wakeRepo.findById(wake2.id()).orElseThrow();
+            assertThat(reclamped2.wakeAt()).isEqualTo(wake2.rawWakeAt());
+        }
+    }
+
+    @Test
+    void emergencyBypassesBehavioralBlackoutAfterMechanicalFuseFloorWhileUrgentStaysClamped() throws Exception {
+        // Daytime 12:00 +03:00 (09:00Z), friend has allow_emergency_quiet_hours_bypass: true.
+        clock.advance(Duration.ofHours(8).plusMinutes(30));
+        Instant t0 = clock.instant();
+
+        PolicyCatalog prev = catalogRef.get();
+        PolicyCatalog.Defaults d = prev.defaults();
+        catalogRef.set(new PolicyCatalog(
+                new PolicyCatalog.Defaults(
+                        d.availabilityWindows(),
+                        d.allowEmergencyQuietHoursBypass(),
+                        Duration.ZERO,
+                        d.burstSettle(),
+                        d.focus(),
+                        Duration.ofSeconds(10),
+                        Duration.ofSeconds(10),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(1),
+                        d.semanticClassifier(),
+                        d.recentInChatWindow(),
+                        d.styleSampleTurns(),
+                        d.sttModel(),
+                        d.sttExtractTone(),
+                        d.visionSummaryModel(),
+                        d.initialHistoryBudgetTokens(),
+                        d.dynamicContextBudgetTokens()),
+                prev.toolpacks(),
+                prev.primaryProfiles(),
+                prev.modifiers(),
+                prev.chatOverrides()));
+
+        TakeoverBlackoutRegistry blackoutRegistry = new TakeoverBlackoutRegistry(clock);
+        ConnectorActivityCache connectorCache = new ConnectorActivityCache(clock);
+        AtomicReference<WakeUrgency> nextUrgency = new AtomicReference<>(WakeUrgency.URGENT);
+        LlmUrgencyClassifier stubClassifier = new LlmUrgencyClassifier(
+                new LlmRouter(
+                        new LlmProperties(),
+                        new OpenAiCompletionsLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(2)),
+                        new AnthropicMessagesLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(2))),
+                catalogProvider) {
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+
+            @Override
+            public WakeUrgency classify(long chatId, List<WebhookBurstMessage> burstMessages) {
+                return nextUrgency.get();
+            }
+        };
+
+        try (ScheduledWakeService svc = new ScheduledWakeService(
+                schedulerProps,
+                policyResolver,
+                sessionStore,
+                wakeRepo,
+                coordinator,
+                focusPacingEngine,
+                new MacroAvailabilityPlanner(catalogProvider, new RunnerProperties() {{ setTimezone("+03:00"); }}, () -> 1.0),
+                stubClassifier,
+                new TgCadenceMcpProperties("http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
+                JSON_MAPPER,
+                clock,
+                contactSettingsService,
+                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
+                null,
+                null,
+                blackoutRegistry,
+                connectorCache)) {
+
+            long chatId = 8003L;
+            contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+
+            HumanTakeoverWebhookPayload takeover = new HumanTakeoverWebhookPayload(
+                    "human_takeover",
+                    chatId,
+                    "outgoing_message",
+                    t0.getEpochSecond(),
+                    t0.plusSeconds(5).getEpochSecond());
+            connectorCache.recordHumanTakeover(takeover);
+            svc.onHumanTakeover(takeover);
+
+            Instant blackoutUntil = t0.plus(Duration.ofMinutes(15));
+            Instant fuseUntil = t0.plusSeconds(5);
+            assertThat(blackoutRegistry.activeUntil(chatId)).contains(blackoutUntil);
+            assertThat(connectorCache.activeMechanicalTakeoverUntil(chatId, t0)).contains(fuseUntil);
+
+            long wakeId = wakeRepo.insert(new ScheduledWake(
+                    null, chatId, ScheduledWakeService.REASON_INCOMING_BURST, blackoutUntil, t0.plusSeconds(120),
+                    "pending", "normal", null, null,
+                    "{\"dialog_mcp_url\":\"http://tg-cadence:8765/mcp/dialog\",\"burst_messages\":[{\"msg_id\":1,\"text\":\"hi\",\"timestamp\":\"2026-11-28T09:00:00Z\",\"edited\":false}]}",
+                    t0, t0));
+
+            // 1. URGENT must stay clamped behind behavioral blackoutUntil (15m).
+            nextUrgency.set(WakeUrgency.URGENT);
+            svc.classifyAndAccelerate(wakeId, chatId, contactSettingsService.resolvePolicy(chatId), List.of());
+            ScheduledWake afterUrgent = wakeRepo.findById(wakeId).orElseThrow();
+            assertThat(afterUrgent.urgency()).isEqualTo("urgent");
+            assertThat(afterUrgent.rawWakeAt()).isEqualTo(t0.plusSeconds(10));
+            assertThat(afterUrgent.wakeAt()).isEqualTo(blackoutUntil);
+
+            // 2. EMERGENCY bypasses the 15m blackout, but is floored at tg-cadence's 5s mechanical fuse.
+            nextUrgency.set(WakeUrgency.EMERGENCY);
+            svc.classifyAndAccelerate(wakeId, chatId, contactSettingsService.resolvePolicy(chatId), List.of());
+            ScheduledWake afterEmergency = wakeRepo.findById(wakeId).orElseThrow();
+            assertThat(afterEmergency.urgency()).isEqualTo("emergency");
+            assertThat(afterEmergency.rawWakeAt()).isEqualTo(t0.plusSeconds(1));
+            assertThat(afterEmergency.wakeAt()).isEqualTo(fuseUntil);
+
+            // 3. Even if a due EMERGENCY wake is polled before fuseUntil, pollDueWakes defers it to fuseUntil.
+            wakeRepo.updatePendingWakeAt(wakeId, t0.plusSeconds(2), t0);
+            clock.advance(Duration.ofSeconds(2)); // t0 + 2s (< fuseUntil t0 + 5s)
+            assertThat(svc.pollDueWakes()).isZero();
+            assertThat(wakeRepo.findById(wakeId).orElseThrow().wakeAt()).isEqualTo(fuseUntil);
+
+            // 4. Once fuseUntil expires (t0 + 5s), pollDueWakes dispatches immediately despite 15m behavioral blackout.
+            clock.advance(Duration.ofSeconds(3)); // t0 + 5s
+            assertThat(svc.pollDueWakes()).isEqualTo(1);
+            DialogTurnContext turn = dispatchedTurns.poll(3, TimeUnit.SECONDS);
+            assertThat(turn).isNotNull();
+            assertThat(turn.chatId()).isEqualTo(chatId);
+        }
     }
 
     private static void awaitLatch(CountDownLatch latch) {

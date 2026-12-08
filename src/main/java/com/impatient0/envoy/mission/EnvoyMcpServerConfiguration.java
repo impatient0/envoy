@@ -23,6 +23,7 @@ import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.MissionRepository;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.ShadowDraftRepository;
+import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
@@ -215,6 +216,8 @@ public class EnvoyMcpServerConfiguration {
             ObjectProvider<ConnectorActivityCache> connectorActivityCacheProvider,
             ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider,
             ObjectProvider<ComposingHoldRegistry> composingHoldRegistryProvider,
+            ObjectProvider<TakeoverBlackoutRegistry> takeoverBlackoutRegistryProvider,
+            ObjectProvider<MacroAvailabilityPlanner> availabilityPlannerProvider,
             ObjectProvider<RunnerProperties> runnerPropertiesProvider,
             JsonMapper jsonMapper,
             Clock clock) {
@@ -238,6 +241,8 @@ public class EnvoyMcpServerConfiguration {
                 connectorActivityCacheProvider.getIfAvailable(),
                 liveMonitorEventBusProvider.getIfAvailable(),
                 composingHoldRegistryProvider.getIfAvailable(),
+                takeoverBlackoutRegistryProvider.getIfAvailable(),
+                availabilityPlannerProvider.getIfAvailable(),
                 runnerPropertiesProvider.getIfAvailable(RunnerProperties::new),
                 jsonMapper,
                 clock);

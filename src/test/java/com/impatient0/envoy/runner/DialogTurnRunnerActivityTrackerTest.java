@@ -501,6 +501,15 @@ class DialogTurnRunnerActivityTrackerTest {
                 () -> operatorCancelled.get() ? DialogTurnContext.CancelReason.OPERATOR_CANCELLED : null)))
                 .isInstanceOf(InterruptedException.class);
 
+        // Pre-start HUMAN_TAKEOVER cancellation also routes to interruption, never error (ADR 0011 §3).
+        runner.handle(new DialogTurnContext(
+                trigger,
+                List.of(),
+                () -> true,
+                null,
+                null,
+                () -> DialogTurnContext.CancelReason.HUMAN_TAKEOVER));
+
         // Pre-start SHUTDOWN cancellation also routes to interruption, never error.
         runner.handle(new DialogTurnContext(
                 trigger,
@@ -515,7 +524,7 @@ class DialogTurnRunnerActivityTrackerTest {
         assertThat(activity.lastInterruption()).isEqualTo("Interrupted by coordinator shutdown");
         assertThat(activity.recentEvents())
                 .extracting(ChatActivityTracker.TurnEvent::code)
-                .containsExactly("shutdown", "operator_cancelled");
+                .containsExactly("shutdown", "human_takeover", "operator_cancelled");
         assertThat(stateConfig.turnTelemetryRepository(jdbi).findRecentByChatId(701L, 10)).isEmpty();
     }
 

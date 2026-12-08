@@ -13,6 +13,8 @@ import com.impatient0.envoy.state.ComposingHoldRegistry;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
+import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
+import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import java.time.Clock;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -82,6 +84,8 @@ public class SchedulerConfiguration {
             ObjectProvider<EnvoyMetrics> envoyMetricsProvider,
             ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider,
             ObjectProvider<ComposingHoldRegistry> composingHoldRegistryProvider,
+            ObjectProvider<TakeoverBlackoutRegistry> takeoverBlackoutRegistryProvider,
+            ObjectProvider<ConnectorActivityCache> connectorActivityCacheProvider,
             JsonMapper jsonMapper,
             Clock clock) {
         return new ScheduledWakeService(
@@ -99,7 +103,9 @@ public class SchedulerConfiguration {
                 contactSettingsServiceProvider.getIfAvailable(),
                 envoyMetricsProvider.getIfAvailable(EnvoyMetrics::noop),
                 liveMonitorEventBusProvider.getIfAvailable(),
-                composingHoldRegistryProvider.getIfAvailable());
+                composingHoldRegistryProvider.getIfAvailable(),
+                takeoverBlackoutRegistryProvider.getIfAvailable(),
+                connectorActivityCacheProvider.getIfAvailable());
     }
 
     /**
