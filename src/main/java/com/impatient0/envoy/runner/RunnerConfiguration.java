@@ -8,6 +8,8 @@ import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
 import com.impatient0.envoy.media.InboundMediaPipeline;
 import com.impatient0.envoy.media.JailedDocumentStore;
 import com.impatient0.envoy.media.MediaProperties;
+import com.impatient0.envoy.media.TgCadenceMediaClient;
+import com.impatient0.envoy.media.VideoMediaProcessor;
 import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.MediaPolicyEvaluator;
@@ -18,12 +20,14 @@ import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.ScheduledWakeService;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
+import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.ShadowDraftRepository;
+import com.impatient0.envoy.state.StickerVisualCacheRepository;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
@@ -98,7 +102,58 @@ public class RunnerConfiguration {
                 sessionStore,
                 jsonMapper,
                 clock,
-                styleCuratorProperties.getTimeout());
+                styleCuratorProperties.getTimeout(),
+                styleCuratorProperties.getMaxOutputTokens());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(StickerEmojiPragmaticsService.class)
+    public StickerEmojiPragmaticsService stickerEmojiPragmaticsService(
+            ObjectProvider<StickerVisualCacheRepository> visualCacheRepositoryProvider,
+            ObjectProvider<ChatPragmaticsProfileRepository> pragmaticsProfileRepositoryProvider,
+            ObjectProvider<TgCadenceReadOnlyOperations> readOnlyClientProvider,
+            ObjectProvider<TgCadenceControlClient> controlClientProvider,
+            ObjectProvider<TgCadenceMediaClient> mediaClientProvider,
+            ObjectProvider<VideoMediaProcessor> videoMediaProcessorProvider,
+            ObjectProvider<LlmRouter> llmRouterProvider,
+            ObjectProvider<PolicyCatalogProvider> catalogProviderProvider,
+            CacheSessionStore sessionStore,
+            StyleCuratorProperties styleCuratorProperties,
+            ObjectProvider<MediaProperties> mediaPropertiesProvider,
+            @Value("${envoy.scheduler.token-ttl-sec:900}") int tokenTtlSec,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        StickerVisualCacheRepository visualRepo = visualCacheRepositoryProvider.getIfAvailable();
+        ChatPragmaticsProfileRepository pragmaticsRepo = pragmaticsProfileRepositoryProvider.getIfAvailable();
+        PolicyCatalogProvider catalogProvider = catalogProviderProvider.getIfAvailable();
+        if (visualRepo == null || pragmaticsRepo == null || catalogProvider == null) {
+            return null;
+        }
+        TgCadenceControlClient controlClient = controlClientProvider.getIfAvailable();
+        DialogTurnRunner.DialogTokenMinter tokenMinter = controlClient == null
+                ? null
+                : (chatId, mode, ttlSec) -> controlClient.mintDialogToken(chatId, mode, ttlSec);
+        MediaProperties mediaProperties = mediaPropertiesProvider.getIfAvailable();
+        Duration visionTimeout = mediaProperties != null
+                ? mediaProperties.getVisionSummary().getTimeout()
+                : styleCuratorProperties.getTimeout();
+        return new StickerEmojiPragmaticsService(
+                visualRepo,
+                pragmaticsRepo,
+                readOnlyClientProvider.getIfAvailable(),
+                tokenMinter,
+                mediaClientProvider.getIfAvailable(),
+                videoMediaProcessorProvider.getIfAvailable(),
+                llmRouterProvider.getIfAvailable(),
+                catalogProvider,
+                sessionStore,
+                jsonMapper,
+                clock,
+                styleCuratorProperties.getTimeout(),
+                styleCuratorProperties.getMaxOutputTokens(),
+                styleCuratorProperties.getMaxVisionSummariesPerRun(),
+                visionTimeout,
+                tokenTtlSec);
     }
 
     @Bean

@@ -71,7 +71,9 @@ defaults:
     max_emojis_per_chat: 8
     instructions: |
       - Capture genuine pragmatic voice habits: code-switching, bubble-splitting rhythm, casing and punctuation patterns, intentional slang or typos, humor or teasing cadence, and conversational restraint.
+      - Keep most selected excerpts to 1 crisp exchange (the preceding peer prompt plus the owner's reply bubbles), reserving full multi-turn spans for 1–2 high-signal banter or follow-through exchanges.
       - Note authentic Telegram behaviors (such as quote-reply triggers, emoji reaction habits, and multi-bubble pacing) only when those capabilities are listed as available below.
+      - Leave per-emoji irony/register notes and specific sticker usage triggers to the dedicated sticker & emoji pragmatics pass when pragmatics curation is enabled.
       - Use `metrics`, `top_emojis`, and `top_reactions` solely to calibrate representativeness across candidate snippets; do NOT restate numeric percentages, averages, or raw metric counts in `pragmatic_notes` (Envoy renders the factual numeric baseline separately).
       - Prefer concrete, actionable habits over generic praise, and never invent biographical claims about the owner.
   recent_in_chat_window: 10s

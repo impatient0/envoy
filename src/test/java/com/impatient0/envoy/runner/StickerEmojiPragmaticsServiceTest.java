@@ -1,0 +1,812 @@
+package com.impatient0.envoy.runner;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
+import com.impatient0.envoy.llm.LlmMessage;
+import com.impatient0.envoy.llm.LlmPreset;
+import com.impatient0.envoy.llm.LlmProperties;
+import com.impatient0.envoy.llm.LlmRouter;
+import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.mcp.InboxStatusQuery;
+import com.impatient0.envoy.mcp.InboxStatusResponse;
+import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.ReadChatResponse;
+import com.impatient0.envoy.mcp.StickerEmojiContextResponse;
+import com.impatient0.envoy.mcp.StickerEmojiContextResponse.ContextWindow;
+import com.impatient0.envoy.mcp.StickerEmojiContextResponse.EmojiContextEntry;
+import com.impatient0.envoy.mcp.StickerEmojiContextResponse.StickerContextEntry;
+import com.impatient0.envoy.mcp.StyleCandidateMessage;
+import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
+import com.impatient0.envoy.media.TgCadenceMediaClient;
+import com.impatient0.envoy.media.VideoMediaProcessor;
+import com.impatient0.envoy.policy.PolicyCatalog;
+import com.impatient0.envoy.policy.PolicyCatalogProvider;
+import com.impatient0.envoy.policy.PolicyCatalogProvider.ReloadResult;
+import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.policy.PolicyResolver;
+import com.impatient0.envoy.policy.ReasoningEffort;
+import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.runner.StickerEmojiPragmaticsService.PragmaticsCurationResult;
+import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationOutcome;
+import com.impatient0.envoy.state.ChatPragmaticsProfile;
+import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
+import com.impatient0.envoy.state.CuratedEmojiEntry;
+import com.impatient0.envoy.state.CuratedPragmaticsProfile;
+import com.impatient0.envoy.state.CuratedStickerEntry;
+import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.state.StickerVisualCacheRepository;
+import com.impatient0.envoy.state.StickerVisualEntry;
+import com.zaxxer.hikari.HikariDataSource;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
+import org.jdbi.v3.core.Jdbi;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+class StickerEmojiPragmaticsServiceTest {
+
+    private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
+
+    @TempDir
+    Path tempDir;
+
+    private WireMockServer wireMock;
+    private DataSource dataSource;
+    private StickerVisualCacheRepository visualRepo;
+    private ChatPragmaticsProfileRepository pragmaticsRepo;
+    private CacheSessionStore sessionStore;
+    private MutableClock clock;
+    private PolicyCatalog baseCatalog;
+    private AtomicReference<PolicyCatalog> catalogRef;
+    private PolicyCatalogProvider catalogProvider;
+    private LlmProperties llmProps;
+    private LlmRouter llmRouter;
+    private TgCadenceMediaClient mediaClient;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        wireMock = new WireMockServer(WireMockConfiguration.options().dynamicPort());
+        wireMock.start();
+
+        String jdbcUrl = "jdbc:sqlite:" + tempDir.resolve("pragmatics-test.db");
+        StateConfiguration stateConfig = new StateConfiguration();
+        dataSource = stateConfig.dataSource(jdbcUrl, 4, "pragmatics-test");
+        Flyway.configure()
+                .dataSource(dataSource)
+                .locations("classpath:db/migration")
+                .load()
+                .migrate();
+        Jdbi jdbi = stateConfig.jdbi(dataSource);
+        visualRepo = stateConfig.stickerVisualCacheRepository(jdbi);
+        pragmaticsRepo = stateConfig.chatPragmaticsProfileRepository(jdbi);
+        sessionStore = new CacheSessionStore();
+        clock = new MutableClock(Instant.parse("2026-12-09T12:00:00Z"));
+
+        baseCatalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
+        catalogRef = new AtomicReference<>(withStyleCurator(baseCatalog, "curator-teacher", true, 12, 8));
+        catalogProvider = new PolicyCatalogProvider() {
+            @Override
+            public PolicyCatalog current() {
+                return catalogRef.get();
+            }
+
+            @Override
+            public ReloadResult reload() {
+                return ReloadResult.success(false, catalogRef.get(), clock.instant());
+            }
+        };
+
+        llmProps = new LlmProperties();
+        llmProps.setDefaultProvider("openrouter");
+        llmProps.setConnectTimeout(Duration.ofSeconds(5));
+        llmProps.setRequestTimeout(Duration.ofSeconds(10));
+        LlmProperties.ProviderConfig providerConfig = new LlmProperties.ProviderConfig();
+        providerConfig.setPreset(LlmPreset.OPENROUTER);
+        providerConfig.setBaseUrl("http://127.0.0.1:" + wireMock.port() + "/v1");
+        providerConfig.setApiKey("test-key");
+        llmProps.setProviders(Map.of("openrouter", providerConfig));
+
+        HttpClient httpClient = HttpClient.newHttpClient();
+        llmRouter = new LlmRouter(
+                llmProps,
+                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
+                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        mediaClient = new TgCadenceMediaClient(
+                httpClient,
+                JSON_MAPPER,
+                "http://127.0.0.1:" + wireMock.port(),
+                Duration.ofSeconds(5),
+                1_048_576L);
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (wireMock != null) {
+            wireMock.stop();
+        }
+        if (dataSource instanceof HikariDataSource hikari) {
+            hikari.close();
+        }
+    }
+
+    @Test
+    void hybridThreeFormatVisionCachesOnceAndCuratesWithCoalescingAndSelectiveEviction() throws Exception {
+        long chatId = 9001L;
+        ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
+        sessionStore.put(dummySession(chatId, friendPolicy));
+
+        StickerEmojiContextResponse rawContext = new StickerEmojiContextResponse(
+                chatId,
+                20,
+                505L,
+                List.of(
+                        stickerEntry("stk_cached", "cached_pack", "😎", false, 6, 100L),
+                        stickerEntry("stk_webp", "doge_pack", "🐶", false, 5, 201L),
+                        stickerEntry("stk_webm", "cat_vid_pack", "💀", true, 4, 202L),
+                        stickerEntry("stk_tgs", "lottie_pack", "😭", true, 3, 203L),
+                        stickerEntry("stk_tgs_missing", "broken_pack", "🫠", true, 2, 204L)),
+                List.of(new EmojiContextEntry("✨", 9, List.of(sampleWindow(301L, "✨", "love that for us ✨")))));
+
+        // Pre-seed global visual cache for stk_cached (must NOT be re-downloaded or re-summarized!).
+        visualRepo.upsert(new StickerVisualEntry(
+                "stk_cached",
+                "cached_pack",
+                "😎",
+                false,
+                "Shiba wearing sunglasses",
+                "preseeded",
+                clock.instant(),
+                clock.instant()));
+
+        // Stub media endpoints:
+        // 1. Static .webp (thumbOnly=false)
+        wireMock.stubFor(get(urlEqualTo("/media/dialog/201"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "image/webp")
+                        .withBody("webp-bytes".getBytes(StandardCharsets.UTF_8))));
+        // 2. Video .webm (thumbOnly=false)
+        wireMock.stubFor(get(urlEqualTo("/media/dialog/202"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "video/webm")
+                        .withHeader("Content-Disposition", "attachment; filename=\"sticker.webm\"")
+                        .withBody("webm-bytes".getBytes(StandardCharsets.UTF_8))));
+        // 3. Animated .tgs: full download returns application/x-tgsticker, fallback thumb_only=true returns JPEG
+        wireMock.stubFor(get(urlEqualTo("/media/dialog/203"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/x-tgsticker")
+                        .withHeader("Content-Disposition", "attachment; filename=\"sticker.tgs\"")
+                        .withBody("tgs-gzip".getBytes(StandardCharsets.UTF_8))));
+        wireMock.stubFor(get(urlEqualTo("/media/dialog/203?thumb_only=true"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "image/jpeg")
+                        .withHeader("X-Tg-Cadence-Thumb", "true")
+                        .withBody("tgs-thumb-jpeg".getBytes(StandardCharsets.UTF_8))));
+        // 4. Animated .tgs with unavailable full download (415) and unavailable thumbnail (404) -> graceful fallback!
+        wireMock.stubFor(get(urlEqualTo("/media/dialog/204"))
+                .willReturn(aResponse().withStatus(415).withBody("{\"error\":\"unsupported_media\"}")));
+        wireMock.stubFor(get(urlEqualTo("/media/dialog/204?thumb_only=true"))
+                .willReturn(aResponse().withStatus(404).withBody("{\"error\":\"media_unavailable\"}")));
+
+        VideoMediaProcessor stubVideoProcessor = new VideoMediaProcessor() {
+            @Override
+            public Optional<ExtractedAudio> extractAudio(byte[] mediaBytes, String inputExt) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<byte[]> extractKeyframes(byte[] mediaBytes, String inputExt, Double durationSec) {
+                assertThat(inputExt).isEqualTo(".webm");
+                // Return 4 frames; service caps to <= 3 keyframes for .webm stickers.
+                return List.of(
+                        "f1".getBytes(StandardCharsets.UTF_8),
+                        "f2".getBytes(StandardCharsets.UTF_8),
+                        "f3".getBytes(StandardCharsets.UTF_8),
+                        "f4".getBytes(StandardCharsets.UTF_8));
+            }
+        };
+
+        AtomicInteger tokenMints = new AtomicInteger();
+        DialogTurnRunner.DialogTokenMinter minter = (cid, mode, ttl) -> {
+            assertThat(mode).isEqualTo("ro");
+            tokenMints.incrementAndGet();
+            return new MintedDialogTokenResponse(
+                    cid, mode, clock.instant().getEpochSecond() + ttl,
+                    "http://127.0.0.1:" + wireMock.port() + "/mcp/dialog",
+                    "ro-tok-" + cid);
+        };
+
+        CountDownLatch llmGateEntered = new CountDownLatch(1);
+        CountDownLatch llmGateRelease = new CountDownLatch(1);
+        AtomicInteger visionCalls = new AtomicInteger();
+        AtomicInteger pragmaticsCalls = new AtomicInteger();
+
+        // WireMock LLM endpoint distinguishes vision calls (contains image_url parts) from pragmatics curator call.
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "llm-resp",
+                                  "model": "curator-teacher",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": "{\\"stickers\\":[{\\"sticker_id\\":\\"stk_cached\\",\\"when_to_use\\":\\"flexing or winning\\",\\"tone\\":\\"smug\\"},{\\"sticker_id\\":\\"stk_webp\\",\\"when_to_use\\":\\"wholesome hype\\",\\"tone\\":\\"warm\\"},{\\"sticker_id\\":\\"stk_webm\\",\\"when_to_use\\":\\"when prod breaks\\",\\"tone\\":\\"deadpan\\"},{\\"sticker_id\\":\\"stk_tgs\\",\\"when_to_use\\":\\"dramatic despair\\",\\"tone\\":\\"playful\\"},{\\"sticker_id\\":\\"stk_tgs_missing\\",\\"when_to_use\\":\\"awkward silence\\",\\"tone\\":\\"dry\\"}],\\"emojis\\":[{\\"emoji\\":\\"✨\\",\\"meaning_and_register\\":\\"ironic sparkle on disasters\\"}]}"
+                                    },
+                                    "finish_reason": "stop"
+                                  }]
+                                }
+                                """)));
+
+        LlmRouter inspectingRouter = new LlmRouter(
+                llmProps,
+                new OpenAiCompletionsLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(10)),
+                new AnthropicMessagesLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(10))) {
+            @Override
+            public com.impatient0.envoy.llm.LlmResponse complete(com.impatient0.envoy.llm.LlmRequest request)
+                    throws InterruptedException {
+                if (request.stickySessionId().startsWith("sticker-vision-")) {
+                    int n = visionCalls.incrementAndGet();
+                    long imageCount = request.messages().getFirst().parts().stream()
+                            .filter(p -> p instanceof com.impatient0.envoy.llm.LlmContentPart.ImagePart)
+                            .count();
+                    if (request.stickySessionId().equals("sticker-vision-stk_webm")) {
+                        assertThat(imageCount).isEqualTo(3L);
+                    } else {
+                        assertThat(imageCount).isEqualTo(1L);
+                    }
+                    return new com.impatient0.envoy.llm.LlmResponse(
+                            "vis-" + n,
+                            request.model(),
+                            "Visual summary for " + request.stickySessionId(),
+                            null,
+                            List.of(),
+                            "stop",
+                            null,
+                            5L);
+                }
+                pragmaticsCalls.incrementAndGet();
+                llmGateEntered.countDown();
+                llmGateRelease.await(5, TimeUnit.SECONDS);
+                return llmRouter.complete(request);
+            }
+        };
+
+        AtomicInteger roCalls = new AtomicInteger();
+        TgCadenceReadOnlyOperations ro = new StubRoClient(rawContext, roCalls);
+
+        StickerEmojiPragmaticsService service = new StickerEmojiPragmaticsService(
+                visualRepo,
+                pragmaticsRepo,
+                ro,
+                minter,
+                mediaClient,
+                stubVideoProcessor,
+                inspectingRouter,
+                catalogProvider,
+                sessionStore,
+                JSON_MAPPER,
+                clock);
+
+        CompletableFuture<PragmaticsCurationResult> f1 = service
+                .maybeTriggerBackgroundCurationOnColdWake(chatId, friendPolicy)
+                .orElseThrow();
+        assertThat(llmGateEntered.await(3, TimeUnit.SECONDS)).isTrue();
+        CompletableFuture<PragmaticsCurationResult> f2 = service
+                .maybeTriggerBackgroundCurationOnColdWake(chatId, friendPolicy)
+                .orElseThrow();
+        assertThat(f2).isSameAs(f1);
+
+        llmGateRelease.countDown();
+        PragmaticsCurationResult res = f1.get(5, TimeUnit.SECONDS);
+        assertThat(res.outcome()).isEqualTo(CurationOutcome.READY);
+        assertThat(res.visionSummariesAdded()).isEqualTo(3); // webp + webm + tgs (cached skipped, tgs_missing failed gracefully)
+        assertThat(res.sessionEvicted()).isTrue(); // first-ever population evicts active CacheSession!
+        assertThat(sessionStore.peek(chatId)).isEmpty();
+        assertThat(tokenMints.get()).isEqualTo(1);
+        assertThat(visionCalls.get()).isEqualTo(3);
+        assertThat(pragmaticsCalls.get()).isEqualTo(1);
+        wireMock.verify(0, getRequestedFor(urlEqualTo("/media/dialog/100")));
+
+        // Verify global visual cache entries & Block 2 non-blocking resolution.
+        Map<String, String> summaries = service.findVisualSummaries(
+                List.of("stk_cached", "stk_webp", "stk_webm", "stk_tgs", "stk_tgs_missing"));
+        assertThat(summaries).containsOnlyKeys("stk_cached", "stk_webp", "stk_webm", "stk_tgs");
+        assertThat(summaries.get("stk_cached")).isEqualTo("Shiba wearing sunglasses");
+
+        assertThat(service.hasGroundedStickerCatalog(chatId)).isTrue();
+        ResolvedPragmaticsProfile block2 = service.resolvePragmaticsForBlock2(chatId).orElseThrow();
+        assertThat(block2.stickers()).hasSize(5);
+        assertThat(block2.stickers().get(0).visualSummary()).isEqualTo("Shiba wearing sunglasses");
+        assertThat(block2.stickers().get(4).visualSummary()).isNull(); // stk_tgs_missing degraded gracefully
+        assertThat(block2.emojis()).containsExactly(
+                new CuratedEmojiEntry("✨", 9, "ironic sparkle on disasters"));
+
+        // Verify pragmatics LLM payload contained cached + newly generated visual summaries.
+        JsonNode pragReq = JSON_MAPPER.readTree(
+                wireMock.findAll(postRequestedFor(urlEqualTo("/v1/chat/completions"))).getFirst().getBodyAsString());
+        assertThat(pragReq.path("max_tokens").asInt()).isEqualTo(8192);
+        String userPayloadText = pragReq.path("messages").get(1).path("content").isString()
+                ? pragReq.path("messages").get(1).path("content").asString()
+                : pragReq.path("messages").get(1).path("content").get(0).path("text").asString();
+        JsonNode userPayloadJson = JSON_MAPPER.readTree(userPayloadText);
+        assertThat(userPayloadJson.path("stickers").get(0).path("visual_summary").asString())
+                .isEqualTo("Shiba wearing sunglasses");
+        assertThat(userPayloadJson.path("stickers").get(1).path("visual_summary").asString())
+                .isEqualTo("Visual summary for sticker-vision-stk_webp");
+
+        // Within 14d refresh interval: cold wake skips completely.
+        clock.advance(Duration.ofDays(5));
+        assertThat(service.maybeTriggerBackgroundCurationOnColdWake(chatId, friendPolicy)).isEmpty();
+
+        // After 14d, if sample_size_sticker_msgs delta < 25 and latest_owner_msg_id unchanged -> SKIPPED.
+        clock.advance(Duration.ofDays(10));
+        PragmaticsCurationResult skipped = service
+                .maybeTriggerBackgroundCurationOnColdWake(chatId, friendPolicy)
+                .orElseThrow()
+                .get(5, TimeUnit.SECONDS);
+        assertThat(skipped.outcome()).isEqualTo(CurationOutcome.SKIPPED);
+        assertThat(pragmaticsCalls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void fallsBackToThumbWhenWebmKeyframesFailAndEnforcesVisionCapAndSupportsVisionFalse() throws Exception {
+        long chatId = 9002L;
+        ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
+
+        StickerEmojiContextResponse rawContext = new StickerEmojiContextResponse(
+                chatId,
+                10,
+                602L,
+                List.of(
+                        stickerEntry("stk_webm_fail", "pack", "🤡", true, 5, 301L),
+                        stickerEntry("stk_second", "pack", "🔥", false, 4, 302L)),
+                List.of());
+
+        wireMock.stubFor(get(urlEqualTo("/media/dialog/301"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "video/webm")
+                        .withBody("bad-webm".getBytes(StandardCharsets.UTF_8))));
+        wireMock.stubFor(get(urlEqualTo("/media/dialog/301?thumb_only=true"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "image/jpeg")
+                        .withBody("fallback-thumb".getBytes(StandardCharsets.UTF_8))));
+
+        VideoMediaProcessor failingVideoProcessor = new VideoMediaProcessor() {
+            @Override
+            public Optional<ExtractedAudio> extractAudio(byte[] mediaBytes, String inputExt) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<byte[]> extractKeyframes(byte[] mediaBytes, String inputExt, Double durationSec) {
+                throw new MediaProcessingException("ffmpeg failed");
+            }
+        };
+
+        AtomicInteger tokenMints = new AtomicInteger();
+        DialogTurnRunner.DialogTokenMinter minter = (cid, mode, ttl) -> {
+            tokenMints.incrementAndGet();
+            return new MintedDialogTokenResponse(
+                    cid, mode, clock.instant().getEpochSecond() + ttl,
+                    "http://127.0.0.1:" + wireMock.port() + "/mcp/dialog",
+                    "tok");
+        };
+
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "p-cap",
+                                  "model": "curator-teacher",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": "{\\"stickers\\":[{\\"sticker_id\\":\\"stk_webm_fail\\",\\"when_to_use\\":\\"clown moment\\",\\"tone\\":\\"sarcastic\\"},{\\"sticker_id\\":\\"stk_second\\",\\"when_to_use\\":\\"fire\\",\\"tone\\":\\"hype\\"}],\\"emojis\\":[]}"
+                                    },
+                                    "finish_reason": "stop"
+                                  }]
+                                }
+                                """)));
+
+        // Vision cap = 1: only stk_webm_fail is summarized (via thumb fallback), stk_second is never downloaded.
+        StickerEmojiPragmaticsService cappedService = new StickerEmojiPragmaticsService(
+                visualRepo,
+                pragmaticsRepo,
+                new StubRoClient(rawContext, new AtomicInteger()),
+                minter,
+                mediaClient,
+                failingVideoProcessor,
+                llmRouter,
+                catalogProvider,
+                sessionStore,
+                JSON_MAPPER,
+                clock,
+                Duration.ofSeconds(10),
+                8192,
+                1,
+                Duration.ofSeconds(10));
+
+        PragmaticsCurationResult capRes = cappedService.triggerManualRefresh(chatId, friendPolicy).get(5, TimeUnit.SECONDS);
+        assertThat(capRes.outcome()).isEqualTo(CurationOutcome.READY);
+        assertThat(capRes.visionSummariesAdded()).isEqualTo(1);
+        wireMock.verify(1, getRequestedFor(urlEqualTo("/media/dialog/301?thumb_only=true")));
+        wireMock.verify(0, getRequestedFor(urlEqualTo("/media/dialog/302")));
+
+        // When vision_summary_model has supportsVision=false, zero tokens are minted and no media downloaded.
+        LlmProperties.ModelRouteConfig textOnlyRoute = new LlmProperties.ModelRouteConfig();
+        textOnlyRoute.setSupportsVision(false);
+        llmProps.setModelRoutes(Map.of("moonshotai/kimi-k3.1-pro", textOnlyRoute));
+        tokenMints.set(0);
+
+        StickerEmojiPragmaticsService noVisionService = new StickerEmojiPragmaticsService(
+                visualRepo,
+                pragmaticsRepo,
+                new StubRoClient(rawContext, new AtomicInteger()),
+                minter,
+                mediaClient,
+                failingVideoProcessor,
+                llmRouter,
+                catalogProvider,
+                sessionStore,
+                JSON_MAPPER,
+                clock);
+        // Delete stk_second and clear stk_webm_fail check via fresh chat 9003L.
+        PragmaticsCurationResult noVisRes = noVisionService.triggerManualRefresh(9003L, friendPolicy).get(5, TimeUnit.SECONDS);
+        assertThat(noVisRes.outcome()).isEqualTo(CurationOutcome.READY);
+        assertThat(noVisRes.visionSummariesAdded()).isZero();
+        assertThat(tokenMints.get()).isZero();
+    }
+
+    @Test
+    void validatesAntiHallucinationPreservesDisabledFlagsFailsOpenAndHandlesOperatorEdits() throws Exception {
+        long chatId = 9004L;
+        ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
+
+        StickerEmojiContextResponse rawContext = new StickerEmojiContextResponse(
+                chatId,
+                12,
+                701L,
+                List.of(
+                        stickerEntry("stk_a", "pack_a", "😂", false, 5, 401L),
+                        stickerEntry("stk_b", "pack_a", "💀", false, 4, 402L),
+                        stickerEntry("stk_c", "pack_a", "🔥", false, 3, 403L)),
+                List.of(
+                        new EmojiContextEntry("✨", 8, List.of()),
+                        new EmojiContextEntry("💀", 5, List.of())));
+
+        // Cap stickers=2, emojis=1 -> rejects hallucinated IDs/emojis and respects caps + prior disabled flag.
+        String llmJson = """
+                {
+                  "stickers": [
+                    { "sticker_id": "hallucinated_id", "when_to_use": "fake", "tone": "fake" },
+                    { "sticker_id": "stk_a", "when_to_use": "laughing hard", "tone": "chaotic" },
+                    { "sticker_id": "stk_b", "when_to_use": "cringe", "tone": "deadpan" },
+                    { "sticker_id": "stk_c", "when_to_use": "over cap", "tone": "hype" }
+                  ],
+                  "emojis": [
+                    { "emoji": "🚀", "meaning_and_register": "hallucinated emoji" },
+                    { "emoji": "✨", "meaning_and_register": "ironic sparkle" },
+                    { "emoji": "💀", "meaning_and_register": "over cap" }
+                  ]
+                }
+                """;
+        CuratedPragmaticsProfile validated = StickerEmojiPragmaticsService
+                .validateAndBuild(llmJson, rawContext, Map.of("stk_b", true), 2, 1, JSON_MAPPER)
+                .orElseThrow();
+        assertThat(validated.stickers()).extracting(CuratedStickerEntry::stickerId)
+                .containsExactly("stk_a", "stk_b");
+        assertThat(validated.stickers().get(0).disabled()).isFalse();
+        assertThat(validated.stickers().get(1).disabled()).isTrue();
+        assertThat(validated.emojis()).extracting(CuratedEmojiEntry::emoji)
+                .containsExactly("✨");
+
+        // Operator toggle + pin + delete + fail-open flow.
+        StickerEmojiPragmaticsService service = new StickerEmojiPragmaticsService(
+                visualRepo,
+                pragmaticsRepo,
+                new StubRoClient(rawContext, new AtomicInteger()),
+                null,
+                null,
+                null,
+                llmRouter,
+                catalogProvider,
+                sessionStore,
+                JSON_MAPPER,
+                clock);
+
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "p-op",
+                                  "model": "curator-teacher",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": "{\\"stickers\\":[{\\"sticker_id\\":\\"stk_a\\",\\"when_to_use\\":\\"laughing\\",\\"tone\\":\\"warm\\"},{\\"sticker_id\\":\\"stk_b\\",\\"when_to_use\\":\\"deadpan\\",\\"tone\\":\\"dry\\"}],\\"emojis\\":[{\\"emoji\\":\\"✨\\",\\"meaning_and_register\\":\\"ironic\\"}]}"
+                                    },
+                                    "finish_reason": "stop"
+                                  }]
+                                }
+                                """)));
+
+        assertThat(service.triggerManualRefresh(chatId, friendPolicy).get(5, TimeUnit.SECONDS).outcome())
+                .isEqualTo(CurationOutcome.READY);
+
+        // Disable stk_a: evicts active session; idempotent repeat does NOT evict.
+        sessionStore.put(dummySession(chatId, friendPolicy));
+        ChatPragmaticsProfile disabledA = service.setStickerDisabled(chatId, "stk_a", true);
+        assertThat(sessionStore.peek(chatId)).isEmpty();
+        assertThat(service.resolvePragmaticsForBlock2(chatId).orElseThrow().stickers())
+                .extracting(ResolvedPragmaticsProfile.ResolvedSticker::stickerId)
+                .containsExactly("stk_b");
+        assertThat(service.hasGroundedStickerCatalog(chatId)).isTrue();
+
+        sessionStore.put(dummySession(chatId, friendPolicy));
+        service.setStickerDisabled(chatId, "stk_a", true);
+        assertThat(sessionStore.peek(chatId)).isPresent();
+
+        // Disabling remaining sticker leaves emojis in Block 2 but hasGroundedStickerCatalog == false.
+        service.setStickerDisabled(chatId, "stk_b", true);
+        assertThat(service.hasGroundedStickerCatalog(chatId)).isFalse();
+        assertThat(service.resolvePragmaticsForBlock2(chatId).orElseThrow().emojis()).hasSize(1);
+
+        // Re-enable stk_a before testing manual refresh preserving stk_b disabled flag.
+        service.setStickerDisabled(chatId, "stk_a", false);
+        assertThat(disabledA.pinned()).isFalse();
+
+        // Pinning does NOT evict active session and skips background cold-wake refresh.
+        sessionStore.put(dummySession(chatId, friendPolicy));
+        ChatPragmaticsProfile pinned = service.setPinned(chatId, true);
+        assertThat(pinned.pinned()).isTrue();
+        assertThat(sessionStore.peek(chatId)).isPresent();
+        clock.advance(Duration.ofDays(30));
+        assertThat(service.maybeTriggerBackgroundCurationOnColdWake(chatId, friendPolicy)).isEmpty();
+
+        // Manual refresh bypasses pinned, preserves stk_b's disabled=true, and evicts session.
+        PragmaticsCurationResult manualAfterDisable =
+                service.triggerManualRefresh(chatId, friendPolicy).get(5, TimeUnit.SECONDS);
+        assertThat(manualAfterDisable.outcome()).isEqualTo(CurationOutcome.READY);
+        assertThat(manualAfterDisable.sessionEvicted()).isTrue();
+        assertThat(service.resolvePragmaticsForBlock2(chatId).orElseThrow().stickers())
+                .extracting(ResolvedPragmaticsProfile.ResolvedSticker::stickerId)
+                .containsExactly("stk_a");
+
+        // Fail-open: when LLM returns invalid/hallucinated output, status becomes failed while prior ready data stays usable.
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "p-bad",
+                                  "model": "curator-teacher",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": "{\\"stickers\\":[{\\"sticker_id\\":\\"fake\\",\\"when_to_use\\":\\"x\\"}],\\"emojis\\":[]}" },
+                                    "finish_reason": "stop"
+                                  }]
+                                }
+                                """)));
+        PragmaticsCurationResult failed = service.triggerManualRefresh(chatId, friendPolicy).get(5, TimeUnit.SECONDS);
+        assertThat(failed.outcome()).isEqualTo(CurationOutcome.FAILED);
+        assertThat(pragmaticsRepo.findByChatId(chatId).orElseThrow().status()).isEqualTo("failed");
+        assertThat(service.resolvePragmaticsForBlock2(chatId)).isPresent();
+
+        // Delete removes row and evicts active session only when row existed.
+        sessionStore.put(dummySession(chatId, friendPolicy));
+        assertThat(service.deletePersistedProfile(chatId)).isTrue();
+        assertThat(sessionStore.peek(chatId)).isEmpty();
+        assertThat(service.deletePersistedProfile(chatId)).isFalse();
+        assertThatThrownBy(() -> service.setStickerDisabled(chatId, "stk_a", true))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void skipsLlmOnEmptyContextAndWhenPragmaticsDisabled() throws Exception {
+        long chatId = 9005L;
+        ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
+        AtomicInteger roCalls = new AtomicInteger();
+
+        StickerEmojiPragmaticsService service = new StickerEmojiPragmaticsService(
+                visualRepo,
+                pragmaticsRepo,
+                new StubRoClient(StickerEmojiContextResponse.empty(chatId), roCalls),
+                null,
+                null,
+                null,
+                llmRouter,
+                catalogProvider,
+                sessionStore,
+                JSON_MAPPER,
+                clock);
+
+        PragmaticsCurationResult emptyRes = service
+                .maybeTriggerBackgroundCurationOnColdWake(chatId, friendPolicy)
+                .orElseThrow()
+                .get(5, TimeUnit.SECONDS);
+        assertThat(emptyRes.outcome()).isEqualTo(CurationOutcome.SKIPPED);
+        assertThat(service.resolvePragmaticsForBlock2(chatId)).isEmpty();
+        assertThat(service.hasGroundedStickerCatalog(chatId)).isFalse();
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/v1/chat/completions")));
+
+        // Subsequent cold wake within 14d does not even call tg-cadence RPC.
+        assertThat(service.maybeTriggerBackgroundCurationOnColdWake(chatId, friendPolicy)).isEmpty();
+        assertThat(roCalls.get()).isEqualTo(1);
+
+        // When pragmatics_enabled = false, cold-wake skips immediately and manual refresh throws.
+        catalogRef.set(withStyleCurator(baseCatalog, "curator-teacher", false, 12, 8));
+        assertThat(service.maybeTriggerBackgroundCurationOnColdWake(9006L, friendPolicy)).isEmpty();
+        assertThatThrownBy(() -> service.triggerManualRefresh(9006L, friendPolicy))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    private static StickerContextEntry stickerEntry(
+            String id, String setName, String emoji, boolean animated, int count, long sampleMsgId) {
+        return new StickerContextEntry(
+                id,
+                setName,
+                emoji,
+                animated,
+                count,
+                sampleMsgId,
+                List.of(sampleWindow(sampleMsgId, emoji, null)));
+    }
+
+    private static ContextWindow sampleWindow(long ownerMsgId, String stickerEmoji, String ownerText) {
+        return new ContextWindow(List.of(
+                new StyleCandidateMessage(ownerMsgId - 1, "peer", 1_796_678_000L, "you good?", null, null, null, List.of()),
+                new StyleCandidateMessage(
+                        ownerMsgId,
+                        "owner",
+                        1_796_678_010L,
+                        ownerText,
+                        null,
+                        ownerText == null ? "sticker" : null,
+                        ownerText == null ? stickerEmoji : null,
+                        List.of())));
+    }
+
+    private static PolicyCatalog withStyleCurator(
+            PolicyCatalog source,
+            String model,
+            boolean pragmaticsEnabled,
+            int maxStickersPerChat,
+            int maxEmojisPerChat) {
+        PolicyCatalog.Defaults.StyleCurator next = new PolicyCatalog.Defaults.StyleCurator(
+                model,
+                ReasoningEffort.LOW,
+                40,
+                Duration.ofMinutes(30),
+                8,
+                25,
+                Duration.ofDays(14),
+                source.defaults().styleCurator().instructions(),
+                6,
+                pragmaticsEnabled,
+                maxStickersPerChat,
+                maxEmojisPerChat);
+        return new PolicyCatalog(
+                source.defaults().withStyleCurator(next),
+                source.toolpacks(),
+                source.primaryProfiles(),
+                source.modifiers(),
+                source.chatOverrides());
+    }
+
+    private CacheSession dummySession(long chatId, ResolvedPolicy policy) {
+        return new CacheSession(
+                chatId,
+                "sess-" + chatId,
+                "sticky-" + chatId,
+                CacheSession.SessionFingerprint.of(policy, List.of()),
+                null,
+                "block1",
+                "block2",
+                1L,
+                10L,
+                1_764_320_000L,
+                Map.of(),
+                List.of(LlmMessage.userText("hi")),
+                clock.instant());
+    }
+
+    private static final class StubRoClient implements TgCadenceReadOnlyOperations {
+        private final StickerEmojiContextResponse response;
+        private final AtomicInteger calls;
+
+        StubRoClient(StickerEmojiContextResponse response, AtomicInteger calls) {
+            this.response = response;
+            this.calls = calls;
+        }
+
+        @Override
+        public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public ReadChatResponse readChat(long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public StickerEmojiContextResponse getStickerEmojiContext(
+                long chatId,
+                Integer lookbackDays,
+                Integer maxStickers,
+                Integer maxEmojis,
+                Integer samplesPerItem,
+                Integer contextMessagesBefore) {
+            calls.incrementAndGet();
+            return response;
+        }
+    }
+
+    private static final class MutableClock extends Clock {
+        private final AtomicReference<Instant> now;
+
+        MutableClock(Instant initial) {
+            this.now = new AtomicReference<>(initial);
+        }
+
+        void advance(Duration d) {
+            now.updateAndGet(t -> t.plus(d));
+        }
+
+        @Override
+        public ZoneOffset getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(java.time.ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now.get();
+        }
+    }
+}

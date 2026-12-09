@@ -129,6 +129,16 @@ public class StateConfiguration {
     }
 
     @Bean
+    public StickerVisualCacheRepository stickerVisualCacheRepository(Jdbi jdbi) {
+        return jdbi.onDemand(StickerVisualCacheRepository.class);
+    }
+
+    @Bean
+    public ChatPragmaticsProfileRepository chatPragmaticsProfileRepository(Jdbi jdbi) {
+        return jdbi.onDemand(ChatPragmaticsProfileRepository.class);
+    }
+
+    @Bean
     @ConditionalOnMissingBean(PolicyOverrideService.class)
     public PolicyOverrideService policyOverrideService(
             PolicyCatalogProvider policyCatalogProvider,

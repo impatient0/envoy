@@ -18,6 +18,7 @@ import com.impatient0.envoy.runner.EscalationHandler;
 import com.impatient0.envoy.runner.HermesShadowDraftNotifier;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.runner.ShadowDraftNotifier;
+import com.impatient0.envoy.runner.StickerEmojiPragmaticsService;
 import com.impatient0.envoy.runner.StyleCuratorProperties;
 import com.impatient0.envoy.runner.StealthEscalationHandler;
 import com.impatient0.envoy.scheduler.SchedulerProperties;
@@ -107,6 +108,9 @@ class EnvoyApplicationTests {
     @Autowired
     private InboundMediaPipeline inboundMediaPipeline;
 
+    @Autowired
+    private StickerEmojiPragmaticsService stickerEmojiPragmaticsService;
+
     @Test
     void wiresHermesWebhookAndStealthEscalationDefaults() {
         assertThat(hermesWebhookProperties.connectTimeout()).isEqualTo(Duration.ofSeconds(3));
@@ -125,6 +129,7 @@ class EnvoyApplicationTests {
         assertThat(styleCuratorProperties.getTimeout()).isEqualTo(Duration.ofSeconds(30));
         assertThat(styleCuratorProperties.getMaxOutputTokens()).isEqualTo(8192);
         assertThat(styleCuratorProperties.getMaxVisionSummariesPerRun()).isEqualTo(15);
+        assertThat(stickerEmojiPragmaticsService).isNotNull();
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> styleCuratorProperties.setMaxOutputTokens(0))
                 .isInstanceOf(IllegalArgumentException.class);
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> styleCuratorProperties.setMaxVisionSummariesPerRun(-1))
