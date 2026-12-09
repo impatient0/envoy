@@ -61,7 +61,7 @@ import tools.jackson.databind.json.JsonMapper;
 public class StyleProfileCuratorService {
 
     private static final Logger log = LoggerFactory.getLogger(StyleProfileCuratorService.class);
-    private static final int CURATOR_MAX_OUTPUT_TOKENS = 2048;
+    public static final int DEFAULT_MAX_OUTPUT_TOKENS = StyleCuratorProperties.DEFAULT_MAX_OUTPUT_TOKENS;
     private static final int MAX_PRAGMATIC_NOTES = 5;
     static final int MAX_MANUAL_PRAGMATIC_NOTES = 8;
     private static final String CONTRACT_RESOURCE = "prompts/style-curator-contract.md";
@@ -108,6 +108,7 @@ public class StyleProfileCuratorService {
     private final JsonMapper jsonMapper;
     private final Clock clock;
     private final Duration requestTimeout;
+    private final int maxOutputTokens;
     private final String contractPrompt;
     private final String defaultInstructionsPrompt;
     private final ConcurrentHashMap<Long, InFlightRun> inFlightByChat = new ConcurrentHashMap<>();
@@ -149,6 +150,29 @@ public class StyleProfileCuratorService {
                 jsonMapper,
                 clock,
                 requestTimeout,
+                DEFAULT_MAX_OUTPUT_TOKENS);
+    }
+
+    public StyleProfileCuratorService(
+            ChatStyleProfileRepository repository,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            LlmRouter llmRouter,
+            PolicyCatalogProvider policyCatalogProvider,
+            CacheSessionStore sessionStore,
+            JsonMapper jsonMapper,
+            Clock clock,
+            Duration requestTimeout,
+            int maxOutputTokens) {
+        this(
+                repository,
+                tgCadenceReadOnly,
+                llmRouter,
+                policyCatalogProvider,
+                sessionStore,
+                jsonMapper,
+                clock,
+                requestTimeout,
+                maxOutputTokens,
                 loadClasspathResource(CONTRACT_RESOURCE),
                 loadClasspathResource(DEFAULT_INSTRUCTIONS_RESOURCE));
     }
@@ -172,6 +196,7 @@ public class StyleProfileCuratorService {
                 jsonMapper,
                 clock,
                 DEFAULT_REQUEST_TIMEOUT,
+                DEFAULT_MAX_OUTPUT_TOKENS,
                 contractPrompt,
                 defaultInstructionsPrompt);
     }
@@ -187,6 +212,32 @@ public class StyleProfileCuratorService {
             Duration requestTimeout,
             String contractPrompt,
             String defaultInstructionsPrompt) {
+        this(
+                repository,
+                tgCadenceReadOnly,
+                llmRouter,
+                policyCatalogProvider,
+                sessionStore,
+                jsonMapper,
+                clock,
+                requestTimeout,
+                DEFAULT_MAX_OUTPUT_TOKENS,
+                contractPrompt,
+                defaultInstructionsPrompt);
+    }
+
+    StyleProfileCuratorService(
+            ChatStyleProfileRepository repository,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            LlmRouter llmRouter,
+            PolicyCatalogProvider policyCatalogProvider,
+            CacheSessionStore sessionStore,
+            JsonMapper jsonMapper,
+            Clock clock,
+            Duration requestTimeout,
+            int maxOutputTokens,
+            String contractPrompt,
+            String defaultInstructionsPrompt) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
         this.tgCadenceReadOnly = tgCadenceReadOnly;
         this.llmRouter = llmRouter;
@@ -199,7 +250,11 @@ public class StyleProfileCuratorService {
         if (resolvedTimeout.isNegative() || resolvedTimeout.isZero()) {
             throw new IllegalArgumentException("envoy.style-curator.timeout must be positive");
         }
+        if (maxOutputTokens <= 0) {
+            throw new IllegalArgumentException("envoy.style-curator.max-output-tokens must be positive");
+        }
         this.requestTimeout = resolvedTimeout;
+        this.maxOutputTokens = maxOutputTokens;
         this.contractPrompt = Objects.requireNonNull(contractPrompt, "contractPrompt must not be null").trim();
         this.defaultInstructionsPrompt = Objects.requireNonNull(
                 defaultInstructionsPrompt, "defaultInstructionsPrompt must not be null").trim();
@@ -394,12 +449,14 @@ public class StyleProfileCuratorService {
             if (initialProfileOrNull != null) {
                 rawProfile = initialProfileOrNull;
             } else if (tgCadenceReadOnly != null) {
+                // ADR 0013 §1–§2 / Cadence Protocol v1.8: request multi-turn exchange windows up to max_exchange_turns.
                 rawProfile = tgCadenceReadOnly
                         .getStyleProfile(
                                 chatId,
                                 null,
                                 config.maxCandidateSnippets(),
-                                config.maxPromptGapSec())
+                                config.maxPromptGapSec(),
+                                config.maxExchangeTurns())
                         .orElse(null);
             } else {
                 rawProfile = null;
@@ -458,12 +515,13 @@ public class StyleProfileCuratorService {
                 List.of(),
                 List.of(new PromptBlock(systemPrompt, false)),
                 List.of(LlmMessage.userText(userPayload)),
-                CURATOR_MAX_OUTPUT_TOKENS,
+                maxOutputTokens,
                 requestTimeout);
 
         String rawLlmText;
         try {
-            rawLlmText = invokeLlmWithTimeout(chatId, request, requestTimeout.toMillis());
+            rawLlmText = invokeLlmWithTimeout(
+                    llmRouter, "envoy-style-curator-llm-" + chatId, request, requestTimeout.toMillis());
         } catch (Exception ex) {
             log.warn("Style curator LLM call failed for chat_id={} model={}: {}", chatId, targetModel, ex.getMessage());
             repository.markFailed(chatId, clock.instant());
@@ -523,7 +581,8 @@ public class StyleProfileCuratorService {
         return new CurationResult(chatId, CurationOutcome.READY, shouldEvict, null);
     }
 
-    private String invokeLlmWithTimeout(long chatId, LlmRequest request, long timeoutMs) throws Exception {
+    static String invokeLlmWithTimeout(
+            LlmRouter llmRouter, String threadName, LlmRequest request, long timeoutMs) throws Exception {
         AtomicReference<Thread> workerRef = new AtomicReference<>();
         CompletableFuture<LlmResponse> llmFuture = CompletableFuture.supplyAsync(
                 () -> {
@@ -532,10 +591,10 @@ public class StyleProfileCuratorService {
                         return llmRouter.complete(request);
                     } catch (InterruptedException ex) {
                         Thread.currentThread().interrupt();
-                        throw new IllegalStateException("Style curator interrupted", ex);
+                        throw new IllegalStateException("Curator LLM call interrupted", ex);
                     }
                 },
-                runnable -> Thread.ofVirtual().name("envoy-style-curator-llm-" + chatId).start(runnable));
+                runnable -> Thread.ofVirtual().name(threadName).start(runnable));
         try {
             LlmResponse response = llmFuture.get(timeoutMs, TimeUnit.MILLISECONDS);
             return response == null ? null : response.textContent();
@@ -785,6 +844,9 @@ public class StyleProfileCuratorService {
 
         List<CuratedStyleExcerpt> reconstructed = new ArrayList<>();
         Set<String> seenSnippets = new HashSet<>();
+        // ADR 0013 §2: deduplicate selected owner msg_ids across excerpts so overlapping multi-turn
+        // candidates never emit duplicate owner turns in Block 2.
+        Set<Long> seenOwnerMsgIds = new HashSet<>();
         int cap = Math.max(1, targetExcerpts);
 
         for (CuratorLlmExcerpt candidate : parsed.excerpts()) {
@@ -826,12 +888,18 @@ public class StyleProfileCuratorService {
 
             // Reconstruct strictly in chronological rawSnippet order directly from raw connector rows.
             List<StyleCandidateMessage> verbatimMessages = new ArrayList<>();
+            Set<Long> excerptOwnerMsgIds = new HashSet<>();
             boolean hasOwnerMessage = false;
             boolean hasActionableOwnerMessage = false;
             for (StyleCandidateMessage rawMsg : rawSnippet.messages()) {
                 if (rawMsg != null && acceptedIds.contains(rawMsg.msgId())) {
+                    boolean isOwner = "owner".equalsIgnoreCase(rawMsg.role());
+                    if (isOwner && (seenOwnerMsgIds.contains(rawMsg.msgId())
+                            || !excerptOwnerMsgIds.add(rawMsg.msgId()))) {
+                        continue;
+                    }
                     verbatimMessages.add(rawMsg);
-                    if ("owner".equalsIgnoreCase(rawMsg.role())) {
+                    if (isOwner) {
                         hasOwnerMessage = true;
                         if (isActionableOwnerMessage(rawMsg, availableTools)) {
                             hasActionableOwnerMessage = true;
@@ -844,6 +912,7 @@ public class StyleProfileCuratorService {
             }
 
             seenSnippets.add(snippetId);
+            seenOwnerMsgIds.addAll(excerptOwnerMsgIds);
             String slot = normalizeSlot(candidate.slot(), rawSnippet.kind());
             String why = (candidate.why() == null || candidate.why().isBlank()) ? null : candidate.why().strip();
             reconstructed.add(new CuratedStyleExcerpt(snippetId, slot, why, verbatimMessages));
@@ -1011,7 +1080,7 @@ public class StyleProfileCuratorService {
         };
     }
 
-    private static String extractJsonObject(String raw) {
+    static String extractJsonObject(String raw) {
         String trimmed = raw.strip();
         if (trimmed.startsWith("```")) {
             int firstNewline = trimmed.indexOf('\n');

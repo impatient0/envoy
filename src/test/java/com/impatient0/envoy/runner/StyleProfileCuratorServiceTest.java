@@ -426,6 +426,8 @@ class StyleProfileCuratorServiceTest {
         assertThat(seededPrompt)
                 .contains("# Envoy Style Curator Output Contract")
                 .contains("## Curation Instructions")
+                .contains("1 crisp exchange")
+                .contains("dedicated sticker & emoji pragmatics pass")
                 .contains("do NOT restate numeric percentages")
                 .contains("Toolpack: `personal`")
                 .contains("Available outbound capabilities:")
@@ -711,6 +713,151 @@ class StyleProfileCuratorServiceTest {
         sessionStore.put(dummySession(chatId, friendPolicy));
         assertThat(curator.deletePersistedProfile(chatId)).isFalse();
         assertThat(sessionStore.peek(chatId)).isPresent();
+    }
+
+    @Test
+    void passesMaxExchangeTurnsConfigurableMaxOutputTokensAndDeduplicatesOverlappingOwnerMsgIds() throws Exception {
+        StyleProfile overlapping = new StyleProfile(
+                40,
+                105L,
+                List.of("😂"),
+                List.of("🔥"),
+                new StyleMetrics(2.0, 16, 0.85, 0.02, 0.05, 0.0, 0.1),
+                List.of(
+                        new StyleCandidateSnippet(
+                                "s1",
+                                "reply",
+                                List.of(
+                                        new StyleCandidateMessage(101L, "peer", 1_764_320_000L, "yo", null, null, null, List.of()),
+                                        new StyleCandidateMessage(102L, "owner", 1_764_320_010L, "sup", null, null, null, List.of()),
+                                        new StyleCandidateMessage(103L, "owner", 1_764_320_012L, "ready?", null, null, null, List.of()))),
+                        new StyleCandidateSnippet(
+                                "s2_sticker_only",
+                                "reaction_or_short",
+                                List.of(
+                                        new StyleCandidateMessage(104L, "peer", 1_764_320_020L, "lol", null, null, null, List.of()),
+                                        new StyleCandidateMessage(105L, "owner", 1_764_320_030L, "", null, "sticker", "🔥", List.of()))),
+                        new StyleCandidateSnippet(
+                                "s3_dup_only",
+                                "reply",
+                                List.of(
+                                        new StyleCandidateMessage(101L, "peer", 1_764_320_000L, "yo", null, null, null, List.of()),
+                                        new StyleCandidateMessage(102L, "owner", 1_764_320_010L, "sup", null, null, null, List.of()))),
+                        new StyleCandidateSnippet(
+                                "s4_partial_overlap",
+                                "reply",
+                                List.of(
+                                        new StyleCandidateMessage(101L, "peer", 1_764_320_000L, "yo", null, null, null, List.of()),
+                                        new StyleCandidateMessage(102L, "owner", 1_764_320_010L, "sup", null, null, null, List.of()),
+                                        new StyleCandidateMessage(104L, "peer", 1_764_320_020L, "lol", null, null, null, List.of()),
+                                        new StyleCandidateMessage(105L, "owner", 1_764_320_030L, "", null, "sticker", "🔥", List.of()),
+                                        new StyleCandidateMessage(106L, "owner", 1_764_320_040L, "always", null, null, null, List.of())))));
+
+        // If s2_sticker_only is filtered out due to missing send_sticker, owner 105 MUST NOT be marked seen;
+        // s3_dup_only (owner 102 already seen in s1) is dropped; s4_partial_overlap deduplicates 102 and keeps 105+106.
+        String rawLlm = """
+                {
+                  "pragmatic_notes": ["multi-turn banter"],
+                  "excerpts": [
+                    { "snippet_id": "s1", "msg_ids": [101, 102, 103], "slot": "multi_bubble_reply", "why": "first", "preview": "x" },
+                    { "snippet_id": "s2_sticker_only", "msg_ids": [104, 105], "slot": "concise_or_reaction", "why": "filtered", "preview": "x" },
+                    { "snippet_id": "s3_dup_only", "msg_ids": [101, 102], "slot": "multi_bubble_reply", "why": "dup", "preview": "x" },
+                    { "snippet_id": "s4_partial_overlap", "msg_ids": [101, 102, 104, 105, 106], "slot": "multi_bubble_reply", "why": "partial", "preview": "x" }
+                  ]
+                }
+                """;
+
+        CuratedStyleProfile deduped = StyleProfileCuratorService
+                .validateAndReconstruct(rawLlm, overlapping, 8, Set.of("read_chat", "send_message"), JSON_MAPPER)
+                .orElseThrow();
+        assertThat(deduped.excerpts()).extracting(CuratedStyleExcerpt::snippetId)
+                .containsExactly("s1", "s4_partial_overlap");
+        assertThat(deduped.excerpts().get(1).messages())
+                .extracting(StyleCandidateMessage::msgId)
+                .containsExactly(101L, 104L, 105L, 106L);
+
+        // Verify max_exchange_turns and configurable maxOutputTokens (e.g. 8192) on live curator run.
+        AtomicReference<Integer> capturedMaxExchangeTurns = new AtomicReference<>();
+        TgCadenceReadOnlyOperations roWithCapture = new TgCadenceReadOnlyOperations() {
+            @Override
+            public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ReadChatResponse readChat(long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public Optional<StyleProfile> getStyleProfile(
+                    long chatId,
+                    Integer lookbackDays,
+                    Integer maxCandidates,
+                    Integer maxPromptGapSec,
+                    Integer maxExchangeTurns) {
+                capturedMaxExchangeTurns.set(maxExchangeTurns);
+                return Optional.of(sampleRawProfile(30, 106L));
+            }
+        };
+
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "cur-8192",
+                                  "model": "curator-teacher",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": "{\\"pragmatic_notes\\":[\\"note\\"],\\"excerpts\\":[{\\"snippet_id\\":\\"s1\\",\\"msg_ids\\":[101,102],\\"slot\\":\\"multi_bubble_reply\\",\\"why\\":\\"ok\\",\\"preview\\":\\"x\\"}]}"
+                                    },
+                                    "finish_reason": "stop"
+                                  }]
+                                }
+                                """)));
+
+        PolicyCatalog.Defaults.StyleCurator customCfg = new PolicyCatalog.Defaults.StyleCurator(
+                "curator-teacher",
+                ReasoningEffort.LOW,
+                40,
+                Duration.ofMinutes(30),
+                8,
+                25,
+                Duration.ofDays(14),
+                "",
+                9,
+                true,
+                12,
+                8);
+        catalogRef.set(new PolicyCatalog(
+                baseCatalog.defaults().withStyleCurator(customCfg),
+                baseCatalog.toolpacks(),
+                baseCatalog.primaryProfiles(),
+                baseCatalog.modifiers(),
+                baseCatalog.chatOverrides()));
+
+        long chatId = 7010L;
+        ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
+        StyleProfileCuratorService curator = new StyleProfileCuratorService(
+                repo,
+                roWithCapture,
+                llmRouter,
+                catalogProvider,
+                sessionStore,
+                JSON_MAPPER,
+                clock,
+                Duration.ofSeconds(10),
+                8192);
+        CurationResult res = curator.triggerManualRefresh(chatId, friendPolicy).get(5, TimeUnit.SECONDS);
+        assertThat(res.outcome()).isEqualTo(CurationOutcome.READY);
+        assertThat(capturedMaxExchangeTurns.get()).isEqualTo(9);
+
+        JsonNode reqBody = JSON_MAPPER.readTree(
+                wireMock.findAll(postRequestedFor(urlEqualTo("/v1/chat/completions"))).getFirst().getBodyAsString());
+        assertThat(reqBody.path("max_tokens").asInt()).isEqualTo(8192);
     }
 
     private static PolicyCatalog withCuratorModel(PolicyCatalog source, String model) {

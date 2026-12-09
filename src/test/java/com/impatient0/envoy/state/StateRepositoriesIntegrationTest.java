@@ -81,6 +81,7 @@ class StateRepositoriesIntegrationTest {
 
         assertThat(tables).containsExactly(
                 "admin_contact_favorites",
+                "chat_pragmatics_profiles",
                 "chat_settings",
                 "chat_style_profiles",
                 "directives",
@@ -90,6 +91,7 @@ class StateRepositoriesIntegrationTest {
                 "policy_overrides",
                 "scheduled_wakes",
                 "shadow_drafts",
+                "sticker_visual_cache",
                 "surfaced_aborts",
                 "turn_telemetry");
     }

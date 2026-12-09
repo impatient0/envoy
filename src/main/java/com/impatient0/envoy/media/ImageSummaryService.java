@@ -108,7 +108,7 @@ public class ImageSummaryService {
         return CompletableFuture.supplyAsync(() -> executeSummary(request, resolvedModel), executor);
     }
 
-    static String resolveSummaryModel(ResolvedPolicy policy) {
+    public static String resolveSummaryModel(ResolvedPolicy policy) {
         String configured = policy.visionSummaryModel();
         if (configured == null || configured.isBlank() || "same".equalsIgnoreCase(configured.strip())) {
             return policy.model();
