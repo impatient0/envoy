@@ -15,6 +15,7 @@ import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
@@ -83,6 +84,8 @@ class LlmUrgencyClassifierWireMockTest {
                 .contains("dark humor")
                 .contains("memes/stickers")
                 .contains("hyperbole");
+        assertThat(req.get("messages").get(0).get("content").get(0).get("text").asString())
+                .isEqualTo(PromptResourceLoader.loadClasspathResource(LlmUrgencyClassifier.SYSTEM_PROMPT_CLASSPATH));
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(chatResponse("urgent")));

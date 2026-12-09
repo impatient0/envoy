@@ -10,6 +10,7 @@ import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.ReasoningEffort;
+import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import java.util.List;
 import java.util.Locale;
@@ -29,16 +30,12 @@ public class LlmUrgencyClassifier {
 
     private static final Logger log = LoggerFactory.getLogger(LlmUrgencyClassifier.class);
 
-    private static final String SYSTEM_PROMPT = """
-            Classify the urgency of the incoming Telegram DM messages below into exactly one word:
-            - EMERGENCY: genuine immediate physical safety threat, real medical crisis, locked out, or severe urgent personal/business emergency.
-            - URGENT: time-sensitive coordination happening soon today (e.g., meeting change, waiting outside, quick deadline).
-            - NORMAL: casual chat, non-urgent questions, general conversation, greetings, sarcastic banter, dark humor, memes/stickers, casual gaming or figurative hyperbole (e.g., "i'm dying", "kill me", "rip"), or unclear.
-            Reply with ONLY one word: NORMAL, URGENT, or EMERGENCY.""";
+    static final String SYSTEM_PROMPT_CLASSPATH = "prompts/urgency-classifier.md";
 
     private final LlmRouter llmRouter;
     private final PolicyCatalogProvider catalogProvider;
     private final EnvoyMetrics metrics;
+    private final String systemPrompt;
 
     public LlmUrgencyClassifier(LlmRouter llmRouter, PolicyCatalogProvider catalogProvider) {
         this(llmRouter, catalogProvider, EnvoyMetrics.noop());
@@ -49,6 +46,7 @@ public class LlmUrgencyClassifier {
         this.llmRouter = Objects.requireNonNull(llmRouter, "llmRouter must not be null");
         this.catalogProvider = Objects.requireNonNull(catalogProvider, "catalogProvider must not be null");
         this.metrics = metrics == null ? EnvoyMetrics.noop() : metrics;
+        this.systemPrompt = PromptResourceLoader.loadClasspathResource(SYSTEM_PROMPT_CLASSPATH);
     }
 
     public LlmUrgencyClassifier(LlmRouter llmRouter, PolicyCatalog catalog) {
@@ -93,7 +91,7 @@ public class LlmUrgencyClassifier {
                 CacheTtl.FIVE_MINUTES,
                 ReasoningEffort.NONE,
                 List.of(),
-                List.of(new PromptBlock(SYSTEM_PROMPT, false)),
+                List.of(new PromptBlock(systemPrompt, false)),
                 List.of(LlmMessage.userText(formattedBurst)),
                 config.maxTokens());
 

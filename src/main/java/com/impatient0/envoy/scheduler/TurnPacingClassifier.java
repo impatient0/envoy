@@ -10,6 +10,7 @@ import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.ReasoningEffort;
+import com.impatient0.envoy.runner.PromptResourceLoader;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -34,12 +35,7 @@ public class TurnPacingClassifier {
 
     private static final Logger log = LoggerFactory.getLogger(TurnPacingClassifier.class);
 
-    private static final String SYSTEM_PROMPT = """
-            Classify the conversational pacing after the outgoing Telegram DM reply below.
-            Return ONLY a compact JSON object with two keys:
-            {"dwell": "low|normal|high", "patience": "low|normal|high"}
-            - dwell: likelihood of an immediate back-and-forth reply (high = direct question or active coordination; normal = standard exchange; low = sign-off, brief ack, or conversation wrap-up).
-            - patience: deference if the peer starts typing while sending (high = casual multi-part thought easy to yield; normal = default; low = time-sensitive or short standalone answer).""";
+    static final String SYSTEM_PROMPT_CLASSPATH = "prompts/turn-pacing-classifier.md";
 
     private static final Set<String> CLOSING_TOKENS = Set.of(
             "ok", "okay", "k", "kk", "got it", "sure", "thanks", "thx", "ty", "bye", "gn",
@@ -54,6 +50,7 @@ public class TurnPacingClassifier {
     private final PolicyCatalogProvider catalogProvider;
     private final JsonMapper jsonMapper;
     private final EnvoyMetrics metrics;
+    private final String systemPrompt;
 
     public TurnPacingClassifier(
             LlmRouter llmRouter, PolicyCatalogProvider catalogProvider, JsonMapper jsonMapper) {
@@ -69,6 +66,7 @@ public class TurnPacingClassifier {
         this.catalogProvider = Objects.requireNonNull(catalogProvider, "catalogProvider must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.metrics = metrics == null ? EnvoyMetrics.noop() : metrics;
+        this.systemPrompt = PromptResourceLoader.loadClasspathResource(SYSTEM_PROMPT_CLASSPATH);
     }
 
     public TurnPacingClassifier(LlmRouter llmRouter, PolicyCatalog catalog, JsonMapper jsonMapper) {
@@ -125,7 +123,7 @@ public class TurnPacingClassifier {
                 CacheTtl.FIVE_MINUTES,
                 ReasoningEffort.NONE,
                 List.of(),
-                List.of(new PromptBlock(SYSTEM_PROMPT, false)),
+                List.of(new PromptBlock(systemPrompt, false)),
                 List.of(LlmMessage.userText(userPrompt)),
                 config.maxTokens());
 
