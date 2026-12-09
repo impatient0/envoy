@@ -972,6 +972,110 @@ describe('ContactsPage & OverviewPage live integration', () => {
     const wakesCard = await screen.findByRole('button', { name: /Pending Wakes/i });
     fireEvent.click(wakesCard);
     expect(await screen.findByText('Pending Scheduled Wakes')).toBeTruthy();
-    expect(screen.getByText('Quiet hours clamped')).toBeTruthy();
+    const fallbackBadge = screen.getByText('Quiet hours');
+    expect(fallbackBadge.className).toContain('bg-[var(--warn-bg)]');
+  });
+
+  it('renders OverviewPage Pending Wakes clamp_reason badges across quiet_hours, takeover_blackout, both, and unclamped states', async () => {
+    const futureWake = new Date(Date.now() + 30 * 60_000).toISOString();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/admin/api/live/summary')) {
+        return jsonResponse({
+          ...SAMPLE_SUMMARY,
+          pending_wakes: [
+            {
+              id: 101,
+              chat_id: 100042,
+              reason: 'incoming_burst',
+              urgency: 'normal',
+              wake_at: futureWake,
+              raw_wake_at: '2026-12-07T00:05:00Z',
+              quiet_hours_clamped: true,
+              clamp_reason: 'quiet_hours',
+            },
+            {
+              id: 102,
+              chat_id: 100043,
+              reason: 'incoming_burst',
+              urgency: 'normal',
+              wake_at: futureWake,
+              raw_wake_at: '2026-12-07T00:05:00Z',
+              quiet_hours_clamped: false,
+              clamp_reason: 'takeover_blackout',
+            },
+            {
+              id: 103,
+              chat_id: 100044,
+              reason: 'incoming_burst',
+              urgency: 'high',
+              wake_at: futureWake,
+              raw_wake_at: '2026-12-07T00:05:00Z',
+              quiet_hours_clamped: true,
+              clamp_reason: 'both',
+            },
+            {
+              id: 104,
+              chat_id: 100045,
+              reason: 'incoming_burst',
+              urgency: 'urgent',
+              wake_at: futureWake,
+              raw_wake_at: null,
+              quiet_hours_clamped: false,
+              clamp_reason: null,
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const status: AdminStatusResponse = {
+      timestamp: '2026-12-07T00:00:00Z',
+      active_cache_sessions: 1,
+      active_dialog_actors: 1,
+      pending_wakes: 4,
+      pending_shadow_drafts: 0,
+      active_missions: 0,
+      telemetry_24h: {
+        turn_count: 3,
+        input_tokens: 10000,
+        output_tokens: 1200,
+        reasoning_tokens: 300,
+        cache_creation_input_tokens: 5000,
+        cache_read_input_tokens: 25000,
+        cache_hit_ratio: 0.625,
+        cost_rub: 0,
+        cost_usd: 0.12,
+      },
+      policy_overrides_count: 0,
+      quarantined_overrides_count: 0,
+      ui_enabled: true,
+    };
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route path="/" element={<OverviewPage status={status} policies={MINIMAL_POLICIES} />} />
+          <Route path="/contacts/:chatId" element={<div>Contact Live Route</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const wakesCard = await screen.findByRole('button', { name: /Pending Wakes/i });
+    fireEvent.click(wakesCard);
+    expect(await screen.findByText('Pending Scheduled Wakes')).toBeTruthy();
+
+    const quietHoursBadge = screen.getByText('Quiet hours');
+    expect(quietHoursBadge.className).toContain('bg-[var(--warn-bg)]');
+
+    const takeoverBadge = screen.getByText('Takeover blackout');
+    expect(takeoverBadge.className).toContain('bg-[var(--warn-bg)]');
+
+    const bothBadge = screen.getByText('Quiet hours + takeover');
+    expect(bothBadge.className).toContain('bg-[var(--warn-bg)]');
+
+    const unclampedBadge = screen.getByText('urgent');
+    expect(unclampedBadge.className).toContain('bg-[var(--accent-soft)]');
   });
 });

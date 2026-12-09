@@ -10,7 +10,7 @@ import type {
 } from '../../api/types';
 import { useVisibilityInterval } from '../../hooks/useVisibilityInterval';
 import { Badge, Button, Card, CardBody, CardHeader, SubtlePanel } from '../../ui/primitives';
-import { formatCountdown, formatLiveState } from '../live/liveFormatters';
+import { formatCountdown, formatLiveState, resolveClampCause } from '../live/liveFormatters';
 
 const SUMMARY_POLL_MS = 5000;
 type DrilldownSection = 'actors' | 'wakes' | 'drafts' | null;
@@ -213,30 +213,33 @@ export function OverviewPage({
               pendingWakes.length === 0 ? (
                 <div className="text-xs text-[var(--ink-muted)]">No pending scheduled wakes.</div>
               ) : (
-                pendingWakes.map((w, idx) => (
-                  <button
-                    key={w.id ?? idx}
-                    type="button"
-                    onClick={() => navigate(`/contacts/${w.chat_id}?tab=live`)}
-                    className="w-full text-left rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)]/60 hover:bg-[var(--surface-subtle)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 cursor-pointer transition-colors"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Clock className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
-                      <span className="text-xs font-mono font-semibold text-[var(--ink-primary)]">
-                        Chat {w.chat_id}
+                pendingWakes.map((w, idx) => {
+                  const clamp = resolveClampCause(w);
+                  return (
+                    <button
+                      key={w.id ?? idx}
+                      type="button"
+                      onClick={() => navigate(`/contacts/${w.chat_id}?tab=live`)}
+                      className="w-full text-left rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)]/60 hover:bg-[var(--surface-subtle)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 cursor-pointer transition-colors"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Clock className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                        <span className="text-xs font-mono font-semibold text-[var(--ink-primary)]">
+                          Chat {w.chat_id}
+                        </span>
+                        <Badge tone={clamp ? 'warn' : 'accent'}>
+                          {clamp ? clamp.label : w.urgency}
+                        </Badge>
+                        <span className="text-xs font-mono text-[var(--ink-muted)]">
+                          {formatCountdown(w.wake_at) ?? formatShortTimestamp(w.wake_at)} ({w.reason})
+                        </span>
+                      </div>
+                      <span className="text-xs text-[var(--accent)] inline-flex items-center gap-1">
+                        Open Live Monitor <ChevronRight className="w-3.5 h-3.5" />
                       </span>
-                      <Badge tone={w.quiet_hours_clamped ? 'warn' : 'accent'}>
-                        {w.quiet_hours_clamped ? 'Quiet hours clamped' : w.urgency}
-                      </Badge>
-                      <span className="text-xs font-mono text-[var(--ink-muted)]">
-                        {formatCountdown(w.wake_at) ?? formatShortTimestamp(w.wake_at)} ({w.reason})
-                      </span>
-                    </div>
-                    <span className="text-xs text-[var(--accent)] inline-flex items-center gap-1">
-                      Open Live Monitor <ChevronRight className="w-3.5 h-3.5" />
-                    </span>
-                  </button>
-                ))
+                    </button>
+                  );
+                })
               )
             ) : pendingDrafts.length === 0 ? (
               <div className="text-xs text-[var(--ink-muted)]">No pending shadow drafts.</div>

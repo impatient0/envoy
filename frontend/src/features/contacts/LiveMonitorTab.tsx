@@ -28,7 +28,6 @@ import type {
   ContactMessagesPage,
   LiveChatMessage,
   PendingDraftSummary,
-  PendingWakeSummary,
   TurnDecisionSummary,
   TurnEvent,
 } from '../../api/types';
@@ -53,6 +52,7 @@ import {
   formatLiveState,
   formatTurnPhase,
   formatUnixTime,
+  resolveClampCause,
 } from '../live/liveFormatters';
 
 const POLL_INTERVAL_MS = 3000;
@@ -108,23 +108,6 @@ function formatTakeoverReason(reason: string | null | undefined): string {
       return 'Owner typing draft';
     default:
       return reason ? reason.replace(/_/g, ' ') : 'Human takeover';
-  }
-}
-
-function resolveClampCause(
-  wake: PendingWakeSummary,
-): { reason: 'quiet_hours' | 'takeover_blackout' | 'both'; label: string } | null {
-  switch (wake.clamp_reason) {
-    case 'quiet_hours':
-      return { reason: 'quiet_hours', label: 'Quiet hours' };
-    case 'takeover_blackout':
-      return { reason: 'takeover_blackout', label: 'Takeover blackout' };
-    case 'both':
-      return { reason: 'both', label: 'Quiet hours + takeover' };
-    default:
-      return wake.quiet_hours_clamped
-        ? { reason: 'quiet_hours', label: 'Quiet hours' }
-        : null;
   }
 }
 
