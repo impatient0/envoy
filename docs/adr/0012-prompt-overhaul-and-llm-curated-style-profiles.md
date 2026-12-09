@@ -24,7 +24,7 @@ Live multi-thread trials on active friend chats exposed progressive voice degrad
 
 ## Decision
 
-### 1. Block 1, Block 2, and Block 3 Prompt Overhaul (Slice S1)
+### 1. Block 1, Block 2, and Block 3 Prompt Overhaul
 
 1. **Unambiguous Block 2 subject framing (`PromptAssembler`):**
    - Rename `## Frozen Style Profile` to `## Owner's Writing Style in This Chat (Imitate This Voice)` and `## Contact Memory Snapshot (Tier 2)` to `## About <display_name> (Contact Memory Snapshot)` (falling back to `## About This Contact (Contact Memory Snapshot)` when no display name is present) so owner voice rules and peer biography never blur together.
@@ -41,7 +41,7 @@ Live multi-thread trials on active friend chats exposed progressive voice degrad
      do not call `record_directive_outcome` on a hedging or incomplete lead-in bubble (such as `"not sure yet..."`) when the peer has not yet provided the requested answer.
    - Enrich `primary_profiles.friend.instructions` in `config/policies.yaml` with natural friend-banter guidance rather than putting personal details into global Block 1 `config/owner-profile.md` (which remains strictly universal/optional to prevent cross-profile bleed into `colleague` and `client` chats).
 
-### 2. Cadence Protocol `v1.7` Clean `get_style_profile` Cutover (Slice S2 — `tg-cadence`)
+### 2. Cadence Protocol `v1.7` Clean `get_style_profile` Cutover
 
 Because Envoy and `tg-cadence` are upgraded together as a single-consumer pair, Cadence Protocol `v1.7` cleanly retires the legacy `descriptors` and `sample_turns` fields (removing English prompt prose from `tg-cadence` per [ADR 0002](0002-java25-stack-and-system-topology.md)) and replaces the `/mcp/ro` `get_style_profile` contract ([`docs/cadence-protocol.md`](../cadence-protocol.md)):
 
@@ -58,7 +58,7 @@ Because Envoy and `tg-cadence` are upgraded together as a single-consumer pair, 
 - **Mechanical extraction invariants:**
   strictly excludes `origin = "daemon"` turns (never leaks daemon turns into candidate snippets), attaches the full preceding peer burst ONLY when the gap between the last peer bubble and the owner's first bubble is `<= max_prompt_gap_sec` (eliminating multi-hour false pairings), and stratifies candidates across recency, multi-bubble replies, owner-initiated openers, and authentic quote-reply turns (`reply_to_msg_id != null`).
 
-### 3. Async LLM Style Curator, Flyway `V8` Persistence, & Cache Eviction (Slice S3 — Envoy)
+### 3. Async LLM Style Curator, Flyway `V8` Persistence, & Cache Eviction
 
 1. **SQLite persistence (`V8__chat_style_profiles.sql`):**
    Add table `chat_style_profiles` in `data/envoy.db` with columns:
@@ -91,6 +91,8 @@ Because Envoy and `tg-cadence` are upgraded together as a single-consumer pair, 
        `3–5` concise bullets capturing genuine pragmatic voice habits (code-switching, bubble-splitting rhythm, teasing/humor cadence, quote-reply triggers) without inventing biographical facts.
      - `excerpts`:
        up to `target_excerpts` selections covering functional slots (`multi_bubble_reply`, `owner_opener`, `quote_reply`, `concise_or_reaction`), each carrying `snippet_id`, `msg_ids`, `slot`, `why`, and `preview` (so the model autoregressively verifies its selection during generation).
+   - **Two-level toolpack-driven capability filtering:**
+     `StyleProfileCuratorService` injects a `## Outbound Capabilities for This Chat` prompt section listing available vs. unavailable outbound tools from the contact's resolved `toolpack` (instructing the curator not to teach or select examples relying on unavailable tools such as `send_sticker` or `send_reaction`), and post-validates every selected excerpt during reconstruction so excerpts containing zero actionable owner messages for that toolpack (for example, sticker-only owner turns when `send_sticker` is absent) are deterministically dropped.
    - **Strict anti-hallucination validation:**
      Envoy validates every returned `(snippet_id, msg_ids)` against the raw `tg-cadence` candidates, rejects any unknown or out-of-snippet `msg_id`, and **deterministically reconstructs** the persisted verbatim excerpt messages strictly from the raw connector rows (preserving exact casing, slang, typos, `(reply to #...)` references, and reactions).
      If zero valid excerpts survive validation or the LLM call fails, curation fails open (recording `status = "failed"` without overwriting a prior `ready` profile).
@@ -105,11 +107,11 @@ Because Envoy and `tg-cadence` are upgraded together as a single-consumer pair, 
    - **Targeted session eviction:**
      When curation completes for a chat currently on **mechanical fallback** (first-ever curated profile) or via **manual refresh**, Envoy immediately evicts the active `CacheSession` so the very next turn upgrades to the curated Block 2 (accepting one cache write per newly curated chat).
      Routine staleness refreshes (`curated_v1` -> `curated_v2`) do **not** evict an active session and instead take effect on the next natural cold wake.
-6. **Lightweight Admin REST surface & `ReplayEvalCli` integration:**
-   - Slice S3 exposes authenticated `GET /admin/api/contacts/{chatId}/style-profile` (curated profile, status, timestamps, and metrics) and `POST /admin/api/contacts/{chatId}/style-profile/refresh` (async manual refresh, immediately evicting `CacheSession` on completion).
-   - Operators inspect the live rendered Block 2 in the existing **Prompt Inspector** tab;
-     a full interactive Dashboard Style Profile edit/pin UI (`Slice S4`) is explicitly deferred to a follow-up Gear 1 slice after live multi-contact validation.
-   - `ReplayEvalCli` reads cached `chat_style_profiles` when `--envoy-db` is supplied and parses the `v1.7` `StyleProfile` JSON format via `--style-profile-json` for mechanical fallback benchmarking.
+6. **Admin REST surface, Dashboard Style Profile tab, & `ReplayEvalCli` integration:**
+   - Envoy exposes authenticated `/admin/api/contacts/{chatId}/style-profile` endpoints behind `ENVOY_ADMIN_TOKEN`:
+     `GET` (persisted curated profile, status, timestamps, pin state, and metrics without triggering MCP or LLM calls), `POST /refresh` (async manual refresh bypassing `refresh_min_new_turns` / `pinned` and immediately evicting `CacheSession` on completion), `PUT` (operator partial update of `pragmatic_notes`, excerpt selection/reordering/bubble-level `msg_id` trimming validated strictly against persisted verbatim rows, and `pinned` state — auto-pinning when content changes and `pinned` is omitted, and evicting `CacheSession` when content changes), and `DELETE` (deleting the persisted curated row, clearing `pinned`, and immediately evicting `CacheSession`).
+   - `ContactDetailPage` exposes a dedicated **Style Profile** tab (`?tab=style`) for inspecting metrics, editing/reordering/bubble-trimming curated excerpts and pragmatic notes, toggling `pinned`, triggering manual refreshes, and resetting to mechanical fallback, alongside the rendered Block 2 view in **Prompt Inspector** and `defaults.style_curator` editing under **Global Defaults**.
+   - `ReplayEvalCli` reads cached `chat_style_profiles` when `--envoy-db` is supplied (reporting curated vs. mechanical fallback per chat) and parses the `v1.7` `StyleProfile` JSON format via `--style-profile-json` for mechanical fallback benchmarking.
 
 ## Rejected Alternatives
 
@@ -131,5 +133,4 @@ Because Envoy and `tg-cadence` are upgraded together as a single-consumer pair, 
 
 - `tg-cadence` becomes strictly mechanical on style extraction (zero English prompt prose) while fixing cross-topic pairing bugs and surfacing multi-turn quote-reply context.
 - Envoy's Block 2 cleanly separates owner writing habits from peer memory, anchors replies to frontier-curated verbatim exchanges (including `(reply to #...)` examples) with zero wake latency, and breaks the Block 3 `envoy (you)` self-conditioning loop.
-- Slice S1 ships and benchmarks immediately with zero wire changes;
-  Slices S2 (`tg-cadence`) and S3 (Envoy) cut over cleanly to Cadence Protocol `v1.7` together.
+- Operators can inspect, manually refresh, trim, pin, or reset per-chat curated style profiles in the Dashboard without sacrificing raw-row verbatim anti-hallucination guarantees.
