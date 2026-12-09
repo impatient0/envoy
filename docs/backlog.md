@@ -15,9 +15,7 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
-- **Serialize `human_takeover_until` on `LiveContactService.ContactMessagesPage` JSON responses** ([ADR 0011 §1](adr/0011-cadence-v1-6-behavioral-takeover-blackouts-and-per-bubble-replies.md), [`src/main/java/com/impatient0/envoy/mission/LiveContactService.java`](../src/main/java/com/impatient0/envoy/mission/LiveContactService.java)):
-  Propagate `ReadChatResponse.humanTakeoverUntil()` onto `ContactMessagesPage` (`@JsonProperty("human_takeover_until")`, matching `frontend/src/api/types.ts`) in `getContactMessages` with backward-compatible constructor overload and unit tests;
-  verify with the full verification gate (`./mvnw test && npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`).
+- _(None.)_
 
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
