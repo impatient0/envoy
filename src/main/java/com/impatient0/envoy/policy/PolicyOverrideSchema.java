@@ -150,6 +150,8 @@ public final class PolicyOverrideSchema {
                 "Minimum new authentic owner turns required before re-running style curation after refresh_interval.");
         register(defaults, "style_curator.refresh_interval", FieldType.DURATION,
                 "Minimum interval between automatic background style curation refreshes.");
+        register(defaults, "style_curator.instructions", FieldType.STRING_LIST,
+                "Editable curation guidance appended to the locked style curator prompt contract (empty falls back to prompts/style-curator-instructions.md).");
         register(defaults, "recent_in_chat_window", FieldType.DURATION,
                 "Window after last activity during which the peer is still considered recently in-chat.");
         register(defaults, "style_sample_turns", FieldType.INTEGER,

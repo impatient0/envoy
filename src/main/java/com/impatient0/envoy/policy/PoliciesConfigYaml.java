@@ -98,7 +98,8 @@ final class PoliciesConfigYaml {
             @JsonProperty("max_prompt_gap_sec") Integer maxPromptGapSec,
             @JsonProperty("target_excerpts") Integer targetExcerpts,
             @JsonProperty("refresh_min_new_turns") Integer refreshMinNewTurns,
-            @JsonProperty("refresh_interval") String refreshInterval) {}
+            @JsonProperty("refresh_interval") String refreshInterval,
+            @JsonProperty("instructions") List<String> instructions) {}
 
     record ToolpackYaml(@JsonProperty("tools") List<String> tools) {}
 

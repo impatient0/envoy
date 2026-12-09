@@ -144,4 +144,7 @@ public interface ChatStyleProfileRepository {
               AND status = 'refreshing'
             """)
     int restoreReadyIfCurated(@Bind("chatId") long chatId, @Bind("now") Instant now);
+
+    @SqlUpdate("DELETE FROM chat_style_profiles WHERE chat_id = :chatId")
+    int deleteByChatId(@Bind("chatId") long chatId);
 }

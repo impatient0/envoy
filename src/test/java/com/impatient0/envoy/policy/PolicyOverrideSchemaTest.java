@@ -228,7 +228,8 @@ class PolicyOverrideSchemaTest {
                 "style_curator.max_prompt_gap_sec",
                 "style_curator.target_excerpts",
                 "style_curator.refresh_min_new_turns",
-                "style_curator.refresh_interval");
+                "style_curator.refresh_interval",
+                "style_curator.instructions");
 
         for (String field : styleCuratorFields) {
             assertThat(PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, field).fieldPath())
@@ -245,5 +246,19 @@ class PolicyOverrideSchemaTest {
         FieldSpec blankModel = PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, "style_curator.model");
         assertThat(PolicyOverrideSchema.validateAndNormalizeValue(blankModel, StringNode.valueOf(""), JSON_MAPPER).asString())
                 .isEmpty();
+
+        FieldSpec instructionsSpec = PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, "style_curator.instructions");
+        JsonNode normalizedInstructions = PolicyOverrideSchema.validateAndNormalizeValue(
+                instructionsSpec,
+                JSON_MAPPER.createArrayNode().add("  Note tone shifts  ").add("Keep concise"),
+                JSON_MAPPER);
+        assertThat(normalizedInstructions.size()).isEqualTo(2);
+        assertThat(normalizedInstructions.get(0).asString()).isEqualTo("Note tone shifts");
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateAndNormalizeValue(
+                        instructionsSpec,
+                        JSON_MAPPER.createArrayNode().add("   "),
+                        JSON_MAPPER))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("style_curator.instructions");
     }
 }

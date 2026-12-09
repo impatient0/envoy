@@ -33,6 +33,7 @@ import com.impatient0.envoy.policy.ReasoningEffort;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationOutcome;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationResult;
+import com.impatient0.envoy.runner.StyleProfileCuratorService.ExcerptSelection;
 import com.impatient0.envoy.state.ChatStyleProfile;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.CuratedStyleExcerpt;
@@ -48,6 +49,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -405,6 +407,310 @@ class StyleProfileCuratorServiceTest {
                 .isInstanceOf(IllegalStateException.class);
     }
 
+    @Test
+    void assemblesExternalizedCuratorPromptsWithDefaultFallbackCustomInstructionsAndCapabilities() throws Exception {
+        StyleProfileCuratorService curator = new StyleProfileCuratorService(
+                repo,
+                new StubRoClient(sampleRawProfile(30, 106L), new AtomicInteger()),
+                llmRouter,
+                catalogProvider,
+                sessionStore,
+                JSON_MAPPER,
+                clock);
+
+        ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(7003L, List.of("friend"));
+
+        // Seeded config/policies.yaml instructions appear in assembled system prompt alongside contract + toolpack capabilities.
+        String seededPrompt = curator.buildSystemPrompt(catalogProvider.current().defaults().styleCurator(), friendPolicy);
+        assertThat(seededPrompt)
+                .contains("# Envoy Style Curator Output Contract")
+                .contains("## Curation Instructions")
+                .contains("do NOT restate numeric percentages")
+                .contains("Toolpack: `personal`")
+                .contains("Available outbound capabilities:")
+                .contains("- `send_message`:")
+                .contains("- `send_reaction`:")
+                .contains("Unavailable outbound capabilities")
+                .contains("- `send_sticker`:");
+
+        // When defaults.style_curator.instructions is empty, falls back cleanly to prompts/style-curator-instructions.md.
+        PolicyCatalog.Defaults.StyleCurator emptyInstructionsConfig = new PolicyCatalog.Defaults.StyleCurator(
+                "curator-teacher",
+                ReasoningEffort.LOW,
+                Duration.ofSeconds(10),
+                40,
+                1800,
+                8,
+                25,
+                Duration.ofDays(14),
+                List.of());
+        String fallbackPrompt = curator.buildSystemPrompt(emptyInstructionsConfig, friendPolicy);
+        assertThat(fallbackPrompt)
+                .contains("# Envoy Style Curator Output Contract")
+                .contains("## Default Curation Instructions")
+                .contains("do NOT restate numeric percentages");
+
+        // Custom instructions override + custom toolpack with send_sticker and without send_reaction.
+        Map<String, List<String>> customToolpacks = new java.util.LinkedHashMap<>(baseCatalog.toolpacks());
+        customToolpacks.put("personal", List.of("read_chat", "send_message", "send_sticker"));
+        PolicyCatalog customCatalog = new PolicyCatalog(
+                baseCatalog.defaults().withStyleCurator(new PolicyCatalog.Defaults.StyleCurator(
+                        "curator-teacher",
+                        ReasoningEffort.LOW,
+                        Duration.ofSeconds(10),
+                        40,
+                        1800,
+                        8,
+                        25,
+                        Duration.ofDays(14),
+                        List.of("Focus strictly on dry wit"))),
+                customToolpacks,
+                baseCatalog.primaryProfiles(),
+                baseCatalog.modifiers(),
+                baseCatalog.chatOverrides());
+        catalogRef.set(customCatalog);
+        ResolvedPolicy customFriend = new PolicyResolver(catalogProvider).resolve(7003L, List.of("friend"));
+
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "cur-cap",
+                                  "model": "curator-teacher",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": "{\\"pragmatic_notes\\":[\\"note 1\\",\\"note 2\\",\\"note 3\\",\\"note 4\\",\\"note 5\\",\\"note 6\\"],\\"excerpts\\":[{\\"snippet_id\\":\\"s1\\",\\"msg_ids\\":[101,102],\\"slot\\":\\"multi_bubble_reply\\",\\"why\\":\\"ok\\",\\"preview\\":\\"x\\"}]}"
+                                    },
+                                    "finish_reason": "stop"
+                                  }]
+                                }
+                                """)));
+
+        CurationResult res = curator.triggerManualRefresh(7003L, customFriend).get(5, TimeUnit.SECONDS);
+        assertThat(res.outcome()).isEqualTo(CurationOutcome.READY);
+
+        // LLM curation keeps max 5 pragmatic notes.
+        CuratedStyleProfile saved = JSON_MAPPER.readValue(
+                repo.findByChatId(7003L).orElseThrow().curatedJson(),
+                CuratedStyleProfile.class);
+        assertThat(saved.pragmaticNotes()).hasSize(5);
+
+        JsonNode llmReq = JSON_MAPPER.readTree(
+                wireMock.findAll(postRequestedFor(urlEqualTo("/v1/chat/completions"))).getFirst().getBodyAsString());
+        JsonNode contentNode = llmReq.path("messages").get(0).path("content");
+        String sentSystemPrompt = contentNode.isString()
+                ? contentNode.asString()
+                : contentNode.get(0).path("text").asString();
+        assertThat(sentSystemPrompt)
+                .contains("- Focus strictly on dry wit")
+                .contains("Available outbound capabilities:\n- `send_message`:")
+                .contains("- `send_sticker`: Sending Telegram stickers")
+                .contains("Unavailable outbound capabilities (do NOT teach or rely on these):\n- `send_reaction`:");
+    }
+
+    @Test
+    void validateAndReconstructFiltersStickerOnlyOwnerExcerptsWhenSendStickerUnavailable() {
+        StyleProfile rawWithSticker = new StyleProfile(
+                20,
+                302L,
+                List.of("😂"),
+                List.of("👍"),
+                new StyleMetrics(1.5, 10, 0.8, 0.0, 0.05, 0.2, 0.1),
+                List.of(
+                        new StyleCandidateSnippet(
+                                "s_sticker",
+                                "reaction_or_short",
+                                List.of(
+                                        new StyleCandidateMessage(301L, "peer", 1_764_320_000L, "send a meme", null, null, null, List.of()),
+                                        new StyleCandidateMessage(302L, "owner", 1_764_320_010L, "", null, "sticker", "😂", List.of()))),
+                        new StyleCandidateSnippet(
+                                "s_mixed",
+                                "reply",
+                                List.of(
+                                        new StyleCandidateMessage(401L, "peer", 1_764_320_100L, "down?", null, null, null, List.of()),
+                                        new StyleCandidateMessage(402L, "owner", 1_764_320_110L, "bet", null, null, null, List.of()),
+                                        new StyleCandidateMessage(403L, "owner", 1_764_320_112L, "", null, "sticker", "🔥", List.of())))));
+
+        String llmJson = """
+                {
+                  "pragmatic_notes": ["Drops stickers for punchlines"],
+                  "excerpts": [
+                    { "snippet_id": "s_sticker", "msg_ids": [301, 302], "slot": "concise_or_reaction", "why": "sticker reply", "preview": "😂" },
+                    { "snippet_id": "s_mixed", "msg_ids": [401, 402, 403], "slot": "multi_bubble_reply", "why": "text + sticker", "preview": "bet" }
+                  ]
+                }
+                """;
+
+        CuratedStyleProfile withoutSticker = StyleProfileCuratorService
+                .validateAndReconstruct(llmJson, rawWithSticker, 8, Set.of("read_chat", "send_message"), JSON_MAPPER)
+                .orElseThrow();
+        assertThat(withoutSticker.excerpts())
+                .extracting(CuratedStyleExcerpt::snippetId)
+                .containsExactly("s_mixed");
+
+        CuratedStyleProfile withSticker = StyleProfileCuratorService
+                .validateAndReconstruct(
+                        llmJson,
+                        rawWithSticker,
+                        8,
+                        Set.of("read_chat", "send_message", "send_sticker"),
+                        JSON_MAPPER)
+                .orElseThrow();
+        assertThat(withSticker.excerpts())
+                .extracting(CuratedStyleExcerpt::snippetId)
+                .containsExactly("s_sticker", "s_mixed");
+    }
+
+    @Test
+    void updatesPersistedProfileWithValidationPinSemanticsSelectiveEvictionAndDeletesCleanly() throws Exception {
+        long chatId = 7004L;
+        ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
+        StyleProfileCuratorService curator = new StyleProfileCuratorService(
+                repo,
+                new StubRoClient(sampleRawProfile(30, 106L), new AtomicInteger()),
+                llmRouter,
+                catalogProvider,
+                sessionStore,
+                JSON_MAPPER,
+                clock);
+
+        // Missing profile rejected with IllegalArgumentException.
+        assertThatThrownBy(() -> curator.updatePersistedProfile(chatId, List.of("x"), null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> curator.updatePersistedProfile(0L, List.of("x"), null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        CuratedStyleProfile initialCurated = new CuratedStyleProfile(
+                List.of("Old note 1", "Old note 2"),
+                List.of(
+                        new CuratedStyleExcerpt(
+                                "s1",
+                                "multi_bubble_reply",
+                                "read-only rationale s1",
+                                List.of(
+                                        new StyleCandidateMessage(101L, "peer", 1_764_320_000L, "you coming?", null, null, null, List.of()),
+                                        new StyleCandidateMessage(102L, "owner", 1_764_320_010L, "tehcnically yes lol", null, null, null, List.of()),
+                                        new StyleCandidateMessage(103L, "owner", 1_764_320_012L, "wbu??", null, null, null, List.of()))),
+                        new CuratedStyleExcerpt(
+                                "s2",
+                                "quote_reply",
+                                "read-only rationale s2",
+                                List.of(
+                                        new StyleCandidateMessage(201L, "peer", 1_764_321_000L, "bring snacks", null, null, null, List.of()),
+                                        new StyleCandidateMessage(202L, "owner", 1_764_321_015L, "already packed", 201L, null, null, List.of(new MessageReaction("🔥", 2, false)))))),
+                List.of("😂"),
+                List.of("🔥"));
+        repo.upsert(new ChatStyleProfile(
+                chatId,
+                JSON_MAPPER.writeValueAsString(initialCurated),
+                JSON_MAPPER.writeValueAsString(new StyleMetrics(2.2, 18, 0.88, 0.04, 0.08, 0.02, 0.19)),
+                "ready",
+                30,
+                202L,
+                "curator-teacher",
+                clock.instant(),
+                false,
+                clock.instant()));
+
+        // Validation rejections on PUT.
+        assertThatThrownBy(() -> curator.updatePersistedProfile(chatId, null, null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> curator.updatePersistedProfile(chatId, null, List.of(), null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> curator.updatePersistedProfile(
+                        chatId, null, List.of(new ExcerptSelection("unknown", List.of(101L))), null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> curator.updatePersistedProfile(
+                        chatId,
+                        null,
+                        List.of(
+                                new ExcerptSelection("s1", List.of(101L, 102L)),
+                                new ExcerptSelection("s1", List.of(102L))),
+                        null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> curator.updatePersistedProfile(
+                        chatId, null, List.of(new ExcerptSelection("s1", List.of(101L, 999L))), null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> curator.updatePersistedProfile(
+                        chatId, null, List.of(new ExcerptSelection("s1", List.of(101L))), null))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // Pure pinned-only toggle MUST NOT evict active CacheSession!
+        sessionStore.put(dummySession(chatId, friendPolicy));
+        ChatStyleProfile pinOnly = curator.updatePersistedProfile(chatId, null, null, true);
+        assertThat(pinOnly.pinned()).isTrue();
+        assertThat(sessionStore.peek(chatId)).isPresent();
+
+        // Explicit unpin + content edit: respects explicit pinned=false, caps manual notes at 8 (trimmed/deduped),
+        // reorders s2 before s1, trims bubble 103 from s1 while keeping chronological order and read-only slot/why,
+        // and evicts active CacheSession immediately.
+        clock.advance(Duration.ofMinutes(5));
+        List<String> rawManualNotes = List.of(
+                "  - Keeps lowercase  ",
+                "",
+                "   ",
+                "keeps lowercase",
+                "* Note 2",
+                "Note 3",
+                "Note 4",
+                "Note 5",
+                "Note 6",
+                "Note 7",
+                "Note 8",
+                "Note 9 should be capped");
+        ChatStyleProfile editedUnpinned = curator.updatePersistedProfile(
+                chatId,
+                rawManualNotes,
+                List.of(
+                        new ExcerptSelection("s2", List.of(202L, 201L)),
+                        new ExcerptSelection("s1", List.of(101L, 102L))),
+                false);
+        assertThat(editedUnpinned.pinned()).isFalse();
+        assertThat(sessionStore.peek(chatId)).isEmpty();
+
+        CuratedStyleProfile parsedAfterEdit = JSON_MAPPER.readValue(
+                editedUnpinned.curatedJson(), CuratedStyleProfile.class);
+        assertThat(parsedAfterEdit.pragmaticNotes()).containsExactly(
+                "Keeps lowercase", "Note 2", "Note 3", "Note 4", "Note 5", "Note 6", "Note 7", "Note 8");
+        assertThat(parsedAfterEdit.excerpts()).hasSize(2);
+        assertThat(parsedAfterEdit.excerpts().get(0).snippetId()).isEqualTo("s2");
+        assertThat(parsedAfterEdit.excerpts().get(0).slot()).isEqualTo("quote_reply");
+        assertThat(parsedAfterEdit.excerpts().get(0).why()).isEqualTo("read-only rationale s2");
+        // Chronological order preserved (201 before 202 even though caller passed [202, 201]).
+        assertThat(parsedAfterEdit.excerpts().get(0).messages())
+                .extracting(StyleCandidateMessage::msgId)
+                .containsExactly(201L, 202L);
+        assertThat(parsedAfterEdit.excerpts().get(1).snippetId()).isEqualTo("s1");
+        assertThat(parsedAfterEdit.excerpts().get(1).messages())
+                .extracting(StyleCandidateMessage::msgId)
+                .containsExactly(101L, 102L);
+
+        // Omitting pinned when content changes auto-sets pinned=true and evicts CacheSession.
+        sessionStore.put(dummySession(chatId, friendPolicy));
+        clock.advance(Duration.ofMinutes(1));
+        ChatStyleProfile autoPinned = curator.updatePersistedProfile(
+                chatId,
+                List.of("Updated note only"),
+                null,
+                null);
+        assertThat(autoPinned.pinned()).isTrue();
+        assertThat(sessionStore.peek(chatId)).isEmpty();
+
+        // DELETE removes row (clearing pinned) and evicts active CacheSession only when row existed.
+        sessionStore.put(dummySession(chatId, friendPolicy));
+        assertThat(curator.deletePersistedProfile(chatId)).isTrue();
+        assertThat(repo.findByChatId(chatId)).isEmpty();
+        assertThat(sessionStore.peek(chatId)).isEmpty();
+
+        // Idempotent second DELETE returns false and does not evict an unrelated active session.
+        sessionStore.put(dummySession(chatId, friendPolicy));
+        assertThat(curator.deletePersistedProfile(chatId)).isFalse();
+        assertThat(sessionStore.peek(chatId)).isPresent();
+    }
+
     private static PolicyCatalog withCuratorModel(PolicyCatalog source, String model) {
         PolicyCatalog.Defaults.StyleCurator next = new PolicyCatalog.Defaults.StyleCurator(
                 model,
@@ -414,7 +720,8 @@ class StyleProfileCuratorServiceTest {
                 1800,
                 8,
                 25,
-                Duration.ofDays(14));
+                Duration.ofDays(14),
+                source.defaults().styleCurator().instructions());
         return new PolicyCatalog(
                 source.defaults().withStyleCurator(next),
                 source.toolpacks(),

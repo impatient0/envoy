@@ -440,6 +440,9 @@ public final class PolicyLoader {
         Duration refreshInterval = sc.refreshInterval() != null
                 ? DurationParser.parseNonNegative(sc.refreshInterval(), "defaults.style_curator.refresh_interval")
                 : PolicyCatalog.Defaults.StyleCurator.DEFAULT_REFRESH_INTERVAL;
+        List<String> instructions = sc.instructions() == null
+                ? List.of()
+                : normalizeStringList(sc.instructions(), "defaults.style_curator.instructions");
         return new PolicyCatalog.Defaults.StyleCurator(
                 model,
                 reasoningEffort,
@@ -448,7 +451,8 @@ public final class PolicyLoader {
                 maxPromptGapSec,
                 targetExcerpts,
                 refreshMinNewTurns,
-                refreshInterval);
+                refreshInterval,
+                instructions);
     }
 
     private Map<String, List<String>> buildToolpacks(Map<String, PoliciesConfigYaml.ToolpackYaml> rawToolpacks) {

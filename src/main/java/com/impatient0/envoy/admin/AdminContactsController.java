@@ -258,17 +258,64 @@ public class AdminContactsController {
         return ResponseEntity.accepted().body(buildStyleProfileResponse(chatId));
     }
 
+    /**
+     * Applies an operator partial update (notes, excerpt selection/reordering/trimming, or pin state)
+     * to a persisted curated style profile for {@code chatId} (Slice S4a).
+     */
+    @PutMapping("/{chatId}/style-profile")
+    public ContactStyleProfileResponse updateContactStyleProfile(
+            @PathVariable("chatId") long chatId,
+            @RequestBody(required = false) StyleProfileUpdateRequest request) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        if (styleProfileCuratorService == null) {
+            throw new IllegalStateException("StyleProfileCuratorService is not configured");
+        }
+        if (request == null || (request.pragmaticNotes() == null
+                && request.excerpts() == null
+                && request.pinned() == null)) {
+            throw new IllegalArgumentException(
+                    "At least one of pragmatic_notes, excerpts, or pinned must be provided");
+        }
+        ChatStyleProfile updated = styleProfileCuratorService.updatePersistedProfile(
+                chatId, request.pragmaticNotes(), request.excerpts(), request.pinned());
+        return updated == null
+                ? buildStyleProfileResponse(chatId)
+                : toStyleProfileResponse(chatId, updated);
+    }
+
+    /**
+     * Deletes the persisted curated style profile for {@code chatId} (clearing {@code pinned})
+     * and immediately evicts any active {@code CacheSession} if a row existed (Slice S4a).
+     */
+    @DeleteMapping("/{chatId}/style-profile")
+    public ContactStyleProfileResponse deleteContactStyleProfile(@PathVariable("chatId") long chatId) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        if (styleProfileCuratorService == null) {
+            throw new IllegalStateException("StyleProfileCuratorService is not configured");
+        }
+        styleProfileCuratorService.deletePersistedProfile(chatId);
+        return emptyStyleProfileResponse(chatId);
+    }
+
     private ContactStyleProfileResponse buildStyleProfileResponse(long chatId) {
         if (styleProfileRepository == null) {
-            return new ContactStyleProfileResponse(
-                    chatId, false, "none", null, null, 0, null, null, null, false, null);
+            return emptyStyleProfileResponse(chatId);
         }
         Optional<ChatStyleProfile> rowOpt = styleProfileRepository.findByChatId(chatId);
         if (rowOpt.isEmpty()) {
-            return new ContactStyleProfileResponse(
-                    chatId, false, "none", null, null, 0, null, null, null, false, null);
+            return emptyStyleProfileResponse(chatId);
         }
-        ChatStyleProfile row = rowOpt.get();
+        return toStyleProfileResponse(chatId, rowOpt.get());
+    }
+
+    private ContactStyleProfileResponse toStyleProfileResponse(long chatId, ChatStyleProfile row) {
+        if (row == null) {
+            return emptyStyleProfileResponse(chatId);
+        }
         CuratedStyleProfile curated = parseJsonSafely(row.curatedJson(), CuratedStyleProfile.class);
         StyleMetrics metrics = parseJsonSafely(row.metricsJson(), StyleMetrics.class);
         boolean available = curated != null && !curated.excerpts().isEmpty();
@@ -284,6 +331,11 @@ public class AdminContactsController {
                 row.curatedAt(),
                 row.pinned(),
                 row.updatedAt());
+    }
+
+    private static ContactStyleProfileResponse emptyStyleProfileResponse(long chatId) {
+        return new ContactStyleProfileResponse(
+                chatId, false, "none", null, null, 0, null, null, null, false, null);
     }
 
     private <T> T parseJsonSafely(String raw, Class<T> type) {
@@ -393,6 +445,11 @@ public class AdminContactsController {
             @JsonProperty("chat_id") long chatId,
             @JsonProperty("available") boolean available,
             @JsonProperty("snapshot") LastPromptSnapshot snapshot) {}
+
+    public record StyleProfileUpdateRequest(
+            @JsonProperty("pragmatic_notes") List<String> pragmaticNotes,
+            @JsonProperty("excerpts") List<StyleProfileCuratorService.ExcerptSelection> excerpts,
+            @JsonProperty("pinned") Boolean pinned) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ContactStyleProfileResponse(

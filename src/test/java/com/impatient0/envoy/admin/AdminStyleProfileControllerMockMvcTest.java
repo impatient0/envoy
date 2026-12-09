@@ -5,8 +5,10 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -24,6 +26,7 @@ import com.impatient0.envoy.runner.LastPromptSnapshotStore;
 import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationOutcome;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationResult;
+import com.impatient0.envoy.runner.StyleProfileCuratorService.ExcerptSelection;
 import com.impatient0.envoy.state.ChatStyleProfile;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettings;
@@ -44,6 +47,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -219,5 +223,74 @@ class AdminStyleProfileControllerMockMvcTest {
         mockMvc.perform(post("/admin/api/contacts/0/style-profile/refresh")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
                 .andExpect(status().isBadRequest());
+
+        // PUT /style-profile auth, validation, and delegation.
+        mockMvc.perform(put("/admin/api/contacts/101/style-profile")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pinned\":true}"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(put("/admin/api/contacts/0/style-profile")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pinned\":true}"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(put("/admin/api/contacts/101/style-profile")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest());
+
+        ChatStyleProfile updatedRow = new ChatStyleProfile(
+                101L,
+                readyRow.curatedJson(),
+                readyRow.metricsJson(),
+                "ready",
+                45,
+                11L,
+                readyRow.curatedModel(),
+                readyRow.curatedAt(),
+                true,
+                NOW);
+        when(styleProfileCuratorService.updatePersistedProfile(
+                        eq(101L),
+                        eq(List.of("Updated note")),
+                        eq(List.of(new ExcerptSelection("s1", List.of(10L, 11L)))),
+                        eq(true)))
+                .thenReturn(updatedRow);
+
+        mockMvc.perform(put("/admin/api/contacts/101/style-profile")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "pragmatic_notes": ["Updated note"],
+                                  "excerpts": [{"snippet_id": "s1", "msg_ids": [10, 11]}],
+                                  "pinned": true
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_id").value(101))
+                .andExpect(jsonPath("$.available").value(true))
+                .andExpect(jsonPath("$.pinned").value(true));
+
+        // DELETE /style-profile auth, validation, and empty response.
+        mockMvc.perform(delete("/admin/api/contacts/101/style-profile"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(delete("/admin/api/contacts/0/style-profile")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isBadRequest());
+
+        when(styleProfileCuratorService.deletePersistedProfile(101L)).thenReturn(true);
+        mockMvc.perform(delete("/admin/api/contacts/101/style-profile")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_id").value(101))
+                .andExpect(jsonPath("$.available").value(false))
+                .andExpect(jsonPath("$.status").value("none"))
+                .andExpect(jsonPath("$.pinned").value(false));
+        verify(styleProfileCuratorService).deletePersistedProfile(101L);
     }
 }

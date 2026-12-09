@@ -10,9 +10,20 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.impatient0.envoy.llm.LlmMessage;
+import com.impatient0.envoy.mcp.MessageReaction;
+import com.impatient0.envoy.mcp.StyleCandidateMessage;
+import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyMode;
+import com.impatient0.envoy.policy.PolicyResolver;
+import com.impatient0.envoy.runner.CacheSession;
+import com.impatient0.envoy.runner.CacheSessionStore;
+import com.impatient0.envoy.state.ChatStyleProfile;
+import com.impatient0.envoy.state.ChatStyleProfileRepository;
+import com.impatient0.envoy.state.CuratedStyleExcerpt;
+import com.impatient0.envoy.state.CuratedStyleProfile;
 import com.impatient0.envoy.state.PolicyOverride;
 import com.impatient0.envoy.state.PolicyOverrideRepository;
 import com.impatient0.envoy.state.ShadowDraft;
@@ -21,6 +32,8 @@ import jakarta.servlet.http.Cookie;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -34,6 +47,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import tools.jackson.databind.json.JsonMapper;
 
 // Close the Spring context and HikariDataSource before JUnit deletes @TempDir so SQLite
 // WAL/SHM file handles (ADR 0002) are released deterministically prior to directory cleanup.
@@ -76,6 +90,18 @@ class AdminRestApiIntegrationTest {
 
     @Autowired
     private ShadowDraftRepository shadowDraftRepository;
+
+    @Autowired
+    private ChatStyleProfileRepository chatStyleProfileRepository;
+
+    @Autowired
+    private CacheSessionStore cacheSessionStore;
+
+    @Autowired
+    private PolicyResolver policyResolver;
+
+    @Autowired
+    private JsonMapper jsonMapper;
 
     @Test
     void endToEndCookieWorkflowContactsPoliciesQuarantineReloadAndExport() throws Exception {
@@ -342,6 +368,121 @@ class AdminRestApiIntegrationTest {
                         .content("{\"chat_ids\":[]}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.chat_ids").isEmpty());
+    }
+
+    @Test
+    void styleProfilePutDeleteAndDefaultsInstructionsOverrideWorkEndToEnd() throws Exception {
+        long chatId = 5509L;
+        Instant now = Instant.parse("2026-12-09T12:00:00Z");
+        CuratedStyleProfile initial = new CuratedStyleProfile(
+                List.of("Keeps replies lowercase", "Splits into 2 bubbles"),
+                List.of(
+                        new CuratedStyleExcerpt(
+                                "s1",
+                                "multi_bubble_reply",
+                                "two-bubble cadence",
+                                List.of(
+                                        new StyleCandidateMessage(10L, "peer", 1_764_320_000L, "coffee?", null, null, null, List.of()),
+                                        new StyleCandidateMessage(11L, "owner", 1_764_320_010L, "yeah", null, null, null, List.of()),
+                                        new StyleCandidateMessage(12L, "owner", 1_764_320_012L, "at 5?", null, null, null, List.of()))),
+                        new CuratedStyleExcerpt(
+                                "s2",
+                                "quote_reply",
+                                "quote reply habit",
+                                List.of(
+                                        new StyleCandidateMessage(20L, "peer", 1_764_321_000L, "location?", null, null, null, List.of()),
+                                        new StyleCandidateMessage(21L, "owner", 1_764_321_010L, "cafe blu", 20L, null, null, List.of(new MessageReaction("👍", 1, false)))))),
+                List.of("😂"),
+                List.of("👍"));
+        chatStyleProfileRepository.upsert(new ChatStyleProfile(
+                chatId,
+                jsonMapper.writeValueAsString(initial),
+                jsonMapper.writeValueAsString(new StyleMetrics(2.0, 14, 0.9, 0.0, 0.05, 0.0, 0.12)),
+                "ready",
+                25,
+                21L,
+                "curator-model",
+                now,
+                false,
+                now));
+
+        var policy = policyResolver.resolve(chatId, List.of("friend"));
+        CacheSession session = new CacheSession(
+                chatId,
+                "sess-" + chatId,
+                "sticky-" + chatId,
+                CacheSession.SessionFingerprint.of(policy, List.of()),
+                null,
+                "b1",
+                "b2",
+                1L,
+                21L,
+                1_764_321_010L,
+                Map.of(),
+                List.of(LlmMessage.userText("hi")),
+                now);
+
+        // 1. Pure pin toggle updates pinned=true WITHOUT evicting CacheSession.
+        cacheSessionStore.put(session);
+        mockMvc.perform(put("/admin/api/contacts/" + chatId + "/style-profile")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pinned\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pinned").value(true))
+                .andExpect(jsonPath("$.curated.excerpts.length()").value(2));
+        assertThat(cacheSessionStore.peek(chatId)).isPresent();
+
+        // 2. Partial PUT editing notes, reordering excerpts, and trimming bubble 12 from s1 evicts CacheSession.
+        mockMvc.perform(put("/admin/api/contacts/" + chatId + "/style-profile")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "pragmatic_notes": ["  - Edited note 1 ", "edited note 1", "Edited note 2"],
+                                  "excerpts": [
+                                    {"snippet_id": "s2", "msg_ids": [20, 21]},
+                                    {"snippet_id": "s1", "msg_ids": [10, 11]}
+                                  ]
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pinned").value(true))
+                .andExpect(jsonPath("$.curated.pragmatic_notes[0]").value("Edited note 1"))
+                .andExpect(jsonPath("$.curated.pragmatic_notes[1]").value("Edited note 2"))
+                .andExpect(jsonPath("$.curated.excerpts[0].snippet_id").value("s2"))
+                .andExpect(jsonPath("$.curated.excerpts[1].snippet_id").value("s1"))
+                .andExpect(jsonPath("$.curated.excerpts[1].messages.length()").value(2))
+                .andExpect(jsonPath("$.curated.excerpts[1].why").value("two-bubble cadence"));
+        assertThat(cacheSessionStore.peek(chatId)).isEmpty();
+
+        // 3. Invalid msg_id returns 400 Bad Request.
+        mockMvc.perform(put("/admin/api/contacts/" + chatId + "/style-profile")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"excerpts\":[{\"snippet_id\":\"s1\",\"msg_ids\":[10,999]}]}"))
+                .andExpect(status().isBadRequest());
+
+        // 4. DELETE resets row and evicts active CacheSession.
+        cacheSessionStore.put(session);
+        mockMvc.perform(delete("/admin/api/contacts/" + chatId + "/style-profile")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_id").value(chatId))
+                .andExpect(jsonPath("$.available").value(false))
+                .andExpect(jsonPath("$.status").value("none"))
+                .andExpect(jsonPath("$.pinned").value(false));
+        assertThat(chatStyleProfileRepository.findByChatId(chatId)).isEmpty();
+        assertThat(cacheSessionStore.peek(chatId)).isEmpty();
+
+        // 5. PATCH /admin/api/policies/defaults/global updates style_curator.instructions cleanly.
+        mockMvc.perform(patch("/admin/api/policies/defaults/global")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"style_curator.instructions\":[\"Focus on dry humor\",\"Never quote metrics\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fields[?(@.field_path=='style_curator.instructions')].overridden")
+                        .value(hasItem(true)));
     }
 
     private static String extractCookieValue(String setCookieHeader) {
