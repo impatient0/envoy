@@ -1395,6 +1395,54 @@ class LiveContactServiceTest {
         }
     }
 
+    @Test
+    void contactMessagesPageSerializesHumanTakeoverUntilAndOmitsNull() throws Exception {
+        long fuseUntil = T0.plusSeconds(5).getEpochSecond();
+        TgCadenceReadOnlyOperations ro = new TgCadenceReadOnlyOperations() {
+            @Override
+            public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                return new ReadChatResponse(
+                        chatId, "Peer", "peer", "online", null, false, 1,
+                        chatId == 922L, T0.getEpochSecond(), null, null, List.of(), false, null, null,
+                        false, null, false, "idle", null,
+                        chatId == 922L ? fuseUntil : null);
+            }
+        };
+
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
+            LiveContactService service = newService(coordinator, null, null, ro, null);
+
+            LiveContactService.ContactMessagesPage activePage =
+                    service.getContactMessages(922L, null, null, null);
+            assertThat(activePage.humanActiveInChatRecently()).isTrue();
+            assertThat(activePage.humanTakeoverUntil()).isEqualTo(fuseUntil);
+            var activeJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(activePage));
+            assertThat(activeJson.path("human_takeover_until").asLong()).isEqualTo(fuseUntil);
+
+            LiveContactService.ContactMessagesPage nullPage =
+                    service.getContactMessages(923L, null, null, null);
+            assertThat(nullPage.humanActiveInChatRecently()).isFalse();
+            assertThat(nullPage.humanTakeoverUntil()).isNull();
+            var nullJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(nullPage));
+            assertThat(nullJson.has("human_takeover_until")).isFalse();
+
+            // Backward-compatible 14-arg constructor defaults humanTakeoverUntil to null.
+            LiveContactService.ContactMessagesPage legacyConstructed =
+                    new LiveContactService.ContactMessagesPage(
+                            924L, "Legacy", "legacy", 0, false, null, false, null,
+                            false, null, null, null, null, List.of());
+            assertThat(legacyConstructed.humanTakeoverUntil()).isNull();
+            var legacyJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(legacyConstructed));
+            assertThat(legacyJson.has("human_takeover_until")).isFalse();
+        }
+    }
+
     private LiveContactService newService(
             DialogActorCoordinator coordinator,
             IncomingBurstSettler settler,
