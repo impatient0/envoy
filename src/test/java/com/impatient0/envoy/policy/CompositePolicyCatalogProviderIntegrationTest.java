@@ -608,6 +608,39 @@ class CompositePolicyCatalogProviderIntegrationTest {
         assertThat(afterQuarantine.takeoverCooldownFor("draft")).isEqualTo(Duration.ofMinutes(4));
     }
 
+    @Test
+    void overridesAndResetsStyleCuratorInstructionsInDefaultsScope() {
+        List<String> baselineInstructions = compositeProvider.current().defaults().styleCurator().instructions();
+        assertThat(baselineInstructions).isNotEmpty();
+
+        overrideService.patchScope(
+                ScopeType.DEFAULTS,
+                "global",
+                Map.of(
+                        "style_curator.instructions",
+                        JSON_MAPPER.createArrayNode()
+                                .add("Prefer multi-bubble comedic timing")
+                                .add("Never echo raw percentages")),
+                "admin");
+
+        assertThat(compositeProvider.current().defaults().styleCurator().instructions())
+                .containsExactly("Prefer multi-bubble comedic timing", "Never echo raw percentages");
+
+        String exportedYaml = compositeProvider.exportEffectiveYaml();
+        PolicyCatalog exported = policyLoader.loadYaml(exportedYaml);
+        assertThat(exported.defaults().styleCurator().instructions())
+                .containsExactly("Prefer multi-bubble comedic timing", "Never echo raw percentages");
+
+        ScopeProvenance defaultsProv = overrideService.inspectAll().defaults();
+        FieldProvenance instrProv = findField(defaultsProv.fields(), "style_curator.instructions");
+        assertThat(instrProv.overridden()).isTrue();
+        assertThat(instrProv.sourceTier()).isEqualTo(SourceTier.SQLITE_OVERRIDE);
+
+        overrideService.resetField(ScopeType.DEFAULTS, "global", "style_curator.instructions");
+        assertThat(compositeProvider.current().defaults().styleCurator().instructions())
+                .isEqualTo(baselineInstructions);
+    }
+
     private static FieldProvenance findField(List<FieldProvenance> fields, String path) {
         return fields.stream()
                 .filter(f -> f.fieldPath().equals(path))

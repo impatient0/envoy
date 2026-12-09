@@ -280,14 +280,14 @@ public final class PromptAssembler {
         spans.add(new TextSpan(modeLine, modeSrc.sourceId()));
 
         // ADR 0012 §1, §3.4: unified Block 2 style renderer (curated or mechanical v1.7 fallback),
-        // omitting unactionable sticker habits whenever send_sticker is absent from the shaped toolpack.
-        boolean hasStickerTool = activeToolNames != null && activeToolNames.contains("send_sticker");
+        // gating unactionable sticker and reaction habits directly from activeToolNames.
+        Set<String> activeTools = toToolNameSet(activeToolNames);
         StringBuilder styleSb = new StringBuilder();
         styleSb.append("## Owner's Writing Style in This Chat (Imitate This Voice)\n");
         OriginSource styleSrc;
         if (resolvedStyleProfile != null) {
             styleSrc = resolvedStyleProfile.curated() ? SRC_CURATED_STYLE_PROFILE : SRC_STYLE_PROFILE;
-            renderUnifiedStyleSection(styleSb, resolvedStyleProfile, hasStickerTool);
+            renderUnifiedStyleSection(styleSb, resolvedStyleProfile, activeTools);
         } else if (!policy.coldStartVoiceNotes().isEmpty()) {
             styleSrc = toOriginSource(effectiveOrigins.fieldOrigins().get("cold_start_voice_notes"), policy);
             styleSb.append("(No prior owner sample turns available; cold-start fallback voice notes:)\n");
@@ -843,24 +843,45 @@ public final class PromptAssembler {
             "quote_reply",
             "concise_or_reaction");
 
+    private static final Map<String, Pattern> CAPABILITY_NOTE_GUARDS = Map.of(
+            "send_sticker", Pattern.compile("\\bstickers?\\b", Pattern.CASE_INSENSITIVE),
+            "send_reaction", Pattern.compile("\\b(?:reactions?|reacts?|reacting|reacted)\\b", Pattern.CASE_INSENSITIVE));
+
+    private static Set<String> toToolNameSet(Collection<String> activeToolNames) {
+        if (activeToolNames == null || activeToolNames.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> set = new java.util.HashSet<>(activeToolNames.size());
+        for (String name : activeToolNames) {
+            if (name != null && !name.isBlank()) {
+                set.add(name.strip());
+            }
+        }
+        return Set.copyOf(set);
+    }
+
     private static void renderUnifiedStyleSection(
-            StringBuilder styleSb, ResolvedStyleProfile style, boolean hasStickerTool) {
-        // (a) 1-line factual baseline formatted from StyleMetrics (omitting sticker habits when !hasStickerTool).
+            StringBuilder styleSb, ResolvedStyleProfile style, Set<String> activeTools) {
+        boolean hasStickerTool = activeTools.contains("send_sticker");
+        boolean hasReactionTool = activeTools.contains("send_reaction");
+
+        // (a) 1-line factual baseline formatted from StyleMetrics (gating sticker/reaction stats on active tools).
         StyleMetrics metrics = style.metrics();
         if (metrics != null) {
-            styleSb.append(formatMetricsBaselineLine(style.sampleSizeTurns(), metrics, hasStickerTool)).append('\n');
+            styleSb.append(formatMetricsBaselineLine(
+                    style.sampleSizeTurns(), metrics, hasStickerTool, hasReactionTool)).append('\n');
         } else {
             styleSb.append("Sampled authentic owner turns: ").append(style.sampleSizeTurns()).append('\n');
         }
-        if (!style.topReactions().isEmpty()) {
+        if (hasReactionTool && !style.topReactions().isEmpty()) {
             styleSb.append("Top reactions: ").append(String.join(" ", style.topReactions())).append('\n');
         }
         if (!style.topEmojis().isEmpty()) {
             styleSb.append("Top emojis: ").append(String.join(" ", style.topEmojis())).append('\n');
         }
 
-        // (b) Curated pragmatic_notes bullets (when present), filtering unactionable sticker habits.
-        List<String> filteredNotes = filterPragmaticNotes(style.pragmaticNotes(), hasStickerTool);
+        // (b) Curated pragmatic_notes bullets (when present), filtering unactionable capability habits.
+        List<String> filteredNotes = filterPragmaticNotes(style.pragmaticNotes(), activeTools);
         if (!filteredNotes.isEmpty()) {
             styleSb.append("Voice & pragmatic notes:\n");
             for (String note : filteredNotes) {
@@ -884,7 +905,7 @@ public final class PromptAssembler {
     }
 
     static String formatMetricsBaselineLine(
-            int sampleSizeTurns, StyleMetrics m, boolean hasStickerTool) {
+            int sampleSizeTurns, StyleMetrics m, boolean hasStickerTool, boolean hasReactionTool) {
         StringBuilder sb = new StringBuilder();
         sb.append(String.format(
                 Locale.ROOT,
@@ -898,7 +919,10 @@ public final class PromptAssembler {
         if (hasStickerTool) {
             sb.append(String.format(Locale.ROOT, ", %d%% stickers", Math.round(m.stickerShare() * 100.0)));
         }
-        sb.append(String.format(Locale.ROOT, ", %d%% reaction rate.", Math.round(m.reactionRate() * 100.0)));
+        if (hasReactionTool) {
+            sb.append(String.format(Locale.ROOT, ", %d%% reaction rate", Math.round(m.reactionRate() * 100.0)));
+        }
+        sb.append('.');
         return sb.toString();
     }
 
@@ -961,21 +985,28 @@ public final class PromptAssembler {
         }
     }
 
-    private static List<String> filterPragmaticNotes(List<String> notes, boolean hasStickerTool) {
+    static List<String> filterPragmaticNotes(List<String> notes, Set<String> activeTools) {
         if (notes == null || notes.isEmpty()) {
             return List.of();
         }
+        Set<String> tools = activeTools == null ? Set.of() : activeTools;
         List<String> filtered = new ArrayList<>();
         for (String raw : notes) {
             if (raw == null || raw.isBlank()) {
                 continue;
             }
             String trimmed = raw.strip();
-            // ADR 0012 §1: omit unactionable sticker notes whenever send_sticker is absent from the shaped toolpack.
-            if (!hasStickerTool && trimmed.toLowerCase(Locale.ROOT).contains("sticker")) {
-                continue;
+            // ADR 0012 §1, §3: omit capability-specific pragmatic notes unless the governing tool is active.
+            boolean blocked = false;
+            for (Map.Entry<String, Pattern> guard : CAPABILITY_NOTE_GUARDS.entrySet()) {
+                if (!tools.contains(guard.getKey()) && guard.getValue().matcher(trimmed).find()) {
+                    blocked = true;
+                    break;
+                }
             }
-            filtered.add(trimmed);
+            if (!blocked) {
+                filtered.add(trimmed);
+            }
         }
         return filtered;
     }

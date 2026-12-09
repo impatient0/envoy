@@ -16,16 +16,21 @@ import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.state.ChatStyleProfile;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.CuratedStyleExcerpt;
 import com.impatient0.envoy.state.CuratedStyleProfile;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -39,6 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.io.ClassPathResource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -56,34 +62,40 @@ public class StyleProfileCuratorService {
     private static final Logger log = LoggerFactory.getLogger(StyleProfileCuratorService.class);
     private static final int CURATOR_MAX_OUTPUT_TOKENS = 2048;
     private static final int MAX_PRAGMATIC_NOTES = 5;
+    static final int MAX_MANUAL_PRAGMATIC_NOTES = 8;
+    private static final String CONTRACT_RESOURCE = "prompts/style-curator-contract.md";
+    private static final String DEFAULT_INSTRUCTIONS_RESOURCE = "prompts/style-curator-instructions.md";
     private static final Set<String> KNOWN_SLOTS = Set.of(
             "multi_bubble_reply",
             "owner_opener",
             "quote_reply",
             "concise_or_reaction");
 
-    private static final String SYSTEM_PROMPT = """
-            You are Envoy's offline Style Curator. Analyze ONLY the owner's ("role": "owner") authentic writing voice in this Telegram DM chat from the supplied numeric metrics and numbered candidate snippets.
-            Return ONLY a valid JSON object (no markdown fences, no prose outside JSON) with this exact shape:
-            {
-              "pragmatic_notes": [
-                "3 to 5 concise bullets capturing genuine pragmatic voice habits: code-switching, bubble-splitting rhythm, casing/punctuation, humor/teasing cadence, quote-reply triggers. Do NOT invent biographical facts."
-              ],
-              "excerpts": [
-                {
-                  "snippet_id": "exact snippet_id from candidates",
-                  "msg_ids": [101, 102],
-                  "slot": "multi_bubble_reply | owner_opener | quote_reply | concise_or_reaction",
-                  "why": "brief 1-line rationale",
-                  "preview": "short verbatim preview from the selected messages"
-                }
-              ]
-            }
-            Rules:
-            - Select up to target_excerpts diverse, high-signal exchanges across the four slots.
-            - Every msg_id in msg_ids MUST belong strictly to the cited snippet_id in candidates.
-            - Never invent or mix msg_ids across snippets.
-            - Include the preceding peer prompt msg_id(s) when selecting a reply or quote_reply excerpt.""";
+    private static final List<CapabilitySpec> OUTBOUND_CAPABILITIES = List.of(
+            new CapabilitySpec(
+                    "send_message",
+                    "Text replies, multi-bubble splitting, and quote-replies (`reply_to_msg_id`)",
+                    "Do not advise text replies, multi-bubble splitting, or quote-reply habits."),
+            new CapabilitySpec(
+                    "send_reaction",
+                    "Single-emoji reactions to messages",
+                    "Do not mention emoji reaction habits in `pragmatic_notes` or select reaction-only examples."),
+            new CapabilitySpec(
+                    "send_sticker",
+                    "Sending Telegram stickers",
+                    "Do not mention sticker habits in `pragmatic_notes` or select sticker-only owner turns."),
+            new CapabilitySpec(
+                    "edit_message",
+                    "Editing Envoy's own recent sent messages",
+                    null),
+            new CapabilitySpec(
+                    "delete_message",
+                    "Deleting Envoy's own recent sent messages",
+                    null),
+            new CapabilitySpec(
+                    "mark_as_read",
+                    "Explicitly marking peer messages as read without replying",
+                    null));
 
     private final ChatStyleProfileRepository repository;
     private final TgCadenceReadOnlyOperations tgCadenceReadOnly;
@@ -92,6 +104,8 @@ public class StyleProfileCuratorService {
     private final CacheSessionStore sessionStore;
     private final JsonMapper jsonMapper;
     private final Clock clock;
+    private final String contractPrompt;
+    private final String defaultInstructionsPrompt;
     private final ConcurrentHashMap<Long, InFlightRun> inFlightByChat = new ConcurrentHashMap<>();
 
     public StyleProfileCuratorService(
@@ -102,6 +116,28 @@ public class StyleProfileCuratorService {
             CacheSessionStore sessionStore,
             JsonMapper jsonMapper,
             Clock clock) {
+        this(
+                repository,
+                tgCadenceReadOnly,
+                llmRouter,
+                policyCatalogProvider,
+                sessionStore,
+                jsonMapper,
+                clock,
+                loadClasspathResource(CONTRACT_RESOURCE),
+                loadClasspathResource(DEFAULT_INSTRUCTIONS_RESOURCE));
+    }
+
+    StyleProfileCuratorService(
+            ChatStyleProfileRepository repository,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            LlmRouter llmRouter,
+            PolicyCatalogProvider policyCatalogProvider,
+            CacheSessionStore sessionStore,
+            JsonMapper jsonMapper,
+            Clock clock,
+            String contractPrompt,
+            String defaultInstructionsPrompt) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
         this.tgCadenceReadOnly = tgCadenceReadOnly;
         this.llmRouter = llmRouter;
@@ -110,6 +146,9 @@ public class StyleProfileCuratorService {
         this.sessionStore = sessionStore;
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.contractPrompt = Objects.requireNonNull(contractPrompt, "contractPrompt must not be null").trim();
+        this.defaultInstructionsPrompt = Objects.requireNonNull(
+                defaultInstructionsPrompt, "defaultInstructionsPrompt must not be null").trim();
     }
 
     public boolean isEnabledFor(ResolvedPolicy policy) {
@@ -353,6 +392,9 @@ public class StyleProfileCuratorService {
             return new CurationResult(chatId, CurationOutcome.FAILED, false, ex.getMessage());
         }
 
+        String systemPrompt = buildSystemPrompt(config, policy);
+        Set<String> availableTools = policy == null ? null : resolveToolpackTools(policy);
+
         LlmRequest request = new LlmRequest(
                 chatId,
                 "style-curator-" + chatId,
@@ -360,7 +402,7 @@ public class StyleProfileCuratorService {
                 CacheTtl.FIVE_MINUTES,
                 config.reasoningEffort(),
                 List.of(),
-                List.of(new PromptBlock(SYSTEM_PROMPT, false)),
+                List.of(new PromptBlock(systemPrompt, false)),
                 List.of(LlmMessage.userText(userPayload)),
                 CURATOR_MAX_OUTPUT_TOKENS,
                 config.timeout());
@@ -375,11 +417,18 @@ public class StyleProfileCuratorService {
         }
 
         Optional<CuratedStyleProfile> validated = validateAndReconstruct(
-                rawLlmText, rawProfile, config.targetExcerpts(), jsonMapper);
+                rawLlmText, rawProfile, config.targetExcerpts(), availableTools, jsonMapper);
         if (validated.isEmpty()) {
             log.warn("Style curator produced zero valid excerpts for chat_id={}, failing open", chatId);
             repository.markFailed(chatId, clock.instant());
             return new CurationResult(chatId, CurationOutcome.FAILED, false, "zero valid excerpts");
+        }
+
+        // Prevent a background refresh from overwriting a profile that was pinned while the LLM call ran.
+        if (!run.forceBypassMinTurns().get()
+                && repository.findByChatId(chatId).map(ChatStyleProfile::pinned).orElse(false)) {
+            repository.restoreReadyIfCurated(chatId, clock.instant());
+            return new CurationResult(chatId, CurationOutcome.SKIPPED, false, "pinned while in flight");
         }
 
         String curatedJson;
@@ -461,6 +510,188 @@ public class StyleProfileCuratorService {
     }
 
     /**
+     * Applies an operator partial update to a persisted curated style profile (Slice S4a).
+     *
+     * <p>Validates excerpt removals, reordering, and bubble-level {@code msg_id} trimming strictly
+     * against the existing persisted rows, preserves {@code slot} and {@code why} read-only,
+     * auto-pins when {@code pinned} is omitted and content changed, and immediately evicts
+     * {@link CacheSession} only when {@code pragmatic_notes} or {@code excerpts} actually changed.
+     */
+    public ChatStyleProfile updatePersistedProfile(
+            long chatId,
+            List<String> pragmaticNotes,
+            List<ExcerptSelection> excerpts,
+            Boolean pinned) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        if (pragmaticNotes == null && excerpts == null && pinned == null) {
+            throw new IllegalArgumentException(
+                    "At least one of pragmatic_notes, excerpts, or pinned must be provided");
+        }
+        ChatStyleProfile existing = repository.findByChatId(chatId)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "No curated style profile exists for chat_id=" + chatId));
+        if (existing.curatedJson() == null || existing.curatedJson().isBlank()) {
+            throw new IllegalArgumentException("No curated style profile exists for chat_id=" + chatId);
+        }
+        CuratedStyleProfile existingCurated;
+        try {
+            existingCurated = jsonMapper.readValue(existing.curatedJson(), CuratedStyleProfile.class);
+        } catch (JacksonException ex) {
+            throw new IllegalArgumentException(
+                    "Persisted curated style profile is invalid for chat_id=" + chatId, ex);
+        }
+        if (existingCurated == null || existingCurated.excerpts().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Persisted curated style profile has no excerpts for chat_id=" + chatId);
+        }
+
+        List<String> nextNotes = pragmaticNotes == null
+                ? existingCurated.pragmaticNotes()
+                : sanitizePragmaticNotes(pragmaticNotes, MAX_MANUAL_PRAGMATIC_NOTES);
+        boolean notesChanged = pragmaticNotes != null && !nextNotes.equals(existingCurated.pragmaticNotes());
+
+        List<CuratedStyleExcerpt> nextExcerpts = excerpts == null
+                ? existingCurated.excerpts()
+                : validateAndReconstructManualExcerpts(excerpts, existingCurated.excerpts());
+        boolean excerptsChanged = excerpts != null && !nextExcerpts.equals(existingCurated.excerpts());
+
+        boolean contentChanged = notesChanged || excerptsChanged;
+        boolean nextPinned = pinned != null
+                ? pinned
+                : (contentChanged || existing.pinned());
+
+        if (!contentChanged && nextPinned == existing.pinned()) {
+            return existing;
+        }
+
+        String nextCuratedJson;
+        if (contentChanged) {
+            CuratedStyleProfile nextCurated = new CuratedStyleProfile(
+                    nextNotes,
+                    nextExcerpts,
+                    existingCurated.topEmojis(),
+                    existingCurated.topReactions());
+            try {
+                nextCuratedJson = jsonMapper.writeValueAsString(nextCurated);
+            } catch (JacksonException ex) {
+                throw new IllegalStateException("Failed to serialize updated curated style profile", ex);
+            }
+        } else {
+            nextCuratedJson = existing.curatedJson();
+        }
+
+        String nextStatus = (existing.status() == null || existing.status().isBlank())
+                ? ChatStyleProfileRepository.STATUS_READY
+                : existing.status();
+        Instant now = clock.instant();
+        ChatStyleProfile updated = new ChatStyleProfile(
+                chatId,
+                nextCuratedJson,
+                existing.metricsJson(),
+                nextStatus,
+                existing.sourceSampleTurns(),
+                existing.sourceLatestMsgId(),
+                existing.curatedModel(),
+                existing.curatedAt(),
+                nextPinned,
+                now);
+        repository.upsert(updated);
+        if (contentChanged && sessionStore != null) {
+            sessionStore.evict(chatId);
+        }
+        return updated;
+    }
+
+    /**
+     * Deletes any persisted curated style profile for {@code chatId} (clearing {@code pinned})
+     * and immediately evicts any active {@link CacheSession} if a row existed.
+     */
+    public boolean deletePersistedProfile(long chatId) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        int deleted = repository.deleteByChatId(chatId);
+        if (deleted > 0 && sessionStore != null) {
+            sessionStore.evict(chatId);
+        }
+        return deleted > 0;
+    }
+
+    String buildSystemPrompt(PolicyCatalog.Defaults.StyleCurator config, ResolvedPolicy policy) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(contractPrompt).append("\n\n");
+
+        List<String> configuredInstructions = config == null ? List.of() : config.instructions();
+        if (configuredInstructions != null && !configuredInstructions.isEmpty()) {
+            sb.append("## Curation Instructions\n\n");
+            for (String instruction : configuredInstructions) {
+                if (instruction != null && !instruction.isBlank()) {
+                    sb.append("- ").append(instruction.strip()).append('\n');
+                }
+            }
+            sb.append('\n');
+        } else {
+            sb.append(defaultInstructionsPrompt).append("\n\n");
+        }
+
+        sb.append(buildCapabilitiesSection(policy));
+        return sb.toString().trim();
+    }
+
+    private String buildCapabilitiesSection(ResolvedPolicy policy) {
+        String toolpackName = (policy != null && policy.toolpack() != null && !policy.toolpack().isBlank())
+                ? policy.toolpack()
+                : "none";
+        Set<String> availableTools = resolveToolpackTools(policy);
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("## Outbound Capabilities for This Chat\n");
+        sb.append("Toolpack: `").append(toolpackName).append("`\n\n");
+
+        List<String> availableLines = new ArrayList<>();
+        List<String> unavailableLines = new ArrayList<>();
+        for (CapabilitySpec spec : OUTBOUND_CAPABILITIES) {
+            if (availableTools.contains(spec.toolName())) {
+                availableLines.add("- `" + spec.toolName() + "`: " + spec.description());
+            } else if (spec.unavailableGuidance() != null) {
+                unavailableLines.add("- `" + spec.toolName() + "`: " + spec.description()
+                        + " — " + spec.unavailableGuidance());
+            }
+        }
+
+        sb.append("Available outbound capabilities:\n");
+        if (availableLines.isEmpty()) {
+            sb.append("- (none)\n");
+        } else {
+            for (String line : availableLines) {
+                sb.append(line).append('\n');
+            }
+        }
+        sb.append("\nUnavailable outbound capabilities (do NOT teach or rely on these):\n");
+        if (unavailableLines.isEmpty()) {
+            sb.append("- (none)\n");
+        } else {
+            for (String line : unavailableLines) {
+                sb.append(line).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    private Set<String> resolveToolpackTools(ResolvedPolicy policy) {
+        if (policy == null || policy.toolpack() == null || policy.toolpack().isBlank()) {
+            return Set.of();
+        }
+        List<String> configured = policyCatalogProvider.current().toolpacks()
+                .getOrDefault(policy.toolpack(), List.of());
+        Set<String> set = new LinkedHashSet<>(configured);
+        set.removeAll(ToolpackShaper.FORBIDDEN_LLM_TOOLS);
+        return Set.copyOf(set);
+    }
+
+    /**
      * Strict anti-hallucination validator and deterministic raw-row reconstructor (ADR 0012 §3.3):
      * validates every {@code (snippet_id, msg_ids)} against raw {@code tg-cadence} candidates,
      * rejects any unknown or out-of-snippet {@code msg_id}, ignores LLM-emitted preview strings,
@@ -470,6 +701,15 @@ public class StyleProfileCuratorService {
             String rawLlmText,
             StyleProfile rawProfile,
             int targetExcerpts,
+            JsonMapper jsonMapper) {
+        return validateAndReconstruct(rawLlmText, rawProfile, targetExcerpts, null, jsonMapper);
+    }
+
+    static Optional<CuratedStyleProfile> validateAndReconstruct(
+            String rawLlmText,
+            StyleProfile rawProfile,
+            int targetExcerpts,
+            Set<String> availableTools,
             JsonMapper jsonMapper) {
         if (rawLlmText == null || rawLlmText.isBlank() || rawProfile == null) {
             return Optional.empty();
@@ -540,15 +780,19 @@ public class StyleProfileCuratorService {
             // Reconstruct strictly in chronological rawSnippet order directly from raw connector rows.
             List<StyleCandidateMessage> verbatimMessages = new ArrayList<>();
             boolean hasOwnerMessage = false;
+            boolean hasActionableOwnerMessage = false;
             for (StyleCandidateMessage rawMsg : rawSnippet.messages()) {
                 if (rawMsg != null && acceptedIds.contains(rawMsg.msgId())) {
                     verbatimMessages.add(rawMsg);
                     if ("owner".equalsIgnoreCase(rawMsg.role())) {
                         hasOwnerMessage = true;
+                        if (isActionableOwnerMessage(rawMsg, availableTools)) {
+                            hasActionableOwnerMessage = true;
+                        }
                     }
                 }
             }
-            if (verbatimMessages.isEmpty() || !hasOwnerMessage) {
+            if (verbatimMessages.isEmpty() || !hasOwnerMessage || !hasActionableOwnerMessage) {
                 continue;
             }
 
@@ -562,12 +806,94 @@ public class StyleProfileCuratorService {
             return Optional.empty();
         }
 
-        List<String> notes = sanitizePragmaticNotes(parsed.pragmaticNotes());
+        List<String> notes = sanitizePragmaticNotes(parsed.pragmaticNotes(), MAX_PRAGMATIC_NOTES);
         return Optional.of(new CuratedStyleProfile(
                 notes,
                 reconstructed,
                 rawProfile.topEmojis(),
                 rawProfile.topReactions()));
+    }
+
+    private static boolean isActionableOwnerMessage(StyleCandidateMessage msg, Set<String> availableTools) {
+        if (availableTools == null) {
+            return true;
+        }
+        boolean isStickerOnly = "sticker".equalsIgnoreCase(msg.mediaType())
+                && (msg.text() == null || msg.text().isBlank());
+        if (isStickerOnly) {
+            return availableTools.contains("send_sticker");
+        }
+        return availableTools.contains("send_message");
+    }
+
+    private static List<CuratedStyleExcerpt> validateAndReconstructManualExcerpts(
+            List<ExcerptSelection> requested,
+            List<CuratedStyleExcerpt> existingExcerpts) {
+        if (requested.isEmpty()) {
+            throw new IllegalArgumentException("excerpts must contain at least 1 excerpt");
+        }
+        Map<String, CuratedStyleExcerpt> bySnippetId = new LinkedHashMap<>();
+        for (CuratedStyleExcerpt excerpt : existingExcerpts) {
+            if (excerpt != null && excerpt.snippetId() != null) {
+                bySnippetId.put(excerpt.snippetId(), excerpt);
+            }
+        }
+
+        Set<String> seenSnippetIds = new HashSet<>();
+        List<CuratedStyleExcerpt> reconstructed = new ArrayList<>(requested.size());
+        for (ExcerptSelection selection : requested) {
+            if (selection == null || selection.snippetId() == null || selection.snippetId().isBlank()) {
+                throw new IllegalArgumentException("Each excerpt must specify a non-blank snippet_id");
+            }
+            String snippetId = selection.snippetId().strip();
+            if (!seenSnippetIds.add(snippetId)) {
+                throw new IllegalArgumentException("Duplicate snippet_id in excerpts: " + snippetId);
+            }
+            CuratedStyleExcerpt existing = bySnippetId.get(snippetId);
+            if (existing == null) {
+                throw new IllegalArgumentException("Unknown snippet_id in excerpts: " + snippetId);
+            }
+            if (selection.msgIds() == null || selection.msgIds().isEmpty()) {
+                throw new IllegalArgumentException("Excerpt '" + snippetId + "' must include at least 1 msg_id");
+            }
+
+            Set<Long> validMsgIds = new HashSet<>();
+            for (StyleCandidateMessage msg : existing.messages()) {
+                if (msg != null) {
+                    validMsgIds.add(msg.msgId());
+                }
+            }
+            Set<Long> selectedMsgIds = new HashSet<>();
+            for (Long msgId : selection.msgIds()) {
+                if (msgId == null || !validMsgIds.contains(msgId)) {
+                    throw new IllegalArgumentException(
+                            "Unknown msg_id " + msgId + " for snippet_id '" + snippetId + "'");
+                }
+                selectedMsgIds.add(msgId);
+            }
+
+            List<StyleCandidateMessage> verbatim = new ArrayList<>();
+            boolean hasOwner = false;
+            for (StyleCandidateMessage persistedMsg : existing.messages()) {
+                if (persistedMsg != null && selectedMsgIds.contains(persistedMsg.msgId())) {
+                    verbatim.add(persistedMsg);
+                    if ("owner".equalsIgnoreCase(persistedMsg.role())) {
+                        hasOwner = true;
+                    }
+                }
+            }
+            if (verbatim.isEmpty() || !hasOwner) {
+                throw new IllegalArgumentException(
+                        "Excerpt '" + snippetId + "' must retain at least 1 owner message");
+            }
+
+            reconstructed.add(new CuratedStyleExcerpt(
+                    existing.snippetId(),
+                    existing.slot(),
+                    existing.why(),
+                    verbatim));
+        }
+        return reconstructed;
     }
 
     static String resolveTargetModel(
@@ -586,7 +912,7 @@ public class StyleProfileCuratorService {
         return "none".equalsIgnoreCase(configured) ? null : configured;
     }
 
-    private static List<String> sanitizePragmaticNotes(List<String> rawNotes) {
+    private static List<String> sanitizePragmaticNotes(List<String> rawNotes, int maxNotes) {
         if (rawNotes == null || rawNotes.isEmpty()) {
             return List.of();
         }
@@ -602,12 +928,24 @@ public class StyleProfileCuratorService {
             }
             if (!cleaned.isEmpty() && seen.add(cleaned.toLowerCase(Locale.ROOT))) {
                 out.add(cleaned);
-                if (out.size() >= MAX_PRAGMATIC_NOTES) {
+                if (out.size() >= maxNotes) {
                     break;
                 }
             }
         }
         return out;
+    }
+
+    private static String loadClasspathResource(String location) {
+        ClassPathResource resource = new ClassPathResource(location);
+        if (!resource.exists()) {
+            throw new IllegalStateException("Missing required classpath prompt resource: " + location);
+        }
+        try (InputStream in = resource.getInputStream()) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8).trim();
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to read classpath prompt resource: " + location, ex);
+        }
     }
 
     private static String normalizeSlot(String rawSlot, String rawSnippetKind) {
@@ -646,6 +984,15 @@ public class StyleProfileCuratorService {
         }
         return trimmed.substring(start, end + 1);
     }
+
+    public record ExcerptSelection(
+            @JsonProperty("snippet_id") String snippetId,
+            @JsonProperty("msg_ids") List<Long> msgIds) {}
+
+    private record CapabilitySpec(
+            String toolName,
+            String description,
+            String unavailableGuidance) {}
 
     public enum CurationOutcome {
         READY,

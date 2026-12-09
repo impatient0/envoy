@@ -817,6 +817,7 @@ class PolicyLoaderTest {
         assertThat(sc.targetExcerpts()).isEqualTo(8);
         assertThat(sc.refreshMinNewTurns()).isEqualTo(25);
         assertThat(sc.refreshInterval()).isEqualTo(Duration.ofDays(14));
+        assertThat(sc.instructions()).isNotEmpty();
 
         String customYaml = """
                 defaults:
@@ -829,11 +830,22 @@ class PolicyLoaderTest {
                     target_excerpts: 6
                     refresh_min_new_turns: 15
                     refresh_interval: 7d
+                    instructions:
+                      - "  Capture natural bubble splitting  "
+                      - "Do not repeat raw numeric percentages"
                 """ + baselineYaml();
         PolicyCatalog loaded = loader.loadYaml(customYaml);
+        assertThat(loaded.defaults().styleCurator().instructions()).containsExactly(
+                "Capture natural bubble splitting",
+                "Do not repeat raw numeric percentages");
         String serialized = new PolicyYamlSerializer().toYaml(loaded);
         PolicyCatalog roundTripped = loader.loadYaml(serialized);
         assertThat(roundTripped.defaults().styleCurator()).isEqualTo(loaded.defaults().styleCurator());
+
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  style_curator:\n    instructions:\n      - \"   \"\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("style_curator.instructions");
 
         assertThatThrownBy(() -> loader.loadYaml(
                         "defaults:\n  style_curator:\n    max_candidate_snippets: 101\n" + baselineYaml()))

@@ -346,22 +346,85 @@ class PromptAssemblerTest {
                 new StyleMetrics(2.33, 24, 0.12, 0.04, 0.03, 0.06, 0.08),
                 curated);
 
-        String withoutSticker = assembler.buildBlock2Resolved(
+        String withoutStickerOrReaction = assembler.buildBlock2Resolved(
                 101L, "Alice", "alice", policy, resolved, null, List.of(), List.of("read_chat", "send_message"));
 
-        assertThat(withoutSticker)
+        assertThat(withoutStickerOrReaction)
                 .contains("## Owner's Writing Style in This Chat (Imitate This Voice)")
-                .contains("Observed baseline (42 authentic owner turns): 2.33 bubbles/turn, median 24 chars/bubble, 12% lowercase, 4% trailing periods, 3% emoji rate, 8% reaction rate.")
+                .contains("Observed baseline (42 authentic owner turns): 2.33 bubbles/turn, median 24 chars/bubble, 12% lowercase, 4% trailing periods, 3% emoji rate.")
                 .doesNotContain("stickers")
+                .doesNotContain("reaction rate")
+                .doesNotContain("Top reactions:")
                 .doesNotContain("Uses stickers sparingly")
+                .doesNotContain("direct reply")
+                .doesNotContain("casual opener")
                 .contains("Voice & pragmatic notes:\n- The owner: Switches into casual English slang mid-sentence")
                 .contains("[owner_opener]\n- [Owner initiated]\n  [#105] owner (human): yo\n  [#106] owner (human): coffee?")
                 .contains("[quote_reply]\n- Exchange:\n  [#201] peer: you free?\n  [#202] owner (human): (reply to #201) Impossiburu [reactions: 👍]");
 
-        String withSticker = assembler.buildBlock2Resolved(
-                101L, "Alice", "alice", policy, resolved, null, List.of(), List.of("read_chat", "send_sticker"));
-        assertThat(withSticker)
-                .contains("6% stickers")
+        String withReactionOnly = assembler.buildBlock2Resolved(
+                101L, "Alice", "alice", policy, resolved, null, List.of(), List.of("read_chat", "send_message", "send_reaction"));
+        assertThat(withReactionOnly)
+                .contains("Observed baseline (42 authentic owner turns): 2.33 bubbles/turn, median 24 chars/bubble, 12% lowercase, 4% trailing periods, 3% emoji rate, 8% reaction rate.")
+                .contains("Top reactions: 👍")
+                .doesNotContain("stickers")
+                .doesNotContain("Uses stickers sparingly");
+
+        String withStickerAndReaction = assembler.buildBlock2Resolved(
+                101L, "Alice", "alice", policy, resolved, null, List.of(), List.of("read_chat", "send_sticker", "send_reaction"));
+        assertThat(withStickerAndReaction)
+                .contains("6% stickers, 8% reaction rate.")
                 .contains("- The owner: Uses stickers sparingly when teasing");
+    }
+
+    @Test
+    void buildBlock2GatesCapabilityNotesWithWordBoundaryGuards() {
+        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+                .resolve(101L, List.of("friend"));
+        CuratedStyleProfile curated = new CuratedStyleProfile(
+                List.of(
+                        "Uses stickers sparingly when teasing",
+                        "Keep sticky reminders concise",
+                        "Reacts with 🔥 to jokes",
+                        "Avoid reacting to dry pings",
+                        "Uses emoji reactions sparingly",
+                        "Never overreacts to teasing",
+                        "Stay proactive on follow-ups"),
+                List.of(new CuratedStyleExcerpt(
+                        "s1",
+                        "owner_opener",
+                        "secret rationale why must not render in block 2",
+                        List.of(new StyleCandidateMessage(105L, "owner", 1_764_310_000L, "yo", null, null, null, List.of())))),
+                List.of("😂"),
+                List.of("👍", "🔥"));
+        ResolvedStyleProfile resolved = ResolvedStyleProfile.fromCurated(
+                20,
+                new StyleMetrics(1.5, 12, 0.5, 0.1, 0.2, 0.1, 0.25),
+                curated);
+
+        String messageOnly = assembler.buildBlock2Resolved(
+                101L, "Alice", "alice", policy, resolved, null, List.of(), List.of("send_message"));
+        assertThat(messageOnly)
+                .doesNotContain("stickers")
+                .doesNotContain("reaction rate")
+                .doesNotContain("Top reactions:")
+                .doesNotContain("Uses stickers sparingly")
+                .doesNotContain("Reacts with 🔥")
+                .doesNotContain("Avoid reacting")
+                .doesNotContain("Uses emoji reactions")
+                .doesNotContain("secret rationale why")
+                .contains("Keep sticky reminders concise")
+                .contains("Never overreacts to teasing")
+                .contains("Stay proactive on follow-ups");
+
+        String withReaction = assembler.buildBlock2Resolved(
+                101L, "Alice", "alice", policy, resolved, null, List.of(), List.of("send_message", "send_reaction"));
+        assertThat(withReaction)
+                .contains("25% reaction rate.")
+                .contains("Top reactions: 👍 🔥")
+                .contains("Reacts with 🔥 to jokes")
+                .contains("Avoid reacting to dry pings")
+                .contains("Uses emoji reactions sparingly")
+                .doesNotContain("Uses stickers sparingly");
     }
 }

@@ -818,7 +818,8 @@ public record PolicyCatalog(
                 int maxPromptGapSec,
                 int targetExcerpts,
                 int refreshMinNewTurns,
-                Duration refreshInterval) {
+                Duration refreshInterval,
+                List<String> instructions) {
 
             public static final ReasoningEffort DEFAULT_REASONING_EFFORT = ReasoningEffort.LOW;
             public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
@@ -858,6 +859,28 @@ public record PolicyCatalog(
                     throw new PolicyValidationException(
                             "defaults.style_curator.refresh_interval must not be negative");
                 }
+                instructions = instructions == null ? List.of() : List.copyOf(instructions);
+            }
+
+            public StyleCurator(
+                    String model,
+                    ReasoningEffort reasoningEffort,
+                    Duration timeout,
+                    int maxCandidateSnippets,
+                    int maxPromptGapSec,
+                    int targetExcerpts,
+                    int refreshMinNewTurns,
+                    Duration refreshInterval) {
+                this(
+                        model,
+                        reasoningEffort,
+                        timeout,
+                        maxCandidateSnippets,
+                        maxPromptGapSec,
+                        targetExcerpts,
+                        refreshMinNewTurns,
+                        refreshInterval,
+                        List.of());
             }
 
             public static StyleCurator standard() {
@@ -869,7 +892,8 @@ public record PolicyCatalog(
                         DEFAULT_MAX_PROMPT_GAP_SEC,
                         DEFAULT_TARGET_EXCERPTS,
                         DEFAULT_REFRESH_MIN_NEW_TURNS,
-                        DEFAULT_REFRESH_INTERVAL);
+                        DEFAULT_REFRESH_INTERVAL,
+                        List.of());
             }
         }
     }
