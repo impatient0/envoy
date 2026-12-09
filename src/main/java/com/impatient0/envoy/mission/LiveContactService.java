@@ -1942,7 +1942,9 @@ public class LiveContactService {
             @JsonProperty("last_aborted_draft") AbortedDraftSummary lastAbortedDraft,
             @JsonProperty("daemon_typing") boolean daemonTyping,
             @JsonProperty("motor_phase") String motorPhase,
-            @JsonProperty("viewport_hold_remaining_sec") Double viewportHoldRemainingSec) {
+            @JsonProperty("viewport_hold_remaining_sec") Double viewportHoldRemainingSec,
+            // ADR 0011 §1: Connector mechanical takeover fuse deadline (Unix epoch seconds).
+            @JsonProperty("human_takeover_until") Long humanTakeoverUntil) {
 
         public ConnectorLiveState(
                 boolean reachable,
@@ -1976,6 +1978,46 @@ public class LiveContactService {
                     lastAbortedDraft,
                     false,
                     null,
+                    null,
+                    null);
+        }
+
+        public ConnectorLiveState(
+                boolean reachable,
+                String error,
+                String displayName,
+                String username,
+                String onlineStatus,
+                Long lastSeen,
+                boolean isTyping,
+                int unreadCount,
+                boolean daemonInChat,
+                Long lastDaemonInChatAt,
+                boolean humanActiveInChatRecently,
+                Long lastHumanMessageAt,
+                OutboundJobRecord activeOutboundJob,
+                AbortedDraftSummary lastAbortedDraft,
+                boolean daemonTyping,
+                String motorPhase,
+                Double viewportHoldRemainingSec) {
+            this(
+                    reachable,
+                    error,
+                    displayName,
+                    username,
+                    onlineStatus,
+                    lastSeen,
+                    isTyping,
+                    unreadCount,
+                    daemonInChat,
+                    lastDaemonInChatAt,
+                    humanActiveInChatRecently,
+                    lastHumanMessageAt,
+                    activeOutboundJob,
+                    lastAbortedDraft,
+                    daemonTyping,
+                    motorPhase,
+                    viewportHoldRemainingSec,
                     null);
         }
 
@@ -1997,7 +2039,8 @@ public class LiveContactService {
                     r.lastAbortedDraft(),
                     r.daemonTyping(),
                     r.motorPhase(),
-                    r.viewportHoldRemainingSec());
+                    r.viewportHoldRemainingSec(),
+                    r.humanTakeoverUntil());
         }
 
         static ConnectorLiveState reachable(ConnectorActivityCache.CachedConnectorState c, Instant now) {
@@ -2012,20 +2055,22 @@ public class LiveContactService {
                     c.unreadCount(),
                     c.daemonInChat(),
                     c.lastDaemonInChatAt(),
-                    c.humanActiveInChatRecently(),
+                    // ADR 0011 §1: Decay mechanical fuse flag once now >= human_takeover_until.
+                    c.effectiveHumanActiveInChatRecently(now),
                     c.lastHumanMessageAt(),
                     c.activeOutboundJob(),
                     c.lastAbortedDraft(),
                     c.daemonTyping(),
                     c.motorPhase(),
-                    c.effectiveViewportHoldRemainingSec(now));
+                    c.effectiveViewportHoldRemainingSec(now),
+                    c.humanTakeoverUntil());
         }
 
         static ConnectorLiveState unreachable(String error) {
             String msg = (error == null || error.isBlank()) ? "tg-cadence connector unreachable" : error.strip();
             return new ConnectorLiveState(
                     false, msg, null, null, null, null, false, 0, false, null, false, null, null, null,
-                    false, null, null);
+                    false, null, null, null);
         }
     }
 
