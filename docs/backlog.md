@@ -10,13 +10,7 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **M5 Epic 1 — Slice `E1d`: Lean Admin API & Dashboard Style Profile Tab Pragmatics Visibility** (Gear 1, Wave 4; [ADR 0013](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md)):
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/admin/AdminContactsController.java`](../src/main/java/com/impatient0/envoy/admin/AdminContactsController.java), [`frontend/src/features/contacts/StyleProfileTab.tsx`](../frontend/src/features/contacts/StyleProfileTab.tsx), [`frontend/src/features/policies/TierPages.tsx`](../frontend/src/features/policies/TierPages.tsx).
-  - **Acceptance criteria:**
-    Expose persisted sticker & emoji pragmatics (status, visual summaries, pragmatic notes, per-sticker enable/disable toggle, manual refresh/reset) on authenticated `/admin/api/contacts/{chatId}/style-profile` (or `/pragmatics`), surface a compact Sticker & Emoji Pragmatics section inside `ContactDetailPage`'s **Style Profile** tab (`?tab=style`), and expose the new `defaults.style_curator` knobs in **Global Defaults** per [ADR 0013 §3.4](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md).
-  - **Verification:**
-    `./mvnw test && npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
+- _(None.)_
 
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
