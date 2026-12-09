@@ -11,16 +11,18 @@ concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative
 
 ## Post-MVP Validation & Quality (M5)
 
-- **Per-Chat Sticker & Emoji Pragmatics Library (`send_sticker` + Context-Grounded Emojis, Cadence Protocol `v1.7` + Envoy)** ([`docs/cadence-protocol.md`](cadence-protocol.md)):
-  Adds context-aware sticker sending and emoji usage without relying on bare symbol lists or frequency counts, since authentic sticker and emoji usage (for example, ironic `✨` versus sincere warmth) depends heavily on local memes, meta-irony, and per-chat history.
+M5 is sequenced into two consecutive epics sized for individual `/ground` → `/dispatch` sessions:
+
+- **Epic 1 — Cadence Protocol `v1.8`: Multi-Turn Style Excerpts & Per-Chat Sticker/Emoji Pragmatics Library** ([ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0013](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
+  Co-batches multi-turn style excerpt sizing (previously tracked in [`docs/backlog.md`](backlog.md)) with context-grounded sticker and emoji pragmatics in a single cross-repo Cadence Protocol `v1.8` cutover (`tg-cadence` + Envoy), avoiding bare emoji symbol lists or frequency counts since authentic sticker and emoji usage (for example, ironic `✨` versus sincere warmth) depends heavily on local memes, meta-irony, and per-chat multi-turn history.
   Expected multi-slice scope (ground via `/ground` before dispatch):
-  - **Connector sticker/emoji context sampling & `send_sticker` (`tg-cadence` / Cadence Protocol):**
-    mirror stable sticker identifiers/pack metadata alongside surrounding message context windows in `messages.db`, expose a read-only `/mcp/ro` helper for sampling historical owner-sent stickers and recurring emojis with their surrounding turns per chat, and add a scoped `/mcp/dialog` `send_sticker` write tool respecting normal pacing, `human_takeover`, and `READ_ONLY_MODE` invariants.
-  - **Envoy per-chat sticker & emoji pragmatics library and bounded tool exposure:**
-    periodically or on-demand summarize each owner-used sticker's visual appearance and each recurring emoji's pragmatic/ironic register into a compact per-chat catalog, ground a bounded subset in Block 2 (or via a read-only lookup tool) without bloating cache prefixes, and expose `send_sticker` only when a chat actually has a grounded sticker library.
-- **LLM Dialog Representation Consistency Audit & A/B Evaluation** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [`docs/replay-eval.md`](replay-eval.md)):
-  Speculative research initiative to audit how conversations are formatted across Block 3 history, Block 2 curated style excerpts, Block 4 incoming bursts, and outbound tool calls (`send_message.bubbles`, `send_reaction`), and evaluate whether aligning context representation more closely with the structured tool-call output shape improves reply fidelity and voice transfer.
-  Requires careful A/B testing via `ReplayEvalCli` before committing to any prompt-format migration.
+  - **Cross-repo connector foundation (`tg-cadence` / Cadence Protocol `v1.8`):**
+    mirror stable sticker identifiers and pack metadata alongside surrounding message context windows in `messages.db`, extend `/mcp/ro` style/context sampling to support bounded multi-turn back-and-forth exchanges and historical owner-sent stickers and recurring emojis with surrounding turns, and add a scoped `/mcp/dialog` `send_sticker` write tool respecting normal pacing, `human_takeover`, and `READ_ONLY_MODE` invariants.
+  - **Envoy multi-turn style excerpts, per-chat sticker & emoji pragmatics library, and bounded tool exposure:**
+    add multi-turn excerpt size controls to `defaults.style_curator` and `StyleProfileCuratorService`, asynchronously summarize each owner-used sticker's visual appearance (globally cached by stable sticker ID) and each recurring emoji's pragmatic/ironic register into a compact per-chat catalog, retire bare `Top emojis` symbol lists in Block 2 in favor of context-grounded pragmatics, expose `send_sticker` only when a chat has a grounded sticker library, and surface lean inspection/refresh controls in the Dashboard Style Profile tab.
+- **Epic 2 — LLM Dialog Representation Consistency Audit, A/B Evaluation, & Winning Format Rollout** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [`docs/replay-eval.md`](replay-eval.md)):
+  Envoy-only research and validation epic sequenced after Epic 1 so the audit covers the complete Block 2 + outbound tool surface (`send_message`, `send_reaction`, `send_sticker`, multi-turn excerpts, and emoji/sticker pragmatics).
+  Closes eval-vs-production Block 3 replay parity gaps, extends `ReplayEvalCli` with pluggable prompt-format variants and deterministic A/B diff metrics, runs controlled historical sweeps to test whether aligning Block 2/3 context representation more closely with structured tool-call shapes improves voice fidelity without harming prefix caching, promotes only empirically winning changes (while documenting rejected variants and evaluating whether the deferred 3-tier `engagement` posture is warranted), and closes M5.
 
 ## Multi-Messenger Transport Decoupling (Cadence Protocol v2)
 

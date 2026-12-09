@@ -170,6 +170,8 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
   [`docs/adr/0011-cadence-v1-6-behavioral-takeover-blackouts-and-per-bubble-replies.md`](docs/adr/0011-cadence-v1-6-behavioral-takeover-blackouts-and-per-bubble-replies.md).
 - Prompt framing overhaul (`owner (human)` / `envoy (proxy)` Block 3 labels, explicit Block 2 owner-vs-peer framing, balanced `dm-runtime-rules.md`), Cadence Protocol `v1.7` clean `get_style_profile` cutover (`metrics` + gap-bounded `candidates[]`, retiring `descriptors`/`sample_turns`), and Envoy's async SQLite-cached LLM Style Curator (`V8__chat_style_profiles.sql`, `defaults.style_curator`, deterministic raw-row verbatim reconstruction, targeted session eviction):
   [`docs/adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md`](docs/adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md).
+- Cadence Protocol `v1.8` (multi-turn `get_style_profile` `max_exchange_turns` `1..12` default `6`, opaque stable `sticker_id` metadata, `/mcp/ro` `get_sticker_emoji_context`, and standalone `/mcp/dialog` `send_sticker`), Flyway `V9` global `sticker_visual_cache` + decoupled `chat_pragmatics_profiles`, hybrid 3-format sticker vision summarization (`.webp`, `.webm` keyframes, `.tgs` `?thumb_only=true`), configurable `envoy.style-curator.max-output-tokens: 8192`, bounded inline Block 2 sticker/emoji pragmatics grounding, fail-closed `send_sticker` catalog validation, and Dashboard Style Profile visibility:
+  [`docs/adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md`](docs/adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md).
 
 ## Domain & Java 25 Engineering Invariants
 
