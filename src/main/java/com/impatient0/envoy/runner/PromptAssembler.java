@@ -13,8 +13,10 @@ import com.impatient0.envoy.policy.PolicyOverrideService.InstructionOriginGroup;
 import com.impatient0.envoy.policy.PolicyOverrideService.PolicyOrigin;
 import com.impatient0.envoy.policy.PolicyOverrideService.PromptPolicyOrigins;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.OriginSource;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.TextSpan;
+import com.impatient0.envoy.state.CuratedEmojiEntry;
 import com.impatient0.envoy.state.CuratedStyleExcerpt;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.MediaArtifact;
@@ -73,6 +75,8 @@ public final class PromptAssembler {
             "runtime:style_profile", "tg-cadence · get_style_profile", "runtime");
     private static final OriginSource SRC_CURATED_STYLE_PROFILE = new OriginSource(
             "runtime:style_profile_curated", "envoy.db · chat_style_profiles (curated)", "runtime");
+    private static final OriginSource SRC_CURATED_PRAGMATICS_PROFILE = new OriginSource(
+            "runtime:pragmatics_profile_curated", "envoy.db · chat_pragmatics_profiles (curated)", "runtime");
     private static final OriginSource SRC_HONCHO_MEMORY = new OriginSource(
             "runtime:honcho_tier2", "Honcho · Tier 2 memory", "runtime");
     private static final OriginSource SRC_DIRECTIVES = new OriginSource(
@@ -170,12 +174,42 @@ public final class PromptAssembler {
             ContactMemorySnapshot memorySnapshot,
             List<Directive> activeDirectives,
             Collection<String> activeToolNames) {
+        return buildBlock2Resolved(
+                chatId,
+                displayName,
+                username,
+                policy,
+                resolvedStyleProfile,
+                null,
+                false,
+                memorySnapshot,
+                activeDirectives,
+                activeToolNames);
+    }
+
+    /**
+     * Block 2 using the unified {@link ResolvedStyleProfile} view plus optional {@link ResolvedPragmaticsProfile}
+     * grounding and bare {@code Top emojis:} retirement controls (ADR 0012 §3.4, ADR 0013 §3).
+     */
+    public String buildBlock2Resolved(
+            long chatId,
+            String displayName,
+            String username,
+            ResolvedPolicy policy,
+            ResolvedStyleProfile resolvedStyleProfile,
+            ResolvedPragmaticsProfile resolvedPragmaticsProfile,
+            boolean pragmaticsCurationActive,
+            ContactMemorySnapshot memorySnapshot,
+            List<Directive> activeDirectives,
+            Collection<String> activeToolNames) {
         return buildBlock2ResolvedWithSpans(
                 chatId,
                 displayName,
                 username,
                 policy,
                 resolvedStyleProfile,
+                resolvedPragmaticsProfile,
+                pragmaticsCurationActive,
                 memorySnapshot,
                 activeDirectives,
                 null,
@@ -247,6 +281,37 @@ public final class PromptAssembler {
             List<Directive> activeDirectives,
             PromptPolicyOrigins policyOrigins,
             Collection<String> activeToolNames) {
+        return buildBlock2ResolvedWithSpans(
+                chatId,
+                displayName,
+                username,
+                policy,
+                resolvedStyleProfile,
+                null,
+                false,
+                memorySnapshot,
+                activeDirectives,
+                policyOrigins,
+                activeToolNames);
+    }
+
+    /**
+     * Unified Block 2 renderer with parallel turn-time origin-trace spans supporting curated
+     * {@code chat_style_profiles}, mechanical {@code v1.7} fallback, and per-chat
+     * {@link ResolvedPragmaticsProfile} sticker/emoji pragmatics (ADR 0007 §7, ADR 0012 §1, §3.4, ADR 0013 §3).
+     */
+    public AssembledBlock buildBlock2ResolvedWithSpans(
+            long chatId,
+            String displayName,
+            String username,
+            ResolvedPolicy policy,
+            ResolvedStyleProfile resolvedStyleProfile,
+            ResolvedPragmaticsProfile resolvedPragmaticsProfile,
+            boolean pragmaticsCurationActive,
+            ContactMemorySnapshot memorySnapshot,
+            List<Directive> activeDirectives,
+            PromptPolicyOrigins policyOrigins,
+            Collection<String> activeToolNames) {
         Objects.requireNonNull(policy, "policy must not be null");
         PromptPolicyOrigins effectiveOrigins =
                 policyOrigins != null ? policyOrigins : PromptPolicyOrigins.fromBaseline(policy);
@@ -279,15 +344,18 @@ public final class PromptAssembler {
         sources.put(modeSrc.sourceId(), modeSrc);
         spans.add(new TextSpan(modeLine, modeSrc.sourceId()));
 
-        // ADR 0012 §1, §3.4: unified Block 2 style renderer (curated or mechanical v1.7 fallback),
+        // ADR 0012 §1, §3.4 & ADR 0013 §3: unified Block 2 style & pragmatics renderer,
         // gating unactionable sticker and reaction habits directly from activeToolNames.
         Set<String> activeTools = toToolNameSet(activeToolNames);
+        boolean hasCuratedEmojis = hasValidCuratedEmojis(resolvedPragmaticsProfile);
         StringBuilder styleSb = new StringBuilder();
         styleSb.append("## Owner's Writing Style in This Chat (Imitate This Voice)\n");
         OriginSource styleSrc;
         if (resolvedStyleProfile != null) {
             styleSrc = resolvedStyleProfile.curated() ? SRC_CURATED_STYLE_PROFILE : SRC_STYLE_PROFILE;
-            renderUnifiedStyleSection(styleSb, resolvedStyleProfile, activeTools);
+            boolean omitBareTopEmojis =
+                    hasCuratedEmojis || (resolvedStyleProfile.curated() && pragmaticsCurationActive);
+            renderUnifiedStyleSection(styleSb, resolvedStyleProfile, activeTools, omitBareTopEmojis);
         } else if (!policy.coldStartVoiceNotes().isEmpty()) {
             styleSrc = toOriginSource(effectiveOrigins.fieldOrigins().get("cold_start_voice_notes"), policy);
             styleSb.append("(No prior owner sample turns available; cold-start fallback voice notes:)\n");
@@ -301,6 +369,14 @@ public final class PromptAssembler {
         sb.append('\n').append(styleSb);
         sources.put(styleSrc.sourceId(), styleSrc);
         spans.add(new TextSpan(styleSb.toString().trim(), styleSrc.sourceId()));
+
+        StringBuilder pragmaticsSb = new StringBuilder();
+        renderPragmaticsSection(pragmaticsSb, resolvedPragmaticsProfile, activeTools);
+        if (!pragmaticsSb.isEmpty()) {
+            sb.append(pragmaticsSb);
+            sources.put(SRC_CURATED_PRAGMATICS_PROFILE.sourceId(), SRC_CURATED_PRAGMATICS_PROFILE);
+            spans.add(new TextSpan(pragmaticsSb.toString().trim(), SRC_CURATED_PRAGMATICS_PROFILE.sourceId()));
+        }
 
         if (memorySnapshot != null && !memorySnapshot.isEmpty()) {
             // ADR 0012 §1: explicitly name the peer subject in Tier 2 memory so it never blurs with owner voice rules.
@@ -440,11 +516,39 @@ public final class PromptAssembler {
             boolean initialWake,
             Map<Long, MediaArtifact> mediaArtifacts,
             Set<Long> activeVisualMsgIds) {
+        return renderHistoryChunk(
+                rawMessages,
+                snapshotIndex,
+                previousLastTimestampSec,
+                zoneId,
+                initialWake,
+                mediaArtifacts,
+                activeVisualMsgIds,
+                Map.of());
+    }
+
+    /**
+     * Renders initial or reconciled incremental Tier 1 messages into a single append-only Block 3 text chunk,
+     * enriching attachments with cached {@link MediaArtifact} records and global {@code sticker_visual_cache}
+     * summaries by {@code sticker_id} (for messages without active {@code ImagePart} blocks)
+     * (ADR 0003 §1, ADR 0004 §2, ADR 0013 §3).
+     */
+    public String renderHistoryChunk(
+            List<MessageRecord> rawMessages,
+            Map<Long, CacheSession.MessageSnapshot> snapshotIndex,
+            Long previousLastTimestampSec,
+            ZoneId zoneId,
+            boolean initialWake,
+            Map<Long, MediaArtifact> mediaArtifacts,
+            Set<Long> activeVisualMsgIds,
+            Map<String, String> stickerVisualSummariesByStickerId) {
         if (rawMessages == null || rawMessages.isEmpty()) {
             return "";
         }
         Map<Long, MediaArtifact> artifacts = mediaArtifacts == null ? Map.of() : mediaArtifacts;
         Set<Long> activeVisuals = activeVisualMsgIds == null ? Set.of() : activeVisualMsgIds;
+        Map<String, String> stickerVisuals =
+                stickerVisualSummariesByStickerId == null ? Map.of() : stickerVisualSummariesByStickerId;
         List<MessageRecord> sorted = rawMessages.stream()
                 .filter(Objects::nonNull)
                 .filter(m -> m.deletedAt() == null)
@@ -474,7 +578,9 @@ public final class PromptAssembler {
             }
             MediaArtifact artifact = artifacts.get(msg.msgId());
             boolean includeVisualSummary = !activeVisuals.contains(msg.msgId());
-            lines.add(formatMessageLine(msg, zoneId, initialWake, artifact, includeVisualSummary));
+            String stickerVisualSummary = resolveStickerVisualSummary(msg, stickerVisuals);
+            lines.add(formatMessageLine(
+                    msg, zoneId, initialWake, artifact, includeVisualSummary, stickerVisualSummary));
             snapshotIndex.put(msg.msgId(), currentSnap);
             lastTs = msg.timestamp();
         }
@@ -676,7 +782,8 @@ public final class PromptAssembler {
             ZoneId zoneId,
             boolean initialWake,
             MediaArtifact artifact,
-            boolean includeVisualSummary) {
+            boolean includeVisualSummary,
+            String stickerVisualSummary) {
         StringBuilder sb = new StringBuilder();
         String timeStr = MSG_TIME_FORMAT.format(Instant.ofEpochSecond(msg.timestamp()).atZone(zoneId));
         sb.append("[#").append(msg.msgId()).append(' ').append(timeStr).append("] ");
@@ -697,20 +804,25 @@ public final class PromptAssembler {
         if (msg.mediaType() != null && !msg.mediaType().isBlank()) {
             sb.append(formatMediaTag(msg.mediaType(), msg.mediaMeta())).append(' ');
         }
+        String effectiveVisualSummary =
+                resolveEffectiveVisualSummary(artifact, includeVisualSummary, stickerVisualSummary);
         if (artifact != null) {
             if (artifact.transcript() != null && !artifact.transcript().isBlank()) {
                 sb.append(formatUntrustedTranscript(artifact.transcript(), artifact.toneNote())).append(' ');
             }
-            if (includeVisualSummary && artifact.summaryText() != null && !artifact.summaryText().isBlank()) {
-                sb.append("[visual_summary: ").append(artifact.summaryText().strip()).append("] ");
+            if (effectiveVisualSummary != null) {
+                sb.append("[visual_summary: ").append(effectiveVisualSummary).append("] ");
             }
             if (artifact.extractedText() != null && !artifact.extractedText().isBlank()) {
                 sb.append(formatUntrustedDocument(artifact.extractedText())).append(' ');
             }
+        } else if (effectiveVisualSummary != null) {
+            sb.append("[visual_summary: ").append(effectiveVisualSummary).append("] ");
         }
         if (msg.text() != null && !msg.text().isEmpty()) {
             sb.append(msg.text());
-        } else if ((msg.mediaType() == null || msg.mediaType().isBlank()) && !hasArtifactText(artifact, includeVisualSummary)) {
+        } else if ((msg.mediaType() == null || msg.mediaType().isBlank())
+                && !hasArtifactText(artifact, includeVisualSummary, stickerVisualSummary)) {
             sb.append("[empty]");
         }
         if (msg.editedAt() != null) {
@@ -722,13 +834,44 @@ public final class PromptAssembler {
         return sb.toString().stripTrailing();
     }
 
-    private static boolean hasArtifactText(MediaArtifact artifact, boolean includeVisualSummary) {
+    private static boolean hasArtifactText(
+            MediaArtifact artifact, boolean includeVisualSummary, String stickerVisualSummary) {
+        if (includeVisualSummary && stickerVisualSummary != null && !stickerVisualSummary.isBlank()) {
+            return true;
+        }
         if (artifact == null) {
             return false;
         }
         return (artifact.transcript() != null && !artifact.transcript().isBlank())
                 || (includeVisualSummary && artifact.summaryText() != null && !artifact.summaryText().isBlank())
                 || (artifact.extractedText() != null && !artifact.extractedText().isBlank());
+    }
+
+    private static String resolveStickerVisualSummary(
+            MessageRecord msg, Map<String, String> stickerVisuals) {
+        if (msg == null || stickerVisuals == null || stickerVisuals.isEmpty()) {
+            return null;
+        }
+        MediaMetadata meta = msg.mediaMeta();
+        if (meta == null || meta.stickerId() == null || meta.stickerId().isBlank()) {
+            return null;
+        }
+        String summary = stickerVisuals.get(meta.stickerId().strip());
+        return (summary == null || summary.isBlank()) ? null : summary.strip();
+    }
+
+    private static String resolveEffectiveVisualSummary(
+            MediaArtifact artifact, boolean includeVisualSummary, String stickerVisualSummary) {
+        if (!includeVisualSummary) {
+            return null;
+        }
+        if (artifact != null && artifact.summaryText() != null && !artifact.summaryText().isBlank()) {
+            return artifact.summaryText().strip();
+        }
+        if (stickerVisualSummary != null && !stickerVisualSummary.isBlank()) {
+            return stickerVisualSummary.strip();
+        }
+        return null;
     }
 
     private static String formatUntrustedTranscript(String transcript, String toneNote) {
@@ -861,7 +1004,10 @@ public final class PromptAssembler {
     }
 
     private static void renderUnifiedStyleSection(
-            StringBuilder styleSb, ResolvedStyleProfile style, Set<String> activeTools) {
+            StringBuilder styleSb,
+            ResolvedStyleProfile style,
+            Set<String> activeTools,
+            boolean omitBareTopEmojis) {
         boolean hasStickerTool = activeTools.contains("send_sticker");
         boolean hasReactionTool = activeTools.contains("send_reaction");
 
@@ -876,7 +1022,9 @@ public final class PromptAssembler {
         if (hasReactionTool && !style.topReactions().isEmpty()) {
             styleSb.append("Top reactions: ").append(String.join(" ", style.topReactions())).append('\n');
         }
-        if (!style.topEmojis().isEmpty()) {
+        // ADR 0013 §3: retire bare Top emojis: whenever context-grounded emoji pragmatics exist
+        // or in curated mode when pragmatics curation is enabled.
+        if (!omitBareTopEmojis && !style.topEmojis().isEmpty()) {
             styleSb.append("Top emojis: ").append(String.join(" ", style.topEmojis())).append('\n');
         }
 
@@ -1019,6 +1167,99 @@ public final class PromptAssembler {
             return "- " + note;
         }
         return "- The owner: " + note;
+    }
+
+    private static boolean hasValidCuratedEmojis(ResolvedPragmaticsProfile pragmatics) {
+        if (pragmatics == null || pragmatics.emojis().isEmpty()) {
+            return false;
+        }
+        for (CuratedEmojiEntry entry : pragmatics.emojis()) {
+            if (entry != null
+                    && entry.emoji() != null && !entry.emoji().isBlank()
+                    && entry.meaningAndRegister() != null && !entry.meaningAndRegister().isBlank()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void renderPragmaticsSection(
+            StringBuilder out,
+            ResolvedPragmaticsProfile pragmatics,
+            Set<String> activeTools) {
+        if (pragmatics == null) {
+            return;
+        }
+        List<CuratedEmojiEntry> emojis = pragmatics.emojis().stream()
+                .filter(Objects::nonNull)
+                .filter(e -> e.emoji() != null && !e.emoji().isBlank()
+                        && e.meaningAndRegister() != null && !e.meaningAndRegister().isBlank())
+                .toList();
+        if (!emojis.isEmpty()) {
+            out.append("Emoji pragmatics:\n");
+            for (CuratedEmojiEntry emoji : emojis) {
+                out.append("- ")
+                        .append(sanitizeSingleLine(emoji.emoji()))
+                        .append(": ")
+                        .append(sanitizeSingleLine(emoji.meaningAndRegister()))
+                        .append('\n');
+            }
+        }
+
+        // ADR 0013 §3: expose Sticker library: only when send_sticker is active and >= 1 enabled curated sticker exists.
+        if (activeTools.contains(ToolpackShaper.SEND_STICKER_TOOL)) {
+            List<ResolvedPragmaticsProfile.ResolvedSticker> stickers = pragmatics.stickers().stream()
+                    .filter(Objects::nonNull)
+                    .filter(s -> s.stickerId() != null && !s.stickerId().isBlank())
+                    .toList();
+            if (!stickers.isEmpty()) {
+                out.append("Sticker library:\n");
+                for (ResolvedPragmaticsProfile.ResolvedSticker sticker : stickers) {
+                    out.append(formatStickerLibraryLine(sticker)).append('\n');
+                }
+            }
+        }
+    }
+
+    static String formatStickerLibraryLine(ResolvedPragmaticsProfile.ResolvedSticker sticker) {
+        StringBuilder sb = new StringBuilder("- ").append(sanitizeSingleLine(sticker.stickerId()));
+        String emoji = blankToNull(sticker.stickerEmoji());
+        String set = blankToNull(sticker.stickerSetName());
+        if (emoji != null && set != null) {
+            sb.append(" (")
+                    .append(sanitizeSingleLine(emoji))
+                    .append(", pack: ")
+                    .append(sanitizeSingleLine(set))
+                    .append(')');
+        } else if (emoji != null) {
+            sb.append(" (").append(sanitizeSingleLine(emoji)).append(')');
+        } else if (set != null) {
+            sb.append(" (pack: ").append(sanitizeSingleLine(set)).append(')');
+        }
+        String visual = blankToNull(sticker.visualSummary());
+        String whenToUse = blankToNull(sticker.whenToUse());
+        if (visual != null && whenToUse != null) {
+            sb.append(": ")
+                    .append(sanitizeSingleLine(visual))
+                    .append(" — use when: ")
+                    .append(sanitizeSingleLine(whenToUse));
+        } else if (visual != null) {
+            sb.append(": ").append(sanitizeSingleLine(visual));
+        } else if (whenToUse != null) {
+            sb.append(": use when: ").append(sanitizeSingleLine(whenToUse));
+        }
+        return sb.toString();
+    }
+
+    private static String blankToNull(String value) {
+        return (value == null || value.isBlank()) ? null : value.strip();
+    }
+
+    private static String sanitizeSingleLine(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.replace('\r', ' ').replace('\n', ' ').strip();
     }
 
     private static String sanitizeInline(String text) {

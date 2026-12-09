@@ -2,6 +2,7 @@ package com.impatient0.envoy.runner;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
@@ -13,9 +14,11 @@ import com.impatient0.envoy.mcp.StyleProfile;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.state.CuratedEmojiEntry;
 import com.impatient0.envoy.state.CuratedStyleExcerpt;
 import com.impatient0.envoy.state.CuratedStyleProfile;
 import com.impatient0.envoy.state.Directive;
+import com.impatient0.envoy.state.MediaArtifact;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -158,6 +161,9 @@ class PromptAssemblerTest {
                 .contains("not sure yet...")
                 .contains("driving agent")
                 .contains("third person")
+                .contains("send_sticker")
+                .contains("Sticker library:")
+                .contains("never invent, guess, or modify sticker IDs")
                 .doesNotContainIgnoringCase("hermes");
 
         String toolsYaml = Files.readString(Path.of("src/main/resources/tools/dialog-tools.yaml"));
@@ -426,5 +432,243 @@ class PromptAssemblerTest {
                 .contains("Avoid reacting to dry pings")
                 .contains("Uses emoji reactions sparingly")
                 .doesNotContain("Uses stickers sparingly");
+    }
+
+    @Test
+    void buildBlock2ResolvedRendersEmojiPragmaticsAndStickerLibraryAndRetiresBareTopEmojis() {
+        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+                .resolve(101L, List.of("friend"));
+        CuratedStyleProfile curatedStyle = new CuratedStyleProfile(
+                List.of("Keeps banter punchy"),
+                List.of(new CuratedStyleExcerpt(
+                        "s1",
+                        "owner_opener",
+                        null,
+                        List.of(new StyleCandidateMessage(105L, "owner", 1_764_310_000L, "yo", null, null, null, List.of())))),
+                List.of("✨", "💀"),
+                List.of("👍"));
+        ResolvedStyleProfile resolvedStyle = ResolvedStyleProfile.fromCurated(
+                30,
+                new StyleMetrics(2.0, 20, 0.5, 0.1, 0.15, 0.1, 0.2),
+                curatedStyle);
+
+        ResolvedPragmaticsProfile pragmatics = new ResolvedPragmaticsProfile(
+                List.of(
+                        new ResolvedPragmaticsProfile.ResolvedSticker(
+                                "AgAD_cat_1",
+                                "cat_memes",
+                                "💀",
+                                true,
+                                5,
+                                "Wide-eyed gray cat staring blankly",
+                                "Reacting to cursed deploy news",
+                                "deadpan"),
+                        new ResolvedPragmaticsProfile.ResolvedSticker(
+                                "AgAD_nod_2",
+                                null,
+                                "👍",
+                                false,
+                                3,
+                                null,
+                                "Quick chill confirmation",
+                                null),
+                        new ResolvedPragmaticsProfile.ResolvedSticker(
+                                "AgAD_set_3",
+                                "office_pack",
+                                null,
+                                false,
+                                2,
+                                "Coffee mug steaming",
+                                null,
+                                null)),
+                List.of(new CuratedEmojiEntry("✨", 9, "Ironic deadpan sarcasm on bad news")));
+
+        // Curated style + pragmatics active + send_sticker active: renders Emoji pragmatics & Sticker library, omits bare Top emojis.
+        PromptAssembler.AssembledBlock withStickerTool = assembler.buildBlock2ResolvedWithSpans(
+                101L,
+                "Alice",
+                "alice",
+                policy,
+                resolvedStyle,
+                pragmatics,
+                true,
+                null,
+                List.of(),
+                null,
+                List.of("read_chat", "send_message", "send_sticker"));
+
+        assertThat(withStickerTool.text())
+                .doesNotContain("Top emojis:")
+                .contains("Emoji pragmatics:\n- ✨: Ironic deadpan sarcasm on bad news")
+                .contains("Sticker library:\n"
+                        + "- AgAD_cat_1 (💀, pack: cat_memes): Wide-eyed gray cat staring blankly — use when: Reacting to cursed deploy news\n"
+                        + "- AgAD_nod_2 (👍): use when: Quick chill confirmation\n"
+                        + "- AgAD_set_3 (pack: office_pack): Coffee mug steaming");
+        assertThat(withStickerTool.sources())
+                .anySatisfy(s -> assertThat(s.sourceId()).isEqualTo("runtime:pragmatics_profile_curated"));
+        assertThat(withStickerTool.spans())
+                .anySatisfy(s -> {
+                    assertThat(s.sourceId()).isEqualTo("runtime:pragmatics_profile_curated");
+                    assertThat(s.text()).contains("Emoji pragmatics:").contains("Sticker library:");
+                });
+
+        // Without send_sticker in activeToolNames: omits Sticker library but still renders Emoji pragmatics and omits bare Top emojis.
+        String withoutStickerTool = assembler.buildBlock2Resolved(
+                101L,
+                "Alice",
+                "alice",
+                policy,
+                resolvedStyle,
+                pragmatics,
+                true,
+                null,
+                List.of(),
+                List.of("read_chat", "send_message"));
+        assertThat(withoutStickerTool)
+                .doesNotContain("Top emojis:")
+                .doesNotContain("Sticker library:")
+                .doesNotContain("AgAD_cat_1")
+                .contains("Emoji pragmatics:\n- ✨: Ironic deadpan sarcasm on bad news");
+
+        // Curated style + pragmatics curation enabled even with null pragmatics yet: omits ungrounded bare Top emojis.
+        String curatedNoPragmaticsYet = assembler.buildBlock2Resolved(
+                101L,
+                "Alice",
+                "alice",
+                policy,
+                resolvedStyle,
+                null,
+                true,
+                null,
+                List.of(),
+                List.of("read_chat", "send_message"));
+        assertThat(curatedNoPragmaticsYet)
+                .doesNotContain("Top emojis:")
+                .doesNotContain("Emoji pragmatics:");
+
+        // Curated style + pragmatics curation disabled: keeps Top emojis as before.
+        String curatedPragmaticsDisabled = assembler.buildBlock2Resolved(
+                101L,
+                "Alice",
+                "alice",
+                policy,
+                resolvedStyle,
+                null,
+                false,
+                null,
+                List.of(),
+                List.of("read_chat", "send_message"));
+        assertThat(curatedPragmaticsDisabled).contains("Top emojis: ✨ 💀");
+
+        // Mechanical fallback + grounded emoji pragmatics: retires bare Top emojis in favor of Emoji pragmatics.
+        ResolvedStyleProfile mechanical = new ResolvedStyleProfile(
+                false,
+                25,
+                new StyleMetrics(1.8, 16, 0.7, 0.1, 0.1, 0.05, 0.1),
+                List.of("✨"),
+                List.of(),
+                List.of(),
+                List.of());
+        String mechanicalWithCuratedEmojis = assembler.buildBlock2Resolved(
+                101L,
+                "Alice",
+                "alice",
+                policy,
+                mechanical,
+                pragmatics,
+                true,
+                null,
+                List.of(),
+                List.of("read_chat", "send_message"));
+        assertThat(mechanicalWithCuratedEmojis)
+                .doesNotContain("Top emojis:")
+                .contains("Emoji pragmatics:\n- ✨: Ironic deadpan sarcasm on bad news");
+    }
+
+    @Test
+    void renderHistoryChunkEnrichesStickersFromVisualCacheWithoutDuplicatingArtifactSummary() {
+        Map<Long, CacheSession.MessageSnapshot> snapshots = new LinkedHashMap<>();
+        MessageRecord cachedOnlySticker = new MessageRecord(
+                101L,
+                10L,
+                2L,
+                false,
+                "peer",
+                null,
+                "sticker",
+                new MediaMetadata(null, null, "application/x-tgsticker", "💀", 1200L, "AgAD_cat_1", "cat_memes", true),
+                null,
+                1_764_320_000L,
+                null,
+                null,
+                List.of(),
+                1_764_320_000L);
+        MessageRecord artifactAlreadySummarizedSticker = new MessageRecord(
+                101L,
+                11L,
+                2L,
+                false,
+                "peer",
+                null,
+                "sticker",
+                new MediaMetadata(null, null, "image/webp", "🔥", 1400L, "AgAD_fire_2", "fire_pack", false),
+                null,
+                1_764_320_010L,
+                null,
+                null,
+                List.of(),
+                1_764_320_010L);
+        MessageRecord activeVisualSticker = new MessageRecord(
+                101L,
+                12L,
+                2L,
+                false,
+                "peer",
+                null,
+                "sticker",
+                new MediaMetadata(null, null, "image/webp", "😂", 1400L, "AgAD_cat_1", "cat_memes", false),
+                null,
+                1_764_320_020L,
+                null,
+                null,
+                List.of(),
+                1_764_320_020L);
+
+        Map<Long, MediaArtifact> artifacts = Map.of(
+                11L,
+                new MediaArtifact(
+                        101L,
+                        11L,
+                        "sticker",
+                        "image/webp",
+                        1400L,
+                        null,
+                        null,
+                        null,
+                        "Artifact flame summary",
+                        null,
+                        "vision-model",
+                        NOW,
+                        NOW));
+        Map<String, String> stickerVisualCache = Map.of(
+                "AgAD_cat_1", "Wide-eyed gray cat staring blankly",
+                "AgAD_fire_2", "Cache flame summary that must not duplicate");
+
+        String chunk = assembler.renderHistoryChunk(
+                List.of(cachedOnlySticker, artifactAlreadySummarizedSticker, activeVisualSticker),
+                snapshots,
+                null,
+                ZoneOffset.UTC,
+                true,
+                artifacts,
+                java.util.Set.of(12L),
+                stickerVisualCache);
+
+        assertThat(chunk)
+                .contains("[#10 11-28 08:53] peer: [media: sticker 💀] [visual_summary: Wide-eyed gray cat staring blankly]")
+                .contains("[#11 11-28 08:53] peer: [media: sticker 🔥] [visual_summary: Artifact flame summary]")
+                .doesNotContain("Cache flame summary that must not duplicate")
+                .contains("[#12 11-28 08:53] peer: [media: sticker 😂]");
+        assertThat(chunk.substring(chunk.indexOf("[#12"))).doesNotContain("[visual_summary:");
     }
 }

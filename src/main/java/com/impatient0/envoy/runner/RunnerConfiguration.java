@@ -246,6 +246,7 @@ public class RunnerConfiguration {
             ObjectProvider<ChatActivityTracker> activityTrackerProvider,
             ObjectProvider<IncomingBurstSettler> burstSettlerProvider,
             ObjectProvider<StyleProfileCuratorService> styleCuratorServiceProvider,
+            ObjectProvider<StickerEmojiPragmaticsService> pragmaticsServiceProvider,
             @Value("${envoy.scheduler.token-refresh-margin:60s}") Duration tokenRefreshMargin,
             @Value("${envoy.scheduler.token-ttl-sec:900}") int tokenTtlSec,
             JsonMapper jsonMapper,
@@ -311,6 +312,7 @@ public class RunnerConfiguration {
                 activityTrackerProvider.getIfAvailable(),
                 pendingBurstChecker,
                 styleCuratorServiceProvider.getIfAvailable(),
+                pragmaticsServiceProvider.getIfAvailable(),
                 jsonMapper,
                 clock);
     }
