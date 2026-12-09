@@ -18,6 +18,7 @@ import com.impatient0.envoy.runner.EscalationHandler;
 import com.impatient0.envoy.runner.HermesShadowDraftNotifier;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.runner.ShadowDraftNotifier;
+import com.impatient0.envoy.runner.StyleCuratorProperties;
 import com.impatient0.envoy.runner.StealthEscalationHandler;
 import com.impatient0.envoy.scheduler.SchedulerProperties;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
@@ -74,6 +75,9 @@ class EnvoyApplicationTests {
     private RunnerProperties runnerProperties;
 
     @Autowired
+    private StyleCuratorProperties styleCuratorProperties;
+
+    @Autowired
     private EscalationHandler escalationHandler;
 
     @Autowired
@@ -116,6 +120,14 @@ class EnvoyApplicationTests {
         assertThat(runnerProperties.getSoftStallPollInterval()).isEqualTo(Duration.ofSeconds(1));
         assertThat(runnerProperties.getSoftStallDrainTimeout()).isEqualTo(Duration.ofSeconds(60));
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> runnerProperties.setMaxInitialHistoryMessages(0))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(styleCuratorProperties.getTimeout()).isEqualTo(Duration.ofSeconds(30));
+        assertThat(styleCuratorProperties.getMaxOutputTokens()).isEqualTo(8192);
+        assertThat(styleCuratorProperties.getMaxVisionSummariesPerRun()).isEqualTo(15);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> styleCuratorProperties.setMaxOutputTokens(0))
+                .isInstanceOf(IllegalArgumentException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> styleCuratorProperties.setMaxVisionSummariesPerRun(-1))
                 .isInstanceOf(IllegalArgumentException.class);
 
         assertThat(schedulerProperties.isEnabled()).isTrue();

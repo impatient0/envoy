@@ -419,6 +419,7 @@ class StyleProfileCuratorServiceTest {
                 clock);
 
         ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(7003L, List.of("friend"));
+        ResolvedPolicy colleaguePolicy = new PolicyResolver(catalogProvider).resolve(7004L, List.of("colleague"));
 
         // Seeded config/policies.yaml instructions appear in assembled system prompt alongside contract + toolpack capabilities.
         String seededPrompt = curator.buildSystemPrompt(catalogProvider.current().defaults().styleCurator(), friendPolicy);
@@ -430,8 +431,11 @@ class StyleProfileCuratorServiceTest {
                 .contains("Available outbound capabilities:")
                 .contains("- `send_message`:")
                 .contains("- `send_reaction`:")
-                .contains("Unavailable outbound capabilities")
                 .contains("- `send_sticker`:");
+        String colleaguePrompt = curator.buildSystemPrompt(catalogProvider.current().defaults().styleCurator(), colleaguePolicy);
+        assertThat(colleaguePrompt)
+                .contains("Toolpack: `colleague`")
+                .contains("Unavailable outbound capabilities (do NOT teach or rely on these):\n- `send_sticker`:");
 
         // When defaults.style_curator.instructions is blank, falls back cleanly to prompts/style-curator-instructions.md.
         PolicyCatalog.Defaults.StyleCurator emptyInstructionsConfig = new PolicyCatalog.Defaults.StyleCurator(

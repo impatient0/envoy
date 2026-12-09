@@ -65,6 +65,10 @@ defaults:
     target_excerpts: 8
     refresh_min_new_turns: 25
     refresh_interval: 14d
+    max_exchange_turns: 6
+    pragmatics_enabled: true
+    max_stickers_per_chat: 12
+    max_emojis_per_chat: 8
     instructions: |
       - Capture genuine pragmatic voice habits: code-switching, bubble-splitting rhythm, casing and punctuation patterns, intentional slang or typos, humor or teasing cadence, and conversational restraint.
       - Note authentic Telegram behaviors (such as quote-reply triggers, emoji reaction habits, and multi-bubble pacing) only when those capabilities are listed as available below.
@@ -88,6 +92,7 @@ toolpacks:
       - recall_memory
       - send_message
       - send_reaction
+      - send_sticker
       - edit_message
       - delete_message
       - mark_as_read

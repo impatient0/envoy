@@ -150,6 +150,15 @@ public final class PolicyOverrideSchema {
                 "Minimum interval between automatic background style curation refreshes.");
         register(defaults, "style_curator.instructions", FieldType.STRING_ALLOW_BLANK,
                 "Editable curation guidance prompt appended to the locked style curator contract (blank falls back to prompts/style-curator-instructions.md).");
+        // ADR 0013 §3 / Cadence Protocol v1.8: multi-turn excerpt depth and per-chat sticker/emoji pragmatics bounds.
+        register(defaults, "style_curator.max_exchange_turns", FieldType.INTEGER,
+                "Maximum alternating peer/owner turns requested per multi-turn style candidate (1..12).");
+        register(defaults, "style_curator.pragmatics_enabled", FieldType.BOOLEAN,
+                "Enable async per-chat sticker and emoji pragmatics curation and grounded Block 2 lexicon rendering.");
+        register(defaults, "style_curator.max_stickers_per_chat", FieldType.INTEGER,
+                "Maximum enabled curated stickers rendered inline in Block 2 per chat (1..30).");
+        register(defaults, "style_curator.max_emojis_per_chat", FieldType.INTEGER,
+                "Maximum curated emoji pragmatics notes rendered inline in Block 2 per chat (1..20).");
         register(defaults, "recent_in_chat_window", FieldType.DURATION,
                 "Window after last activity during which the peer is still considered recently in-chat.");
         register(defaults, "style_sample_turns", FieldType.INTEGER,

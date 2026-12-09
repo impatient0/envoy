@@ -817,7 +817,14 @@ class PolicyLoaderTest {
         assertThat(sc.targetExcerpts()).isEqualTo(8);
         assertThat(sc.refreshMinNewTurns()).isEqualTo(25);
         assertThat(sc.refreshInterval()).isEqualTo(Duration.ofDays(14));
+        assertThat(sc.maxExchangeTurns()).isEqualTo(6);
+        assertThat(sc.pragmaticsEnabled()).isTrue();
+        assertThat(sc.maxStickersPerChat()).isEqualTo(12);
+        assertThat(sc.maxEmojisPerChat()).isEqualTo(8);
         assertThat(sc.instructions()).isNotBlank();
+        assertThat(repoCatalog.toolpacks().get("personal")).contains("send_sticker");
+        assertThat(repoCatalog.toolpacks().get("colleague")).doesNotContain("send_sticker");
+        assertThat(repoCatalog.toolpacks().get("client")).doesNotContain("send_sticker");
 
         String customYaml = """
                 defaults:
@@ -829,6 +836,10 @@ class PolicyLoaderTest {
                     target_excerpts: 6
                     refresh_min_new_turns: 15
                     refresh_interval: 2w
+                    max_exchange_turns: 10
+                    pragmatics_enabled: false
+                    max_stickers_per_chat: 20
+                    max_emojis_per_chat: 15
                     instructions: |
                       Capture natural bubble splitting.
                       Do not repeat raw numeric percentages.
@@ -836,6 +847,10 @@ class PolicyLoaderTest {
         PolicyCatalog loaded = loader.loadYaml(customYaml);
         assertThat(loaded.defaults().styleCurator().maxPromptGap()).isEqualTo(Duration.ofHours(1));
         assertThat(loaded.defaults().styleCurator().refreshInterval()).isEqualTo(Duration.ofDays(14));
+        assertThat(loaded.defaults().styleCurator().maxExchangeTurns()).isEqualTo(10);
+        assertThat(loaded.defaults().styleCurator().pragmaticsEnabled()).isFalse();
+        assertThat(loaded.defaults().styleCurator().maxStickersPerChat()).isEqualTo(20);
+        assertThat(loaded.defaults().styleCurator().maxEmojisPerChat()).isEqualTo(15);
         assertThat(loaded.defaults().styleCurator().instructions())
                 .isEqualTo("Capture natural bubble splitting.\nDo not repeat raw numeric percentages.");
         String serialized = new PolicyYamlSerializer().toYaml(loaded);
@@ -854,6 +869,30 @@ class PolicyLoaderTest {
                         "defaults:\n  style_curator:\n    target_excerpts: 0\n" + baselineYaml()))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("target_excerpts");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  style_curator:\n    max_exchange_turns: 0\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("max_exchange_turns");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  style_curator:\n    max_exchange_turns: 13\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("max_exchange_turns");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  style_curator:\n    max_stickers_per_chat: 0\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("max_stickers_per_chat");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  style_curator:\n    max_stickers_per_chat: 31\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("max_stickers_per_chat");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  style_curator:\n    max_emojis_per_chat: 0\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("max_emojis_per_chat");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  style_curator:\n    max_emojis_per_chat: 21\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("max_emojis_per_chat");
     }
 
     private static String baselineYaml() {

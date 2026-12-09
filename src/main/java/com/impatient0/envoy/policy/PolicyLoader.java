@@ -438,6 +438,18 @@ public final class PolicyLoader {
                 ? DurationParser.parseNonNegative(sc.refreshInterval(), "defaults.style_curator.refresh_interval")
                 : PolicyCatalog.Defaults.StyleCurator.DEFAULT_REFRESH_INTERVAL;
         String instructions = sc.instructions() == null ? "" : sc.instructions().trim();
+        int maxExchangeTurns = sc.maxExchangeTurns() != null
+                ? sc.maxExchangeTurns()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_EXCHANGE_TURNS;
+        boolean pragmaticsEnabled = sc.pragmaticsEnabled() != null
+                ? sc.pragmaticsEnabled()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_PRAGMATICS_ENABLED;
+        int maxStickersPerChat = sc.maxStickersPerChat() != null
+                ? sc.maxStickersPerChat()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_STICKERS_PER_CHAT;
+        int maxEmojisPerChat = sc.maxEmojisPerChat() != null
+                ? sc.maxEmojisPerChat()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_EMOJIS_PER_CHAT;
         return new PolicyCatalog.Defaults.StyleCurator(
                 model,
                 reasoningEffort,
@@ -446,7 +458,11 @@ public final class PolicyLoader {
                 targetExcerpts,
                 refreshMinNewTurns,
                 refreshInterval,
-                instructions);
+                instructions,
+                maxExchangeTurns,
+                pragmaticsEnabled,
+                maxStickersPerChat,
+                maxEmojisPerChat);
     }
 
     private Map<String, List<String>> buildToolpacks(Map<String, PoliciesConfigYaml.ToolpackYaml> rawToolpacks) {

@@ -51,6 +51,35 @@ public interface DialogClient extends AutoCloseable {
         return sendReaction(msgId, emoji, markRead, patience);
     }
 
+    /**
+     * Enqueues a single sticker delivery on {@code /mcp/dialog} (Cadence Protocol v1.8 §4.3, ADR 0013 §1).
+     */
+    default OutboundJobQueuedResponse sendSticker(String stickerId) {
+        return sendSticker(stickerId, null, null, null, null, null);
+    }
+
+    /**
+     * Enqueues a single sticker delivery on {@code /mcp/dialog} (Cadence Protocol v1.8 §4.3, ADR 0013 §1).
+     */
+    default OutboundJobQueuedResponse sendSticker(
+            String stickerId, Long replyToMsgId, Boolean markRead, Double patience) {
+        return sendSticker(stickerId, replyToMsgId, markRead, patience, null, null);
+    }
+
+    /**
+     * Enqueues a single sticker delivery on {@code /mcp/dialog} with optional runner-injected
+     * viewport hold and offline linger timing (Cadence Protocol v1.8 §4.3, ADR 0013 §1).
+     */
+    default OutboundJobQueuedResponse sendSticker(
+            String stickerId,
+            Long replyToMsgId,
+            Boolean markRead,
+            Double patience,
+            Double holdInChatSec,
+            Double offlineDelaySec) {
+        throw new UnsupportedOperationException("sendSticker is not implemented by " + getClass().getName());
+    }
+
     OutboundJobQueuedResponse editMessage(long msgId, String text);
 
     OutboundJobQueuedResponse deleteMessage(long msgId);

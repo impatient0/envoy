@@ -244,6 +244,10 @@ class TgCadenceMcpClientsWireMockTest {
                 { "status": "queued", "job_id": "job-react-1", "queue_position": 1 }
                 """, false);
 
+        stubToolResult("/mcp/dialog", dialogToken, "send_sticker", """
+                { "status": "queued", "job_id": "job-sticker-1", "queue_position": 1 }
+                """, false);
+
         stubToolResult("/mcp/dialog", dialogToken, "edit_message", """
                 { "status": "queued", "job_id": "job-edit-1", "queue_position": 1 }
                 """, false);
@@ -328,6 +332,9 @@ class TgCadenceMcpClientsWireMockTest {
 
             assertThat(client.sendReaction(100L, null, true, 0.5).jobId()).isEqualTo("job-react-1");
             assertThat(client.sendReaction(100L, "🔥", true, 0.5, 12.0, 4.5).jobId()).isEqualTo("job-react-1");
+            assertThat(client.sendSticker("AgAD_cat_1").jobId()).isEqualTo("job-sticker-1");
+            assertThat(client.sendSticker("AgAD_cat_1", 100L, true, 0.4, 25.0, 6.0).jobId())
+                    .isEqualTo("job-sticker-1");
             assertThat(client.sendMessage(List.of(new OutboundBubble("single")), true, 0.5, 20.0, 5.0).jobId())
                     .isEqualTo("job-42");
             assertThat(client.editMessage(101L, "updated").jobId()).isEqualTo("job-edit-1");
@@ -358,6 +365,27 @@ class TgCadenceMcpClientsWireMockTest {
                     .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> client.leaveChat(-0.5, null))
                     .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> client.sendSticker("   "))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> client.sendSticker("AgAD_cat_1", 0L, true, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> client.sendSticker("AgAD_cat_1", null, true, null, -1.0, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+
+            // Cadence Protocol v1.8 §6: [sticker_not_found] classifies cleanly as non-silent STICKER_NOT_FOUND.
+            stubToolError(
+                    "/mcp/dialog",
+                    dialogToken,
+                    "send_sticker",
+                    "Error executing tool send_sticker: [sticker_not_found] Unknown sticker_id");
+            assertThatThrownBy(() -> client.sendSticker("missing_id"))
+                    .isInstanceOf(TgCadenceToolException.class)
+                    .satisfies(ex -> {
+                        TgCadenceToolException toolEx = (TgCadenceToolException) ex;
+                        assertThat(toolEx.reason()).isEqualTo(WritePolicyReason.STICKER_NOT_FOUND);
+                        assertThat(toolEx.isSilentAbort()).isFalse();
+                        assertThat(toolEx.detail()).isEqualTo("Unknown sticker_id");
+                    });
 
             // Now stub [human_takeover_active] error and verify silent-abort classification.
             stubToolError(
@@ -386,6 +414,13 @@ class TgCadenceMcpClientsWireMockTest {
                 .withRequestBody(matchingJsonPath("$.params.name", equalTo("send_reaction")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.msg_id", equalTo("100")))
                 .withRequestBody(matchingJsonPath("$.params.arguments[?(@.emoji == null)]")));
+        wireMock.verify(postRequestedFor(urlEqualTo("/mcp/dialog"))
+                .withHeader("Authorization", equalTo("Bearer " + dialogToken))
+                .withRequestBody(matchingJsonPath("$.params.name", equalTo("send_sticker")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.sticker_id", equalTo("AgAD_cat_1")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.reply_to_msg_id", equalTo("100")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.hold_in_chat_sec", equalTo("25.0")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.offline_delay_sec", equalTo("6.0"))));
         wireMock.verify(postRequestedFor(urlEqualTo("/mcp/dialog"))
                 .withHeader("Authorization", equalTo("Bearer " + dialogToken))
                 .withRequestBody(matchingJsonPath("$.params.name", equalTo("send_message")))
@@ -549,8 +584,11 @@ class TgCadenceMcpClientsWireMockTest {
                                 "timestamp": 1732560012,
                                 "text": "omw",
                                 "reply_to_msg_id": null,
-                                "media_type": null,
-                                "sticker_emoji": null,
+                                "media_type": "sticker",
+                                "sticker_emoji": "💀",
+                                "sticker_id": "AgAD_style_1",
+                                "sticker_set_name": "cat_memes_pack",
+                                "sticker_animated": true,
                                 "reactions": []
                               }
                             ]
@@ -559,7 +597,7 @@ class TgCadenceMcpClientsWireMockTest {
                       }
                     }
                     """, false);
-            var style = ro.getStyleProfile(88L, 90, 6, 1800).orElseThrow();
+            var style = ro.getStyleProfile(88L, 90, 6, 1800, 8).orElseThrow();
             assertThat(style.sampleSizeTurns()).isEqualTo(5);
             assertThat(style.latestOwnerMsgId()).isEqualTo(42L);
             assertThat(style.metrics()).isNotNull();
@@ -567,12 +605,20 @@ class TgCadenceMcpClientsWireMockTest {
             assertThat(style.candidates()).hasSize(1);
             assertThat(style.candidates().getFirst().snippetId()).isEqualTo("s1");
             assertThat(style.candidates().getFirst().messages()).hasSize(3);
+            StyleCandidateMessage stickerMsg = style.candidates().getFirst().messages().get(2);
+            assertThat(stickerMsg.stickerId()).isEqualTo("AgAD_style_1");
+            assertThat(stickerMsg.stickerSetName()).isEqualTo("cat_memes_pack");
+            assertThat(stickerMsg.stickerAnimated()).isTrue();
 
             assertThatThrownBy(() -> ro.getStyleProfile(88L, 0))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> ro.getStyleProfile(88L, 0, 6, 1800))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> ro.getStyleProfile(88L, 90, 6, 30))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> ro.getStyleProfile(88L, 90, 6, 1800, 0))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> ro.getStyleProfile(88L, 90, 6, 1800, 13))
                     .isInstanceOf(IllegalArgumentException.class);
 
             stubToolResult("/mcp/ro", roToken, "get_style_profile", """
@@ -603,7 +649,165 @@ class TgCadenceMcpClientsWireMockTest {
                 .withRequestBody(matchingJsonPath("$.params.arguments.chat_id", equalTo("88")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.lookback_days", equalTo("90")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.max_candidates", equalTo("6")))
-                .withRequestBody(matchingJsonPath("$.params.arguments.max_prompt_gap_sec", equalTo("1800"))));
+                .withRequestBody(matchingJsonPath("$.params.arguments.max_prompt_gap_sec", equalTo("1800")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.max_exchange_turns", equalTo("8"))));
+    }
+
+    @Test
+    void getStickerEmojiContextAndMediaMetadataDeserializeV18FieldsAndValidateBounds() throws Exception {
+        String roToken = "ro-secret-token";
+        stubMcpSession("/mcp/ro", roToken, "sess-ro-v18");
+        stubToolResult("/mcp/ro", roToken, "get_sticker_emoji_context", """
+                {
+                  "chat_id": 1001,
+                  "sample_size_sticker_msgs": 18,
+                  "latest_owner_msg_id": 862710,
+                  "stickers": [
+                    {
+                      "sticker_id": "AgAD_example_unique_id",
+                      "sticker_set_name": "cat_memes_pack",
+                      "sticker_emoji": "💀",
+                      "animated": true,
+                      "owner_send_count": 5,
+                      "sample_msg_id": 862701,
+                      "samples": [
+                        {
+                          "messages": [
+                            {
+                              "msg_id": 862700,
+                              "role": "peer",
+                              "timestamp": 1796678000,
+                              "text": "I deployed straight to prod on Friday",
+                              "reply_to_msg_id": null,
+                              "media_type": null,
+                              "sticker_emoji": null,
+                              "sticker_id": null,
+                              "sticker_set_name": null,
+                              "sticker_animated": null,
+                              "reactions": []
+                            },
+                            {
+                              "msg_id": 862701,
+                              "role": "owner",
+                              "timestamp": 1796678012,
+                              "text": null,
+                              "reply_to_msg_id": null,
+                              "media_type": "sticker",
+                              "sticker_emoji": "💀",
+                              "sticker_id": "AgAD_example_unique_id",
+                              "sticker_set_name": "cat_memes_pack",
+                              "sticker_animated": true,
+                              "reactions": []
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ],
+                  "emojis": [
+                    {
+                      "emoji": "✨",
+                      "owner_send_count": 9,
+                      "samples": [
+                        {
+                          "messages": [
+                            {
+                              "msg_id": 862709,
+                              "role": "peer",
+                              "timestamp": 1796679000,
+                              "text": "the build broke again",
+                              "reply_to_msg_id": null,
+                              "media_type": null,
+                              "sticker_emoji": null,
+                              "sticker_id": null,
+                              "sticker_set_name": null,
+                              "sticker_animated": null,
+                              "reactions": []
+                            },
+                            {
+                              "msg_id": 862710,
+                              "role": "owner",
+                              "timestamp": 1796679015,
+                              "text": "love that for us ✨",
+                              "reply_to_msg_id": null,
+                              "media_type": null,
+                              "sticker_emoji": null,
+                              "sticker_id": null,
+                              "sticker_set_name": null,
+                              "sticker_animated": null,
+                              "reactions": []
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """, false);
+
+        TgCadenceMcpProperties props = new TgCadenceMcpProperties(
+                wireMock.baseUrl(), "ctrl", roToken, Duration.ofSeconds(5), Duration.ofSeconds(5));
+        try (TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(props, JSON_MAPPER)) {
+            StickerEmojiContextResponse resp = ro.getStickerEmojiContext(1001L, 180, 15, 10, 3, 4);
+            assertThat(resp.chatId()).isEqualTo(1001L);
+            assertThat(resp.sampleSizeStickerMsgs()).isEqualTo(18);
+            assertThat(resp.latestOwnerMsgId()).isEqualTo(862710L);
+            assertThat(resp.stickers()).hasSize(1);
+            var sticker = resp.stickers().getFirst();
+            assertThat(sticker.stickerId()).isEqualTo("AgAD_example_unique_id");
+            assertThat(sticker.stickerSetName()).isEqualTo("cat_memes_pack");
+            assertThat(sticker.stickerEmoji()).isEqualTo("💀");
+            assertThat(sticker.animated()).isTrue();
+            assertThat(sticker.ownerSendCount()).isEqualTo(5);
+            assertThat(sticker.sampleMsgId()).isEqualTo(862701L);
+            assertThat(sticker.samples()).hasSize(1);
+            assertThat(sticker.samples().getFirst().messages()).hasSize(2);
+            assertThat(resp.emojis()).hasSize(1);
+            assertThat(resp.emojis().getFirst().emoji()).isEqualTo("✨");
+            assertThat(resp.emojis().getFirst().ownerSendCount()).isEqualTo(9);
+
+            assertThatThrownBy(() -> ro.getStickerEmojiContext(0L))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, 366, null, null, null, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, null, 51, null, null, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, null, null, 31, null, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, null, null, null, 11, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, null, null, null, null, 11))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        wireMock.verify(postRequestedFor(urlEqualTo("/mcp/ro"))
+                .withHeader("Authorization", equalTo("Bearer " + roToken))
+                .withRequestBody(matchingJsonPath("$.params.name", equalTo("get_sticker_emoji_context")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.chat_id", equalTo("1001")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.lookback_days", equalTo("180")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.max_stickers", equalTo("15")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.max_emojis", equalTo("10")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.samples_per_item", equalTo("3")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.context_messages_before", equalTo("4"))));
+
+        MediaMetadata meta = JSON_MAPPER.readValue("""
+                {
+                  "file_name": "sticker.webp",
+                  "mime_type": "image/webp",
+                  "sticker_emoji": "💀",
+                  "size_bytes": 12345,
+                  "sticker_id": "AgAD_example_unique_id",
+                  "sticker_set_name": "cat_memes_pack",
+                  "sticker_animated": false
+                }
+                """, MediaMetadata.class);
+        assertThat(meta.stickerId()).isEqualTo("AgAD_example_unique_id");
+        assertThat(meta.stickerSetName()).isEqualTo("cat_memes_pack");
+        assertThat(meta.stickerAnimated()).isFalse();
+        MediaMetadata legacyMeta = new MediaMetadata(null, "sticker.webp", "image/webp", "💀", 12345L);
+        assertThat(legacyMeta.stickerId()).isNull();
+        assertThat(legacyMeta.stickerSetName()).isNull();
+        assertThat(legacyMeta.stickerAnimated()).isNull();
     }
 
     @Test

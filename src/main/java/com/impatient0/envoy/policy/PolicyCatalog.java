@@ -807,7 +807,8 @@ public record PolicyCatalog(
         }
 
         /**
-         * Global async LLM Style Curator configuration under {@code defaults.style_curator} (ADR 0012 §3.2).
+         * Global async LLM Style Curator & Sticker/Emoji Pragmatics configuration under
+         * {@code defaults.style_curator} (ADR 0012 §3.2, ADR 0013 §3).
          * Empty {@code model} disables curation fail-closed; {@code "same"} inherits the contact's resolved primary model.
          */
         public record StyleCurator(
@@ -818,7 +819,11 @@ public record PolicyCatalog(
                 int targetExcerpts,
                 int refreshMinNewTurns,
                 Duration refreshInterval,
-                String instructions) {
+                String instructions,
+                int maxExchangeTurns,
+                boolean pragmaticsEnabled,
+                int maxStickersPerChat,
+                int maxEmojisPerChat) {
 
             public static final ReasoningEffort DEFAULT_REASONING_EFFORT = ReasoningEffort.LOW;
             public static final int DEFAULT_MAX_CANDIDATE_SNIPPETS = 40;
@@ -828,6 +833,10 @@ public record PolicyCatalog(
             public static final int DEFAULT_TARGET_EXCERPTS = 8;
             public static final int DEFAULT_REFRESH_MIN_NEW_TURNS = 25;
             public static final Duration DEFAULT_REFRESH_INTERVAL = Duration.ofDays(14);
+            public static final int DEFAULT_MAX_EXCHANGE_TURNS = 6;
+            public static final boolean DEFAULT_PRAGMATICS_ENABLED = true;
+            public static final int DEFAULT_MAX_STICKERS_PER_CHAT = 12;
+            public static final int DEFAULT_MAX_EMOJIS_PER_CHAT = 8;
 
             public StyleCurator {
                 model = model == null ? "" : model.trim();
@@ -858,6 +867,43 @@ public record PolicyCatalog(
                             "defaults.style_curator.refresh_interval must not be negative");
                 }
                 instructions = instructions == null ? "" : instructions.trim();
+                // ADR 0013 §3 / Cadence Protocol v1.8: enforce multi-turn exchange depth & inline pragmatics caps.
+                if (maxExchangeTurns < 1 || maxExchangeTurns > 12) {
+                    throw new PolicyValidationException(
+                            "defaults.style_curator.max_exchange_turns must be in [1, 12]");
+                }
+                if (maxStickersPerChat < 1 || maxStickersPerChat > 30) {
+                    throw new PolicyValidationException(
+                            "defaults.style_curator.max_stickers_per_chat must be in [1, 30]");
+                }
+                if (maxEmojisPerChat < 1 || maxEmojisPerChat > 20) {
+                    throw new PolicyValidationException(
+                            "defaults.style_curator.max_emojis_per_chat must be in [1, 20]");
+                }
+            }
+
+            public StyleCurator(
+                    String model,
+                    ReasoningEffort reasoningEffort,
+                    int maxCandidateSnippets,
+                    Duration maxPromptGap,
+                    int targetExcerpts,
+                    int refreshMinNewTurns,
+                    Duration refreshInterval,
+                    String instructions) {
+                this(
+                        model,
+                        reasoningEffort,
+                        maxCandidateSnippets,
+                        maxPromptGap,
+                        targetExcerpts,
+                        refreshMinNewTurns,
+                        refreshInterval,
+                        instructions,
+                        DEFAULT_MAX_EXCHANGE_TURNS,
+                        DEFAULT_PRAGMATICS_ENABLED,
+                        DEFAULT_MAX_STICKERS_PER_CHAT,
+                        DEFAULT_MAX_EMOJIS_PER_CHAT);
             }
 
             public int maxPromptGapSec() {
@@ -873,7 +919,11 @@ public record PolicyCatalog(
                         DEFAULT_TARGET_EXCERPTS,
                         DEFAULT_REFRESH_MIN_NEW_TURNS,
                         DEFAULT_REFRESH_INTERVAL,
-                        "");
+                        "",
+                        DEFAULT_MAX_EXCHANGE_TURNS,
+                        DEFAULT_PRAGMATICS_ENABLED,
+                        DEFAULT_MAX_STICKERS_PER_CHAT,
+                        DEFAULT_MAX_EMOJIS_PER_CHAT);
             }
         }
     }

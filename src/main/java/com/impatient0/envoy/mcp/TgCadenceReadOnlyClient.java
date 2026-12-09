@@ -80,21 +80,31 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
 
     @Override
     public Optional<StyleProfile> getStyleProfile(long chatId) {
-        return getStyleProfile(chatId, null, null, null);
+        return getStyleProfile(chatId, null, null, null, null);
     }
 
     @Override
     public Optional<StyleProfile> getStyleProfile(long chatId, Integer maxCandidates) {
-        return getStyleProfile(chatId, null, maxCandidates, null);
+        return getStyleProfile(chatId, null, maxCandidates, null, null);
     }
 
     @Override
     public Optional<StyleProfile> getStyleProfile(
             long chatId, Integer lookbackDays, Integer maxCandidates, Integer maxPromptGapSec) {
+        return getStyleProfile(chatId, lookbackDays, maxCandidates, maxPromptGapSec, null);
+    }
+
+    @Override
+    public Optional<StyleProfile> getStyleProfile(
+            long chatId,
+            Integer lookbackDays,
+            Integer maxCandidates,
+            Integer maxPromptGapSec,
+            Integer maxExchangeTurns) {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chatId must be positive");
         }
-        // Cadence Protocol v1.7 §4.2: enforce documented parameter bounds fail-fast on the client.
+        // Cadence Protocol v1.7/v1.8 §4.2 (ADR 0013 §1): enforce documented parameter bounds fail-fast on the client.
         if (lookbackDays != null && (lookbackDays < 1 || lookbackDays > 365)) {
             throw new IllegalArgumentException("lookbackDays must be in [1, 365]");
         }
@@ -104,15 +114,64 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
         if (maxPromptGapSec != null && (maxPromptGapSec < 60 || maxPromptGapSec > 86400)) {
             throw new IllegalArgumentException("maxPromptGapSec must be in [60, 86400]");
         }
+        if (maxExchangeTurns != null && (maxExchangeTurns < 1 || maxExchangeTurns > 12)) {
+            throw new IllegalArgumentException("maxExchangeTurns must be in [1, 12]");
+        }
         Map<String, Object> args = new HashMap<>();
         args.put("chat_id", chatId);
         putIfNonNull(args, "lookback_days", lookbackDays);
         putIfNonNull(args, "max_candidates", maxCandidates);
         putIfNonNull(args, "max_prompt_gap_sec", maxPromptGapSec);
+        putIfNonNull(args, "max_exchange_turns", maxExchangeTurns);
         return session.executeWithStaleSessionRetry(
                 "get_style_profile",
                 client -> McpTransportSupport.callOptionalTool(
                         client, jsonMapper, "get_style_profile", args, StyleProfile.class));
+    }
+
+    @Override
+    public StickerEmojiContextResponse getStickerEmojiContext(long chatId) {
+        return getStickerEmojiContext(chatId, null, null, null, null, null);
+    }
+
+    @Override
+    public StickerEmojiContextResponse getStickerEmojiContext(
+            long chatId,
+            Integer lookbackDays,
+            Integer maxStickers,
+            Integer maxEmojis,
+            Integer samplesPerItem,
+            Integer contextMessagesBefore) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chatId must be positive");
+        }
+        // Cadence Protocol v1.8 §4.2 (ADR 0013 §1): enforce documented parameter bounds fail-fast on the client.
+        if (lookbackDays != null && (lookbackDays < 1 || lookbackDays > 365)) {
+            throw new IllegalArgumentException("lookbackDays must be in [1, 365]");
+        }
+        if (maxStickers != null && (maxStickers < 1 || maxStickers > 50)) {
+            throw new IllegalArgumentException("maxStickers must be in [1, 50]");
+        }
+        if (maxEmojis != null && (maxEmojis < 1 || maxEmojis > 30)) {
+            throw new IllegalArgumentException("maxEmojis must be in [1, 30]");
+        }
+        if (samplesPerItem != null && (samplesPerItem < 1 || samplesPerItem > 10)) {
+            throw new IllegalArgumentException("samplesPerItem must be in [1, 10]");
+        }
+        if (contextMessagesBefore != null && (contextMessagesBefore < 0 || contextMessagesBefore > 10)) {
+            throw new IllegalArgumentException("contextMessagesBefore must be in [0, 10]");
+        }
+        Map<String, Object> args = new HashMap<>();
+        args.put("chat_id", chatId);
+        putIfNonNull(args, "lookback_days", lookbackDays);
+        putIfNonNull(args, "max_stickers", maxStickers);
+        putIfNonNull(args, "max_emojis", maxEmojis);
+        putIfNonNull(args, "samples_per_item", samplesPerItem);
+        putIfNonNull(args, "context_messages_before", contextMessagesBefore);
+        return session.executeWithStaleSessionRetry(
+                "get_sticker_emoji_context",
+                client -> McpTransportSupport.callTool(
+                        client, jsonMapper, "get_sticker_emoji_context", args, StickerEmojiContextResponse.class));
     }
 
     @Override

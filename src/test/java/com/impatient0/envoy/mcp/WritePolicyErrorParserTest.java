@@ -34,6 +34,7 @@ class WritePolicyErrorParserTest {
         assertReason("[message_not_daemon_origin] Human msg", WritePolicyReason.MESSAGE_NOT_DAEMON_ORIGIN);
         assertReason("[mutation_window_expired] Too old", WritePolicyReason.MUTATION_WINDOW_EXPIRED);
         assertReason("[media_unavailable] Expired media", WritePolicyReason.MEDIA_UNAVAILABLE);
+        assertReason("[sticker_not_found] Unknown sticker_id", WritePolicyReason.STICKER_NOT_FOUND);
     }
 
     @Test
