@@ -18,6 +18,9 @@ concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative
     mirror stable sticker identifiers/pack metadata alongside surrounding message context windows in `messages.db`, expose a read-only `/mcp/ro` helper for sampling historical owner-sent stickers and recurring emojis with their surrounding turns per chat, and add a scoped `/mcp/dialog` `send_sticker` write tool respecting normal pacing, `human_takeover`, and `READ_ONLY_MODE` invariants.
   - **Envoy per-chat sticker & emoji pragmatics library and bounded tool exposure:**
     periodically or on-demand summarize each owner-used sticker's visual appearance and each recurring emoji's pragmatic/ironic register into a compact per-chat catalog, ground a bounded subset in Block 2 (or via a read-only lookup tool) without bloating cache prefixes, and expose `send_sticker` only when a chat actually has a grounded sticker library.
+- **LLM Dialog Representation Consistency Audit & A/B Evaluation** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [`docs/replay-eval.md`](replay-eval.md)):
+  Speculative research initiative to audit how conversations are formatted across Block 3 history, Block 2 curated style excerpts, Block 4 incoming bursts, and outbound tool calls (`send_message.bubbles`, `send_reaction`), and evaluate whether aligning context representation more closely with the structured tool-call output shape improves reply fidelity and voice transfer.
+  Requires careful A/B testing via `ReplayEvalCli` before committing to any prompt-format migration.
 
 ## Multi-Messenger Transport Decoupling (Cadence Protocol v2)
 

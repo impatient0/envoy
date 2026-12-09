@@ -15,9 +15,7 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
-- **Audit codebase for hardcoded LLM prompts & awkward inline constants** ([`src/main/java/com/impatient0/envoy/scheduler/TurnPacingClassifier.java`](../src/main/java/com/impatient0/envoy/scheduler/TurnPacingClassifier.java), [`src/main/java/com/impatient0/envoy/scheduler/LlmUrgencyClassifier.java`](../src/main/java/com/impatient0/envoy/scheduler/LlmUrgencyClassifier.java), [`src/main/java/com/impatient0/envoy/runner/PromptResourceLoader.java`](../src/main/java/com/impatient0/envoy/runner/PromptResourceLoader.java)):
-  Audit `src/main/java/com/impatient0/envoy/**` for hardcoded LLM system prompts (such as `SYSTEM_PROMPT` in `TurnPacingClassifier` and `LlmUrgencyClassifier`) and awkward inline policy/tuning constants, externalize prompts into `src/main/resources/prompts/*.md` alongside `dm-runtime-rules.md` (with unit tests verifying classpath loading), and report any constants that warrant config promotion.
-  Verify with `./mvnw test && rig check-docs && rig reflow-docs --check`.
+- _(None.)_
 
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
@@ -40,6 +38,10 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
   - **Open decision:**
     Hand-roll provider catalog fetchers for `openrouter`, `google`, and `anthropic` (plus configured `model-routes` aliases), cache fetched model lists in SQLite, and expose a search-as-you-type admin query endpoint backing a Dashboard combobox for `model`, `stt_model`, `vision_summary_model`, and `semantic_classifier.model` that still accepts arbitrary free-text input and per-field sentinel values (`"none"`, `"same"`, blank `""`);
     decide the Flyway `V9` cache table schema, refresh cadence (startup + TTL vs. manual refresh button), and whether per-field capability filtering (STT / vision vs. full catalog search) is needed.
+- **Multi-Turn Style Excerpt Size Control (`tg-cadence` + Envoy)** ([ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [`docs/cadence-protocol.md`](cadence-protocol.md), [`src/main/java/com/impatient0/envoy/runner/StyleProfileCuratorService.java`](../src/main/java/com/impatient0/envoy/runner/StyleProfileCuratorService.java)):
+  - **Open decision:**
+    Cadence Protocol `v1.7` `get_style_profile` currently bounds each candidate snippet to a single preceding peer burst plus one authentic owner turn (`~2–5` bubbles), so Envoy's Style Curator cannot select richer multi-turn back-and-forth exchanges;
+    decide the candidate-window extension (`max_messages_per_candidate` vs. stratified multi-turn exchange slot in `tg-cadence`) and matching Envoy `defaults.style_curator` size knob so occasional longer exchanges can be curated without inflating Block 2 token budgets.
 - **Dashboard Owner Profile (`config/owner-profile.md`) Editor** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`src/main/java/com/impatient0/envoy/runner/PromptResourceLoader.java`](../src/main/java/com/impatient0/envoy/runner/PromptResourceLoader.java), [`docs/deployment.md`](deployment.md)):
   - **Open decision:**
     `PromptResourceLoader` currently loads `config/owner-profile.md` once at startup from read-only `/app/config` into prompt-cache Block 1;
