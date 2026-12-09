@@ -446,7 +446,7 @@ class StyleProfileCuratorServiceTest {
         String fallbackPrompt = curator.buildSystemPrompt(emptyInstructionsConfig, friendPolicy);
         assertThat(fallbackPrompt)
                 .contains("# Envoy Style Curator Output Contract")
-                .contains("## Default Curation Instructions")
+                .contains("## Curation Instructions")
                 .contains("do NOT restate numeric percentages");
 
         // Custom instructions override + custom toolpack with send_sticker and without send_reaction.

@@ -678,11 +678,10 @@ public class StyleProfileCuratorService {
         sb.append(contractPrompt).append("\n\n");
 
         String configuredInstructions = config == null ? "" : config.instructions();
-        if (configuredInstructions != null && !configuredInstructions.isBlank()) {
-            sb.append(configuredInstructions.strip()).append("\n\n");
-        } else {
-            sb.append(defaultInstructionsPrompt).append("\n\n");
-        }
+        String instructionsBody = (configuredInstructions != null && !configuredInstructions.isBlank())
+                ? configuredInstructions.strip()
+                : defaultInstructionsPrompt;
+        sb.append("## Curation Instructions\n\n").append(instructionsBody).append("\n\n");
 
         sb.append(buildCapabilitiesSection(policy));
         return sb.toString().trim();
