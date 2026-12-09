@@ -625,7 +625,8 @@ public class LiveContactService {
                 response.nextAfterMsgId(),
                 response.activeOutboundJob(),
                 response.lastAbortedDraft(),
-                List.copyOf(enriched));
+                List.copyOf(enriched),
+                response.humanTakeoverUntil());
     }
 
     /**
@@ -2178,7 +2179,43 @@ public class LiveContactService {
             @JsonProperty("next_after_msg_id") Long nextAfterMsgId,
             @JsonProperty("active_outbound_job") OutboundJobRecord activeOutboundJob,
             @JsonProperty("last_aborted_draft") AbortedDraftSummary lastAbortedDraft,
-            @JsonProperty("messages") List<LiveChatMessage> messages) {}
+            @JsonProperty("messages") List<LiveChatMessage> messages,
+            // ADR 0011 §1: Connector mechanical takeover fuse deadline (Unix epoch seconds).
+            @JsonProperty("human_takeover_until") Long humanTakeoverUntil) {
+
+        public ContactMessagesPage(
+                long chatId,
+                String displayName,
+                String username,
+                int unreadCount,
+                boolean daemonInChat,
+                Long lastDaemonInChatAt,
+                boolean humanActiveInChatRecently,
+                Long lastHumanMessageAt,
+                boolean hasMore,
+                Long nextBeforeMsgId,
+                Long nextAfterMsgId,
+                OutboundJobRecord activeOutboundJob,
+                AbortedDraftSummary lastAbortedDraft,
+                List<LiveChatMessage> messages) {
+            this(
+                    chatId,
+                    displayName,
+                    username,
+                    unreadCount,
+                    daemonInChat,
+                    lastDaemonInChatAt,
+                    humanActiveInChatRecently,
+                    lastHumanMessageAt,
+                    hasMore,
+                    nextBeforeMsgId,
+                    nextAfterMsgId,
+                    activeOutboundJob,
+                    lastAbortedDraft,
+                    messages,
+                    null);
+        }
+    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record LiveChatMessage(
