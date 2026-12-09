@@ -113,12 +113,22 @@ public final class MessagesDbTraceReader {
             }
 
             if (!contactsById.isEmpty()) {
-                try (PreparedStatement stmt = conn.prepareStatement("""
-                        SELECT chat_id, msg_id, is_outgoing, origin, text, timestamp
-                        FROM messages
-                        WHERE deleted_at IS NULL
-                        ORDER BY chat_id ASC, timestamp ASC, msg_id ASC
-                        """);
+                Set<String> msgCols = readTableColumns(conn, "messages");
+                boolean hasMediaType = msgCols.contains("media_type");
+                String msgSql = hasMediaType
+                        ? """
+                                SELECT chat_id, msg_id, is_outgoing, origin, text, media_type, timestamp
+                                FROM messages
+                                WHERE deleted_at IS NULL
+                                ORDER BY chat_id ASC, timestamp ASC, msg_id ASC
+                                """
+                        : """
+                                SELECT chat_id, msg_id, is_outgoing, origin, text, timestamp
+                                FROM messages
+                                WHERE deleted_at IS NULL
+                                ORDER BY chat_id ASC, timestamp ASC, msg_id ASC
+                                """;
+                try (PreparedStatement stmt = conn.prepareStatement(msgSql);
                         ResultSet rs = stmt.executeQuery()) {
                     while (rs.next()) {
                         long chatId = rs.getLong("chat_id");
@@ -130,8 +140,10 @@ public final class MessagesDbTraceReader {
                         boolean isOutgoing = rs.getInt("is_outgoing") != 0;
                         String origin = normalizeOrigin(rs.getString("origin"));
                         String text = rs.getString("text");
+                        String mediaType = hasMediaType ? rs.getString("media_type") : null;
                         long timestampSec = rs.getLong("timestamp");
-                        builder.messages.add(new TraceMessage(chatId, msgId, isOutgoing, origin, text, timestampSec));
+                        builder.messages.add(
+                                new TraceMessage(chatId, msgId, isOutgoing, origin, text, mediaType, timestampSec));
                         totalMessages++;
                     }
                 }
@@ -327,7 +339,8 @@ public final class MessagesDbTraceReader {
             String text,
             long timestampSec,
             int charLen,
-            boolean endsWithQuestion) {
+            boolean endsWithQuestion,
+            String mediaType) {
 
         public TraceMessage {
             charLen = Math.max(0, charLen);
@@ -339,6 +352,29 @@ public final class MessagesDbTraceReader {
                 boolean isOutgoing,
                 String origin,
                 String text,
+                long timestampSec,
+                int charLen,
+                boolean endsWithQuestion) {
+            this(chatId, msgId, isOutgoing, origin, text, timestampSec, charLen, endsWithQuestion, null);
+        }
+
+        public TraceMessage(
+                long chatId,
+                long msgId,
+                boolean isOutgoing,
+                String origin,
+                String text,
+                long timestampSec) {
+            this(chatId, msgId, isOutgoing, origin, text, null, timestampSec);
+        }
+
+        public TraceMessage(
+                long chatId,
+                long msgId,
+                boolean isOutgoing,
+                String origin,
+                String text,
+                String mediaType,
                 long timestampSec) {
             this(
                     chatId,
@@ -348,7 +384,8 @@ public final class MessagesDbTraceReader {
                     text,
                     timestampSec,
                     text == null ? 0 : text.length(),
-                    detectEndsWithQuestion(text));
+                    detectEndsWithQuestion(text),
+                    mediaType);
         }
 
         public static TraceMessage metadataOnly(
@@ -359,7 +396,8 @@ public final class MessagesDbTraceReader {
                 long timestampSec,
                 int charLen,
                 boolean endsWithQuestion) {
-            return new TraceMessage(chatId, msgId, isOutgoing, origin, null, timestampSec, charLen, endsWithQuestion);
+            return new TraceMessage(
+                    chatId, msgId, isOutgoing, origin, null, timestampSec, charLen, endsWithQuestion, null);
         }
 
         public boolean isAuthenticOwnerReply() {

@@ -7,6 +7,7 @@ import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader.ContactTrace;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader.Filter;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader.TraceDataset;
+import com.impatient0.envoy.simulator.MessagesDbTraceReader.TraceMessage;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -153,6 +154,65 @@ class MessagesDbTraceReaderTest {
                 .hasMessageContaining("Envoy SQLite database file not found");
     }
 
+    @Test
+    void loadsOptionalMediaTypeColumnAndHandlesTablesWithoutMediaType() throws Exception {
+        Path withMediaDb = tempDir.resolve("messages-with-media.db");
+        createPureV12MessagesDb(withMediaDb);
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + withMediaDb.toAbsolutePath())) {
+            insertContact(conn, 10L, "Alice");
+            insertMessage(conn, 10L, 1L, 0, "peer", "plain", null, 1_700_000_000L);
+            insertMessage(conn, 10L, 2L, 0, "peer", null, "photo", 1_700_000_001L);
+            insertMessage(conn, 10L, 3L, 0, "peer", "clip", "VIDEO", 1_700_000_002L);
+            insertMessage(conn, 10L, 4L, 0, "peer", "doc", "document", 1_700_000_003L);
+            insertMessage(conn, 10L, 5L, 0, "peer", null, "sticker", 1_700_000_004L);
+        }
+
+        MessagesDbTraceReader reader = new MessagesDbTraceReader(JSON_MAPPER);
+        TraceDataset withMedia = reader.load(withMediaDb);
+        assertThat(withMedia.contacts()).hasSize(1);
+        assertThat(withMedia.contacts().getFirst().messages())
+                .extracting(TraceMessage::mediaType)
+                .containsExactly(null, "photo", "VIDEO", "document", "sticker");
+
+        // Backward-compatible constructors and metadataOnly factory default mediaType to null.
+        assertThat(new TraceMessage(1L, 1L, false, "peer", "hi", 100L).mediaType()).isNull();
+        assertThat(new TraceMessage(1L, 1L, false, "peer", "hi", 100L, 2, false).mediaType()).isNull();
+        assertThat(TraceMessage.metadataOnly(1L, 1L, false, "peer", 100L, 2, false).mediaType()).isNull();
+
+        // Minimal legacy fixture without media_type column loads cleanly with null mediaType.
+        Path noMediaDb = tempDir.resolve("messages-no-media-col.db");
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + noMediaDb.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE contacts (
+                        chat_id INTEGER PRIMARY KEY,
+                        display_name TEXT
+                    )
+                    """);
+            st.execute("""
+                    CREATE TABLE messages (
+                        chat_id INTEGER NOT NULL,
+                        msg_id INTEGER NOT NULL,
+                        is_outgoing INTEGER NOT NULL,
+                        origin TEXT,
+                        text TEXT,
+                        timestamp INTEGER NOT NULL,
+                        deleted_at INTEGER
+                    )
+                    """);
+            st.execute("INSERT INTO contacts (chat_id, display_name) VALUES (10, 'Legacy')");
+            st.execute("""
+                    INSERT INTO messages (chat_id, msg_id, is_outgoing, origin, text, timestamp)
+                    VALUES (10, 1, 0, 'peer', 'hello', 1700000000)
+                    """);
+        }
+
+        TraceDataset withoutMediaCol = reader.load(noMediaDb);
+        assertThat(withoutMediaCol.contacts()).hasSize(1);
+        assertThat(withoutMediaCol.contacts().getFirst().messages()).hasSize(1);
+        assertThat(withoutMediaCol.contacts().getFirst().messages().getFirst().mediaType()).isNull();
+    }
+
     private static void createPureV12MessagesDb(Path dbPath) throws Exception {
         try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath.toAbsolutePath());
                 Statement st = conn.createStatement()) {
@@ -227,17 +287,39 @@ class MessagesDbTraceReaderTest {
     private static void insertMessage(
             Connection conn, long chatId, long msgId, int isOutgoing, String origin, String text, long ts)
             throws Exception {
+        insertMessage(conn, chatId, msgId, isOutgoing, origin, text, null, ts);
+    }
+
+    private static void insertMessage(
+            Connection conn,
+            long chatId,
+            long msgId,
+            int isOutgoing,
+            String origin,
+            String text,
+            String mediaType,
+            long ts)
+            throws Exception {
         try (PreparedStatement ps = conn.prepareStatement("""
-                INSERT INTO messages (chat_id, msg_id, is_outgoing, origin, text, timestamp, ingested_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO messages (chat_id, msg_id, is_outgoing, origin, text, media_type, timestamp, ingested_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """)) {
             ps.setLong(1, chatId);
             ps.setLong(2, msgId);
             ps.setInt(3, isOutgoing);
             ps.setString(4, origin);
-            ps.setString(5, text);
-            ps.setLong(6, ts);
+            if (text == null) {
+                ps.setNull(5, java.sql.Types.VARCHAR);
+            } else {
+                ps.setString(5, text);
+            }
+            if (mediaType == null) {
+                ps.setNull(6, java.sql.Types.VARCHAR);
+            } else {
+                ps.setString(6, mediaType);
+            }
             ps.setLong(7, ts);
+            ps.setLong(8, ts);
             ps.executeUpdate();
         }
     }
