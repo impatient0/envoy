@@ -122,6 +122,40 @@ public final class DialogMcpClient implements DialogClient {
                 client, jsonMapper, "send_reaction", args, OutboundJobQueuedResponse.class);
     }
 
+    @Override
+    public OutboundJobQueuedResponse sendSticker(
+            String stickerId, Long replyToMsgId, Boolean markRead, Double patience) {
+        return sendSticker(stickerId, replyToMsgId, markRead, patience, null, null);
+    }
+
+    @Override
+    public OutboundJobQueuedResponse sendSticker(
+            String stickerId,
+            Long replyToMsgId,
+            Boolean markRead,
+            Double patience,
+            Double holdInChatSec,
+            Double offlineDelaySec) {
+        if (stickerId == null || stickerId.isBlank()) {
+            throw new IllegalArgumentException("stickerId must not be blank");
+        }
+        if (replyToMsgId != null && replyToMsgId <= 0) {
+            throw new IllegalArgumentException("replyToMsgId must be positive");
+        }
+        validateNonNegativeDuration(holdInChatSec, "holdInChatSec");
+        validateNonNegativeDuration(offlineDelaySec, "offlineDelaySec");
+        Map<String, Object> args = new HashMap<>();
+        // Cadence Protocol v1.8 §4.3 / ADR 0013 §1: standalone send_sticker with runner-injected hold & offline linger.
+        args.put("sticker_id", stickerId.strip());
+        putIfNonNull(args, "reply_to_msg_id", replyToMsgId);
+        putIfNonNull(args, "mark_read", markRead);
+        putIfNonNull(args, "patience", patience);
+        putIfNonNull(args, "hold_in_chat_sec", holdInChatSec);
+        putIfNonNull(args, "offline_delay_sec", offlineDelaySec);
+        return McpTransportSupport.callTool(
+                client, jsonMapper, "send_sticker", args, OutboundJobQueuedResponse.class);
+    }
+
     public OutboundJobQueuedResponse editMessage(long msgId, String text) {
         Objects.requireNonNull(text, "text must not be null");
         Map<String, Object> args = new HashMap<>();

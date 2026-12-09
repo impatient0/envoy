@@ -29,6 +29,7 @@ class DialogToolCatalogTest {
             "search_chat_history",
             "send_message",
             "send_reaction",
+            "send_sticker",
             "web_search");
 
     @Test
@@ -151,6 +152,19 @@ class DialogToolCatalogTest {
                 .isLessThan(reactionJson.indexOf("\"emoji\""));
         assertThat(reactionJson.indexOf("\"emoji\""))
                 .isLessThan(reactionJson.indexOf("\"mark_read\""));
+
+        // Cadence Protocol v1.8 / ADR 0013 §1, §3: send_sticker schema preserves authored property order and omits presence timing args.
+        LlmToolDefinition sendSticker = first.resolve(List.of("send_sticker")).getFirst();
+        assertThat(sendSticker.inputSchema().get("required")).isEqualTo(List.of("sticker_id"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> sendStickerProps = (Map<String, Object>) sendSticker.inputSchema().get("properties");
+        assertThat(sendStickerProps).containsOnlyKeys("sticker_id", "reply_to_msg_id", "mark_read");
+        String stickerJson = insertionOrderMapper.writeValueAsString(List.of(sendSticker));
+        assertThat(stickerJson.indexOf("\"sticker_id\""))
+                .isGreaterThan(-1)
+                .isLessThan(stickerJson.indexOf("\"reply_to_msg_id\""));
+        assertThat(stickerJson.indexOf("\"reply_to_msg_id\""))
+                .isLessThan(stickerJson.indexOf("\"mark_read\""));
     }
 
     @Test

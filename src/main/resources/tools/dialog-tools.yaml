@@ -234,6 +234,24 @@ tools:
         - emoji
       additionalProperties: false
 
+  send_sticker:
+    description: "Terminal action: send a grounded sticker from this chat's Sticker library (fire-and-forget)."
+    input_schema:
+      type: object
+      properties:
+        sticker_id:
+          type: string
+          description: "Opaque sticker_id from this chat's grounded Sticker library."
+        reply_to_msg_id:
+          type: integer
+          description: "Optional positive message ID to quote-reply to when targeting an earlier peer message."
+        mark_read:
+          type: boolean
+          description: "Whether to mark incoming messages read before sending (defaults to true)."
+      required:
+        - sticker_id
+      additionalProperties: false
+
   web_search:
     description: "Non-terminal action: run a read-only web search when permitted by the contact policy."
     input_schema:

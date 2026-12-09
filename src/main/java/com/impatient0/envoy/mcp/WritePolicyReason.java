@@ -20,6 +20,8 @@ public enum WritePolicyReason {
     MESSAGE_NOT_DAEMON_ORIGIN("message_not_daemon_origin", false),
     MUTATION_WINDOW_EXPIRED("mutation_window_expired", false),
     MEDIA_UNAVAILABLE("media_unavailable", false),
+    // Cadence Protocol v1.8 §6, ADR 0013 §1: non-retryable refusal when sticker_id is unknown to tg-cadence.
+    STICKER_NOT_FOUND("sticker_not_found", false),
     UNKNOWN("unknown", false);
 
     private static final Map<String, WritePolicyReason> BY_CODE = Arrays.stream(values())

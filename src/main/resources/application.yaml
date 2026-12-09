@@ -94,6 +94,8 @@ envoy:
     soft-stall-drain-timeout: 60s
   style-curator:
     timeout: ${ENVOY_STYLE_CURATOR_TIMEOUT:30s}
+    max-output-tokens: ${ENVOY_STYLE_CURATOR_MAX_OUTPUT_TOKENS:8192}
+    max-vision-summaries-per-run: ${ENVOY_STYLE_CURATOR_MAX_VISION_SUMMARIES_PER_RUN:15}
   scheduler:
     enabled: ${ENVOY_SCHEDULER_ENABLED:true}
     poll-interval: 5s

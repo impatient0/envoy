@@ -345,4 +345,60 @@ class ToolpackShaperTest {
         };
         assertThat(customDefault.isAvailable()).isTrue();
     }
+
+    @Test
+    void gatesSendStickerOnGroundedStickerCatalogAndAutonomousMode() {
+        PolicyCatalog catalog = loader.load(Path.of("config/policies.yaml"));
+        PolicyResolver resolver = new PolicyResolver(catalog);
+        ToolpackShaper shaper = new ToolpackShaper(catalog);
+
+        assertThat(ToolpackShaper.DIALOG_WRITE_TOOLS).contains("send_sticker");
+
+        ResolvedPolicy friend = resolver.resolve(601L, List.of("friend"));
+        assertThat(shaper.shapeTools(friend, false, false, false, true, false))
+                .doesNotContain("send_sticker");
+        assertThat(shaper.shapeTools(friend, false, false, false, true, true))
+                .contains("send_sticker")
+                .isSorted();
+
+        // Colleague and client toolpacks keep send_sticker opt-in even with a grounded catalog.
+        ResolvedPolicy colleague = resolver.resolve(602L, List.of("colleague"));
+        assertThat(shaper.shapeTools(colleague, true, false, false, true, true))
+                .doesNotContain("send_sticker");
+        ResolvedPolicy client = resolver.resolve(603L, List.of("client"));
+        assertThat(shaper.shapeTools(client, true, true, false, true, true))
+                .doesNotContain("send_sticker");
+
+        // Non-autonomous modes always strip send_sticker even when hasGroundedStickerCatalog == true.
+        ResolvedPolicy shadowFriend = resolver.resolve(604L, List.of("friend", "shadow"));
+        assertThat(shadowFriend.mode()).isEqualTo(PolicyMode.SHADOW_DRAFT);
+        assertThat(shaper.shapeTools(shadowFriend, false, false, false, true, true))
+                .doesNotContain("send_sticker")
+                .contains("save_shadow_draft");
+
+        PolicyCatalog withObserveOverride = new PolicyCatalog(
+                catalog.defaults(),
+                catalog.toolpacks(),
+                catalog.primaryProfiles(),
+                catalog.modifiers(),
+                Map.of(
+                        605L,
+                        new PolicyCatalog.PolicyPatch(
+                                PolicyMode.OBSERVE_ONLY,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null)));
+        ResolvedPolicy observeFriend = new PolicyResolver(withObserveOverride).resolve(605L, List.of("friend"));
+        assertThat(observeFriend.mode()).isEqualTo(PolicyMode.OBSERVE_ONLY);
+        assertThat(new ToolpackShaper(withObserveOverride).shapeTools(observeFriend, false, false, false, true, true))
+                .doesNotContain("send_sticker");
+    }
 }

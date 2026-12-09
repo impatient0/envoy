@@ -569,6 +569,54 @@ class HistoricalReplayEvaluatorWireMockTest {
         assertThat(sawPhoto14InUser).isTrue();
     }
 
+    @Test
+    void executeInMemoryToolHandlesSendStickerAndValidatesArguments() {
+        HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
+                catalog,
+                toolCatalog,
+                new PromptAssembler(),
+                promptResources,
+                router,
+                runnerProperties,
+                JSON_MAPPER);
+        ContactHistory contact = new ContactHistory(
+                42L,
+                "Alice",
+                "alice",
+                List.of("friend"),
+                com.impatient0.envoy.policy.PolicyMode.AUTONOMOUS,
+                List.of(msg(42L, 10L, false, "peer", "lol", null, null, 1_764_310_000L)),
+                Map.of());
+
+        var ok = evaluator.executeInMemoryTool(
+                new com.impatient0.envoy.llm.LlmToolCall(
+                        "call_s1", "send_sticker", Map.of("sticker_id", "AgAD_cat_1", "reply_to_msg_id", 10L)),
+                contact,
+                10L);
+        assertThat(ok.terminal()).isTrue();
+        assertThat(ok.isError()).isFalse();
+        assertThat(ok.terminalAction()).isEqualTo("send_sticker");
+        assertThat(ok.replyToMsgId()).isEqualTo(10L);
+        assertThat(ok.resultJson()).contains("\"status\":\"queued\"").contains("eval-sticker");
+
+        var missingId = evaluator.executeInMemoryTool(
+                new com.impatient0.envoy.llm.LlmToolCall("call_s2", "send_sticker", Map.of("sticker_id", "  ")),
+                contact,
+                10L);
+        assertThat(missingId.terminal()).isFalse();
+        assertThat(missingId.isError()).isTrue();
+        assertThat(missingId.resultJson()).contains("sticker_id is required");
+
+        var badReply = evaluator.executeInMemoryTool(
+                new com.impatient0.envoy.llm.LlmToolCall(
+                        "call_s3", "send_sticker", Map.of("sticker_id", "AgAD_cat_1", "reply_to_msg_id", 0)),
+                contact,
+                10L);
+        assertThat(badReply.terminal()).isFalse();
+        assertThat(badReply.isError()).isTrue();
+        assertThat(badReply.resultJson()).contains("reply_to_msg_id must be positive");
+    }
+
     private static MessageRecord msg(
             long chatId,
             long msgId,

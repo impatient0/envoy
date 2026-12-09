@@ -622,7 +622,7 @@ public final class HistoricalReplayEvaluator {
         return result;
     }
 
-    private ToolEvalOutcome executeInMemoryTool(
+    ToolEvalOutcome executeInMemoryTool(
             LlmToolCall call, ContactHistory contact, long maxAllowedMsgId) {
         Map<String, Object> args = call.arguments();
         return switch (call.name()) {
@@ -677,6 +677,22 @@ public final class HistoricalReplayEvaluator {
                         null,
                         emoji,
                         toJson(Map.of("status", "queued", "job_id", "eval-react")));
+            }
+            case "send_sticker" -> {
+                String stickerId = asString(args.get("sticker_id"));
+                if (stickerId == null || stickerId.isBlank()) {
+                    yield ToolEvalOutcome.error("{\"error\":\"sticker_id is required\"}");
+                }
+                Long replyToMsgId = asLong(args.get("reply_to_msg_id"));
+                if (replyToMsgId != null && replyToMsgId <= 0) {
+                    yield ToolEvalOutcome.error("{\"error\":\"reply_to_msg_id must be positive\"}");
+                }
+                yield ToolEvalOutcome.terminal(
+                        "send_sticker",
+                        List.of(),
+                        replyToMsgId,
+                        null,
+                        toJson(Map.of("status", "queued", "job_id", "eval-sticker")));
             }
             case "edit_message" -> {
                 Long msgId = asLong(args.get("msg_id"));
@@ -1195,7 +1211,7 @@ public final class HistoricalReplayEvaluator {
 
     private record WindowExecutionOutcome(WindowSummary summary, List<TurnResult> turns) {}
 
-    private record ToolEvalOutcome(
+    record ToolEvalOutcome(
             boolean terminal,
             boolean isError,
             String terminalAction,

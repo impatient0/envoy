@@ -21,12 +21,15 @@ public final class ToolpackShaper {
     public static final Set<String> FORBIDDEN_LLM_TOOLS =
             Set.of("get_job_status", "get_message_media", "leave_chat", "cancel_outbound_jobs");
 
+    public static final String SEND_STICKER_TOOL = "send_sticker";
+
     /**
      * Outbound {@code /mcp/dialog} write tools omitted whenever {@code mode != autonomous}.
      */
     public static final Set<String> DIALOG_WRITE_TOOLS = Set.of(
             "send_message",
             "send_reaction",
+            SEND_STICKER_TOOL,
             "edit_message",
             "delete_message",
             "mark_as_read");
@@ -91,6 +94,27 @@ public final class ToolpackShaper {
             boolean webSearchAvailable,
             boolean hasActiveDirectives,
             boolean memoryAvailable) {
+        return shapeTools(
+                policy,
+                jailedDocsAvailable,
+                webSearchAvailable,
+                hasActiveDirectives,
+                memoryAvailable,
+                false);
+    }
+
+    /**
+     * Shapes the alphabetically sorted list of tool names exposed to the LLM strictly from {@code policy.mode()},
+     * gating {@code record_directive_outcome}, {@code recall_memory}, and {@code send_sticker} on runtime
+     * backend and per-chat grounded catalog availability (ADR 0003 §1, §4; ADR 0004 §1, §5; ADR 0006 §1; ADR 0013 §3).
+     */
+    public List<String> shapeTools(
+            ResolvedPolicy policy,
+            boolean jailedDocsAvailable,
+            boolean webSearchAvailable,
+            boolean hasActiveDirectives,
+            boolean memoryAvailable,
+            boolean hasGroundedStickerCatalog) {
         Objects.requireNonNull(policy, "policy must not be null");
         if (policy.mode() == PolicyMode.IGNORE || policy.toolpack() == null) {
             return List.of();
@@ -115,6 +139,11 @@ public final class ToolpackShaper {
         }
         if (!webSearchAvailable) {
             shaped.remove(WEB_SEARCH_TOOL);
+        }
+
+        // ADR 0013 §3: dynamically gate send_sticker on a grounded per-chat sticker library so Block 1 never advertises ungrounded sticker writes.
+        if (!hasGroundedStickerCatalog) {
+            shaped.remove(SEND_STICKER_TOOL);
         }
 
         switch (policy.mode()) {

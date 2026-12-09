@@ -45,7 +45,7 @@ import tools.jackson.databind.json.JsonMapper;
  * {@link CacheSessionStore}, extension SPIs (M2.2/M3.1), and {@link DialogTurnRunner}.
  */
 @Configuration
-@EnableConfigurationProperties(RunnerProperties.class)
+@EnableConfigurationProperties({RunnerProperties.class, StyleCuratorProperties.class})
 public class RunnerConfiguration {
 
     @Bean
@@ -82,7 +82,7 @@ public class RunnerConfiguration {
             ObjectProvider<LlmRouter> llmRouterProvider,
             ObjectProvider<PolicyCatalogProvider> catalogProviderProvider,
             CacheSessionStore sessionStore,
-            @Value("${envoy.style-curator.timeout:30s}") Duration styleCuratorTimeout,
+            StyleCuratorProperties styleCuratorProperties,
             JsonMapper jsonMapper,
             Clock clock) {
         ChatStyleProfileRepository repo = styleProfileRepositoryProvider.getIfAvailable();
@@ -98,7 +98,7 @@ public class RunnerConfiguration {
                 sessionStore,
                 jsonMapper,
                 clock,
-                styleCuratorTimeout);
+                styleCuratorProperties.getTimeout());
     }
 
     @Bean

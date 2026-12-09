@@ -98,7 +98,11 @@ final class PoliciesConfigYaml {
             @JsonProperty("target_excerpts") Integer targetExcerpts,
             @JsonProperty("refresh_min_new_turns") Integer refreshMinNewTurns,
             @JsonProperty("refresh_interval") String refreshInterval,
-            @JsonProperty("instructions") String instructions) {}
+            @JsonProperty("instructions") String instructions,
+            @JsonProperty("max_exchange_turns") Integer maxExchangeTurns,
+            @JsonProperty("pragmatics_enabled") Boolean pragmaticsEnabled,
+            @JsonProperty("max_stickers_per_chat") Integer maxStickersPerChat,
+            @JsonProperty("max_emojis_per_chat") Integer maxEmojisPerChat) {}
 
     record ToolpackYaml(@JsonProperty("tools") List<String> tools) {}
 
