@@ -43,6 +43,13 @@ export const DEFAULTS_SECTIONS: readonly SectionDef[] = [
     match: (p) => p.startsWith('semantic_classifier.'),
   },
   {
+    id: 'style_curator',
+    label: 'Style Curator',
+    description:
+      'Async LLM style curator model, candidate sampling bounds, refresh cadence, and editable curation instructions.',
+    match: (p) => p.startsWith('style_curator.'),
+  },
+  {
     id: 'models',
     label: 'Models & Budgets',
     description: 'Default STT/vision models, style sampling turns, and context token budgets.',
@@ -162,7 +169,11 @@ export function formatRemainingDuration(
   return `in ${Math.max(1, mins)}m`;
 }
 
-export const MULTILINE_STRING_LIST_FIELDS = new Set(['instructions', 'cold_start_voice_notes']);
+export const MULTILINE_STRING_LIST_FIELDS = new Set([
+  'instructions',
+  'cold_start_voice_notes',
+  'style_curator.instructions',
+]);
 
 export function formatBytesHelper(bytes: unknown): string | null {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return null;

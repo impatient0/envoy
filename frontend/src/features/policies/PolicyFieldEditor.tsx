@@ -111,7 +111,8 @@ export function PolicyFieldRow({
     meta.field_path === 'model' ||
     meta.field_path === 'stt_model' ||
     meta.field_path === 'vision_summary_model' ||
-    meta.field_path === 'semantic_classifier.model';
+    meta.field_path === 'semantic_classifier.model' ||
+    meta.field_path === 'style_curator.model';
 
   const renderControl = () => {
     if (meta.field_path === 'toolpack') {
@@ -201,7 +202,9 @@ export function PolicyFieldRow({
               ? 'Add behavioral instruction for this tier…'
               : meta.field_path === 'cold_start_voice_notes'
                 ? 'Add cold-start style note…'
-                : 'Add value…'
+                : meta.field_path === 'style_curator.instructions'
+                  ? 'Add curation instruction for the Style Curator…'
+                  : 'Add value…'
           }
           addLabel={multiline ? 'Add note' : 'Add'}
           onChange={(next) => onChangeValue(meta.field_path, next)}

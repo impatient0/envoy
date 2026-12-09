@@ -10,6 +10,7 @@ import type {
   ContactMessagesPage,
   ContactPatchRequest,
   ContactPromptResponse,
+  ContactStyleProfileResponse,
   ContactSummary,
   DiscardDraftResult,
   FavoriteContactsResponse,
@@ -27,6 +28,7 @@ import type {
   SendHumanMessageResult,
   SessionEvictResult,
   SessionResponse,
+  StyleProfileUpdateRequest,
 } from './types';
 
 const CSRF_HEADER_NAME = 'X-Envoy-Admin-Request';
@@ -210,6 +212,37 @@ export const adminApi = {
 
   getContactPrompt(chatId: number): Promise<ContactPromptResponse> {
     return requestJson<ContactPromptResponse>(`/admin/api/contacts/${chatId}/prompt`);
+  },
+
+  getContactStyleProfile(chatId: number): Promise<ContactStyleProfileResponse> {
+    return requestJson<ContactStyleProfileResponse>(`/admin/api/contacts/${chatId}/style-profile`);
+  },
+
+  refreshContactStyleProfile(chatId: number): Promise<ContactStyleProfileResponse> {
+    return requestJson<ContactStyleProfileResponse>(
+      `/admin/api/contacts/${chatId}/style-profile/refresh`,
+      { method: 'POST' },
+    );
+  },
+
+  updateContactStyleProfile(
+    chatId: number,
+    payload: StyleProfileUpdateRequest,
+  ): Promise<ContactStyleProfileResponse> {
+    return requestJson<ContactStyleProfileResponse>(
+      `/admin/api/contacts/${chatId}/style-profile`,
+      {
+        method: 'PUT',
+        body: payload,
+      },
+    );
+  },
+
+  deleteContactStyleProfile(chatId: number): Promise<ContactStyleProfileResponse> {
+    return requestJson<ContactStyleProfileResponse>(
+      `/admin/api/contacts/${chatId}/style-profile`,
+      { method: 'DELETE' },
+    );
   },
 
   patchContact(chatId: number, patch: ContactPatchRequest): Promise<ContactDetailResponse> {

@@ -23,19 +23,21 @@ import { PacingWorkbench } from '../pacing/PacingWorkbench';
 import { PolicyScopeEditor } from '../policies/PolicyScopeEditor';
 import { LiveMonitorTab } from './LiveMonitorTab';
 import { PromptInspectorTab } from './PromptInspectorTab';
+import { StyleProfileTab } from './StyleProfileTab';
 
-type ContactTab = 'live' | 'policy' | 'prompt' | 'pacing';
+type ContactTab = 'live' | 'policy' | 'prompt' | 'style' | 'pacing';
 
-// ADR 0009 §3: Live Monitor first, Policy & Identity default when ?tab= is omitted.
+// ADR 0009 §3, ADR 0012 §3: Live Monitor first, Policy & Identity default when ?tab= is omitted.
 const CONTACT_TABS: readonly { id: ContactTab; label: string }[] = [
   { id: 'live', label: 'Live Monitor' },
   { id: 'policy', label: 'Policy & Identity' },
   { id: 'prompt', label: 'Prompt Inspector' },
+  { id: 'style', label: 'Style Profile' },
   { id: 'pacing', label: 'Pacing Workbench' },
 ];
 
 function parseContactTab(raw: string | null): ContactTab {
-  if (raw === 'live' || raw === 'policy' || raw === 'prompt' || raw === 'pacing') {
+  if (raw === 'live' || raw === 'policy' || raw === 'prompt' || raw === 'style' || raw === 'pacing') {
     return raw;
   }
   return 'policy';
@@ -339,6 +341,10 @@ export function ContactDetailPage({
       ) : activeTab === 'prompt' ? (
         <div role="tabpanel" aria-label="Prompt Inspector">
           <PromptInspectorTab chatId={contact.chat_id} />
+        </div>
+      ) : activeTab === 'style' ? (
+        <div role="tabpanel" aria-label="Style Profile">
+          <StyleProfileTab chatId={contact.chat_id} />
         </div>
       ) : activeTab === 'pacing' ? (
         <div role="tabpanel" aria-label="Pacing Workbench">
