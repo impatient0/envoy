@@ -132,6 +132,7 @@ public final class DialogTurnRunner implements TurnHandler {
     private final ChatActivityTracker activityTracker;
     private final LongPredicate pendingBurstChecker;
     private final StyleProfileCuratorService styleCuratorService;
+    private final StickerEmojiPragmaticsService pragmaticsService;
     private final ConcurrentHashMap<Long, Instant> lastVisibleActionByChat = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, CachedDialogEndpoint> cachedEndpointsByChat = new ConcurrentHashMap<>();
     private final JsonMapper jsonMapper;
@@ -947,6 +948,86 @@ public final class DialogTurnRunner implements TurnHandler {
             StyleProfileCuratorService styleCuratorService,
             JsonMapper jsonMapper,
             Clock clock) {
+        this(
+                policyResolver,
+                toolpackShaper,
+                toolCatalog,
+                dialogClientOpener,
+                llmRouter,
+                promptAssembler,
+                promptResources,
+                sessionStore,
+                memoryProvider,
+                escalationHandler,
+                shadowDraftNotifier,
+                directiveRepository,
+                surfacedAbortRepository,
+                shadowDraftRepository,
+                turnTelemetryRepository,
+                runnerProperties,
+                jailedDocumentStore,
+                webSearchClient,
+                tokenMinter,
+                tgCadenceReadOnly,
+                defaultDialogMcpBaseUrl,
+                tokenRefreshMargin,
+                tokenTtlSec,
+                directiveOutcomeRecorder,
+                inboundMediaPipeline,
+                mediaArtifactRepository,
+                focusPacingEngine,
+                turnPacingClassifier,
+                contactSettingsService,
+                metrics,
+                promptSnapshotStore,
+                policyOverrideService,
+                activityTracker,
+                pendingBurstChecker,
+                styleCuratorService,
+                null,
+                jsonMapper,
+                clock);
+    }
+
+    public DialogTurnRunner(
+            PolicyResolver policyResolver,
+            ToolpackShaper toolpackShaper,
+            DialogToolCatalog toolCatalog,
+            DialogClientOpener dialogClientOpener,
+            LlmRouter llmRouter,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            CacheSessionStore sessionStore,
+            ContactMemoryProvider memoryProvider,
+            EscalationHandler escalationHandler,
+            ShadowDraftNotifier shadowDraftNotifier,
+            DirectiveRepository directiveRepository,
+            SurfacedAbortRepository surfacedAbortRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            RunnerProperties runnerProperties,
+            JailedDocumentStore jailedDocumentStore,
+            WebSearchClient webSearchClient,
+            DialogTokenMinter tokenMinter,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            String defaultDialogMcpBaseUrl,
+            Duration tokenRefreshMargin,
+            int tokenTtlSec,
+            DirectiveOutcomeRecorder directiveOutcomeRecorder,
+            InboundMediaPipeline inboundMediaPipeline,
+            MediaArtifactRepository mediaArtifactRepository,
+            FocusPacingEngine focusPacingEngine,
+            TurnPacingClassifier turnPacingClassifier,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics metrics,
+            LastPromptSnapshotStore promptSnapshotStore,
+            PolicyOverrideService policyOverrideService,
+            ChatActivityTracker activityTracker,
+            LongPredicate pendingBurstChecker,
+            StyleProfileCuratorService styleCuratorService,
+            StickerEmojiPragmaticsService pragmaticsService,
+            JsonMapper jsonMapper,
+            Clock clock) {
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
         this.toolpackShaper = Objects.requireNonNull(toolpackShaper, "toolpackShaper must not be null");
         this.toolCatalog = Objects.requireNonNull(toolCatalog, "toolCatalog must not be null");
@@ -990,6 +1071,7 @@ public final class DialogTurnRunner implements TurnHandler {
         this.activityTracker = activityTracker;
         this.pendingBurstChecker = pendingBurstChecker != null ? pendingBurstChecker : ignored -> false;
         this.styleCuratorService = styleCuratorService;
+        this.pragmaticsService = pragmaticsService;
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.directiveOutcomeRecorder = directiveOutcomeRecorder != null
@@ -1088,13 +1170,6 @@ public final class DialogTurnRunner implements TurnHandler {
         }
 
         List<Directive> activeDirectives = directiveRepository.findActiveByChatId(chatId);
-        List<String> shapedToolNames = toolpackShaper.shapeTools(
-                policy,
-                jailedDocumentStore.isAvailable(),
-                webSearchClient.isAvailable(),
-                !activeDirectives.isEmpty(),
-                memoryProvider.isAvailable());
-        List<LlmToolDefinition> toolDefs = toolCatalog.resolve(shapedToolNames);
         Instant turnStart = clock.instant();
         ZoneId zoneId = runnerProperties.resolvedZoneId();
 
@@ -1240,17 +1315,26 @@ public final class DialogTurnRunner implements TurnHandler {
 
             Map<Long, MediaArtifact> mergedArtifacts = loadHistoricalAndTurnArtifacts(
                     chatId, readResponse.messages(), mediaPlan.turnArtifacts());
+            Map<String, String> stickerVisualSummaries = loadStickerVisualSummaries(readResponse.messages());
             List<LlmContentPart.ImagePart> activeImages = collectActiveImages(mediaPlan.activeImagePartsByMsgId());
 
+            List<String> shapedToolNames;
             if (session == null) {
-                // ADR 0005 §1, §5 / ADR 0012 §3: resolve curated profile or fetch v1.7 mechanical fallback once per cold wake.
+                // ADR 0005 §1, §5 / ADR 0012 §3 / ADR 0013 §3: resolve curated style & pragmatics profiles non-blockingly on cold wake.
                 WakeStyleResolution effectiveStyle = resolveStyleForColdWake(chatId, policy);
+                ResolvedPragmaticsProfile resolvedPragmatics = resolvePragmaticsForColdWake(chatId, policy);
+                boolean pragmaticsCurationActive = isPragmaticsCurationActive(policy);
+                Set<String> groundedStickerIds = extractGroundedStickerIds(resolvedPragmatics);
+                shapedToolNames = shapeTools(policy, activeDirectives, !groundedStickerIds.isEmpty());
                 session = wakeNewSession(
                         chatId,
                         latest.displayName(),
                         latest.username(),
                         settings.externalPeerId(),
                         effectiveStyle,
+                        resolvedPragmatics,
+                        pragmaticsCurationActive,
+                        groundedStickerIds,
                         policy,
                         activeDirectives,
                         shapedToolNames,
@@ -1261,6 +1345,7 @@ public final class DialogTurnRunner implements TurnHandler {
                         turnStart,
                         mergedArtifacts,
                         mediaPlan.activeVisualMsgIds(),
+                        stickerVisualSummaries,
                         activeImages);
                 sessionStore.put(session);
             } else {
@@ -1270,8 +1355,11 @@ public final class DialogTurnRunner implements TurnHandler {
                         zoneId,
                         mergedArtifacts,
                         mediaPlan.activeVisualMsgIds(),
+                        stickerVisualSummaries,
                         activeImages);
+                shapedToolNames = shapeTools(policy, activeDirectives, !session.groundedStickerIds().isEmpty());
             }
+            List<LlmToolDefinition> toolDefs = toolCatalog.resolve(shapedToolNames);
 
             if (context.isCancelled()) {
                 recordContextCancellation(context, clock.instant(), "Turn cancelled");
@@ -1427,13 +1515,6 @@ public final class DialogTurnRunner implements TurnHandler {
             }
 
             List<Directive> activeDirectives = directiveRepository.findActiveByChatId(chatId);
-            List<String> shapedToolNames = toolpackShaper.shapeTools(
-                    policy,
-                    jailedDocumentStore.isAvailable(),
-                    webSearchClient.isAvailable(),
-                    !activeDirectives.isEmpty(),
-                    memoryProvider.isAvailable());
-            List<LlmToolDefinition> toolDefs = toolCatalog.resolve(shapedToolNames);
 
             CacheSession.SessionFingerprint fingerprint =
                     CacheSession.SessionFingerprint.of(policy, activeDirectives);
@@ -1592,17 +1673,26 @@ public final class DialogTurnRunner implements TurnHandler {
 
             Map<Long, MediaArtifact> mergedArtifacts = loadHistoricalAndTurnArtifacts(
                     chatId, readResponse.messages(), mediaPlan.turnArtifacts());
+            Map<String, String> stickerVisualSummaries = loadStickerVisualSummaries(readResponse.messages());
             List<LlmContentPart.ImagePart> activeImages = collectActiveImages(mediaPlan.activeImagePartsByMsgId());
 
+            List<String> shapedToolNames;
             if (session == null) {
-                // ADR 0005 §1, §5 / ADR 0012 §3: resolve curated profile or fetch v1.7 mechanical fallback once per cold wake.
+                // ADR 0005 §1, §5 / ADR 0012 §3 / ADR 0013 §3: resolve curated style & pragmatics profiles non-blockingly on cold wake.
                 WakeStyleResolution effectiveStyle = resolveStyleForColdWake(chatId, policy);
+                ResolvedPragmaticsProfile resolvedPragmatics = resolvePragmaticsForColdWake(chatId, policy);
+                boolean pragmaticsCurationActive = isPragmaticsCurationActive(policy);
+                Set<String> groundedStickerIds = extractGroundedStickerIds(resolvedPragmatics);
+                shapedToolNames = shapeTools(policy, activeDirectives, !groundedStickerIds.isEmpty());
                 session = wakeNewSession(
                         chatId,
                         displayName,
                         username,
                         externalPeerId,
                         effectiveStyle,
+                        resolvedPragmatics,
+                        pragmaticsCurationActive,
+                        groundedStickerIds,
                         policy,
                         activeDirectives,
                         shapedToolNames,
@@ -1613,6 +1703,7 @@ public final class DialogTurnRunner implements TurnHandler {
                         turnStart,
                         mergedArtifacts,
                         mediaPlan.activeVisualMsgIds(),
+                        stickerVisualSummaries,
                         activeImages);
                 sessionStore.put(session);
             } else {
@@ -1622,8 +1713,11 @@ public final class DialogTurnRunner implements TurnHandler {
                         zoneId,
                         mergedArtifacts,
                         mediaPlan.activeVisualMsgIds(),
+                        stickerVisualSummaries,
                         activeImages);
+                shapedToolNames = shapeTools(policy, activeDirectives, !session.groundedStickerIds().isEmpty());
             }
+            List<LlmToolDefinition> toolDefs = toolCatalog.resolve(shapedToolNames);
 
             if (context.isCancelled()) {
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
@@ -1753,6 +1847,73 @@ public final class DialogTurnRunner implements TurnHandler {
             trimmed = trimmed.substring(0, trimmed.length() - 1);
         }
         return trimmed + "/mcp/dialog";
+    }
+
+    private List<String> shapeTools(
+            ResolvedPolicy policy, List<Directive> activeDirectives, boolean hasGroundedStickerCatalog) {
+        return toolpackShaper.shapeTools(
+                policy,
+                jailedDocumentStore.isAvailable(),
+                webSearchClient.isAvailable(),
+                !activeDirectives.isEmpty(),
+                memoryProvider.isAvailable(),
+                hasGroundedStickerCatalog);
+    }
+
+    private ResolvedPragmaticsProfile resolvePragmaticsForColdWake(long chatId, ResolvedPolicy policy) {
+        if (pragmaticsService == null) {
+            return null;
+        }
+        ResolvedPragmaticsProfile resolved = null;
+        try {
+            resolved = pragmaticsService.resolvePragmaticsForBlock2(chatId).orElse(null);
+        } catch (RuntimeException ex) {
+            log.warn("Failed to resolve pragmatics profile for chat_id={}: {}", chatId, ex.getMessage());
+        }
+        try {
+            // ADR 0013 §2–§3: trigger async sticker/emoji pragmatics curation off the hot path on cold wake.
+            pragmaticsService.maybeTriggerBackgroundCurationOnColdWake(chatId, policy);
+        } catch (RuntimeException ex) {
+            log.debug("Failed to trigger background pragmatics curation for chat_id={}: {}", chatId, ex.getMessage());
+        }
+        return resolved;
+    }
+
+    private boolean isPragmaticsCurationActive(ResolvedPolicy policy) {
+        return pragmaticsService != null && pragmaticsService.isEnabledFor(policy);
+    }
+
+    private static Set<String> extractGroundedStickerIds(ResolvedPragmaticsProfile pragmatics) {
+        if (pragmatics == null || pragmatics.stickers().isEmpty()) {
+            return Set.of();
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        for (ResolvedPragmaticsProfile.ResolvedSticker sticker : pragmatics.stickers()) {
+            if (sticker != null && sticker.stickerId() != null && !sticker.stickerId().isBlank()) {
+                ids.add(sticker.stickerId().strip());
+            }
+        }
+        return Set.copyOf(ids);
+    }
+
+    private Map<String, String> loadStickerVisualSummaries(List<MessageRecord> messages) {
+        if (pragmaticsService == null || messages == null || messages.isEmpty()) {
+            return Map.of();
+        }
+        Set<String> stickerIds = new LinkedHashSet<>();
+        for (MessageRecord m : messages) {
+            if (m != null
+                    && m.deletedAt() == null
+                    && m.mediaMeta() != null
+                    && m.mediaMeta().stickerId() != null
+                    && !m.mediaMeta().stickerId().isBlank()) {
+                stickerIds.add(m.mediaMeta().stickerId().strip());
+            }
+        }
+        if (stickerIds.isEmpty()) {
+            return Map.of();
+        }
+        return pragmaticsService.findVisualSummaries(stickerIds);
     }
 
     private WakeStyleResolution resolveStyleForColdWake(long chatId, ResolvedPolicy policy) {
@@ -2486,6 +2647,9 @@ public final class DialogTurnRunner implements TurnHandler {
             String username,
             String externalPeerId,
             WakeStyleResolution wakeStyle,
+            ResolvedPragmaticsProfile resolvedPragmaticsProfile,
+            boolean pragmaticsCurationActive,
+            Set<String> groundedStickerIds,
             ResolvedPolicy policy,
             List<Directive> activeDirectives,
             List<String> shapedToolNames,
@@ -2496,6 +2660,7 @@ public final class DialogTurnRunner implements TurnHandler {
             Instant now,
             Map<Long, MediaArtifact> mediaArtifacts,
             Set<Long> activeVisualMsgIds,
+            Map<String, String> stickerVisualSummaries,
             List<LlmContentPart.ImagePart> activeImages) {
         StyleProfile styleProfile = wakeStyle == null ? null : wakeStyle.rawStyleProfile();
         ResolvedStyleProfile resolvedStyleProfile = wakeStyle == null ? null : wakeStyle.resolvedStyleProfile();
@@ -2512,6 +2677,8 @@ public final class DialogTurnRunner implements TurnHandler {
                 username,
                 policy,
                 resolvedStyleProfile,
+                resolvedPragmaticsProfile,
+                pragmaticsCurationActive,
                 memorySnapshot,
                 activeDirectives,
                 policyOrigins,
@@ -2588,7 +2755,8 @@ public final class DialogTurnRunner implements TurnHandler {
                     zoneId,
                     true,
                     mediaArtifacts,
-                    activeVisualMsgIds);
+                    activeVisualMsgIds,
+                    stickerVisualSummaries);
 
             int budget = policy.initialHistoryBudgetTokens();
             if (TokenEstimator.estimateTokens(initialHistoryText) > budget && maxStartIndex > 0) {
@@ -2608,7 +2776,8 @@ public final class DialogTurnRunner implements TurnHandler {
                             zoneId,
                             true,
                             mediaArtifacts,
-                            activeVisualMsgIds);
+                            activeVisualMsgIds,
+                            stickerVisualSummaries);
                     if (TokenEstimator.estimateTokens(candidateText) <= budget) {
                         bestIdx = mid;
                         bestText = candidateText;
@@ -2628,7 +2797,8 @@ public final class DialogTurnRunner implements TurnHandler {
                             zoneId,
                             true,
                             mediaArtifacts,
-                            activeVisualMsgIds);
+                            activeVisualMsgIds,
+                            stickerVisualSummaries);
                 }
                 initialHistoryText = bestText;
                 snapshots = bestSnapshots;
@@ -2646,6 +2816,9 @@ public final class DialogTurnRunner implements TurnHandler {
             initialMessages.add(new LlmMessage(LlmMessage.Role.USER, parts, false, null));
         }
 
+        Set<String> sessionStickers = shapedToolNames.contains(ToolpackShaper.SEND_STICKER_TOOL)
+                ? groundedStickerIds
+                : Set.of();
         String stickySessionId = "tg-chat-" + chatId;
         String sessionKey = stickySessionId + "-" + UUID.randomUUID().toString().substring(0, 8);
         return new CacheSession(
@@ -2654,6 +2827,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 stickySessionId,
                 fingerprint,
                 styleProfile,
+                sessionStickers,
                 block1,
                 assembledBlock1.spans(),
                 block2,
@@ -2686,6 +2860,7 @@ public final class DialogTurnRunner implements TurnHandler {
             ZoneId zoneId,
             Map<Long, MediaArtifact> mediaArtifacts,
             Set<Long> activeVisualMsgIds,
+            Map<String, String> stickerVisualSummaries,
             List<LlmContentPart.ImagePart> activeImages) {
         String deltaText = promptAssembler.renderHistoryChunk(
                 readResponse.messages(),
@@ -2694,7 +2869,8 @@ public final class DialogTurnRunner implements TurnHandler {
                 zoneId,
                 false,
                 mediaArtifacts,
-                activeVisualMsgIds);
+                activeVisualMsgIds,
+                stickerVisualSummaries);
         if (!deltaText.isEmpty() || !activeImages.isEmpty()) {
             List<LlmContentPart> parts = new ArrayList<>();
             if (!deltaText.isEmpty()) {
@@ -3170,6 +3346,51 @@ public final class DialogTurnRunner implements TurnHandler {
                             "send_reaction",
                             toJson(queued),
                             new PacingTelemetry(holdInChatSec, null, target.typingPatience(), null));
+                }
+                case "send_sticker" -> {
+                    String rawStickerId = asString(args.get("sticker_id"));
+                    if (rawStickerId == null || rawStickerId.isBlank()) {
+                        yield ToolExecutionOutcome.error("{\"error\":\"sticker_id is required\"}");
+                    }
+                    String stickerId = rawStickerId.strip();
+                    // ADR 0013 §3: Fail-closed anti-hallucination guard — never invoke /mcp/dialog send_sticker
+                    // for a sticker_id absent from the chat's active grounded Sticker library.
+                    if (!session.groundedStickerIds().contains(stickerId)) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of(
+                                "error", "sticker_id is not in this chat's active grounded Sticker library")));
+                    }
+                    Object rawReplyTo = args.get("reply_to_msg_id");
+                    Long replyToMsgId = asLong(rawReplyTo);
+                    if (rawReplyTo != null
+                            && (replyToMsgId == null
+                                    || replyToMsgId <= 0L
+                                    || (rawReplyTo instanceof Double d && (!Double.isFinite(d) || Math.rint(d) != d))
+                                    || (rawReplyTo instanceof Float f && (!Float.isFinite(f) || Math.rint(f) != f)))) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of(
+                                "error", "reply_to_msg_id must be a positive integer message ID")));
+                    }
+                    Boolean markRead = args.get("mark_read") == null
+                            ? Boolean.TRUE
+                            : asBoolean(args.get("mark_read"));
+                    // ADR 0002 §3, ADR 0005 §1: Pre-commit freshness guard and terminal commit lock before send_sticker.
+                    if (context.isCancelled()
+                            || hasPendingBurst(target.chatId())
+                            || !context.markCommitted()
+                            || hasPendingBurst(target.chatId())) {
+                        yield ToolExecutionOutcome.preemptedOutcome();
+                    }
+                    double effectivePatience = turnPacingClassifier.resolvePatience(
+                            TurnPacingClassifier.Level.NORMAL, target.typingPatience());
+                    double nextFocus = focusPacingEngine.recordOutboundAck(policy, target.chatId(), clock.instant());
+                    double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(policy, nextFocus);
+                    double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(policy, nextFocus);
+                    OutboundJobQueuedResponse queued = dialogClient.sendSticker(
+                            stickerId, replyToMsgId, markRead, effectivePatience, holdInChatSec, offlineDelaySec);
+                    lastVisibleActionByChat.put(target.chatId(), clock.instant());
+                    yield ToolExecutionOutcome.terminal(
+                            "send_sticker",
+                            toJson(queued),
+                            new PacingTelemetry(holdInChatSec, null, effectivePatience, null));
                 }
                 case "edit_message" -> {
                     Long msgId = asLong(args.get("msg_id"));
