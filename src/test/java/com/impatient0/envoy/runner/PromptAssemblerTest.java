@@ -164,9 +164,12 @@ class PromptAssemblerTest {
         assertThat(toolsYaml)
                 .contains("active_outbound_job")
                 .contains("interleaved threads")
-                .contains("You MUST set reply_to_msg_id")
-                .contains("entire latest burst as a single unit")
-                .contains("NEVER set reply_to_msg_id")
+                .contains("earlier peer message with at least one message after it")
+                .contains("Omit reply_to_msg_id")
+                .contains("very last message")
+                .contains("latest peer burst as a single unit")
+                .doesNotContain("You MUST set reply_to_msg_id")
+                .doesNotContain("NEVER set reply_to_msg_id")
                 .doesNotContain("typing_delay_sec");
     }
 

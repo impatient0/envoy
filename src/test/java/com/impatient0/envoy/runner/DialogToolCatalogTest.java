@@ -105,10 +105,14 @@ class DialogToolCatalogTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> replyToProp = (Map<String, Object>) bubbleItemProps.get("reply_to_msg_id");
         assertThat(String.valueOf(replyToProp.get("description")))
-                .contains("You MUST set reply_to_msg_id")
-                .contains("not the immediately preceding (very last) message")
-                .contains("entire latest burst as a single unit")
-                .contains("NEVER set reply_to_msg_id")
+                .contains("earlier peer message with at least one message after it")
+                .contains("interleaved threads")
+                .contains("active_outbound_job")
+                .contains("Omit reply_to_msg_id")
+                .contains("very last message")
+                .contains("latest peer burst as a single unit")
+                .doesNotContain("You MUST set reply_to_msg_id")
+                .doesNotContain("NEVER set reply_to_msg_id")
                 .doesNotContain("quote-replying is fine");
     }
 
