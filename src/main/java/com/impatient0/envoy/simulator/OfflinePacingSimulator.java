@@ -556,8 +556,14 @@ public final class OfflinePacingSimulator {
                 Instant firstReplyAt;
                 if (config.overlapInChatTyping() && earlyReadEligible && daemonInChatAtTurnStart) {
                     long llmMs = llmLatency.toMillis();
-                    // ADR 0005 §3: char-scaled pre-send read beat matches live Envoy's v1.3 typing_delay_sec.
-                    long readBeatMs = Math.round(focusEngine.computeInChatReadBeatSec(unreadChars) * 1000.0);
+                    // ADR 0005 §1, §3: Credit in-chat burst_settle elapsed wait against char-scaled read_beat
+                    // down to a 0.5s floor, matching DialogTurnRunner's v1.3 typing_delay_sec calculation.
+                    double readBeatSec = focusEngine.computeInChatReadBeatSec(unreadChars);
+                    double settleElapsedSec = durationSec(lastArrival, settledAt);
+                    if (settleElapsedSec > 0.0) {
+                        readBeatSec = Math.max(0.5, readBeatSec - settleElapsedSec);
+                    }
+                    long readBeatMs = Math.round(readBeatSec * 1000.0);
                     long reactionBeatMs = Math.min(llmMs, readBeatMs);
                     typingStartAt = turnStart.plusMillis(reactionBeatMs);
                     long creditedMs = Math.max(0L, llmMs - reactionBeatMs);
@@ -829,6 +835,7 @@ public final class OfflinePacingSimulator {
             events.add(new PeerEvent(
                     Instant.ofEpochSecond(msg.timestampSec()),
                     msg.text(),
+                    msg.mediaType(),
                     msg.charLen(),
                     replyBubbles));
         }
@@ -844,7 +851,7 @@ public final class OfflinePacingSimulator {
         Instant firstArrival = first.arrival();
         Instant lastArrival = firstArrival;
         Instant maxDeadline = firstArrival.plus(cfg.maxWait());
-        Instant targetAt = minInstant(maxDeadline, firstArrival.plus(sampleBurstBaseDelay(cfg, rng)));
+        Instant targetAt = minInstant(maxDeadline, firstArrival.plus(sampleBurstDelayForEvent(cfg, first, rng)));
 
         List<PeerEvent> collected = new ArrayList<>();
         collected.add(first);
@@ -856,10 +863,30 @@ public final class OfflinePacingSimulator {
             }
             collected.add(candidate);
             lastArrival = candidate.arrival();
-            targetAt = minInstant(maxDeadline, lastArrival.plus(sampleBurstBaseDelay(cfg, rng)));
+            targetAt = minInstant(maxDeadline, lastArrival.plus(sampleBurstDelayForEvent(cfg, candidate, rng)));
             nextIdx++;
         }
         return new SettledBurst(collected, firstArrival, lastArrival, targetAt, nextIdx);
+    }
+
+    private static Duration sampleBurstDelayForEvent(
+            PolicyCatalog.Defaults.BurstSettle cfg, PeerEvent event, Random rng) {
+        Duration delay = sampleBurstBaseDelay(cfg, rng);
+        if (isCaptionMediaType(event.mediaType())) {
+            // ADR 0005 §1: Give caption-prone media (photo/video/document) extra settle grace for follow-up text.
+            delay = delay.plus(cfg.mediaGrace());
+        }
+        return delay;
+    }
+
+    private static boolean isCaptionMediaType(String mediaType) {
+        if (mediaType == null || mediaType.isBlank()) {
+            return false;
+        }
+        return switch (mediaType.trim().toLowerCase(Locale.ROOT)) {
+            case "photo", "video", "document" -> true;
+            default -> false;
+        };
     }
 
     private static Duration sampleBurstBaseDelay(PolicyCatalog.Defaults.BurstSettle cfg, Random rng) {
@@ -1148,7 +1175,7 @@ public final class OfflinePacingSimulator {
     private record ReplyBubble(String text, int charLen, boolean endsWithQuestion) {}
 
     private record PeerEvent(
-            Instant arrival, String text, int charLen, List<ReplyBubble> followingReplyBubbles) {}
+            Instant arrival, String text, String mediaType, int charLen, List<ReplyBubble> followingReplyBubbles) {}
 
     private record SettledBurst(
             List<PeerEvent> events,

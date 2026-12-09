@@ -476,8 +476,10 @@ class OfflinePacingSimulatorTest {
         createSingleFriendInChatFollowupDb(shortDb, dayBase, shortPeerText, sharedLongReply);
         createSingleFriendInChatFollowupDb(longDb, dayBase, longPeerText, sharedLongReply);
 
-        // Pin friend pickup_curve and hold so turn 2 is guaranteed to arrive during turn 1's in-chat viewport hold.
+        // Pin friend pickup_curve, hold, and zero burst_settle so turn 2 isolates read_beat scaling cleanly.
         String yaml = Files.readString(DEFAULT_POLICIES, StandardCharsets.UTF_8)
+                .replace("base_min: 1s", "base_min: 0s")
+                .replace("base_max: 2500ms", "base_max: 0s")
                 .replaceFirst("(?ms)(friend:.*?pickup_curve:\\s*min_delay:\\s*)\\S+(\\s*max_delay:\\s*)\\S+", "$11s$21s")
                 .replace("high_focus_mean_hold: 75s", "high_focus_mean_hold: 180s")
                 .replace("low_focus_mean_hold: 8s", "low_focus_mean_hold: 180s");
@@ -727,5 +729,167 @@ class OfflinePacingSimulatorTest {
                 .isGreaterThan(chat301.turns().getFirst().focusAtSettle());
         assertThat(chat302.turns().getFirst().holdInChatSec())
                 .isGreaterThan(chat301.turns().getFirst().holdInChatSec());
+    }
+
+    @Test
+    void mediaGraceExtendsBurstSettleForCaptionMediaAndClampsToMaxWait() throws Exception {
+        long dayBase = Instant.parse("2026-12-01T11:00:00Z").getEpochSecond(); // 14:00 +03:00
+        Path dbPath = tempDir.resolve("media-grace.db");
+        createTgCadenceV12Db(dbPath);
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath.toAbsolutePath())) {
+            insertContact(conn, 801L, "PhotoFollowup");
+            insertContact(conn, 802L, "PlainTextFollowup");
+            insertContact(conn, 803L, "StickerFollowup");
+            insertContact(conn, 804L, "VideoSingle");
+
+            // 801: caption-prone media ("PHOTO", case-insensitive) + follow-up at +3s (< 2s + 2.5s = 4.5s) -> 1 burst.
+            insertMessageWithMedia(conn, 801L, 1L, 0, "peer", null, "PHOTO", dayBase);
+            insertMessageWithMedia(conn, 801L, 2L, 0, "peer", "look at this", null, dayBase + 3);
+
+            // 802: plain text + follow-up at +3s (> 2s base) -> 2 bursts / 2 turns.
+            insertMessageWithMedia(conn, 802L, 1L, 0, "peer", "hey", null, dayBase);
+            insertMessageWithMedia(conn, 802L, 2L, 0, "peer", "look at this", null, dayBase + 3);
+
+            // 803: non-caption media ("sticker") + follow-up at +3s (> 2s base) -> 2 bursts / 2 turns.
+            insertMessageWithMedia(conn, 803L, 1L, 0, "peer", null, "sticker", dayBase);
+            insertMessageWithMedia(conn, 803L, 2L, 0, "peer", "haha", null, dayBase + 3);
+
+            // 804: caption-prone "Document" single message to test exact un-clamped and max_wait-clamped settle time.
+            insertMessageWithMedia(conn, 804L, 1L, 0, "peer", null, "Document", dayBase);
+        }
+
+        String baseYaml = Files.readString(DEFAULT_POLICIES, StandardCharsets.UTF_8)
+                .replace("base_min: 1s", "base_min: 2s")
+                .replace("base_max: 2500ms", "base_max: 2s")
+                .replace("media_grace: 2500ms", "media_grace: 2500ms")
+                .replace("max_wait: 20s", "max_wait: 10s")
+                .replace("warm_min_delay: 1s", "warm_min_delay: 0s")
+                .replace("warm_max_delay: 4s", "warm_max_delay: 0s")
+                .replaceFirst("(?ms)(friend:.*?pickup_curve:\\s*min_delay:\\s*)\\S+(\\s*max_delay:\\s*)\\S+", "$10s$20s");
+        PolicyCatalog unclampedCatalog = new PolicyLoader().loadYaml(baseYaml);
+        PolicyCatalog clampedCatalog = new PolicyLoader().loadYaml(baseYaml
+                .replace("media_grace: 2500ms", "media_grace: 3s")
+                .replace("max_wait: 10s", "max_wait: 4s"));
+
+        TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, new Filter(Set.of(), "friend"));
+        SimulationConfig config = new SimulationConfig(
+                2.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC);
+        OfflinePacingSimulator simulator = new OfflinePacingSimulator();
+
+        List<SimulationTrace.ChatTrace> unclampedChats = simulator
+                .simulateWithTrace(dataset, unclampedCatalog, config, dbPath.toString(), "unclamped")
+                .trace().scenarios().getFirst().chats();
+
+        SimulationTrace.ChatTrace photoChat = findChat(unclampedChats, 801L);
+        SimulationTrace.ChatTrace plainChat = findChat(unclampedChats, 802L);
+        SimulationTrace.ChatTrace stickerChat = findChat(unclampedChats, 803L);
+        SimulationTrace.ChatTrace docChat = findChat(unclampedChats, 804L);
+
+        assertThat(photoChat.turns()).hasSize(1);
+        assertThat(photoChat.turns().getFirst().burstMsgCount()).isEqualTo(2);
+        // Plain follow-up after photo resets remaining grace to normal 2s base: settledAt = lastArrival + 2000ms.
+        assertThat(photoChat.turns().getFirst().burstSettledMs() - photoChat.turns().getFirst().lastArrivalMs())
+                .isEqualTo(2000L);
+
+        assertThat(plainChat.turns()).hasSize(2);
+        assertThat(stickerChat.turns()).hasSize(2);
+        assertThat(docChat.turns()).hasSize(1);
+        assertThat(docChat.turns().getFirst().burstSettledMs() - docChat.turns().getFirst().firstArrivalMs())
+                .isEqualTo(4500L);
+
+        // With max_wait=4s and base(2s)+media_grace(3s)=5s, settle clamps to firstArrival + 4000ms.
+        List<SimulationTrace.ChatTrace> clampedChats = simulator
+                .simulateWithTrace(dataset, clampedCatalog, config, dbPath.toString(), "clamped")
+                .trace().scenarios().getFirst().chats();
+        SimulationTrace.ChatTrace clampedDoc = findChat(clampedChats, 804L);
+        assertThat(clampedDoc.turns().getFirst().burstSettledMs() - clampedDoc.turns().getFirst().firstArrivalMs())
+                .isEqualTo(4000L);
+    }
+
+    @Test
+    void inChatEarlyReadDeductsSettleElapsedSecDownToHalfSecondFloor() throws Exception {
+        long dayBase = Instant.parse("2026-12-01T11:00:00Z").getEpochSecond(); // 14:00 +03:00
+        String sharedReply = "Sounds good to me, let me double check the schedule and send details.";
+        String seventyChars = "x".repeat(70); // read_beat = 1.2 + 70 / 35.0 = 3.2s
+        String elevenChars = "you coming?"; // read_beat = 1.2 + 11 / 35.0 = 1.514285...s
+
+        Path creditedDb = tempDir.resolve("settle-deduct-credited.db");
+        Path flooredDb = tempDir.resolve("settle-deduct-floored.db");
+        createSingleFriendInChatFollowupDb(creditedDb, dayBase, seventyChars, sharedReply);
+        createSingleFriendInChatFollowupDb(flooredDb, dayBase, elevenChars, sharedReply);
+
+        String yaml = Files.readString(DEFAULT_POLICIES, StandardCharsets.UTF_8)
+                .replace("base_min: 1s", "base_min: 1500ms")
+                .replace("base_max: 2500ms", "base_max: 1500ms")
+                .replaceFirst("(?ms)(friend:.*?pickup_curve:\\s*min_delay:\\s*)\\S+(\\s*max_delay:\\s*)\\S+", "$11s$21s")
+                .replace("high_focus_mean_hold: 75s", "high_focus_mean_hold: 180s")
+                .replace("low_focus_mean_hold: 8s", "low_focus_mean_hold: 180s");
+        PolicyCatalog catalog = new PolicyLoader().loadYaml(yaml);
+
+        MessagesDbTraceReader reader = new MessagesDbTraceReader(JSON_MAPPER);
+        TraceDataset creditedDataset = reader.load(creditedDb, new Filter(Set.of(), "friend"));
+        TraceDataset flooredDataset = reader.load(flooredDb, new Filter(Set.of(), "friend"));
+        SimulationConfig config = new SimulationConfig(
+                6.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC, true);
+        OfflinePacingSimulator simulator = new OfflinePacingSimulator();
+
+        SimulationTrace.TurnTrace creditedTurn = simulator
+                .simulateWithTrace(creditedDataset, catalog, config, creditedDb.toString(), "credited")
+                .trace().scenarios().getFirst().chats().getFirst().turns().get(1);
+        assertThat(creditedTurn.daemonInChatAtTurnStart()).isTrue();
+        assertThat(creditedTurn.earlyRead()).isTrue();
+        assertThat(creditedTurn.burstSettledMs() - creditedTurn.lastArrivalMs()).isEqualTo(1500L);
+        // 3.2s - 1.5s = 1.7s -> 1700ms
+        assertThat(creditedTurn.typingStartAtMs() - creditedTurn.turnStartMs()).isEqualTo(1700L);
+
+        SimulationTrace.TurnTrace flooredTurn = simulator
+                .simulateWithTrace(flooredDataset, catalog, config, flooredDb.toString(), "floored")
+                .trace().scenarios().getFirst().chats().getFirst().turns().get(1);
+        assertThat(flooredTurn.daemonInChatAtTurnStart()).isTrue();
+        assertThat(flooredTurn.earlyRead()).isTrue();
+        assertThat(flooredTurn.burstSettledMs() - flooredTurn.lastArrivalMs()).isEqualTo(1500L);
+        // 1.514s - 1.5s = 0.014s -> floored at 0.5s (500ms)
+        assertThat(flooredTurn.typingStartAtMs() - flooredTurn.turnStartMs()).isEqualTo(500L);
+    }
+
+    private static SimulationTrace.ChatTrace findChat(List<SimulationTrace.ChatTrace> chats, long chatId) {
+        return chats.stream()
+                .filter(c -> c.chatId() == chatId)
+                .findFirst()
+                .orElseThrow();
+    }
+
+    private static void insertMessageWithMedia(
+            Connection conn,
+            long chatId,
+            long msgId,
+            int isOutgoing,
+            String origin,
+            String text,
+            String mediaType,
+            long timestamp)
+            throws Exception {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO messages (chat_id, msg_id, is_outgoing, origin, text, media_type, timestamp, ingested_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """)) {
+            ps.setLong(1, chatId);
+            ps.setLong(2, msgId);
+            ps.setInt(3, isOutgoing);
+            ps.setString(4, origin);
+            if (text == null) {
+                ps.setNull(5, java.sql.Types.VARCHAR);
+            } else {
+                ps.setString(5, text);
+            }
+            if (mediaType == null) {
+                ps.setNull(6, java.sql.Types.VARCHAR);
+            } else {
+                ps.setString(6, mediaType);
+            }
+            ps.setLong(7, timestamp);
+            ps.setLong(8, timestamp);
+            ps.executeUpdate();
+        }
     }
 }
