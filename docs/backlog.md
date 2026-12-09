@@ -15,7 +15,9 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
-- _(None.)_
+- **Audit codebase for hardcoded LLM prompts & awkward inline constants** ([`src/main/java/com/impatient0/envoy/scheduler/TurnPacingClassifier.java`](../src/main/java/com/impatient0/envoy/scheduler/TurnPacingClassifier.java), [`src/main/java/com/impatient0/envoy/scheduler/LlmUrgencyClassifier.java`](../src/main/java/com/impatient0/envoy/scheduler/LlmUrgencyClassifier.java), [`src/main/java/com/impatient0/envoy/runner/PromptResourceLoader.java`](../src/main/java/com/impatient0/envoy/runner/PromptResourceLoader.java)):
+  Audit `src/main/java/com/impatient0/envoy/**` for hardcoded LLM system prompts (such as `SYSTEM_PROMPT` in `TurnPacingClassifier` and `LlmUrgencyClassifier`) and awkward inline policy/tuning constants, externalize prompts into `src/main/resources/prompts/*.md` alongside `dm-runtime-rules.md` (with unit tests verifying classpath loading), and report any constants that warrant config promotion.
+  Verify with `./mvnw test && rig check-docs && rig reflow-docs --check`.
 
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
