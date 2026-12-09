@@ -813,18 +813,18 @@ public record PolicyCatalog(
         public record StyleCurator(
                 String model,
                 ReasoningEffort reasoningEffort,
-                Duration timeout,
                 int maxCandidateSnippets,
-                int maxPromptGapSec,
+                Duration maxPromptGap,
                 int targetExcerpts,
                 int refreshMinNewTurns,
                 Duration refreshInterval,
-                List<String> instructions) {
+                String instructions) {
 
             public static final ReasoningEffort DEFAULT_REASONING_EFFORT = ReasoningEffort.LOW;
-            public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
             public static final int DEFAULT_MAX_CANDIDATE_SNIPPETS = 40;
-            public static final int DEFAULT_MAX_PROMPT_GAP_SEC = 1800;
+            public static final Duration MIN_PROMPT_GAP = Duration.ofSeconds(60);
+            public static final Duration MAX_PROMPT_GAP = Duration.ofHours(24);
+            public static final Duration DEFAULT_MAX_PROMPT_GAP = Duration.ofMinutes(30);
             public static final int DEFAULT_TARGET_EXCERPTS = 8;
             public static final int DEFAULT_REFRESH_MIN_NEW_TURNS = 25;
             public static final Duration DEFAULT_REFRESH_INTERVAL = Duration.ofDays(14);
@@ -833,17 +833,15 @@ public record PolicyCatalog(
                 model = model == null ? "" : model.trim();
                 Objects.requireNonNull(
                         reasoningEffort, "defaults.style_curator.reasoning_effort must not be null");
-                Objects.requireNonNull(timeout, "defaults.style_curator.timeout must not be null");
-                if (timeout.isNegative() || timeout.isZero()) {
-                    throw new PolicyValidationException("defaults.style_curator.timeout must be positive");
-                }
                 if (maxCandidateSnippets < 1 || maxCandidateSnippets > 100) {
                     throw new PolicyValidationException(
                             "defaults.style_curator.max_candidate_snippets must be in [1, 100]");
                 }
-                if (maxPromptGapSec < 60 || maxPromptGapSec > 86400) {
+                Objects.requireNonNull(
+                        maxPromptGap, "defaults.style_curator.max_prompt_gap must not be null");
+                if (maxPromptGap.compareTo(MIN_PROMPT_GAP) < 0 || maxPromptGap.compareTo(MAX_PROMPT_GAP) > 0) {
                     throw new PolicyValidationException(
-                            "defaults.style_curator.max_prompt_gap_sec must be in [60, 86400]");
+                            "defaults.style_curator.max_prompt_gap must be in [60s, 24h]");
                 }
                 if (targetExcerpts <= 0) {
                     throw new PolicyValidationException(
@@ -859,41 +857,23 @@ public record PolicyCatalog(
                     throw new PolicyValidationException(
                             "defaults.style_curator.refresh_interval must not be negative");
                 }
-                instructions = instructions == null ? List.of() : List.copyOf(instructions);
+                instructions = instructions == null ? "" : instructions.trim();
             }
 
-            public StyleCurator(
-                    String model,
-                    ReasoningEffort reasoningEffort,
-                    Duration timeout,
-                    int maxCandidateSnippets,
-                    int maxPromptGapSec,
-                    int targetExcerpts,
-                    int refreshMinNewTurns,
-                    Duration refreshInterval) {
-                this(
-                        model,
-                        reasoningEffort,
-                        timeout,
-                        maxCandidateSnippets,
-                        maxPromptGapSec,
-                        targetExcerpts,
-                        refreshMinNewTurns,
-                        refreshInterval,
-                        List.of());
+            public int maxPromptGapSec() {
+                return (int) maxPromptGap.toSeconds();
             }
 
             public static StyleCurator standard() {
                 return new StyleCurator(
                         "",
                         DEFAULT_REASONING_EFFORT,
-                        DEFAULT_TIMEOUT,
                         DEFAULT_MAX_CANDIDATE_SNIPPETS,
-                        DEFAULT_MAX_PROMPT_GAP_SEC,
+                        DEFAULT_MAX_PROMPT_GAP,
                         DEFAULT_TARGET_EXCERPTS,
                         DEFAULT_REFRESH_MIN_NEW_TURNS,
                         DEFAULT_REFRESH_INTERVAL,
-                        List.of());
+                        "");
             }
         }
     }

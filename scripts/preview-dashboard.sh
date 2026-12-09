@@ -383,7 +383,7 @@ cur.execute(
                     "messages": [
                         {"msg_id": 490, "role": "peer", "timestamp": int(now.timestamp()) - 9600, "text": "Morning! Did you end up checking out that new coffee roaster on 5th?", "reactions": []},
                         {"msg_id": 491, "role": "owner", "timestamp": int(now.timestamp()) - 9540, "text": "not yet, walked past it yesterday though", "reactions": []},
-                        {"msg_id": 492, "role": "owner", "timestamp": int(now.timestamp()) - 9525, "text": "smelled dangerously good tbh", "reactions": [{"emoticon": "🔥", "count": 1}]},
+                        {"msg_id": 492, "role": "owner", "timestamp": int(now.timestamp()) - 9525, "text": "smelled dangerously good tbh", "reactions": [{"emoji": "🔥", "count": 1, "chosen": False}]},
                     ],
                 },
                 {
@@ -402,7 +402,7 @@ cur.execute(
                     "why": "Illustrates brief closure with a reaction rather than dragging out the thread",
                     "messages": [
                         {"msg_id": 503, "role": "owner", "timestamp": int(now.timestamp()) - 600, "text": "oh nice, I love that ramen place too", "reactions": []},
-                        {"msg_id": 504, "role": "peer", "timestamp": int(now.timestamp()) - 120, "text": "Cool, I'll book a table for 7:30 then!", "reply_to_msg_id": 503, "reactions": [{"emoticon": "🔥", "count": 1}]},
+                        {"msg_id": 504, "role": "peer", "timestamp": int(now.timestamp()) - 120, "text": "Cool, I'll book a table for 7:30 then!", "reply_to_msg_id": 503, "reactions": [{"emoji": "🔥", "count": 1, "chosen": True}]},
                     ],
                 },
             ],

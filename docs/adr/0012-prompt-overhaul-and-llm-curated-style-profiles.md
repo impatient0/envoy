@@ -71,18 +71,19 @@ Because Envoy and `tg-cadence` are upgraded together as a single-consumer pair, 
      any other non-blank value routes through `LlmRouter` (recommended frontier teacher such as `anthropic/claude-opus-5.5` or `anthropic/claude-sonnet-5.5`).
    - `reasoning_effort`:
      `low` (`none` | `low` | `medium` | `high`).
-   - `timeout`:
-     `30s`.
    - `max_candidate_snippets`:
      `40`.
-   - `max_prompt_gap_sec`:
-     `1800`.
+   - `max_prompt_gap`:
+     `30m` (`60s..24h`, converted to `max_prompt_gap_sec` on `get_style_profile`).
    - `target_excerpts`:
      `8`.
    - `refresh_min_new_turns`:
      `25`.
    - `refresh_interval`:
      `14d`.
+   - `instructions`:
+     editable free-text curation guidance appended alongside the locked classpath JSON contract (`prompts/style-curator-contract.md`; blank falls back to `prompts/style-curator-instructions.md`).
+   - *(Transport HTTP timeout lives in `src/main/resources/application.yaml` as `envoy.style-curator.timeout: 30s`, keeping transport timeouts out of behavioral policy configuration.)*
 3. **Curator contract & deterministic verbatim reconstruction:**
    - `StyleProfileCuratorService` runs off the dialog hot path on virtual threads (coalesced per `chat_id` so concurrent wakes never launch duplicate curation calls).
    - The curator LLM receives the raw `metrics` and numbered `candidates` pool and outputs structured JSON containing:

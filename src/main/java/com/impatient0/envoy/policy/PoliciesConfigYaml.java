@@ -93,13 +93,12 @@ final class PoliciesConfigYaml {
     record StyleCuratorYaml(
             @JsonProperty("model") String model,
             @JsonProperty("reasoning_effort") ReasoningEffort reasoningEffort,
-            @JsonProperty("timeout") String timeout,
             @JsonProperty("max_candidate_snippets") Integer maxCandidateSnippets,
-            @JsonProperty("max_prompt_gap_sec") Integer maxPromptGapSec,
+            @JsonProperty("max_prompt_gap") String maxPromptGap,
             @JsonProperty("target_excerpts") Integer targetExcerpts,
             @JsonProperty("refresh_min_new_turns") Integer refreshMinNewTurns,
             @JsonProperty("refresh_interval") String refreshInterval,
-            @JsonProperty("instructions") List<String> instructions) {}
+            @JsonProperty("instructions") String instructions) {}
 
     record ToolpackYaml(@JsonProperty("tools") List<String> tools) {}
 

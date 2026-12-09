@@ -872,8 +872,9 @@ export interface StyleMetrics {
 }
 
 export interface StyleMessageReaction {
-  emoticon: string;
+  emoji: string;
   count: number;
+  chosen?: boolean;
 }
 
 export interface StyleCandidateMessage {

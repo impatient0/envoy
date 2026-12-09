@@ -811,50 +811,45 @@ class PolicyLoaderTest {
         PolicyCatalog.Defaults.StyleCurator sc = repoCatalog.defaults().styleCurator();
         assertThat(sc.model()).isEmpty();
         assertThat(sc.reasoningEffort()).isEqualTo(ReasoningEffort.LOW);
-        assertThat(sc.timeout()).isEqualTo(Duration.ofSeconds(30));
         assertThat(sc.maxCandidateSnippets()).isEqualTo(40);
+        assertThat(sc.maxPromptGap()).isEqualTo(Duration.ofMinutes(30));
         assertThat(sc.maxPromptGapSec()).isEqualTo(1800);
         assertThat(sc.targetExcerpts()).isEqualTo(8);
         assertThat(sc.refreshMinNewTurns()).isEqualTo(25);
         assertThat(sc.refreshInterval()).isEqualTo(Duration.ofDays(14));
-        assertThat(sc.instructions()).isNotEmpty();
+        assertThat(sc.instructions()).isNotBlank();
 
         String customYaml = """
                 defaults:
                   style_curator:
                     model: anthropic/claude-sonnet-5.5
                     reasoning_effort: medium
-                    timeout: 45s
                     max_candidate_snippets: 50
-                    max_prompt_gap_sec: 3600
+                    max_prompt_gap: 1h
                     target_excerpts: 6
                     refresh_min_new_turns: 15
-                    refresh_interval: 7d
-                    instructions:
-                      - "  Capture natural bubble splitting  "
-                      - "Do not repeat raw numeric percentages"
+                    refresh_interval: 2w
+                    instructions: |
+                      Capture natural bubble splitting.
+                      Do not repeat raw numeric percentages.
                 """ + baselineYaml();
         PolicyCatalog loaded = loader.loadYaml(customYaml);
-        assertThat(loaded.defaults().styleCurator().instructions()).containsExactly(
-                "Capture natural bubble splitting",
-                "Do not repeat raw numeric percentages");
+        assertThat(loaded.defaults().styleCurator().maxPromptGap()).isEqualTo(Duration.ofHours(1));
+        assertThat(loaded.defaults().styleCurator().refreshInterval()).isEqualTo(Duration.ofDays(14));
+        assertThat(loaded.defaults().styleCurator().instructions())
+                .isEqualTo("Capture natural bubble splitting.\nDo not repeat raw numeric percentages.");
         String serialized = new PolicyYamlSerializer().toYaml(loaded);
         PolicyCatalog roundTripped = loader.loadYaml(serialized);
         assertThat(roundTripped.defaults().styleCurator()).isEqualTo(loaded.defaults().styleCurator());
-
-        assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  style_curator:\n    instructions:\n      - \"   \"\n" + baselineYaml()))
-                .isInstanceOf(PolicyValidationException.class)
-                .hasMessageContaining("style_curator.instructions");
 
         assertThatThrownBy(() -> loader.loadYaml(
                         "defaults:\n  style_curator:\n    max_candidate_snippets: 101\n" + baselineYaml()))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_candidate_snippets");
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  style_curator:\n    max_prompt_gap_sec: 30\n" + baselineYaml()))
+                        "defaults:\n  style_curator:\n    max_prompt_gap: 30s\n" + baselineYaml()))
                 .isInstanceOf(PolicyValidationException.class)
-                .hasMessageContaining("max_prompt_gap_sec");
+                .hasMessageContaining("max_prompt_gap");
         assertThatThrownBy(() -> loader.loadYaml(
                         "defaults:\n  style_curator:\n    target_excerpts: 0\n" + baselineYaml()))
                 .isInstanceOf(PolicyValidationException.class)

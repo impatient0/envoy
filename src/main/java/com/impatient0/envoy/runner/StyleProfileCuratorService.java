@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -97,6 +98,8 @@ public class StyleProfileCuratorService {
                     "Explicitly marking peer messages as read without replying",
                     null));
 
+    public static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
+
     private final ChatStyleProfileRepository repository;
     private final TgCadenceReadOnlyOperations tgCadenceReadOnly;
     private final LlmRouter llmRouter;
@@ -104,6 +107,7 @@ public class StyleProfileCuratorService {
     private final CacheSessionStore sessionStore;
     private final JsonMapper jsonMapper;
     private final Clock clock;
+    private final Duration requestTimeout;
     private final String contractPrompt;
     private final String defaultInstructionsPrompt;
     private final ConcurrentHashMap<Long, InFlightRun> inFlightByChat = new ConcurrentHashMap<>();
@@ -124,6 +128,27 @@ public class StyleProfileCuratorService {
                 sessionStore,
                 jsonMapper,
                 clock,
+                DEFAULT_REQUEST_TIMEOUT);
+    }
+
+    public StyleProfileCuratorService(
+            ChatStyleProfileRepository repository,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            LlmRouter llmRouter,
+            PolicyCatalogProvider policyCatalogProvider,
+            CacheSessionStore sessionStore,
+            JsonMapper jsonMapper,
+            Clock clock,
+            Duration requestTimeout) {
+        this(
+                repository,
+                tgCadenceReadOnly,
+                llmRouter,
+                policyCatalogProvider,
+                sessionStore,
+                jsonMapper,
+                clock,
+                requestTimeout,
                 loadClasspathResource(CONTRACT_RESOURCE),
                 loadClasspathResource(DEFAULT_INSTRUCTIONS_RESOURCE));
     }
@@ -138,6 +163,30 @@ public class StyleProfileCuratorService {
             Clock clock,
             String contractPrompt,
             String defaultInstructionsPrompt) {
+        this(
+                repository,
+                tgCadenceReadOnly,
+                llmRouter,
+                policyCatalogProvider,
+                sessionStore,
+                jsonMapper,
+                clock,
+                DEFAULT_REQUEST_TIMEOUT,
+                contractPrompt,
+                defaultInstructionsPrompt);
+    }
+
+    StyleProfileCuratorService(
+            ChatStyleProfileRepository repository,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
+            LlmRouter llmRouter,
+            PolicyCatalogProvider policyCatalogProvider,
+            CacheSessionStore sessionStore,
+            JsonMapper jsonMapper,
+            Clock clock,
+            Duration requestTimeout,
+            String contractPrompt,
+            String defaultInstructionsPrompt) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
         this.tgCadenceReadOnly = tgCadenceReadOnly;
         this.llmRouter = llmRouter;
@@ -146,6 +195,11 @@ public class StyleProfileCuratorService {
         this.sessionStore = sessionStore;
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        Duration resolvedTimeout = requestTimeout == null ? DEFAULT_REQUEST_TIMEOUT : requestTimeout;
+        if (resolvedTimeout.isNegative() || resolvedTimeout.isZero()) {
+            throw new IllegalArgumentException("envoy.style-curator.timeout must be positive");
+        }
+        this.requestTimeout = resolvedTimeout;
         this.contractPrompt = Objects.requireNonNull(contractPrompt, "contractPrompt must not be null").trim();
         this.defaultInstructionsPrompt = Objects.requireNonNull(
                 defaultInstructionsPrompt, "defaultInstructionsPrompt must not be null").trim();
@@ -405,11 +459,11 @@ public class StyleProfileCuratorService {
                 List.of(new PromptBlock(systemPrompt, false)),
                 List.of(LlmMessage.userText(userPayload)),
                 CURATOR_MAX_OUTPUT_TOKENS,
-                config.timeout());
+                requestTimeout);
 
         String rawLlmText;
         try {
-            rawLlmText = invokeLlmWithTimeout(chatId, request, config.timeout().toMillis());
+            rawLlmText = invokeLlmWithTimeout(chatId, request, requestTimeout.toMillis());
         } catch (Exception ex) {
             log.warn("Style curator LLM call failed for chat_id={} model={}: {}", chatId, targetModel, ex.getMessage());
             repository.markFailed(chatId, clock.instant());
@@ -623,15 +677,9 @@ public class StyleProfileCuratorService {
         StringBuilder sb = new StringBuilder();
         sb.append(contractPrompt).append("\n\n");
 
-        List<String> configuredInstructions = config == null ? List.of() : config.instructions();
-        if (configuredInstructions != null && !configuredInstructions.isEmpty()) {
-            sb.append("## Curation Instructions\n\n");
-            for (String instruction : configuredInstructions) {
-                if (instruction != null && !instruction.isBlank()) {
-                    sb.append("- ").append(instruction.strip()).append('\n');
-                }
-            }
-            sb.append('\n');
+        String configuredInstructions = config == null ? "" : config.instructions();
+        if (configuredInstructions != null && !configuredInstructions.isBlank()) {
+            sb.append(configuredInstructions.strip()).append("\n\n");
         } else {
             sb.append(defaultInstructionsPrompt).append("\n\n");
         }

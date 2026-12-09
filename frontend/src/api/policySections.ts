@@ -169,11 +169,11 @@ export function formatRemainingDuration(
   return `in ${Math.max(1, mins)}m`;
 }
 
-export const MULTILINE_STRING_LIST_FIELDS = new Set([
-  'instructions',
-  'cold_start_voice_notes',
-  'style_curator.instructions',
-]);
+export const MULTILINE_STRING_LIST_FIELDS = new Set(['instructions', 'cold_start_voice_notes']);
+
+export const MULTILINE_STRING_FIELDS = new Set(['style_curator.instructions']);
+
+export const LONG_DURATION_FIELDS = new Set(['style_curator.refresh_interval']);
 
 export function formatBytesHelper(bytes: unknown): string | null {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return null;

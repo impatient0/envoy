@@ -2,6 +2,8 @@ import { RotateCcw } from 'lucide-react';
 import {
   formatBytesHelper,
   formatShortTimestamp,
+  LONG_DURATION_FIELDS,
+  MULTILINE_STRING_FIELDS,
   MULTILINE_STRING_LIST_FIELDS,
 } from '../../api/policySections';
 import type { FieldMetadata, FieldProvenance, JsonValue, ScopeType } from '../../api/types';
@@ -10,7 +12,16 @@ import {
   DurationInput,
   StringListEditor,
 } from '../../ui/composites';
-import { Badge, Button, NumberInput, Select, Switch, TextInput, type BadgeTone } from '../../ui/primitives';
+import {
+  Badge,
+  Button,
+  NumberInput,
+  Select,
+  Switch,
+  TextArea,
+  TextInput,
+  type BadgeTone,
+} from '../../ui/primitives';
 
 export interface PolicyFieldRowProps {
   scopeType: ScopeType;
@@ -108,6 +119,7 @@ export function PolicyFieldRow({
   const isWideControl =
     meta.type === 'string_list' ||
     meta.type === 'availability_windows' ||
+    MULTILINE_STRING_FIELDS.has(meta.field_path) ||
     meta.field_path === 'model' ||
     meta.field_path === 'stt_model' ||
     meta.field_path === 'vision_summary_model' ||
@@ -202,9 +214,7 @@ export function PolicyFieldRow({
               ? 'Add behavioral instruction for this tier…'
               : meta.field_path === 'cold_start_voice_notes'
                 ? 'Add cold-start style note…'
-                : meta.field_path === 'style_curator.instructions'
-                  ? 'Add curation instruction for the Style Curator…'
-                  : 'Add value…'
+                : 'Add value…'
           }
           addLabel={multiline ? 'Add note' : 'Add'}
           onChange={(next) => onChangeValue(meta.field_path, next)}
@@ -246,9 +256,24 @@ export function PolicyFieldRow({
       return (
         <DurationInput
           ariaLabel={meta.field_path}
+          scale={LONG_DURATION_FIELDS.has(meta.field_path) ? 'long' : 'short'}
           disabled={disabled || stagedForClear}
           value={currentStr}
           onChange={(next) => onChangeValue(meta.field_path, next)}
+        />
+      );
+    }
+
+    if (MULTILINE_STRING_FIELDS.has(meta.field_path)) {
+      return (
+        <TextArea
+          rows={6}
+          aria-label={meta.field_path}
+          disabled={disabled || stagedForClear}
+          value={currentStr}
+          placeholder="Blank falls back to classpath prompts/style-curator-instructions.md…"
+          onChange={(e) => onChangeValue(meta.field_path, e.target.value)}
+          className="w-full"
         />
       );
     }

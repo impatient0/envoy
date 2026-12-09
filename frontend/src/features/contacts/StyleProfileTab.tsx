@@ -949,10 +949,15 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
                               <div className="flex flex-wrap items-center gap-1 pt-0.5">
                                 {reactions.map((rx, rIdx) => (
                                   <span
-                                    key={`${rx.emoticon}-${rIdx}`}
-                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--surface-subtle)] border border-[var(--border-subtle)] text-[11px]"
+                                    key={`${rx.emoji}-${rIdx}`}
+                                    className={[
+                                      'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[11px]',
+                                      rx.chosen
+                                        ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--ink-primary)]'
+                                        : 'bg-[var(--surface-subtle)] border-[var(--border-subtle)]',
+                                    ].join(' ')}
                                   >
-                                    <span>{rx.emoticon}</span>
+                                    <span>{rx.emoji}</span>
                                     {rx.count > 1 ? (
                                       <span className="font-mono text-[10px] text-[var(--ink-muted)]">
                                         ×{rx.count}

@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { adminApi } from '../api/client';
 import {
   buildSectionsForScope,
-  MULTILINE_STRING_LIST_FIELDS,
+  LONG_DURATION_FIELDS,
+  MULTILINE_STRING_FIELDS,
 } from '../api/policySections';
+import { DurationInput } from '../ui/composites/DurationInput';
 import type { ContactStyleProfileResponse } from '../api/types';
 import { StyleProfileTab } from '../features/contacts/StyleProfileTab';
 import { ThemeProvider } from '../ui/theme';
@@ -62,7 +64,7 @@ const SAMPLE_PROFILE: ContactStyleProfileResponse = {
             role: 'owner',
             timestamp: 1765280075,
             text: 'smelled dangerously good tbh',
-            reactions: [{ emoticon: '🔥', count: 1 }],
+            reactions: [{ emoji: '🔥', count: 1, chosen: false }],
           },
         ],
       },
@@ -111,11 +113,13 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     vi.restoreAllMocks();
   });
 
-  it('groups style_curator.* into its dedicated Defaults section and marks instructions multiline', () => {
+  it('groups style_curator.* into its dedicated Defaults section and marks instructions multiline & refresh_interval long-duration', () => {
     const sections = buildSectionsForScope('defaults', [
       'semantic_classifier.model',
       'style_curator.model',
       'style_curator.instructions',
+      'style_curator.max_prompt_gap',
+      'style_curator.refresh_interval',
       'style_curator.target_excerpts',
     ]);
     const styleSec = sections.find((s) => s.id === 'style_curator');
@@ -124,7 +128,31 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     expect(styleSec?.match('style_curator.model')).toBe(true);
     expect(styleSec?.match('style_curator.instructions')).toBe(true);
     expect(sections.some((s) => s.id === 'other')).toBe(false);
-    expect(MULTILINE_STRING_LIST_FIELDS.has('style_curator.instructions')).toBe(true);
+    expect(MULTILINE_STRING_FIELDS.has('style_curator.instructions')).toBe(true);
+    expect(LONG_DURATION_FIELDS.has('style_curator.refresh_interval')).toBe(true);
+  });
+
+  it('renders lengthy h/d/w unit pills on DurationInput when scale is long', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(
+      <ThemeProvider>
+        <DurationInput
+          ariaLabel="style_curator.refresh_interval"
+          scale="long"
+          value="14d"
+          onChange={onChange}
+        />
+      </ThemeProvider>,
+    );
+    expect(screen.getByLabelText('style_curator.refresh_interval')).toHaveValue('14');
+    expect(screen.getByRole('button', { name: 'h' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'd' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'w' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'ms' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'w' }));
+    expect(onChange).toHaveBeenCalledWith('14w');
   });
 
   it('renders metrics, read-only curator rationale, and verbatim excerpts with quote-reply & reactions', async () => {
