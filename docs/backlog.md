@@ -15,18 +15,9 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
-- **Model `defaults.burst_settle.media_grace` and in-chat `settleElapsedSec` `read_beat` deduction in `OfflinePacingSimulator`** ([ADR 0005 §1, §3](adr/0005-focus-pacing-and-cross-repo-delay-boundary.md), [`src/main/java/com/impatient0/envoy/simulator/OfflinePacingSimulator.java`](../src/main/java/com/impatient0/envoy/simulator/OfflinePacingSimulator.java)):
-  Update `settleNextBurst` and `computeInChatReadBeatSec` in `OfflinePacingSimulator` to reflect `defaults.burst_settle.media_grace` (`photo`/`video`/`document`) and deduct in-chat settle elapsed time down to the `0.5s` floor;
-  verify with `./mvnw test`.
-- **Serialize `human_takeover_until` on `LiveContactService.ConnectorLiveState` JSON snapshots** ([ADR 0011 §1](adr/0011-cadence-v1-6-behavioral-takeover-blackouts-and-per-bubble-replies.md), [`src/main/java/com/impatient0/envoy/mission/LiveContactService.java`](../src/main/java/com/impatient0/envoy/mission/LiveContactService.java)):
-  Propagate `ConnectorActivityCache.CachedConnectorState.humanTakeoverUntil()` / `ReadChatResponse.humanTakeoverUntil()` onto `ConnectorLiveState` (`@JsonProperty("human_takeover_until")`) so Live Monitor's client-side `~5s` mechanical fuse decay receives the authoritative expiry timestamp directly;
-  verify with `./mvnw test`.
-- **Distinguish `clamp_reason` (`takeover_blackout` / `both`) in `OverviewPage` Pending Wakes drill-down modal** ([ADR 0011 §5](adr/0011-cadence-v1-6-behavioral-takeover-blackouts-and-per-bubble-replies.md), [`frontend/src/features/overview/OverviewPage.tsx`](../frontend/src/features/overview/OverviewPage.tsx)):
-  Update the Pending Wakes drill-down modal in `OverviewPage` to display `Takeover blackout` and `Quiet hours + takeover` badges from `PendingWakeSummary.clamp_reason` alongside `Quiet hours` instead of checking only `quiet_hours_clamped`;
-  verify with `npm --prefix frontend test && npm --prefix frontend run build`.
-- **Simplify `send_message.bubbles[].reply_to_msg_id` tool-schema description in `dialog-tools.yaml`** ([ADR 0012 §1](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [`src/main/resources/tools/dialog-tools.yaml`](../src/main/resources/tools/dialog-tools.yaml)):
-  Align the dense single-sentence `reply_to_msg_id` description in `dialog-tools.yaml` with the simplified guidance introduced in `src/main/resources/prompts/dm-runtime-rules.md` and update `PromptAssemblerTest`;
-  verify with `./mvnw test`.
+- **Serialize `human_takeover_until` on `LiveContactService.ContactMessagesPage` JSON responses** ([ADR 0011 §1](adr/0011-cadence-v1-6-behavioral-takeover-blackouts-and-per-bubble-replies.md), [`src/main/java/com/impatient0/envoy/mission/LiveContactService.java`](../src/main/java/com/impatient0/envoy/mission/LiveContactService.java)):
+  Propagate `ReadChatResponse.humanTakeoverUntil()` onto `ContactMessagesPage` (`@JsonProperty("human_takeover_until")`, matching `frontend/src/api/types.ts`) in `getContactMessages` with backward-compatible constructor overload and unit tests;
+  verify with the full verification gate (`./mvnw test && npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`).
 
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
