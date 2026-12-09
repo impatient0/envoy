@@ -928,3 +928,37 @@ export interface StyleProfileUpdateRequest {
   excerpts?: StyleProfileExcerptSelection[];
   pinned?: boolean;
 }
+
+/* ---------- Per-Chat Sticker & Emoji Pragmatics (ADR 0013 §3.4 / Slice E1d) ---------- */
+
+export interface PragmaticsStickerEntry {
+  sticker_id: string;
+  sticker_set_name?: string | null;
+  sticker_emoji?: string | null;
+  animated: boolean;
+  owner_send_count: number;
+  visual_summary?: string | null;
+  when_to_use?: string | null;
+  tone?: string | null;
+  disabled: boolean;
+}
+
+export interface PragmaticsEmojiEntry {
+  emoji: string;
+  owner_send_count: number;
+  meaning_and_register: string;
+}
+
+export interface ContactPragmaticsResponse {
+  chat_id: number;
+  available: boolean;
+  status: StyleProfileStatus;
+  stickers: PragmaticsStickerEntry[];
+  emojis: PragmaticsEmojiEntry[];
+  source_sample_msgs: number;
+  source_latest_msg_id?: number | null;
+  curated_model?: string | null;
+  curated_at?: string | null;
+  pinned: boolean;
+  updated_at?: string | null;
+}

@@ -9,6 +9,7 @@ import type {
   ContactLiveSnapshot,
   ContactMessagesPage,
   ContactPatchRequest,
+  ContactPragmaticsResponse,
   ContactPromptResponse,
   ContactStyleProfileResponse,
   ContactSummary,
@@ -243,6 +244,47 @@ export const adminApi = {
       `/admin/api/contacts/${chatId}/style-profile`,
       { method: 'DELETE' },
     );
+  },
+
+  getContactPragmatics(chatId: number): Promise<ContactPragmaticsResponse> {
+    return requestJson<ContactPragmaticsResponse>(`/admin/api/contacts/${chatId}/pragmatics`);
+  },
+
+  refreshContactPragmatics(chatId: number): Promise<ContactPragmaticsResponse> {
+    return requestJson<ContactPragmaticsResponse>(
+      `/admin/api/contacts/${chatId}/pragmatics/refresh`,
+      { method: 'POST' },
+    );
+  },
+
+  updateContactPragmatics(
+    chatId: number,
+    payload: { pinned: boolean },
+  ): Promise<ContactPragmaticsResponse> {
+    return requestJson<ContactPragmaticsResponse>(`/admin/api/contacts/${chatId}/pragmatics`, {
+      method: 'PUT',
+      body: payload,
+    });
+  },
+
+  setContactPragmaticsStickerDisabled(
+    chatId: number,
+    stickerId: string,
+    disabled: boolean,
+  ): Promise<ContactPragmaticsResponse> {
+    return requestJson<ContactPragmaticsResponse>(
+      `/admin/api/contacts/${chatId}/pragmatics/stickers/${encodeURIComponent(stickerId)}`,
+      {
+        method: 'PATCH',
+        body: { disabled },
+      },
+    );
+  },
+
+  deleteContactPragmatics(chatId: number): Promise<ContactPragmaticsResponse> {
+    return requestJson<ContactPragmaticsResponse>(`/admin/api/contacts/${chatId}/pragmatics`, {
+      method: 'DELETE',
+    });
   },
 
   patchContact(chatId: number, patch: ContactPatchRequest): Promise<ContactDetailResponse> {

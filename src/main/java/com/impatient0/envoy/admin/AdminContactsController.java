@@ -12,17 +12,23 @@ import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.LastPromptSnapshot;
+import com.impatient0.envoy.runner.StickerEmojiPragmaticsService;
 import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.state.AdminContactFavoriteRepository;
+import com.impatient0.envoy.state.ChatPragmaticsProfile;
+import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
 import com.impatient0.envoy.state.ChatStyleProfile;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.CuratedEmojiEntry;
+import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.CuratedStyleProfile;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -40,6 +46,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -52,6 +59,8 @@ public class AdminContactsController {
 
     private static final String ADMIN_ACTOR = "admin";
     private static final int CONTACTS_VOLUME_WINDOW_DAYS = 7;
+    private static final TypeReference<List<CuratedStickerEntry>> STICKER_LIST_TYPE = new TypeReference<>() {};
+    private static final TypeReference<List<CuratedEmojiEntry>> EMOJI_LIST_TYPE = new TypeReference<>() {};
 
     private final ContactControlService contactControlService;
     private final ContactSettingsService contactSettingsService;
@@ -62,6 +71,8 @@ public class AdminContactsController {
     private final LiveContactService liveContactService;
     private final ChatStyleProfileRepository styleProfileRepository;
     private final StyleProfileCuratorService styleProfileCuratorService;
+    private final ChatPragmaticsProfileRepository pragmaticsProfileRepository;
+    private final StickerEmojiPragmaticsService pragmaticsService;
     private final PolicyResolver policyResolver;
     private final JsonMapper jsonMapper;
     private final Clock clock;
@@ -109,6 +120,36 @@ public class AdminContactsController {
                 clockProvider);
     }
 
+    public AdminContactsController(
+            ContactControlService contactControlService,
+            ContactSettingsService contactSettingsService,
+            PolicyOverrideService policyOverrideService,
+            ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider,
+            ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
+            ObjectProvider<AdminContactFavoriteRepository> favoriteRepositoryProvider,
+            ObjectProvider<LiveContactService> liveContactServiceProvider,
+            ObjectProvider<ChatStyleProfileRepository> styleProfileRepositoryProvider,
+            ObjectProvider<StyleProfileCuratorService> styleProfileCuratorServiceProvider,
+            ObjectProvider<PolicyResolver> policyResolverProvider,
+            ObjectProvider<JsonMapper> jsonMapperProvider,
+            ObjectProvider<Clock> clockProvider) {
+        this(
+                contactControlService,
+                contactSettingsService,
+                policyOverrideService,
+                honchoPeerIdResolverProvider,
+                promptSnapshotStoreProvider,
+                favoriteRepositoryProvider,
+                liveContactServiceProvider,
+                styleProfileRepositoryProvider,
+                styleProfileCuratorServiceProvider,
+                null,
+                null,
+                policyResolverProvider,
+                jsonMapperProvider,
+                clockProvider);
+    }
+
     @Autowired
     public AdminContactsController(
             ContactControlService contactControlService,
@@ -120,6 +161,8 @@ public class AdminContactsController {
             ObjectProvider<LiveContactService> liveContactServiceProvider,
             ObjectProvider<ChatStyleProfileRepository> styleProfileRepositoryProvider,
             ObjectProvider<StyleProfileCuratorService> styleProfileCuratorServiceProvider,
+            ObjectProvider<ChatPragmaticsProfileRepository> pragmaticsProfileRepositoryProvider,
+            ObjectProvider<StickerEmojiPragmaticsService> pragmaticsServiceProvider,
             ObjectProvider<PolicyResolver> policyResolverProvider,
             ObjectProvider<JsonMapper> jsonMapperProvider,
             ObjectProvider<Clock> clockProvider) {
@@ -147,6 +190,12 @@ public class AdminContactsController {
         this.styleProfileCuratorService = styleProfileCuratorServiceProvider == null
                 ? null
                 : styleProfileCuratorServiceProvider.getIfAvailable();
+        this.pragmaticsProfileRepository = pragmaticsProfileRepositoryProvider == null
+                ? null
+                : pragmaticsProfileRepositoryProvider.getIfAvailable();
+        this.pragmaticsService = pragmaticsServiceProvider == null
+                ? null
+                : pragmaticsServiceProvider.getIfAvailable();
         this.policyResolver = policyResolverProvider == null
                 ? null
                 : policyResolverProvider.getIfAvailable();
@@ -299,6 +348,175 @@ public class AdminContactsController {
         }
         styleProfileCuratorService.deletePersistedProfile(chatId);
         return emptyStyleProfileResponse(chatId);
+    }
+
+    /**
+     * Read-only inspection of persisted per-chat sticker &amp; emoji pragmatics enriched with
+     * cached global {@code visual_summary} descriptions for {@code chatId} (ADR 0013 §3.4).
+     * Never triggers MCP reads or LLM calls.
+     */
+    @GetMapping("/{chatId}/pragmatics")
+    public ContactPragmaticsResponse getContactPragmatics(@PathVariable("chatId") long chatId) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        return buildPragmaticsResponse(chatId);
+    }
+
+    /**
+     * Triggers an async manual sticker &amp; emoji pragmatics refresh for {@code chatId}, evicting
+     * any active {@code CacheSession} immediately upon completion (ADR 0013 §2, §3.4).
+     */
+    @PostMapping("/{chatId}/pragmatics/refresh")
+    public ResponseEntity<ContactPragmaticsResponse> refreshContactPragmatics(
+            @PathVariable("chatId") long chatId) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        if (pragmaticsService == null) {
+            throw new IllegalStateException("StickerEmojiPragmaticsService is not configured");
+        }
+        ContactSettings settings = contactSettingsService.getOrDefault(chatId);
+        ResolvedPolicy resolvedPolicy = policyResolver == null
+                ? null
+                : policyResolver.resolve(chatId, settings.tags());
+        pragmaticsService.triggerManualRefresh(chatId, resolvedPolicy);
+        return ResponseEntity.accepted().body(buildPragmaticsResponse(chatId));
+    }
+
+    /**
+     * Updates the {@code pinned} flag on a persisted per-chat pragmatics profile (ADR 0013 §3.4).
+     */
+    @PutMapping("/{chatId}/pragmatics")
+    public ContactPragmaticsResponse updateContactPragmatics(
+            @PathVariable("chatId") long chatId,
+            @RequestBody(required = false) PragmaticsUpdateRequest request) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        if (pragmaticsService == null) {
+            throw new IllegalStateException("StickerEmojiPragmaticsService is not configured");
+        }
+        if (request == null || request.pinned() == null) {
+            throw new IllegalArgumentException("pinned must be provided");
+        }
+        ChatPragmaticsProfile updated = pragmaticsService.setPinned(chatId, request.pinned());
+        return updated == null
+                ? buildPragmaticsResponse(chatId)
+                : toPragmaticsResponse(chatId, updated);
+    }
+
+    /**
+     * Toggles the {@code disabled} flag for a single curated sticker on {@code chatId} and evicts
+     * any active {@code CacheSession} when effective content changes (ADR 0013 §2, §3.4).
+     */
+    @PatchMapping("/{chatId}/pragmatics/stickers/{stickerId}")
+    public ContactPragmaticsResponse setContactPragmaticsStickerDisabled(
+            @PathVariable("chatId") long chatId,
+            @PathVariable("stickerId") String stickerId,
+            @RequestBody(required = false) StickerDisabledRequest request) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        if (pragmaticsService == null) {
+            throw new IllegalStateException("StickerEmojiPragmaticsService is not configured");
+        }
+        if (request == null || request.disabled() == null) {
+            throw new IllegalArgumentException("disabled must be provided");
+        }
+        ChatPragmaticsProfile updated =
+                pragmaticsService.setStickerDisabled(chatId, stickerId, request.disabled());
+        return updated == null
+                ? buildPragmaticsResponse(chatId)
+                : toPragmaticsResponse(chatId, updated);
+    }
+
+    /**
+     * Deletes the persisted sticker &amp; emoji pragmatics profile for {@code chatId} (clearing
+     * {@code pinned}) and immediately evicts any active {@code CacheSession} if a row existed
+     * (ADR 0013 §2, §3.4).
+     */
+    @DeleteMapping("/{chatId}/pragmatics")
+    public ContactPragmaticsResponse deleteContactPragmatics(@PathVariable("chatId") long chatId) {
+        if (chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        if (pragmaticsService == null) {
+            throw new IllegalStateException("StickerEmojiPragmaticsService is not configured");
+        }
+        pragmaticsService.deletePersistedProfile(chatId);
+        return emptyPragmaticsResponse(chatId);
+    }
+
+    private ContactPragmaticsResponse buildPragmaticsResponse(long chatId) {
+        if (pragmaticsProfileRepository == null) {
+            return emptyPragmaticsResponse(chatId);
+        }
+        Optional<ChatPragmaticsProfile> rowOpt = pragmaticsProfileRepository.findByChatId(chatId);
+        if (rowOpt.isEmpty()) {
+            return emptyPragmaticsResponse(chatId);
+        }
+        return toPragmaticsResponse(chatId, rowOpt.get());
+    }
+
+    private ContactPragmaticsResponse toPragmaticsResponse(long chatId, ChatPragmaticsProfile row) {
+        if (row == null) {
+            return emptyPragmaticsResponse(chatId);
+        }
+        List<CuratedStickerEntry> rawStickers = parseJsonListSafely(row.stickersJson(), STICKER_LIST_TYPE);
+        List<CuratedEmojiEntry> emojis = parseJsonListSafely(row.emojisJson(), EMOJI_LIST_TYPE);
+        Map<String, String> visualSummaries = (pragmaticsService == null || rawStickers.isEmpty())
+                ? Map.of()
+                : Optional.ofNullable(pragmaticsService.findVisualSummaries(
+                                rawStickers.stream()
+                                        .filter(Objects::nonNull)
+                                        .map(CuratedStickerEntry::stickerId)
+                                        .filter(Objects::nonNull)
+                                        .toList()))
+                        .orElse(Map.of());
+        List<PragmaticsStickerView> stickers = rawStickers.stream()
+                .filter(Objects::nonNull)
+                .map(s -> new PragmaticsStickerView(
+                        s.stickerId(),
+                        s.stickerSetName(),
+                        s.stickerEmoji(),
+                        s.animated(),
+                        s.ownerSendCount(),
+                        visualSummaries.get(s.stickerId()),
+                        s.whenToUse(),
+                        s.tone(),
+                        s.disabled()))
+                .toList();
+        boolean available = !stickers.isEmpty() || !emojis.isEmpty();
+        return new ContactPragmaticsResponse(
+                chatId,
+                available,
+                row.status(),
+                stickers,
+                emojis,
+                row.sourceSampleMsgs(),
+                row.sourceLatestMsgId(),
+                row.curatedModel(),
+                row.curatedAt(),
+                row.pinned(),
+                row.updatedAt());
+    }
+
+    private static ContactPragmaticsResponse emptyPragmaticsResponse(long chatId) {
+        return new ContactPragmaticsResponse(
+                chatId, false, "none", List.of(), List.of(), 0, null, null, null, false, null);
+    }
+
+    private <T> List<T> parseJsonListSafely(String raw, TypeReference<List<T>> typeRef) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<T> parsed = jsonMapper.readValue(raw, typeRef);
+            return parsed == null ? List.of() : parsed;
+        } catch (JacksonException ex) {
+            return List.of();
+        }
     }
 
     private ContactStyleProfileResponse buildStyleProfileResponse(long chatId) {
@@ -459,6 +677,36 @@ public class AdminContactsController {
             @JsonProperty("curated") CuratedStyleProfile curated,
             @JsonProperty("metrics") StyleMetrics metrics,
             @JsonProperty("source_sample_turns") int sourceSampleTurns,
+            @JsonProperty("source_latest_msg_id") Long sourceLatestMsgId,
+            @JsonProperty("curated_model") String curatedModel,
+            @JsonProperty("curated_at") Instant curatedAt,
+            @JsonProperty("pinned") boolean pinned,
+            @JsonProperty("updated_at") Instant updatedAt) {}
+
+    public record PragmaticsUpdateRequest(@JsonProperty("pinned") Boolean pinned) {}
+
+    public record StickerDisabledRequest(@JsonProperty("disabled") Boolean disabled) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PragmaticsStickerView(
+            @JsonProperty("sticker_id") String stickerId,
+            @JsonProperty("sticker_set_name") String stickerSetName,
+            @JsonProperty("sticker_emoji") String stickerEmoji,
+            @JsonProperty("animated") boolean animated,
+            @JsonProperty("owner_send_count") int ownerSendCount,
+            @JsonProperty("visual_summary") String visualSummary,
+            @JsonProperty("when_to_use") String whenToUse,
+            @JsonProperty("tone") String tone,
+            @JsonProperty("disabled") boolean disabled) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ContactPragmaticsResponse(
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("available") boolean available,
+            @JsonProperty("status") String status,
+            @JsonProperty("stickers") List<PragmaticsStickerView> stickers,
+            @JsonProperty("emojis") List<CuratedEmojiEntry> emojis,
+            @JsonProperty("source_sample_msgs") int sourceSampleMsgs,
             @JsonProperty("source_latest_msg_id") Long sourceLatestMsgId,
             @JsonProperty("curated_model") String curatedModel,
             @JsonProperty("curated_at") Instant curatedAt,

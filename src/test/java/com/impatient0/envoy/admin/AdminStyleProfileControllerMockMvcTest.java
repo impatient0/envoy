@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -23,14 +24,20 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
+import com.impatient0.envoy.runner.StickerEmojiPragmaticsService;
+import com.impatient0.envoy.runner.StickerEmojiPragmaticsService.PragmaticsCurationResult;
 import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationOutcome;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationResult;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.ExcerptSelection;
+import com.impatient0.envoy.state.ChatPragmaticsProfile;
+import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
 import com.impatient0.envoy.state.ChatStyleProfile;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.CuratedEmojiEntry;
+import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.CuratedStyleExcerpt;
 import com.impatient0.envoy.state.CuratedStyleProfile;
 import java.nio.file.Path;
@@ -38,6 +45,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
@@ -79,6 +87,12 @@ class AdminStyleProfileControllerMockMvcTest {
 
     @Autowired
     private StyleProfileCuratorService styleProfileCuratorService;
+
+    @Autowired
+    private ChatPragmaticsProfileRepository pragmaticsProfileRepository;
+
+    @Autowired
+    private StickerEmojiPragmaticsService pragmaticsService;
 
     @Autowired
     private ContactSettingsService contactSettingsService;
@@ -140,6 +154,16 @@ class AdminStyleProfileControllerMockMvcTest {
         @Bean
         StyleProfileCuratorService styleProfileCuratorService() {
             return mock(StyleProfileCuratorService.class);
+        }
+
+        @Bean
+        ChatPragmaticsProfileRepository chatPragmaticsProfileRepository() {
+            return mock(ChatPragmaticsProfileRepository.class);
+        }
+
+        @Bean
+        StickerEmojiPragmaticsService stickerEmojiPragmaticsService() {
+            return mock(StickerEmojiPragmaticsService.class);
         }
     }
 
@@ -292,5 +316,172 @@ class AdminStyleProfileControllerMockMvcTest {
                 .andExpect(jsonPath("$.status").value("none"))
                 .andExpect(jsonPath("$.pinned").value(false));
         verify(styleProfileCuratorService).deletePersistedProfile(101L);
+    }
+
+    @Test
+    void requiresAuthAndServesPragmaticsEndpoints() throws Exception {
+        mockMvc.perform(get("/admin/api/contacts/101/pragmatics"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/admin/api/contacts/0/pragmatics")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isBadRequest());
+
+        when(pragmaticsProfileRepository.findByChatId(101L)).thenReturn(Optional.empty());
+        mockMvc.perform(get("/admin/api/contacts/101/pragmatics")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_id").value(101))
+                .andExpect(jsonPath("$.available").value(false))
+                .andExpect(jsonPath("$.status").value("none"))
+                .andExpect(jsonPath("$.stickers").isEmpty())
+                .andExpect(jsonPath("$.emojis").isEmpty());
+
+        List<CuratedStickerEntry> stickers = List.of(
+                new CuratedStickerEntry("stk-1", "ShibaPack", "🐶", false, 7, "when agreeing enthusiastically", "playful", false),
+                new CuratedStickerEntry("stk-2", "CatPack", "😼", true, 3, "teasing after a dry joke", "ironic", true));
+        List<CuratedEmojiEntry> emojis = List.of(
+                new CuratedEmojiEntry("✨", 14, "dry ironic emphasis rather than sincere sparkle"));
+        ChatPragmaticsProfile readyRow = new ChatPragmaticsProfile(
+                101L,
+                JSON_MAPPER.writeValueAsString(stickers),
+                JSON_MAPPER.writeValueAsString(emojis),
+                "ready",
+                22,
+                509L,
+                "anthropic/claude-sonnet-5.5",
+                NOW.minusSeconds(90),
+                false,
+                NOW.minusSeconds(90));
+        when(pragmaticsProfileRepository.findByChatId(101L)).thenReturn(Optional.of(readyRow));
+        when(pragmaticsService.findVisualSummaries(List.of("stk-1", "stk-2")))
+                .thenReturn(Map.of("stk-1", "Smiling shiba giving a thumbs up"));
+
+        mockMvc.perform(get("/admin/api/contacts/101/pragmatics")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_id").value(101))
+                .andExpect(jsonPath("$.available").value(true))
+                .andExpect(jsonPath("$.status").value("ready"))
+                .andExpect(jsonPath("$.source_sample_msgs").value(22))
+                .andExpect(jsonPath("$.source_latest_msg_id").value(509))
+                .andExpect(jsonPath("$.curated_model").value("anthropic/claude-sonnet-5.5"))
+                .andExpect(jsonPath("$.stickers[0].sticker_id").value("stk-1"))
+                .andExpect(jsonPath("$.stickers[0].visual_summary").value("Smiling shiba giving a thumbs up"))
+                .andExpect(jsonPath("$.stickers[0].when_to_use").value("when agreeing enthusiastically"))
+                .andExpect(jsonPath("$.stickers[0].disabled").value(false))
+                .andExpect(jsonPath("$.stickers[1].sticker_id").value("stk-2"))
+                .andExpect(jsonPath("$.stickers[1].animated").value(true))
+                .andExpect(jsonPath("$.stickers[1].disabled").value(true))
+                .andExpect(jsonPath("$.emojis[0].emoji").value("✨"))
+                .andExpect(jsonPath("$.emojis[0].meaning_and_register")
+                        .value("dry ironic emphasis rather than sincere sparkle"));
+
+        // Manual refresh returns 202 Accepted and delegates to StickerEmojiPragmaticsService.
+        when(contactSettingsService.getOrDefault(101L))
+                .thenReturn(new ContactSettings(101L, true, List.of("friend"), null, false, null, null, NOW, NOW));
+        when(pragmaticsService.triggerManualRefresh(eq(101L), any()))
+                .thenReturn(CompletableFuture.completedFuture(
+                        new PragmaticsCurationResult(101L, CurationOutcome.READY, true, 1, null)));
+        ChatPragmaticsProfile refreshingRow = new ChatPragmaticsProfile(
+                101L,
+                readyRow.stickersJson(),
+                readyRow.emojisJson(),
+                "refreshing",
+                22,
+                509L,
+                readyRow.curatedModel(),
+                readyRow.curatedAt(),
+                false,
+                NOW);
+        when(pragmaticsProfileRepository.findByChatId(101L)).thenReturn(Optional.of(refreshingRow));
+
+        mockMvc.perform(post("/admin/api/contacts/101/pragmatics/refresh")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.chat_id").value(101))
+                .andExpect(jsonPath("$.status").value("refreshing"));
+        verify(pragmaticsService).triggerManualRefresh(eq(101L), any());
+
+        // PUT /pragmatics updates pinned flag.
+        mockMvc.perform(put("/admin/api/contacts/101/pragmatics")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pinned\":true}"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(put("/admin/api/contacts/101/pragmatics")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest());
+
+        ChatPragmaticsProfile pinnedRow = new ChatPragmaticsProfile(
+                101L,
+                readyRow.stickersJson(),
+                readyRow.emojisJson(),
+                "ready",
+                22,
+                509L,
+                readyRow.curatedModel(),
+                readyRow.curatedAt(),
+                true,
+                NOW);
+        when(pragmaticsService.setPinned(101L, true)).thenReturn(pinnedRow);
+        mockMvc.perform(put("/admin/api/contacts/101/pragmatics")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pinned\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pinned").value(true));
+
+        // PATCH /pragmatics/stickers/{stickerId} toggles disabled flag.
+        mockMvc.perform(patch("/admin/api/contacts/101/pragmatics/stickers/stk-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"disabled\":true}"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(patch("/admin/api/contacts/101/pragmatics/stickers/stk-1")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest());
+
+        List<CuratedStickerEntry> toggledStickers = List.of(
+                stickers.get(0).withDisabled(true),
+                stickers.get(1));
+        ChatPragmaticsProfile toggledRow = new ChatPragmaticsProfile(
+                101L,
+                JSON_MAPPER.writeValueAsString(toggledStickers),
+                readyRow.emojisJson(),
+                "ready",
+                22,
+                509L,
+                readyRow.curatedModel(),
+                readyRow.curatedAt(),
+                true,
+                NOW);
+        when(pragmaticsService.setStickerDisabled(101L, "stk-1", true)).thenReturn(toggledRow);
+        mockMvc.perform(patch("/admin/api/contacts/101/pragmatics/stickers/stk-1")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"disabled\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.stickers[0].sticker_id").value("stk-1"))
+                .andExpect(jsonPath("$.stickers[0].disabled").value(true));
+        verify(pragmaticsService).setStickerDisabled(101L, "stk-1", true);
+
+        // DELETE /pragmatics resets persisted profile.
+        mockMvc.perform(delete("/admin/api/contacts/101/pragmatics"))
+                .andExpect(status().isUnauthorized());
+
+        when(pragmaticsService.deletePersistedProfile(101L)).thenReturn(true);
+        mockMvc.perform(delete("/admin/api/contacts/101/pragmatics")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_id").value(101))
+                .andExpect(jsonPath("$.available").value(false))
+                .andExpect(jsonPath("$.status").value("none"))
+                .andExpect(jsonPath("$.pinned").value(false));
+        verify(pragmaticsService).deletePersistedProfile(101L);
     }
 }

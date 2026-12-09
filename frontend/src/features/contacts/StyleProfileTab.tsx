@@ -17,6 +17,7 @@ import {
 import { adminApi, AdminApiError } from '../../api/client';
 import { formatShortTimestamp } from '../../api/policySections';
 import type {
+  ContactPragmaticsResponse,
   ContactStyleProfileResponse,
   CuratedStyleExcerpt,
   StyleCandidateMessage,
@@ -33,6 +34,7 @@ import {
   CardHeader,
   EmptyState,
   SubtlePanel,
+  Switch,
   TextArea,
   type BadgeTone,
 } from '../../ui/primitives';
@@ -995,6 +997,9 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
         </Card>
       ) : null}
 
+      {/* Decoupled Per-Chat Sticker & Emoji Pragmatics (ADR 0013 §3.4 / Slice E1d) */}
+      <PragmaticsSection chatId={chatId} />
+
       <StickySaveBar
         changedCount={changedSectionsCount}
         saving={saving}
@@ -1023,5 +1028,497 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
         onConfirm={() => void handleReset()}
       />
     </div>
+  );
+}
+
+function PragmaticsSection({ chatId }: { chatId: number }) {
+  const [pragmatics, setPragmatics] = useState<ContactPragmaticsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ tone: 'ok' | 'danger'; message: string } | null>(null);
+  const [pinBusy, setPinBusy] = useState(false);
+  const [refreshBusy, setRefreshBusy] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [busyStickerId, setBusyStickerId] = useState<string | null>(null);
+  const [confirmPinnedRefresh, setConfirmPinnedRefresh] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  const { spinKey, triggerSpin } = useRefreshSpin();
+  const pollAttemptsRef = useRef(0);
+
+  const loadPragmatics = useCallback(
+    async (opts: { silent?: boolean } = {}) => {
+      if (!opts.silent) {
+        setLoading(true);
+      }
+      setError(null);
+      try {
+        const resp = await adminApi.getContactPragmatics(chatId);
+        setPragmatics(resp);
+      } catch (err) {
+        setError(
+          err instanceof AdminApiError ? err.message : 'Failed to load sticker & emoji pragmatics',
+        );
+      } finally {
+        if (!opts.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [chatId],
+  );
+
+  useEffect(() => {
+    pollAttemptsRef.current = 0;
+    setFeedback(null);
+    void loadPragmatics();
+  }, [loadPragmatics]);
+
+  useEffect(() => {
+    if (feedback?.tone !== 'ok') return;
+    const timer = window.setTimeout(() => setFeedback(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  useEffect(() => {
+    if (pragmatics?.status !== 'refreshing') {
+      pollAttemptsRef.current = 0;
+      return;
+    }
+    if (pollAttemptsRef.current >= MAX_REFRESH_POLL_ATTEMPTS) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      pollAttemptsRef.current += 1;
+      void loadPragmatics({ silent: true });
+    }, REFRESH_POLL_INTERVAL_MS);
+    return () => window.clearTimeout(timer);
+  }, [pragmatics?.status, pragmatics?.updated_at, loadPragmatics]);
+
+  const handleTogglePin = async () => {
+    if (!pragmatics) return;
+    setPinBusy(true);
+    setFeedback(null);
+    try {
+      const nextPinned = !pragmatics.pinned;
+      const updated = await adminApi.updateContactPragmatics(chatId, { pinned: nextPinned });
+      setPragmatics(updated);
+      setFeedback({
+        tone: 'ok',
+        message: nextPinned
+          ? 'Pinned sticker & emoji pragmatics — automatic background refreshes are suppressed.'
+          : 'Unpinned sticker & emoji pragmatics — automatic background refreshes re-enabled.',
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof AdminApiError ? err.message : 'Failed to update pragmatics pin',
+      });
+    } finally {
+      setPinBusy(false);
+    }
+  };
+
+  const executeRefresh = async () => {
+    setConfirmPinnedRefresh(false);
+    setRefreshBusy(true);
+    setFeedback(null);
+    triggerSpin();
+    try {
+      pollAttemptsRef.current = 0;
+      const resp = await adminApi.refreshContactPragmatics(chatId);
+      setPragmatics(resp);
+      setFeedback({
+        tone: 'ok',
+        message:
+          'Queued manual sticker & emoji pragmatics refresh — status will update automatically when complete.',
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof AdminApiError ? err.message : 'Failed to trigger pragmatics refresh',
+      });
+    } finally {
+      setRefreshBusy(false);
+    }
+  };
+
+  const handleRefreshClick = () => {
+    if (pragmatics?.pinned) {
+      setConfirmPinnedRefresh(true);
+      return;
+    }
+    void executeRefresh();
+  };
+
+  const handleToggleSticker = async (stickerId: string, nextDisabled: boolean) => {
+    setBusyStickerId(stickerId);
+    setFeedback(null);
+    try {
+      const updated = await adminApi.setContactPragmaticsStickerDisabled(
+        chatId,
+        stickerId,
+        nextDisabled,
+      );
+      setPragmatics(updated);
+      setFeedback({
+        tone: 'ok',
+        message: nextDisabled
+          ? 'Disabled sticker in Block 2 library and evicted active session cache.'
+          : 'Enabled sticker in Block 2 library and evicted active session cache.',
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof AdminApiError ? err.message : 'Failed to update sticker state',
+      });
+    } finally {
+      setBusyStickerId(null);
+    }
+  };
+
+  const handleReset = async () => {
+    setResetBusy(true);
+    setFeedback(null);
+    try {
+      const empty = await adminApi.deleteContactPragmatics(chatId);
+      setConfirmReset(false);
+      setPragmatics(empty);
+      setFeedback({
+        tone: 'ok',
+        message: 'Reset sticker & emoji pragmatics, cleared pin, and evicted active session cache.',
+      });
+    } catch (err) {
+      setConfirmReset(false);
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof AdminApiError ? err.message : 'Failed to reset pragmatics profile',
+      });
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const isRefreshing = pragmatics?.status === 'refreshing';
+  const stickers = pragmatics?.stickers ?? [];
+  const emojis = pragmatics?.emojis ?? [];
+  const enabledStickerCount = stickers.filter((s) => !s.disabled).length;
+
+  return (
+    <section data-testid="pragmatics-section" aria-label="Sticker and Emoji Pragmatics">
+      <Card>
+        <CardHeader
+          title={
+            <span className="flex flex-wrap items-center gap-2">
+              <span>Sticker &amp; Emoji Pragmatics</span>
+              {pragmatics ? (
+                <Badge tone={statusBadgeTone(pragmatics.status)} mono>
+                  {pragmatics.status}
+                </Badge>
+              ) : null}
+              {pragmatics?.pinned ? (
+                <Badge tone="override">
+                  <span className="inline-flex items-center gap-1">
+                    <Pin className="w-3 h-3" />
+                    Pinned
+                  </span>
+                </Badge>
+              ) : null}
+            </span>
+          }
+          description="Decoupled per-chat sticker library and emoji register notes rendered in Block 2 (ADR 0013 §2–§3). Sticker toggles take effect immediately and evict active session cache."
+          actions={
+            pragmatics ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {pragmatics.status !== 'none' ? (
+                  <Button
+                    variant={pragmatics.pinned ? 'secondary' : 'ghost'}
+                    size="sm"
+                    loading={pinBusy}
+                    disabled={refreshBusy || resetBusy || busyStickerId !== null}
+                    aria-label={pragmatics.pinned ? 'Unpin pragmatics' : 'Pin pragmatics'}
+                    icon={
+                      pragmatics.pinned ? (
+                        <PinOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Pin className="w-3.5 h-3.5" />
+                      )
+                    }
+                    onClick={() => void handleTogglePin()}
+                  >
+                    {pragmatics.pinned ? 'Unpin' : 'Pin'}
+                  </Button>
+                ) : null}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={refreshBusy || resetBusy || busyStickerId !== null}
+                  aria-label="Refresh pragmatics"
+                  icon={
+                    <RefreshCw
+                      key={spinKey}
+                      className={`w-3.5 h-3.5 ${
+                        refreshBusy || isRefreshing
+                          ? 'animate-spin'
+                          : spinKey > 0
+                            ? 'envoy-spin-once'
+                            : ''
+                      }`}
+                    />
+                  }
+                  onClick={handleRefreshClick}
+                >
+                  {isRefreshing ? 'Refreshing…' : 'Refresh'}
+                </Button>
+                {pragmatics.status !== 'none' ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={resetBusy || refreshBusy || busyStickerId !== null}
+                    aria-label="Reset pragmatics"
+                    icon={<RotateCcw className="w-3.5 h-3.5" />}
+                    onClick={() => setConfirmReset(true)}
+                  >
+                    Reset
+                  </Button>
+                ) : null}
+              </div>
+            ) : null
+          }
+        />
+
+        <CardBody className="space-y-3">
+          {loading ? (
+            <div className="py-4 text-center text-xs text-[var(--ink-muted)]">
+              Loading sticker &amp; emoji pragmatics…
+            </div>
+          ) : error || !pragmatics ? (
+            <Banner
+              tone="danger"
+              action={
+                <Button variant="secondary" size="sm" onClick={() => void loadPragmatics()}>
+                  Retry
+                </Button>
+              }
+            >
+              {error ?? 'Failed to load sticker & emoji pragmatics.'}
+            </Banner>
+          ) : (
+            <>
+              {feedback ? (
+                <Banner tone={feedback.tone} onDismiss={() => setFeedback(null)}>
+                  {feedback.message}
+                </Banner>
+              ) : null}
+
+              {isRefreshing ? (
+                <Banner tone="info">
+                  Sticker &amp; emoji pragmatics curation is running in the background. This
+                  section polls automatically and updates when complete.
+                </Banner>
+              ) : null}
+
+              {pragmatics.status === 'failed' ? (
+                <Banner tone="warn">
+                  Last pragmatics curation attempt failed
+                  {pragmatics.available
+                    ? '; the previous ready catalog below is still active (fail-open).'
+                    : '. Ensure defaults.style_curator.pragmatics_enabled is enabled and retry.'}
+                </Banner>
+              ) : null}
+
+              <SubtlePanel className="p-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+                <div>
+                  <span className="text-[var(--ink-muted)]">Curator model: </span>
+                  <span className="font-mono font-medium text-[var(--ink-primary)]">
+                    {pragmatics.curated_model || '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[var(--ink-muted)]">Sampled sticker msgs: </span>
+                  <span className="font-mono font-semibold text-[var(--ink-primary)]">
+                    {pragmatics.source_sample_msgs}
+                  </span>
+                </div>
+                {pragmatics.source_latest_msg_id ? (
+                  <div>
+                    <span className="text-[var(--ink-muted)]">Latest owner msg: </span>
+                    <span className="font-mono text-[var(--ink-secondary)]">
+                      #{pragmatics.source_latest_msg_id}
+                    </span>
+                  </div>
+                ) : null}
+                {pragmatics.curated_at ? (
+                  <div>
+                    <span className="text-[var(--ink-muted)]">Curated: </span>
+                    <span className="font-mono text-[var(--ink-secondary)]">
+                      {formatShortTimestamp(pragmatics.curated_at)}
+                    </span>
+                  </div>
+                ) : null}
+                {pragmatics.updated_at ? (
+                  <div>
+                    <span className="text-[var(--ink-muted)]">Updated: </span>
+                    <span className="font-mono text-[var(--ink-secondary)]">
+                      {formatShortTimestamp(pragmatics.updated_at)}
+                    </span>
+                  </div>
+                ) : null}
+              </SubtlePanel>
+
+              {!pragmatics.available && !isRefreshing ? (
+                <div className="rounded-[var(--radius-ctrl)] border border-dashed border-[var(--border-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
+                  {pragmatics.status === 'ready'
+                    ? 'No recurring owner stickers or emojis were found for this contact in the lookback window.'
+                    : 'No sticker or emoji pragmatics curated yet. Click Refresh to curate now (requires defaults.style_curator.pragmatics_enabled and a configured curator model).'}
+                </div>
+              ) : null}
+
+              {emojis.length > 0 ? (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-xs font-semibold text-[var(--ink-primary)]">
+                      Emoji Pragmatics
+                    </h4>
+                    <Badge tone="neutral" mono>
+                      {emojis.length}
+                    </Badge>
+                  </div>
+                  <div className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-ctrl)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)]">
+                    {emojis.map((entry) => (
+                      <div
+                        key={entry.emoji}
+                        data-testid={`pragmatics-emoji-${entry.emoji}`}
+                        className="flex items-baseline gap-2.5 px-3 py-2 text-xs"
+                      >
+                        <span className="text-base leading-none shrink-0">{entry.emoji}</span>
+                        <Badge tone="neutral" mono>
+                          ×{entry.owner_send_count}
+                        </Badge>
+                        <span className="text-[var(--ink-secondary)] leading-relaxed min-w-0">
+                          {entry.meaning_and_register}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {stickers.length > 0 ? (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-xs font-semibold text-[var(--ink-primary)]">
+                      Sticker Library
+                    </h4>
+                    <Badge tone="neutral" mono>
+                      {enabledStickerCount} / {stickers.length} enabled
+                    </Badge>
+                  </div>
+                  <div className="space-y-2">
+                    {stickers.map((sticker) => {
+                      const isRowBusy = busyStickerId === sticker.sticker_id;
+                      return (
+                        <div
+                          key={sticker.sticker_id}
+                          data-testid={`pragmatics-sticker-${sticker.sticker_id}`}
+                          className={[
+                            'flex items-start justify-between gap-3 rounded-[var(--radius-ctrl)] border px-3 py-2.5 transition-opacity',
+                            sticker.disabled
+                              ? 'border-[var(--border-subtle)] bg-[var(--surface-subtle)] opacity-60'
+                              : 'border-[var(--border-subtle)] bg-[var(--surface-card)]',
+                          ].join(' ')}
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              {sticker.sticker_emoji ? (
+                                <span className="text-base leading-none">
+                                  {sticker.sticker_emoji}
+                                </span>
+                              ) : null}
+                              {sticker.sticker_set_name ? (
+                                <Badge tone="accent" mono>
+                                  {sticker.sticker_set_name}
+                                </Badge>
+                              ) : null}
+                              {sticker.animated ? (
+                                <Badge tone="neutral" mono>
+                                  animated
+                                </Badge>
+                              ) : null}
+                              <Badge tone="neutral" mono>
+                                ×{sticker.owner_send_count}
+                              </Badge>
+                              {sticker.tone ? (
+                                <Badge tone="override">{sticker.tone}</Badge>
+                              ) : null}
+                              {sticker.disabled ? (
+                                <Badge tone="warn">disabled</Badge>
+                              ) : null}
+                              <span className="font-mono text-[10px] text-[var(--ink-muted)] truncate">
+                                {sticker.sticker_id}
+                              </span>
+                            </div>
+
+                            {sticker.visual_summary ? (
+                              <div className="text-xs text-[var(--ink-primary)] leading-snug">
+                                {sticker.visual_summary}
+                              </div>
+                            ) : (
+                              <div className="text-xs italic text-[var(--ink-muted)]">
+                                No cached visual summary yet
+                              </div>
+                            )}
+
+                            {sticker.when_to_use ? (
+                              <div className="text-xs text-[var(--ink-secondary)] leading-snug">
+                                <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--ink-muted)] mr-1.5">
+                                  Use when:
+                                </span>
+                                {sticker.when_to_use}
+                              </div>
+                            ) : null}
+                          </div>
+
+                          <div className="pt-0.5 shrink-0">
+                            <Switch
+                              ariaLabel={`Enable sticker ${sticker.sticker_id}`}
+                              checked={!sticker.disabled}
+                              disabled={isRowBusy || refreshBusy || resetBusy}
+                              onChange={(nextEnabled) =>
+                                void handleToggleSticker(sticker.sticker_id, !nextEnabled)
+                              }
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+            </>
+          )}
+        </CardBody>
+      </Card>
+
+      <ConfirmDialog
+        open={confirmPinnedRefresh}
+        title="Overwrite pinned pragmatics profile?"
+        description="This contact's sticker & emoji pragmatics profile is currently pinned. Running a manual refresh will replace the curated entries (preserving per-sticker disabled flags and keeping pinned set) and evict any active session cache."
+        confirmLabel="Refresh & Overwrite"
+        loading={refreshBusy}
+        onCancel={() => setConfirmPinnedRefresh(false)}
+        onConfirm={() => void executeRefresh()}
+      />
+
+      <ConfirmDialog
+        open={confirmReset}
+        title="Reset sticker & emoji pragmatics?"
+        description="Deletes the persisted sticker & emoji pragmatics profile and clears its pin for this contact, evicting any active session cache so the next cold wake can re-curate fresh."
+        confirmLabel="Reset Pragmatics"
+        loading={resetBusy}
+        onCancel={() => setConfirmReset(false)}
+        onConfirm={() => void handleReset()}
+      />
+    </section>
   );
 }
