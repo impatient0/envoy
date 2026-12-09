@@ -41,13 +41,20 @@ public final class PromptResourceLoader {
         return ownerProfile;
     }
 
-    private static String loadClasspathResource(String location) {
+    public static String loadClasspathResource(String location) {
+        if (location == null || location.isBlank()) {
+            throw new IllegalArgumentException("location must not be blank");
+        }
         ClassPathResource resource = new ClassPathResource(location);
         if (!resource.exists()) {
             throw new IllegalStateException("Missing required classpath prompt resource: " + location);
         }
         try (InputStream in = resource.getInputStream()) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            String content = new String(in.readAllBytes(), StandardCharsets.UTF_8).trim();
+            if (content.isEmpty()) {
+                throw new IllegalStateException("Empty required classpath prompt resource: " + location);
+            }
+            return content;
         } catch (IOException ex) {
             throw new IllegalStateException("Failed to read classpath prompt resource: " + location, ex);
         }

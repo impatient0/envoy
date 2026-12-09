@@ -21,6 +21,7 @@ import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.StateConfiguration;
@@ -171,6 +172,8 @@ class ImageSummaryServiceWireMockTest {
 
         JsonNode req = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
         assertThat(req.get("model").asString()).isEqualTo(friendPolicy.model());
+        assertThat(req.get("messages").get(0).get("content").get(0).get("text").asString())
+                .isEqualTo(PromptResourceLoader.loadClasspathResource(ImageSummaryService.SYSTEM_PROMPT_CLASSPATH));
         assertThat(req.get("messages").get(1).get("content").get(0).get("text").asString())
                 .contains("thinking about upgrading my kitchen")
                 .contains("look at this setup");

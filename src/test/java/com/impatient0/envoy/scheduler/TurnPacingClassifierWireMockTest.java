@@ -14,6 +14,7 @@ import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.runner.PromptResourceLoader;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -21,6 +22,7 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 class TurnPacingClassifierWireMockTest {
@@ -73,7 +75,7 @@ class TurnPacingClassifierWireMockTest {
     }
 
     @Test
-    void classifiesViaSharedSemanticClassifierAndMapsDwellAndPatience() {
+    void classifiesViaSharedSemanticClassifierAndMapsDwellAndPatience() throws Exception {
         PolicyCatalog enabled = withPacingClassifier(baseCatalog, true, "google/gemini-3-flash", Duration.ofSeconds(2));
         TurnPacingClassifier classifier = new TurnPacingClassifier(llmRouter, enabled, JSON_MAPPER);
         assertThat(classifier.isAvailable()).isTrue();
@@ -88,6 +90,10 @@ class TurnPacingClassifierWireMockTest {
         assertThat(decision.llmClassified()).isTrue();
         assertThat(decision.dwell()).isEqualTo(TurnPacingClassifier.Level.HIGH);
         assertThat(decision.patience()).isEqualTo(TurnPacingClassifier.Level.LOW);
+
+        JsonNode req = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        assertThat(req.get("messages").get(0).get("content").get(0).get("text").asString())
+                .isEqualTo(PromptResourceLoader.loadClasspathResource(TurnPacingClassifier.SYSTEM_PROMPT_CLASSPATH));
 
         assertThat(classifier.resolveDwellBoost(TurnPacingClassifier.Level.HIGH)).isEqualTo(0.60);
         assertThat(classifier.resolvePatience(TurnPacingClassifier.Level.LOW, 0.72)).isEqualTo(0.25);
