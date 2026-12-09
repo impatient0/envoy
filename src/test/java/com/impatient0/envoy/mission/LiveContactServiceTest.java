@@ -59,6 +59,7 @@ import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import com.impatient0.envoy.webhook.DaemonActivityWebhookPayload;
+import com.impatient0.envoy.webhook.HumanTakeoverWebhookPayload;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
 import com.impatient0.envoy.webhook.PeerMessageWebhookPayload;
 import com.impatient0.envoy.webhook.PeerTypingWebhookPayload;
@@ -1296,6 +1297,101 @@ class LiveContactServiceTest {
                 assertThat(wakeRepository.findById(wake911).orElseThrow().wakeAt()).isEqualTo(rawTarget);
                 assertThat(sseSnapshots).contains(911L);
             }
+        }
+    }
+
+    @Test
+    void connectorLiveStateSerializesHumanTakeoverUntilFromReadChatAndCacheAndOmitsNull() throws Exception {
+        contactSettingsService.updateSettings(920L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(921L, List.of("friend"), null, false, null, false);
+
+        long fuseUntil = T0.plusSeconds(5).getEpochSecond();
+        TgCadenceReadOnlyOperations ro = new TgCadenceReadOnlyOperations() {
+            @Override
+            public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                return new ReadChatResponse(
+                        chatId, "Peer", "peer", "online", null, false, 1,
+                        chatId == 920L, T0.getEpochSecond(), null, null, List.of(), false, null, null,
+                        false, null, false, "idle", null,
+                        chatId == 920L ? fuseUntil : null);
+            }
+        };
+
+        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
+            // 1) Direct ReadChatResponse path (connectorActivityCache == null)
+            LiveContactService noCacheService = newService(coordinator, null, null, ro, null);
+            LiveContactService.ContactLiveSnapshot readChatSnap = noCacheService.getContactLive(920L);
+            assertThat(readChatSnap.connector().reachable()).isTrue();
+            assertThat(readChatSnap.connector().humanActiveInChatRecently()).isTrue();
+            assertThat(readChatSnap.connector().humanTakeoverUntil()).isEqualTo(fuseUntil);
+
+            var readChatJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(readChatSnap));
+            assertThat(readChatJson.path("connector").path("human_takeover_until").asLong())
+                    .isEqualTo(fuseUntil);
+
+            // Null human_takeover_until omitted from JSON (@JsonInclude(NON_NULL))
+            LiveContactService.ContactLiveSnapshot nullTakeoverSnap = noCacheService.getContactLive(921L);
+            assertThat(nullTakeoverSnap.connector().humanTakeoverUntil()).isNull();
+            var nullTakeoverJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(nullTakeoverSnap));
+            assertThat(nullTakeoverJson.path("connector").has("human_takeover_until")).isFalse();
+
+            // Unreachable connector also omits human_takeover_until
+            LiveContactService.ConnectorLiveState unreachable =
+                    LiveContactService.ConnectorLiveState.unreachable("offline");
+            assertThat(unreachable.humanTakeoverUntil()).isNull();
+            var unreachableJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(unreachable));
+            assertThat(unreachableJson.has("human_takeover_until")).isFalse();
+
+            // 2) ConnectorActivityCache path (getContactLiveSnapshotCached + direct CachedConnectorState decay)
+            ConnectorActivityCache activityCache = new ConnectorActivityCache(clock);
+            activityCache.recordHumanTakeover(new HumanTakeoverWebhookPayload(
+                    "human_takeover", 920L, "draft", T0.getEpochSecond(), fuseUntil));
+            LiveContactService cachedService = new LiveContactService(
+                    contactSettingsService,
+                    policyResolver,
+                    coordinator,
+                    activityTracker,
+                    null,
+                    sessionStore,
+                    promptSnapshotStore,
+                    focusPacingEngine,
+                    null,
+                    wakeRepository,
+                    shadowDraftRepository,
+                    directiveRepository,
+                    telemetryRepository,
+                    mediaArtifactRepository,
+                    ro,
+                    null,
+                    activityCache,
+                    null,
+                    runnerProperties,
+                    JSON_MAPPER,
+                    clock);
+
+            LiveContactService.ContactLiveSnapshot activeCachedSnap =
+                    cachedService.getContactLiveSnapshotCached(920L);
+            assertThat(activeCachedSnap.connector().humanActiveInChatRecently()).isTrue();
+            assertThat(activeCachedSnap.connector().humanTakeoverUntil()).isEqualTo(fuseUntil);
+            var activeCachedJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(activeCachedSnap));
+            assertThat(activeCachedJson.path("connector").path("human_takeover_until").asLong())
+                    .isEqualTo(fuseUntil);
+
+            // Even with an undecayed CachedConnectorState snapshot, passing a later `now` decays
+            // human_active_in_chat_recently to false via effectiveHumanActiveInChatRecently(now).
+            ConnectorActivityCache.CachedConnectorState rawCachedBeforeExpiry =
+                    activityCache.findByChatId(920L).orElseThrow();
+            LiveContactService.ConnectorLiveState decayedConnector =
+                    LiveContactService.ConnectorLiveState.reachable(
+                            rawCachedBeforeExpiry, Instant.ofEpochSecond(fuseUntil));
+            assertThat(decayedConnector.humanActiveInChatRecently()).isFalse();
+            assertThat(decayedConnector.humanTakeoverUntil()).isEqualTo(fuseUntil);
         }
     }
 
