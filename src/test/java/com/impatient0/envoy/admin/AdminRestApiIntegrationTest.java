@@ -479,7 +479,7 @@ class AdminRestApiIntegrationTest {
         mockMvc.perform(patch("/admin/api/policies/defaults/global")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"style_curator.instructions\":[\"Focus on dry humor\",\"Never quote metrics\"]}"))
+                        .content("{\"style_curator.instructions\":\"Focus on dry humor\\nNever quote metrics\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.fields[?(@.field_path=='style_curator.instructions')].overridden")
                         .value(hasItem(true)));

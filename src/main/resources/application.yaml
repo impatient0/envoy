@@ -92,6 +92,8 @@ envoy:
       - owner_lookup_required
     soft-stall-poll-interval: 1s
     soft-stall-drain-timeout: 60s
+  style-curator:
+    timeout: ${ENVOY_STYLE_CURATOR_TIMEOUT:30s}
   scheduler:
     enabled: ${ENVOY_SCHEDULER_ENABLED:true}
     poll-interval: 5s

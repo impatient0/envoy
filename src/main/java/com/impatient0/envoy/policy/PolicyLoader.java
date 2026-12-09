@@ -422,15 +422,12 @@ public final class PolicyLoader {
         ReasoningEffort reasoningEffort = sc.reasoningEffort() != null
                 ? sc.reasoningEffort()
                 : PolicyCatalog.Defaults.StyleCurator.DEFAULT_REASONING_EFFORT;
-        Duration timeout = sc.timeout() != null
-                ? DurationParser.parsePositive(sc.timeout(), "defaults.style_curator.timeout")
-                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_TIMEOUT;
         int maxCandidateSnippets = sc.maxCandidateSnippets() != null
                 ? sc.maxCandidateSnippets()
                 : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_CANDIDATE_SNIPPETS;
-        int maxPromptGapSec = sc.maxPromptGapSec() != null
-                ? sc.maxPromptGapSec()
-                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_PROMPT_GAP_SEC;
+        Duration maxPromptGap = sc.maxPromptGap() != null
+                ? DurationParser.parsePositive(sc.maxPromptGap(), "defaults.style_curator.max_prompt_gap")
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_PROMPT_GAP;
         int targetExcerpts = sc.targetExcerpts() != null
                 ? sc.targetExcerpts()
                 : PolicyCatalog.Defaults.StyleCurator.DEFAULT_TARGET_EXCERPTS;
@@ -440,15 +437,12 @@ public final class PolicyLoader {
         Duration refreshInterval = sc.refreshInterval() != null
                 ? DurationParser.parseNonNegative(sc.refreshInterval(), "defaults.style_curator.refresh_interval")
                 : PolicyCatalog.Defaults.StyleCurator.DEFAULT_REFRESH_INTERVAL;
-        List<String> instructions = sc.instructions() == null
-                ? List.of()
-                : normalizeStringList(sc.instructions(), "defaults.style_curator.instructions");
+        String instructions = sc.instructions() == null ? "" : sc.instructions().trim();
         return new PolicyCatalog.Defaults.StyleCurator(
                 model,
                 reasoningEffort,
-                timeout,
                 maxCandidateSnippets,
-                maxPromptGapSec,
+                maxPromptGap,
                 targetExcerpts,
                 refreshMinNewTurns,
                 refreshInterval,

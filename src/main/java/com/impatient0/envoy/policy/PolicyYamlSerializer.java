@@ -119,9 +119,8 @@ public final class PolicyYamlSerializer {
                 new PoliciesConfigYaml.StyleCuratorYaml(
                         d.styleCurator().model(),
                         d.styleCurator().reasoningEffort(),
-                        formatDuration(d.styleCurator().timeout()),
                         d.styleCurator().maxCandidateSnippets(),
-                        d.styleCurator().maxPromptGapSec(),
+                        formatDuration(d.styleCurator().maxPromptGap()),
                         d.styleCurator().targetExcerpts(),
                         d.styleCurator().refreshMinNewTurns(),
                         formatDuration(d.styleCurator().refreshInterval()),

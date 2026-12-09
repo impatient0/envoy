@@ -433,21 +433,20 @@ class StyleProfileCuratorServiceTest {
                 .contains("Unavailable outbound capabilities")
                 .contains("- `send_sticker`:");
 
-        // When defaults.style_curator.instructions is empty, falls back cleanly to prompts/style-curator-instructions.md.
+        // When defaults.style_curator.instructions is blank, falls back cleanly to prompts/style-curator-instructions.md.
         PolicyCatalog.Defaults.StyleCurator emptyInstructionsConfig = new PolicyCatalog.Defaults.StyleCurator(
                 "curator-teacher",
                 ReasoningEffort.LOW,
-                Duration.ofSeconds(10),
                 40,
-                1800,
+                Duration.ofMinutes(30),
                 8,
                 25,
                 Duration.ofDays(14),
-                List.of());
+                "");
         String fallbackPrompt = curator.buildSystemPrompt(emptyInstructionsConfig, friendPolicy);
         assertThat(fallbackPrompt)
                 .contains("# Envoy Style Curator Output Contract")
-                .contains("## Default Curation Instructions")
+                .contains("## Curation Instructions")
                 .contains("do NOT restate numeric percentages");
 
         // Custom instructions override + custom toolpack with send_sticker and without send_reaction.
@@ -457,13 +456,12 @@ class StyleProfileCuratorServiceTest {
                 baseCatalog.defaults().withStyleCurator(new PolicyCatalog.Defaults.StyleCurator(
                         "curator-teacher",
                         ReasoningEffort.LOW,
-                        Duration.ofSeconds(10),
                         40,
-                        1800,
+                        Duration.ofMinutes(30),
                         8,
                         25,
                         Duration.ofDays(14),
-                        List.of("Focus strictly on dry wit"))),
+                        "Focus strictly on dry wit")),
                 customToolpacks,
                 baseCatalog.primaryProfiles(),
                 baseCatalog.modifiers(),
@@ -505,7 +503,7 @@ class StyleProfileCuratorServiceTest {
                 ? contentNode.asString()
                 : contentNode.get(0).path("text").asString();
         assertThat(sentSystemPrompt)
-                .contains("- Focus strictly on dry wit")
+                .contains("Focus strictly on dry wit")
                 .contains("Available outbound capabilities:\n- `send_message`:")
                 .contains("- `send_sticker`: Sending Telegram stickers")
                 .contains("Unavailable outbound capabilities (do NOT teach or rely on these):\n- `send_reaction`:");
@@ -715,9 +713,8 @@ class StyleProfileCuratorServiceTest {
         PolicyCatalog.Defaults.StyleCurator next = new PolicyCatalog.Defaults.StyleCurator(
                 model,
                 ReasoningEffort.LOW,
-                Duration.ofSeconds(10),
                 40,
-                1800,
+                Duration.ofMinutes(30),
                 8,
                 25,
                 Duration.ofDays(14),

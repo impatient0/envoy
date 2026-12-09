@@ -82,6 +82,7 @@ public class RunnerConfiguration {
             ObjectProvider<LlmRouter> llmRouterProvider,
             ObjectProvider<PolicyCatalogProvider> catalogProviderProvider,
             CacheSessionStore sessionStore,
+            @Value("${envoy.style-curator.timeout:30s}") Duration styleCuratorTimeout,
             JsonMapper jsonMapper,
             Clock clock) {
         ChatStyleProfileRepository repo = styleProfileRepositoryProvider.getIfAvailable();
@@ -96,7 +97,8 @@ public class RunnerConfiguration {
                 catalogProvider,
                 sessionStore,
                 jsonMapper,
-                clock);
+                clock,
+                styleCuratorTimeout);
     }
 
     @Bean

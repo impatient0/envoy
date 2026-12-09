@@ -363,6 +363,70 @@ cur.execute(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
     (100042, 502, "voice", "audio/ogg", 14200, 8.0, "How about that ramen spot near the park around seven thirty?", "enthusiastic", "preview", t1, t1),
 )
+cur.execute(
+    """INSERT OR REPLACE INTO chat_style_profiles
+       (chat_id, curated_json, metrics_json, status, source_sample_turns, source_latest_msg_id, curated_model, curated_at, pinned, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+    (
+        100042,
+        json.dumps({
+            "pragmatic_notes": [
+                "Splits playful banter into 2–3 short lowercase bubbles without trailing periods",
+                "Uses native quote-replies when circling back to an earlier question in a multi-topic burst",
+                "Drops a quick fire or laugh reaction instead of sending filler one-word acknowledgments",
+            ],
+            "excerpts": [
+                {
+                    "snippet_id": "s1",
+                    "slot": "multi_bubble_reply",
+                    "why": "Shows natural 2-bubble rhythm and warm casual pacing without formal punctuation",
+                    "messages": [
+                        {"msg_id": 490, "role": "peer", "timestamp": int(now.timestamp()) - 9600, "text": "Morning! Did you end up checking out that new coffee roaster on 5th?", "reactions": []},
+                        {"msg_id": 491, "role": "owner", "timestamp": int(now.timestamp()) - 9540, "text": "not yet, walked past it yesterday though", "reactions": []},
+                        {"msg_id": 492, "role": "owner", "timestamp": int(now.timestamp()) - 9525, "text": "smelled dangerously good tbh", "reactions": [{"emoji": "🔥", "count": 1, "chosen": False}]},
+                    ],
+                },
+                {
+                    "snippet_id": "s2",
+                    "slot": "quote_reply",
+                    "why": "Demonstrates native quote-replying to a specific reminder inside a two-message peer burst",
+                    "messages": [
+                        {"msg_id": 493, "role": "peer", "timestamp": int(now.timestamp()) - 8900, "text": "Their Ethiopian pour-over is genuinely top tier.", "reactions": []},
+                        {"msg_id": 494, "role": "peer", "timestamp": int(now.timestamp()) - 8840, "text": "Also tiny reminder: you promised to send me that synth playlist!", "reactions": []},
+                        {"msg_id": 495, "role": "owner", "timestamp": int(now.timestamp()) - 8400, "text": "haha fair, dropping the link tonight once I'm back at my desk", "reply_to_msg_id": 494, "reactions": []},
+                    ],
+                },
+                {
+                    "snippet_id": "s3",
+                    "slot": "concise_or_reaction",
+                    "why": "Illustrates brief closure with a reaction rather than dragging out the thread",
+                    "messages": [
+                        {"msg_id": 503, "role": "owner", "timestamp": int(now.timestamp()) - 600, "text": "oh nice, I love that ramen place too", "reactions": []},
+                        {"msg_id": 504, "role": "peer", "timestamp": int(now.timestamp()) - 120, "text": "Cool, I'll book a table for 7:30 then!", "reply_to_msg_id": 503, "reactions": [{"emoji": "🔥", "count": 1, "chosen": True}]},
+                    ],
+                },
+            ],
+            "top_emojis": ["🔥", "😂", "👀"],
+            "top_reactions": ["🔥", "👍", "😂"],
+        }),
+        json.dumps({
+            "mean_bubbles": 2.15,
+            "median_bubble_chars": 38.0,
+            "lowercase_frac": 0.84,
+            "trailing_period_frac": 0.12,
+            "emoji_rate": 0.22,
+            "sticker_share": 0.04,
+            "reaction_rate": 0.19,
+        }),
+        "ready",
+        48,
+        503,
+        "anthropic/claude-sonnet-5.5",
+        t1,
+        0,
+        t1,
+    ),
+)
 con.commit()
 con.close()
 PYEOF

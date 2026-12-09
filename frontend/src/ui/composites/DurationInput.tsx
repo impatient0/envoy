@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
 
-export type DurationUnit = 'ms' | 's' | 'm' | 'h';
+export type DurationUnit = 'ms' | 's' | 'm' | 'h' | 'd' | 'w';
+export type DurationScale = 'short' | 'long';
 
 export const DURATION_UNITS: readonly DurationUnit[] = ['ms', 's', 'm', 'h'];
+export const LONG_DURATION_UNITS: readonly DurationUnit[] = ['h', 'd', 'w'];
 
-const COMPACT_DURATION_RE = /^\s*(\d+)\s*(ms|s|m|h|d)?\s*$/i;
+const COMPACT_DURATION_RE = /^\s*(\d+)\s*(ms|s|m|h|d|w)?\s*$/i;
 const ISO_DURATION_RE =
   /^PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?$/i;
 const MS_CHORD_WINDOW_MS = 350;
@@ -15,19 +17,37 @@ export interface ParsedDuration {
 }
 
 /**
- * Parses canonical compact durations (`1200ms`, `150s`, `20m`, `2h`, `1d`) and simple
- * ISO-8601 `PT...` strings into numeric text and the cleanest 4-way UI unit.
+ * Parses canonical compact durations (`1200ms`, `150s`, `20m`, `2h`, `14d`, `2w`) and simple
+ * ISO-8601 `PT...` strings into numeric text and the cleanest UI unit for the requested scale.
  */
-export function parseDurationValue(raw: string): ParsedDuration {
+export function parseDurationValue(raw: string, scale: DurationScale = 'short'): ParsedDuration {
+  const defaultUnit: DurationUnit = scale === 'long' ? 'd' : 's';
   const trimmed = raw.trim();
   if (!trimmed) {
-    return { numStr: '', unit: 's' };
+    return { numStr: '', unit: defaultUnit };
   }
 
   const compact = COMPACT_DURATION_RE.exec(trimmed);
   if (compact) {
     const amount = compact[1];
-    const unitRaw = (compact[2] ?? 's').toLowerCase();
+    const unitRaw = (compact[2] ?? defaultUnit).toLowerCase();
+    if (scale === 'long') {
+      if (unitRaw === 'h' || unitRaw === 'd' || unitRaw === 'w') {
+        return { numStr: amount, unit: unitRaw };
+      }
+      const n = Number.parseInt(amount, 10);
+      const totalHours =
+        unitRaw === 'm'
+          ? Math.max(0, Math.round(n / 60))
+          : unitRaw === 's'
+            ? Math.max(0, Math.round(n / 3600))
+            : Math.max(0, Math.round(n / 3_600_000));
+      return { numStr: String(totalHours), unit: 'h' };
+    }
+    if (unitRaw === 'w') {
+      const hours = Number.parseInt(amount, 10) * 168;
+      return { numStr: String(hours), unit: 'h' };
+    }
     if (unitRaw === 'd') {
       const hours = Number.parseInt(amount, 10) * 24;
       return { numStr: String(hours), unit: 'h' };
@@ -44,6 +64,15 @@ export function parseDurationValue(raw: string): ParsedDuration {
     const m = iso[2] ? Number.parseFloat(iso[2]) : 0;
     const s = iso[3] ? Number.parseFloat(iso[3]) : 0;
     const totalMs = Math.round(((h * 60 + m) * 60 + s) * 1000);
+    if (scale === 'long') {
+      if (totalMs > 0 && totalMs % (7 * 86_400_000) === 0) {
+        return { numStr: String(totalMs / (7 * 86_400_000)), unit: 'w' };
+      }
+      if (totalMs > 0 && totalMs % 86_400_000 === 0) {
+        return { numStr: String(totalMs / 86_400_000), unit: 'd' };
+      }
+      return { numStr: String(Math.max(0, Math.round(totalMs / 3_600_000))), unit: 'h' };
+    }
     if (totalMs > 0 && totalMs % 3_600_000 === 0) {
       return { numStr: String(totalMs / 3_600_000), unit: 'h' };
     }
@@ -57,31 +86,34 @@ export function parseDurationValue(raw: string): ParsedDuration {
   }
 
   const digitsOnly = trimmed.replace(/\D/g, '');
-  return { numStr: digitsOnly, unit: 's' };
+  return { numStr: digitsOnly, unit: defaultUnit };
 }
 
 export interface DurationInputProps {
   value: string;
   onChange: (next: string) => void;
   ariaLabel: string;
+  scale?: DurationScale;
   disabled?: boolean;
   placeholder?: string;
   className?: string;
 }
 
 /**
- * Structured duration editor pairing an integer numeric input with a 4-way (`ms`, `s`, `m`, `h`)
- * unit pill strip, keyboard unit hotkeys (`h`, `m`, `s`, `m`->`s` within 350ms -> `ms`), and paste parsing.
+ * Structured duration editor pairing an integer numeric input with a scale-aware unit pill strip
+ * (`short`: `ms`, `s`, `m`, `h`; `long`: `h`, `d`, `w`), keyboard unit hotkeys, and paste parsing.
  */
 export function DurationInput({
   value,
   onChange,
   ariaLabel,
+  scale = 'short',
   disabled = false,
   placeholder = 'unset',
   className = '',
 }: DurationInputProps) {
-  const initial = parseDurationValue(value);
+  const units = scale === 'long' ? LONG_DURATION_UNITS : DURATION_UNITS;
+  const initial = parseDurationValue(value, scale);
   const [numStr, setNumStr] = useState(initial.numStr);
   const [unit, setUnit] = useState<DurationUnit>(initial.unit);
   const lastEmitRef = useRef<string>(value);
@@ -90,12 +122,12 @@ export function DurationInput({
   useEffect(() => {
     if (value === lastEmitRef.current) return;
     lastEmitRef.current = value;
-    const parsed = parseDurationValue(value);
+    const parsed = parseDurationValue(value, scale);
     setNumStr(parsed.numStr);
     if (value.trim() !== '') {
       setUnit(parsed.unit);
     }
-  }, [value]);
+  }, [value, scale]);
 
   const commit = (nextNumStr: string, nextUnit: DurationUnit) => {
     setNumStr(nextNumStr);
@@ -116,22 +148,35 @@ export function DurationInput({
       commit(numStr, 'h');
       return;
     }
-    if (key === 'm') {
-      e.preventDefault();
-      lastMKeyTimeRef.current = Date.now();
-      commit(numStr, 'm');
-      return;
-    }
-    if (key === 's') {
-      e.preventDefault();
-      const now = Date.now();
-      const isMsChord =
-        unit === 'm' &&
-        lastMKeyTimeRef.current > 0 &&
-        now - lastMKeyTimeRef.current <= MS_CHORD_WINDOW_MS;
-      lastMKeyTimeRef.current = 0;
-      commit(numStr, isMsChord ? 'ms' : 's');
-      return;
+    if (scale === 'long') {
+      if (key === 'd') {
+        e.preventDefault();
+        commit(numStr, 'd');
+        return;
+      }
+      if (key === 'w') {
+        e.preventDefault();
+        commit(numStr, 'w');
+        return;
+      }
+    } else {
+      if (key === 'm') {
+        e.preventDefault();
+        lastMKeyTimeRef.current = Date.now();
+        commit(numStr, 'm');
+        return;
+      }
+      if (key === 's') {
+        e.preventDefault();
+        const now = Date.now();
+        const isMsChord =
+          unit === 'm' &&
+          lastMKeyTimeRef.current > 0 &&
+          now - lastMKeyTimeRef.current <= MS_CHORD_WINDOW_MS;
+        lastMKeyTimeRef.current = 0;
+        commit(numStr, isMsChord ? 'ms' : 's');
+        return;
+      }
     }
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
@@ -147,10 +192,11 @@ export function DurationInput({
     if (disabled) return;
     const pasted = e.clipboardData.getData('text');
     if (!pasted) return;
-    const parsed = parseDurationValue(pasted);
+    const parsed = parseDurationValue(pasted, scale);
     if (parsed.numStr !== '') {
       e.preventDefault();
-      const hasExplicitUnit = COMPACT_DURATION_RE.exec(pasted.trim())?.[2] !== undefined ||
+      const hasExplicitUnit =
+        COMPACT_DURATION_RE.exec(pasted.trim())?.[2] !== undefined ||
         ISO_DURATION_RE.test(pasted.trim());
       commit(parsed.numStr, hasExplicitUnit ? parsed.unit : unit);
     }
@@ -193,7 +239,7 @@ export function DurationInput({
           disabled ? 'opacity-55' : '',
         ].join(' ')}
       >
-        {DURATION_UNITS.map((u) => {
+        {units.map((u) => {
           const active = unit === u;
           return (
             <button

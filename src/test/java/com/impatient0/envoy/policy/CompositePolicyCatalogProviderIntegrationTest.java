@@ -610,26 +610,25 @@ class CompositePolicyCatalogProviderIntegrationTest {
 
     @Test
     void overridesAndResetsStyleCuratorInstructionsInDefaultsScope() {
-        List<String> baselineInstructions = compositeProvider.current().defaults().styleCurator().instructions();
-        assertThat(baselineInstructions).isNotEmpty();
+        String baselineInstructions = compositeProvider.current().defaults().styleCurator().instructions();
+        assertThat(baselineInstructions).isNotBlank();
 
+        String customPrompt = "Prefer multi-bubble comedic timing.\nNever echo raw percentages.";
         overrideService.patchScope(
                 ScopeType.DEFAULTS,
                 "global",
                 Map.of(
                         "style_curator.instructions",
-                        JSON_MAPPER.createArrayNode()
-                                .add("Prefer multi-bubble comedic timing")
-                                .add("Never echo raw percentages")),
+                        JSON_MAPPER.valueToTree(customPrompt)),
                 "admin");
 
         assertThat(compositeProvider.current().defaults().styleCurator().instructions())
-                .containsExactly("Prefer multi-bubble comedic timing", "Never echo raw percentages");
+                .isEqualTo(customPrompt);
 
         String exportedYaml = compositeProvider.exportEffectiveYaml();
         PolicyCatalog exported = policyLoader.loadYaml(exportedYaml);
         assertThat(exported.defaults().styleCurator().instructions())
-                .containsExactly("Prefer multi-bubble comedic timing", "Never echo raw percentages");
+                .isEqualTo(customPrompt);
 
         ScopeProvenance defaultsProv = overrideService.inspectAll().defaults();
         FieldProvenance instrProv = findField(defaultsProv.fields(), "style_curator.instructions");

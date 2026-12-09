@@ -223,9 +223,8 @@ class PolicyOverrideSchemaTest {
         List<String> styleCuratorFields = List.of(
                 "style_curator.model",
                 "style_curator.reasoning_effort",
-                "style_curator.timeout",
                 "style_curator.max_candidate_snippets",
-                "style_curator.max_prompt_gap_sec",
+                "style_curator.max_prompt_gap",
                 "style_curator.target_excerpts",
                 "style_curator.refresh_min_new_turns",
                 "style_curator.refresh_interval",
@@ -239,6 +238,8 @@ class PolicyOverrideSchemaTest {
                         .isInstanceOf(PolicyValidationException.class);
             }
         }
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, "style_curator.timeout"))
+                .isInstanceOf(PolicyValidationException.class);
         assertThatThrownBy(() -> PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, "style_curator"))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("container object");
@@ -250,15 +251,11 @@ class PolicyOverrideSchemaTest {
         FieldSpec instructionsSpec = PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, "style_curator.instructions");
         JsonNode normalizedInstructions = PolicyOverrideSchema.validateAndNormalizeValue(
                 instructionsSpec,
-                JSON_MAPPER.createArrayNode().add("  Note tone shifts  ").add("Keep concise"),
+                StringNode.valueOf("  Note tone shifts\nKeep concise  "),
                 JSON_MAPPER);
-        assertThat(normalizedInstructions.size()).isEqualTo(2);
-        assertThat(normalizedInstructions.get(0).asString()).isEqualTo("Note tone shifts");
-        assertThatThrownBy(() -> PolicyOverrideSchema.validateAndNormalizeValue(
-                        instructionsSpec,
-                        JSON_MAPPER.createArrayNode().add("   "),
-                        JSON_MAPPER))
-                .isInstanceOf(PolicyValidationException.class)
-                .hasMessageContaining("style_curator.instructions");
+        assertThat(normalizedInstructions.asString()).isEqualTo("Note tone shifts\nKeep concise");
+        assertThat(PolicyOverrideSchema.validateAndNormalizeValue(
+                        instructionsSpec, StringNode.valueOf("   "), JSON_MAPPER).asString())
+                .isEmpty();
     }
 }

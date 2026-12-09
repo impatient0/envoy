@@ -858,3 +858,73 @@ export interface ClearTakeoverBlackoutResult {
   cleared: boolean;
   reclamped_wakes: number;
 }
+
+/* ---------- Curated Style Profile Inspector & Editor (ADR 0012 §3 / Slice S4) ---------- */
+
+export interface StyleMetrics {
+  mean_bubbles: number;
+  median_bubble_chars: number;
+  lowercase_frac: number;
+  trailing_period_frac: number;
+  emoji_rate: number;
+  sticker_share: number;
+  reaction_rate: number;
+}
+
+export interface StyleMessageReaction {
+  emoji: string;
+  count: number;
+  chosen?: boolean;
+}
+
+export interface StyleCandidateMessage {
+  msg_id: number;
+  role: 'owner' | 'peer' | string;
+  timestamp: number;
+  text?: string | null;
+  reply_to_msg_id?: number | null;
+  media_type?: string | null;
+  sticker_emoji?: string | null;
+  reactions?: StyleMessageReaction[];
+}
+
+export interface CuratedStyleExcerpt {
+  snippet_id: string;
+  slot: string;
+  why?: string | null;
+  messages: StyleCandidateMessage[];
+}
+
+export interface CuratedStyleProfile {
+  pragmatic_notes: string[];
+  excerpts: CuratedStyleExcerpt[];
+  top_emojis: string[];
+  top_reactions: string[];
+}
+
+export type StyleProfileStatus = 'ready' | 'refreshing' | 'failed' | 'none' | string;
+
+export interface ContactStyleProfileResponse {
+  chat_id: number;
+  available: boolean;
+  status: StyleProfileStatus;
+  curated?: CuratedStyleProfile | null;
+  metrics?: StyleMetrics | null;
+  source_sample_turns: number;
+  source_latest_msg_id?: number | null;
+  curated_model?: string | null;
+  curated_at?: string | null;
+  pinned: boolean;
+  updated_at?: string | null;
+}
+
+export interface StyleProfileExcerptSelection {
+  snippet_id: string;
+  msg_ids: number[];
+}
+
+export interface StyleProfileUpdateRequest {
+  pragmatic_notes?: string[];
+  excerpts?: StyleProfileExcerptSelection[];
+  pinned?: boolean;
+}

@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
  */
 public final class DurationParser {
 
-    private static final Pattern COMPACT_PATTERN = Pattern.compile("^(\\d+)(ms|s|m|h|d)$");
+    private static final Pattern COMPACT_PATTERN = Pattern.compile("^(\\d+)(ms|s|m|h|d|w)$");
 
     private DurationParser() {}
 
@@ -51,6 +51,7 @@ public final class DurationParser {
                 case "m" -> Duration.ofMinutes(amount);
                 case "h" -> Duration.ofHours(amount);
                 case "d" -> Duration.ofDays(amount);
+                case "w" -> Duration.ofDays(Math.multiplyExact(amount, 7L));
                 default -> throw new PolicyValidationException("Unsupported unit in " + fieldName + ": '" + raw + "'");
             };
         }
