@@ -31,6 +31,10 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
 
+- **Per-Chat Reaction Pragmatics (Cross-Repo `tg-cadence` + Envoy)** ([ADR 0013](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), [`docs/cadence-protocol.md`](cadence-protocol.md), [`src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java`](../src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java), [`src/main/java/com/impatient0/envoy/runner/PromptAssembler.java`](../src/main/java/com/impatient0/envoy/runner/PromptAssembler.java), [`frontend/src/features/contacts/StyleProfileTab.tsx`](../frontend/src/features/contacts/StyleProfileTab.tsx)):
+  - **Open decision:**
+    Extend `tg-cadence` `/mcp/ro` `get_sticker_emoji_context` with owner-chosen `reactions` context windows, add `reactions_json` (Flyway `V10`) and `defaults.style_curator.max_reactions_per_chat` in Envoy, fold reaction pragmatics into Run 2 (`StickerEmojiPragmaticsService`) to retire bare `Top reactions:` in Block 2, and add an editable **Reaction Pragmatics** subsection in `StyleProfileTab`;
+    ground via `/ground` to verify whether `tg-cadence`'s `messages.db` distinguishes human-placed vs. daemon-placed `chosen` reactions, settle the `get_sticker_emoji_context` wire extension version, and decide the Flyway `V10` schema migration ordering alongside the model picker item.
 - **Owner Control Protocol `v2` `/mcp` Tool-Surface Consolidation (`16 -> ~11-12` tools)** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`docs/roadmap.md`](roadmap.md#owner-control-plane-decoupling)):
   - **Open decision:**
     Slice E4 (3-Tier Behavioral Control Dashboard) has landed on `main`;
