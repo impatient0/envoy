@@ -43,7 +43,81 @@ import {
 // Matches StyleProfileCuratorService.MAX_MANUAL_PRAGMATIC_NOTES (ADR 0012 §3 / Slice S4a).
 const MAX_MANUAL_PRAGMATIC_NOTES = 8;
 const REFRESH_POLL_INTERVAL_MS = 2000;
-const MAX_REFRESH_POLL_ATTEMPTS = 20;
+const STYLE_POLL_MAX_ATTEMPTS = 45; // 90s at 2s intervals
+const PRAGMATICS_POLL_MAX_ATTEMPTS = 90; // 180s at 2s intervals
+
+function useRefreshPolling({
+  active,
+  maxAttempts,
+  chatId,
+  onPoll,
+}: {
+  active: boolean;
+  maxAttempts: number;
+  chatId: number;
+  onPoll: () => Promise<StyleProfileStatus | null>;
+}) {
+  const attemptsRef = useRef(0);
+  const [timedOut, setTimedOut] = useState(false);
+  const [runId, setRunId] = useState(0);
+  const onPollRef = useRef(onPoll);
+  onPollRef.current = onPoll;
+
+  const reset = useCallback(() => {
+    attemptsRef.current = 0;
+    setTimedOut(false);
+    setRunId((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    attemptsRef.current = 0;
+    setTimedOut(false);
+  }, [chatId]);
+
+  useEffect(() => {
+    if (!active) {
+      attemptsRef.current = 0;
+      setTimedOut(false);
+      return;
+    }
+    if (timedOut) {
+      return;
+    }
+
+    let cancelled = false;
+    let timer: number | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      timer = window.setTimeout(() => {
+        void (async () => {
+          if (cancelled) return;
+          attemptsRef.current += 1;
+          const nextStatus = await onPollRef.current();
+          if (cancelled || nextStatus !== 'refreshing') {
+            return;
+          }
+          if (attemptsRef.current >= maxAttempts) {
+            setTimedOut(true);
+            return;
+          }
+          scheduleNext();
+        })();
+      }, REFRESH_POLL_INTERVAL_MS);
+    };
+
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, [active, timedOut, maxAttempts, chatId, runId]);
+
+  return { timedOut, reset };
+}
 
 function statusBadgeTone(status: StyleProfileStatus): BadgeTone {
   switch (status) {
@@ -131,7 +205,7 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
   const [confirmReset, setConfirmReset] = useState(false);
 
   const { spinKey, triggerSpin } = useRefreshSpin();
-  const pollAttemptsRef = useRef(0);
+  const isDirtyRef = useRef(false);
 
   const syncDraftsFromProfile = useCallback((resp: ContactStyleProfileResponse) => {
     setDraftNotes(resp.curated?.pragmatic_notes ? [...resp.curated.pragmatic_notes] : []);
@@ -145,7 +219,9 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
   }, []);
 
   const loadProfile = useCallback(
-    async (opts: { silent?: boolean; preserveDrafts?: boolean } = {}) => {
+    async (
+      opts: { silent?: boolean; preserveDrafts?: boolean | (() => boolean) } = {},
+    ): Promise<ContactStyleProfileResponse | null> => {
       if (!opts.silent) {
         setLoading(true);
       }
@@ -153,11 +229,15 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
       try {
         const resp = await adminApi.getContactStyleProfile(chatId);
         setProfile(resp);
-        if (!opts.preserveDrafts) {
+        const shouldPreserve =
+          typeof opts.preserveDrafts === 'function' ? opts.preserveDrafts() : opts.preserveDrafts;
+        if (!shouldPreserve) {
           syncDraftsFromProfile(resp);
         }
+        return resp;
       } catch (err) {
         setError(err instanceof AdminApiError ? err.message : 'Failed to load style profile');
+        return null;
       } finally {
         if (!opts.silent) {
           setLoading(false);
@@ -168,7 +248,6 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
   );
 
   useEffect(() => {
-    pollAttemptsRef.current = 0;
     setFeedback(null);
     void loadProfile();
   }, [loadProfile]);
@@ -205,22 +284,21 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
   );
   const changedSectionsCount = (notesDirty ? 1 : 0) + (excerptsDirty ? 1 : 0);
   const isDirty = changedSectionsCount > 0;
+  isDirtyRef.current = isDirty;
 
-  // Poll automatically while background LLM curation is in progress.
-  useEffect(() => {
-    if (profile?.status !== 'refreshing') {
-      pollAttemptsRef.current = 0;
-      return;
-    }
-    if (pollAttemptsRef.current >= MAX_REFRESH_POLL_ATTEMPTS) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      pollAttemptsRef.current += 1;
-      void loadProfile({ silent: true, preserveDrafts: isDirty });
-    }, REFRESH_POLL_INTERVAL_MS);
-    return () => window.clearTimeout(timer);
-  }, [profile?.status, profile?.updated_at, isDirty, loadProfile]);
+  // Poll automatically while background LLM curation is in progress without restarting when drafts change.
+  const { timedOut: pollTimedOut, reset: resetPolling } = useRefreshPolling({
+    active: !loading && !error && profile?.status === 'refreshing',
+    maxAttempts: STYLE_POLL_MAX_ATTEMPTS,
+    chatId,
+    onPoll: async () => {
+      const resp = await loadProfile({
+        silent: true,
+        preserveDrafts: () => isDirtyRef.current,
+      });
+      return resp?.status ?? null;
+    },
+  });
 
   const handleDiscard = () => {
     if (!profile) return;
@@ -295,8 +373,8 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
     setRefreshBusy(true);
     triggerSpin();
     try {
-      pollAttemptsRef.current = 0;
       const resp = await adminApi.refreshContactStyleProfile(chatId);
+      resetPolling();
       setProfile(resp);
       syncDraftsFromProfile(resp);
       setFeedback({
@@ -472,7 +550,7 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
               ) : null}
             </span>
           }
-          description="SQLite-persisted Block 2 owner voice baseline and verbatim excerpts (ADR 0012 §3). Manual edits auto-pin and evict active session cache."
+          description="SQLite-persisted Block 2 owner voice baseline and verbatim excerpts. Manual edits auto-pin and evict active session cache."
           actions={
             <div className="flex flex-wrap items-center gap-1.5">
               <Button
@@ -543,8 +621,9 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
         <CardBody className="space-y-3">
           {isRefreshing ? (
             <Banner tone="info">
-              Style curation is running in the background for this contact. This view polls
-              automatically and updates when complete.
+              {pollTimedOut
+                ? 'Style curation is still running in the background for this contact. Auto-polling stopped after 90s — click Refresh or reload later to check status.'
+                : 'Style curation is running in the background for this contact. This view polls automatically and updates when complete.'}
             </Banner>
           ) : null}
 
@@ -552,8 +631,8 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
             <Banner tone="warn">
               Last style curation attempt failed
               {profile.available
-                ? '; the previous ready profile below is still active (fail-open).'
-                : '. Ensure defaults.style_curator.model is configured and retry.'}
+                ? '; the previous ready profile below is still active (fail-open). Check Envoy logs and connector health/version before retrying.'
+                : '. Check Envoy logs, connector health/version, and defaults.style_curator.model before retrying.'}
             </Banner>
           ) : null}
 
@@ -1090,7 +1169,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
   const [confirmReset, setConfirmReset] = useState(false);
 
   const { spinKey, triggerSpin } = useRefreshSpin();
-  const pollAttemptsRef = useRef(0);
+  const hasDirtyHintsRef = useRef(false);
 
   const clearHintDrafts = useCallback(() => {
     setEmojiDrafts({});
@@ -1100,7 +1179,9 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
   }, []);
 
   const loadPragmatics = useCallback(
-    async (opts: { silent?: boolean; preserveDrafts?: boolean } = {}) => {
+    async (
+      opts: { silent?: boolean; preserveDrafts?: boolean | (() => boolean) } = {},
+    ): Promise<ContactPragmaticsResponse | null> => {
       if (!opts.silent) {
         setLoading(true);
       }
@@ -1108,13 +1189,17 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
       try {
         const resp = await adminApi.getContactPragmatics(chatId);
         setPragmatics(resp);
-        if (!opts.preserveDrafts) {
+        const shouldPreserve =
+          typeof opts.preserveDrafts === 'function' ? opts.preserveDrafts() : opts.preserveDrafts;
+        if (!shouldPreserve) {
           clearHintDrafts();
         }
+        return resp;
       } catch (err) {
         setError(
           err instanceof AdminApiError ? err.message : 'Failed to load sticker & emoji pragmatics',
         );
+        return null;
       } finally {
         if (!opts.silent) {
           setLoading(false);
@@ -1125,7 +1210,6 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
   );
 
   useEffect(() => {
-    pollAttemptsRef.current = 0;
     setFeedback(null);
     void loadPragmatics();
   }, [loadPragmatics]);
@@ -1173,21 +1257,20 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
   }, [pragmatics, stickerWhenDrafts, stickerToneDrafts]);
 
   const dirtyHintCount = dirtyEmojiUpdates.length + dirtyStickerUpdates.length;
+  hasDirtyHintsRef.current = dirtyHintCount > 0;
 
-  useEffect(() => {
-    if (pragmatics?.status !== 'refreshing') {
-      pollAttemptsRef.current = 0;
-      return;
-    }
-    if (pollAttemptsRef.current >= MAX_REFRESH_POLL_ATTEMPTS) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      pollAttemptsRef.current += 1;
-      void loadPragmatics({ silent: true, preserveDrafts: dirtyHintCount > 0 });
-    }, REFRESH_POLL_INTERVAL_MS);
-    return () => window.clearTimeout(timer);
-  }, [pragmatics?.status, pragmatics?.updated_at, dirtyHintCount, loadPragmatics]);
+  const { timedOut: pollTimedOut, reset: resetPolling } = useRefreshPolling({
+    active: !loading && !error && pragmatics?.status === 'refreshing',
+    maxAttempts: PRAGMATICS_POLL_MAX_ATTEMPTS,
+    chatId,
+    onPoll: async () => {
+      const resp = await loadPragmatics({
+        silent: true,
+        preserveDrafts: () => hasDirtyHintsRef.current,
+      });
+      return resp?.status ?? null;
+    },
+  });
 
   const handleSaveHints = async () => {
     if (!pragmatics || dirtyHintCount === 0) return;
@@ -1255,8 +1338,8 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
     setRefreshBusy(true);
     triggerSpin();
     try {
-      pollAttemptsRef.current = 0;
       const resp = await adminApi.refreshContactPragmatics(chatId);
+      resetPolling();
       setPragmatics(resp);
       clearHintDrafts();
       setFeedback({
@@ -1356,7 +1439,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
               ) : null}
             </span>
           }
-          description="Decoupled per-chat sticker library and emoji register notes rendered in Block 2 (ADR 0013 §2–§3). Sticker toggles take effect immediately and evict active session cache."
+          description="Decoupled per-chat sticker library and emoji register notes rendered in Block 2. Sticker toggles take effect immediately and evict active session cache."
           actions={
             pragmatics ? (
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1444,8 +1527,9 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
               <div className="space-y-3">
               {isRefreshing ? (
                 <Banner tone="info">
-                  Sticker &amp; emoji pragmatics curation is running in the background. This
-                  section polls automatically and updates when complete.
+                  {pollTimedOut
+                    ? 'Sticker & emoji pragmatics curation is still running in the background. Auto-polling stopped after 180s — click Refresh or reload later to check status.'
+                    : 'Sticker & emoji pragmatics curation is running in the background. This section polls automatically and updates when complete.'}
                 </Banner>
               ) : null}
 
@@ -1453,8 +1537,8 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                 <Banner tone="warn">
                   Last pragmatics curation attempt failed
                   {pragmatics.available
-                    ? '; the previous ready catalog below is still active (fail-open).'
-                    : '. Ensure defaults.style_curator.pragmatics_enabled is enabled and retry.'}
+                    ? '; the previous ready catalog below is still active (fail-open). Check Envoy logs and connector health/version before retrying.'
+                    : '. Check Envoy logs and connector health/version before retrying.'}
                 </Banner>
               ) : null}
 
