@@ -22,18 +22,18 @@ The **Cadence Protocol** defines the wire contract between **Envoy** (the LLM ru
   own all mutable per-chat settings (`tags`, `mode_override`, `external_peer_id`, `typing_patience`), `autonomy_paused` circuit-breaker state, and 3-tier behavioral takeover blackout windows (`takeover_cooldown.*`), receive signed raw webhooks (short-circuiting `ignore`, `observe_only`, and paused chats at ingress while optionally tracking observability-only `peer_typing` and `daemon_activity` state), mint scoped `"ro"` / `"rw"` single-chat tokens via `/mcp` `mint_dialog_token`, own typing-aware burst settling and continuous probabilistic `focus` attention/presence scheduling, resolve 3-tier behavioral policies (including policy-gated `early_read_before_llm` after pre-LLM media checks), run per-dialog LLM turns over isolated single-chat MCP sessions, process media metadata-first, synchronize long-term memory, and orchestrate owner escalations, brief manual Dashboard takeovers, and missions.
 - **Zero shared signing secret:**
   Envoy never holds the connector's token-signing secret;
-  it uses static scoped Bearer tokens for `/mcp` (`mode: "control"` for token minting, cross-chat job cancellation, and explicit `origin = "human"` manual sends) and `/mcp/ro` (`mode: "ro"` for inbox polling with optional rolling volume sums, passive history sync, cold-start `StyleProfile` lookup, and privacy-safe pacing-history sampling), plus short-lived single-chat Bearer tokens minted via `mint_dialog_token`.
+  it uses static scoped Bearer tokens for `/mcp` (`mode: "control"` for token minting, cross-chat job cancellation, and explicit `origin = "human"` manual sends) and `/mcp/ro` (`mode: "ro"` for inbox polling with optional rolling volume sums, passive history sync, cold-start `StyleProfile` lookup, sticker/emoji pragmatics context lookup, sticker thumbnail previews, and privacy-safe pacing-history sampling), plus short-lived single-chat Bearer tokens minted via `mint_dialog_token`.
 
 ---
 
 ## 2. Transport Surfaces & Authentication
 
-A `v1` connector exposes four HTTP surfaces on its private internal base URL (for example, `http://127.0.0.1:8765`), all authenticated with `Authorization: Bearer <token>`:
+A `v1` connector exposes five HTTP surfaces on its private internal base URL (for example, `http://127.0.0.1:8765`), all authenticated with `Authorization: Bearer <token>`:
 
 | Surface | Transport | Required Token Scope | Purpose |
 | :--- | :--- | :--- | :--- |
 | `POST /mcp` | MCP Streamable HTTP | `mode: "control"` (multi-chat) | Orchestrator control surface; Envoy calls `mint_dialog_token`, `cancel_outbound_jobs`, and `send_human_message` only. |
-| `POST /mcp/ro` | MCP Streamable HTTP | `mode: "ro"` (multi-chat) | Read-only inbox polling, passive history sync, cold-start `StyleProfile` lookup, and privacy-safe pacing-history sampling. |
+| `POST /mcp/ro` | MCP Streamable HTTP | `mode: "ro"` (multi-chat) | Read-only inbox polling, passive history sync, cold-start `StyleProfile` lookup, sticker/emoji pragmatics context lookup, and privacy-safe pacing-history sampling. |
 | `POST /mcp/dialog` | MCP Streamable HTTP | Single-chat token (`chats: [<chat_id>]`, `mode` in `{"ro", "rw"}`) | Isolated per-dialog runtime; **zero** tools accept a `chat_id` parameter. |
 | `GET /media/dialog/{msg_id}` | HTTP GET (binary stream) | Single-chat token (`chats: [<chat_id>]`) | On-demand attachment or thumbnail download (`?thumb_only=true`). |
 | `GET /media/sticker/{sticker_id}` | HTTP GET (binary stream) | Multi-chat `mode: "ro"` or `mode: "control"` token | (`v1.8`) Read-only sticker image or static preview thumbnail download (`?thumb_only=true`) keyed by opaque stable `sticker_id`. |
@@ -498,7 +498,7 @@ Messages are returned in chronological order;
 }
 ```
 
-### `StyleProfile` (`get_style_profile`, `v1.7`)
+### `StyleProfile` (`get_style_profile`, `v1.7` / `v1.8`)
 
 ```json
 {

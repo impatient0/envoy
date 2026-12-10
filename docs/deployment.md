@@ -48,7 +48,7 @@ networks:
 
 | Service | Role | Required | Envoy → service | Service → Envoy |
 | :--- | :--- | :--- | :--- | :--- |
-| **Cadence connector** (reference implementation: `tg-cadence`) | Messenger transport, conversation mirror, micro-cadence, and capability tokens per [`docs/cadence-protocol.md`](cadence-protocol.md) | Yes | `TG_CADENCE_BASE_URL` (`/mcp`, `/mcp/ro`, `/mcp/dialog`, `/media/dialog`) | `POST /webhooks/tg-cadence` (V2 HMAC) |
+| **Cadence connector** (reference implementation: `tg-cadence`) | Messenger transport, conversation mirror, micro-cadence, and capability tokens per [`docs/cadence-protocol.md`](cadence-protocol.md) | Yes | `TG_CADENCE_BASE_URL` (`/mcp`, `/mcp/ro`, `/mcp/dialog`, `/media/dialog`, `/media/sticker`) | `POST /webhooks/tg-cadence` (V2 HMAC) |
 | **LLM provider** (default: OpenRouter) | Persona turns, STT, and vision summaries | Yes | HTTPS egress | — |
 | **Owner control plane** (reference implementation: Hermes Agent) | Receives escalations, shadow drafts, and mission reports; dispatches missions and directives per [`docs/owner-control-protocol.md`](owner-control-protocol.md) | Strongly recommended | `HERMES_WEBHOOK_URL` (V2 HMAC) | `POST /mcp` (Bearer `ENVOY_MCP_TOKEN`) |
 | **Honcho** (`v3.6.2`) | Long-term contact memory and recall | Recommended | `ENVOY_HONCHO_BASE_URL` | — |
@@ -68,7 +68,7 @@ networks:
 ## 3. Production Configuration Reference
 
 Every variable below maps to a `${...}` placeholder in [`src/main/resources/application.yaml`](../src/main/resources/application.yaml) (except `ENVOY_JVM_HEAP`, which is consumed directly by the [`Dockerfile`](../Dockerfile) entrypoint);
-unlisted variables (`*_BASE_URL`, `ENVOY_MCP_ENDPOINT`, `ENVOY_ADMIN_SESSION_TTL`, `ENVOY_ADMIN_LIVE_STREAM_HEARTBEAT_INTERVAL`, `ENVOY_ADMIN_COMPOSING_HOLD_TTL`, `ENVOY_LLM_DEFAULT_PROVIDER`, `ENVOY_STYLE_CURATOR_TIMEOUT`, `ENVOY_SCHEDULER_ENABLED`, `ENVOY_MISSION_DEADLINE_SWEEP_ENABLED`, `ENVOY_OWNER_PROFILE_PATH`, `ENVOY_WEB_SEARCH_PROVIDER`) normally keep their defaults.
+unlisted variables (`*_BASE_URL`, `ENVOY_MCP_ENDPOINT`, `ENVOY_ADMIN_SESSION_TTL`, `ENVOY_ADMIN_LIVE_STREAM_HEARTBEAT_INTERVAL`, `ENVOY_ADMIN_COMPOSING_HOLD_TTL`, `ENVOY_LLM_DEFAULT_PROVIDER`, `ENVOY_STYLE_CURATOR_*`, `ENVOY_SCHEDULER_ENABLED`, `ENVOY_MISSION_DEADLINE_SWEEP_ENABLED`, `ENVOY_OWNER_PROFILE_PATH`, `ENVOY_WEB_SEARCH_PROVIDER`) normally keep their defaults.
 Hostnames in the table are examples for a shared container network.
 
 | Variable | Required | Production value / source | Secret |
@@ -129,7 +129,7 @@ generate each value once, keep it in your secret store, and render both sides fr
 
 ## 5. Cadence Connector Wiring
 
-Steps for the reference `tg-cadence` connector (other Cadence Protocol `v1.7` connectors expose equivalent settings):
+Steps for the reference `tg-cadence` connector (other Cadence Protocol `v1.8` connectors expose equivalent settings):
 1. **Inbound webhooks & optional static safety fuses:**
    Set `WEBHOOK_URL=http://envoy:8770/webhooks/tg-cadence` and `WEBHOOK_SECRET` equal to Envoy's `TG_CADENCE_WEBHOOK_SECRET`.
    Optionally set `DENYLISTED_CHAT_IDS` (non-ingested privacy blocklist), `ALLOWED_CHAT_IDS` (strict visibility whitelist), or `READ_ONLY_MODE=true` (global write kill switch) in the connector's environment.
@@ -170,7 +170,7 @@ they mutate the control plane's own runtime state, restart its gateway (interrup
 
 | Container path | Mode | Contents & reload semantics |
 | :--- | :--- | :--- |
-| `/app/data` | Read-write, owned by `10001:10001` | `envoy.db` SQLite WAL operational state (including `chat_settings`, sparse `policy_overrides`, `chat_style_profiles`, and `admin_contact_favorites`, plus `-wal` / `-shm` sidecars); Flyway applies schema migrations automatically on startup. |
+| `/app/data` | Read-write, owned by `10001:10001` | `envoy.db` SQLite WAL operational state (including `chat_settings`, sparse `policy_overrides`, `chat_style_profiles`, `chat_pragmatics_profiles`, `sticker_visual_cache`, and `admin_contact_favorites`, plus `-wal` / `-shm` sidecars); Flyway applies schema migrations automatically on startup. |
 | `/app/config` | Read-only is sufficient; files readable by `10001` | `policies.yaml` (hot-reloaded atomically on file mtime change, `/mcp` `reload_policies`, or `/admin/api/policies/reload` and recomposed with `policy_overrides`, retaining the last valid catalog on parse errors) and optional `owner-profile.md` (read once at startup because it sits in prompt-cache Block 1, so changes require a restart). |
 
 - **Seed `policies.yaml` when absent:**
