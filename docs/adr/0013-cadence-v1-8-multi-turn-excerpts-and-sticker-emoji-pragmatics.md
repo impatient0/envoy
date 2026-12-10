@@ -39,6 +39,7 @@ Envoy updates the canonical specification in [`docs/cadence-protocol.md`](../cad
 4. **Scoped `/mcp/dialog` `send_sticker` write tool & animated thumbnail delivery:**
    - Add standalone terminal tool `send_sticker(sticker_id, reply_to_msg_id?, mark_read?, patience?, hold_in_chat_sec?, offline_delay_sec?)` on `/mcp/dialog` (with `patience`, `hold_in_chat_sec`, and `offline_delay_sec` strictly runner-injected and omitted from LLM schemas), enqueuing an async `OutboundJobRecord` (`job_type: "send_sticker"`), enforcing `mode == "rw"`, `!READ_ONLY_MODE`, visibility fuses, and `!human_active_in_chat_recently`, returning `[sticker_not_found]` when `sticker_id` is unknown, and executing with zero typing delay.
    - `GET /media/dialog/{msg_id}?thumb_only=true` serves JPEG-transcoded Telegram preview thumbnails for animated `.tgs` and `.webm` stickers when available.
+   - `GET /media/sticker/{sticker_id}?thumb_only=true` (authenticated with multi-chat `mode: "ro"` or `mode: "control"` Bearer token, strictly read-only with zero read receipts or viewport opens) serves static `.webp` sticker bytes or static JPEG/WebP preview thumbnails for animated `.tgs` / `.webm` stickers keyed directly by opaque `sticker_id` (`404 sticker_not_found` / `media_unavailable` when absent).
 
 ### 2. Flyway `V9` Persistence, Hybrid 3-Format Sticker Vision Cache, & Decoupled Curator Runs
 
@@ -80,7 +81,8 @@ Envoy updates the canonical specification in [`docs/cadence-protocol.md`](../cad
      on valid calls, it injects `patience`, `hold_in_chat_sec`, and `offline_delay_sec` via `FocusPacingEngine` / `TurnPacingClassifier` and records `terminal_action = "send_sticker"`.
    - `HistoricalReplayEvaluator` supports `send_sticker` in-memory for offline replay parity.
 4. **Lean Admin API & Dashboard visibility:**
-   - Extend `/admin/api/contacts/{chatId}/style-profile` (or companion `/pragmatics` endpoints behind `ENVOY_ADMIN_TOKEN`) to return persisted sticker & emoji pragmatics, support per-sticker enable/disable toggles and manual refresh, and surface a compact pragmatics inspection/toggle section inside `ContactDetailPage`'s existing **Style Profile** tab (`?tab=style`) plus the new `defaults.style_curator` fields in **Global Defaults**.
+   - Extend `/admin/api/contacts/{chatId}/style-profile` (or companion `/pragmatics` endpoints behind `ENVOY_ADMIN_TOKEN`) to return persisted sticker & emoji pragmatics, support per-sticker enable/disable toggles, inline usage-hint editing, and manual refresh, and surface a compact pragmatics inspection/editing section inside `ContactDetailPage`'s existing **Style Profile** tab (`?tab=style`) plus the new `defaults.style_curator` fields in **Global Defaults**.
+   - Expose authenticated `GET /admin/api/stickers/{stickerId}/thumbnail` as a fail-closed pass-through proxy to `tg-cadence` `GET /media/sticker/{sticker_id}?thumb_only=true` (allowlisting static raster MIME types `image/webp`, `image/jpeg`, `image/png`, `image/gif`, setting `Cache-Control: private, max-age=86400`, and keeping zero image-byte cache in Envoy's `-Xmx384m` heap), and render pre-sized `48×48` rounded sticker thumbnail tiles in `StyleProfileTab` with seamless `sticker_emoji` fallback on error.
 
 ## Rejected Alternatives
 

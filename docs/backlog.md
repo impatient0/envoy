@@ -10,7 +10,13 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- _(None.)_
+- **Real Sticker Thumbnails Proxy & Dashboard Card Previews** (Gear 2, Wave 1; [ADR 0013 §1.4, §3.4](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
+  - **Core files:**
+    [`src/main/java/com/impatient0/envoy/media/TgCadenceMediaClient.java`](../src/main/java/com/impatient0/envoy/media/TgCadenceMediaClient.java), [`src/main/java/com/impatient0/envoy/admin/AdminContactsController.java`](../src/main/java/com/impatient0/envoy/admin/AdminContactsController.java), [`frontend/src/features/contacts/StyleProfileTab.tsx`](../frontend/src/features/contacts/StyleProfileTab.tsx), [`scripts/preview-dashboard.sh`](../scripts/preview-dashboard.sh).
+  - **Acceptance criteria:**
+    Add `downloadSticker(token, stickerId, thumbOnly)` on `TgCadenceMediaClient` targeting `GET /media/sticker/{sticker_id}?thumb_only=true`, expose authenticated `GET /admin/api/stickers/{stickerId}/thumbnail` (new `AdminStickersController`) using `roToken` (fallback `controlToken`) with fail-closed static raster MIME validation (`image/webp`, `image/jpeg`, `image/png`, `image/gif`), `Cache-Control: private, max-age=86400`, zero JVM heap byte cache, and path-safe `stickerId` validation, render pre-sized `48×48` rounded thumbnail tiles in `StyleProfileTab` with smooth `onLoad` fade-in and seamless `sticker_emoji` fallback on error, serve sample sticker thumbnail bytes from the mock `tg-cadence` stub in `scripts/preview-dashboard.sh`, and add unit, MockMvc, and Vitest coverage.
+  - **Verification:**
+    `./mvnw test && npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
 
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
