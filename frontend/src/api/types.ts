@@ -962,3 +962,20 @@ export interface ContactPragmaticsResponse {
   pinned: boolean;
   updated_at?: string | null;
 }
+
+export interface PragmaticsStickerHintUpdate {
+  sticker_id: string;
+  when_to_use?: string;
+  tone?: string;
+}
+
+export interface PragmaticsEmojiHintUpdate {
+  emoji: string;
+  meaning_and_register: string;
+}
+
+export interface PragmaticsUpdateRequest {
+  stickers?: PragmaticsStickerHintUpdate[];
+  emojis?: PragmaticsEmojiHintUpdate[];
+  pinned?: boolean;
+}

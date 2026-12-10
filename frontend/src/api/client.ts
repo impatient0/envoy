@@ -24,6 +24,7 @@ import type {
   PacingSimulateResponse,
   PoliciesOverviewResponse,
   PolicyReloadResponse,
+  PragmaticsUpdateRequest,
   ScopeProvenance,
   ScopeType,
   SendHumanMessageResult,
@@ -259,7 +260,7 @@ export const adminApi = {
 
   updateContactPragmatics(
     chatId: number,
-    payload: { pinned: boolean },
+    payload: PragmaticsUpdateRequest,
   ): Promise<ContactPragmaticsResponse> {
     return requestJson<ContactPragmaticsResponse>(`/admin/api/contacts/${chatId}/pragmatics`, {
       method: 'PUT',

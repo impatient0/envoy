@@ -25,7 +25,9 @@ import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService;
+import com.impatient0.envoy.runner.StickerEmojiPragmaticsService.EmojiHintUpdate;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService.PragmaticsCurationResult;
+import com.impatient0.envoy.runner.StickerEmojiPragmaticsService.StickerHintUpdate;
 import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationOutcome;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationResult;
@@ -426,11 +428,22 @@ class AdminStyleProfileControllerMockMvcTest {
                 readyRow.curatedAt(),
                 true,
                 NOW);
-        when(pragmaticsService.setPinned(101L, true)).thenReturn(pinnedRow);
+        when(pragmaticsService.updatePersistedProfile(
+                        eq(101L),
+                        eq(List.of(new StickerHintUpdate("stk-1", "confirming dinner plans", "warm"))),
+                        eq(List.of(new EmojiHintUpdate("✨", "deadpan sarcasm"))),
+                        eq(true)))
+                .thenReturn(pinnedRow);
         mockMvc.perform(put("/admin/api/contacts/101/pragmatics")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"pinned\":true}"))
+                        .content("""
+                                {
+                                  "stickers": [{"sticker_id": "stk-1", "when_to_use": "confirming dinner plans", "tone": "warm"}],
+                                  "emojis": [{"emoji": "✨", "meaning_and_register": "deadpan sarcasm"}],
+                                  "pinned": true
+                                }
+                                """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.pinned").value(true));
 

@@ -474,14 +474,47 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
 
     const section = await screen.findByTestId('pragmatics-section');
     expect(await within(section).findByText('Sticker & Emoji Pragmatics')).toBeInTheDocument();
-    expect(
-      within(section).getByText('dry ironic emphasis rather than sincere sparkle'),
-    ).toBeInTheDocument();
+    expect(within(section).getByLabelText('Emoji ✨ usage hint')).toHaveValue(
+      'dry ironic emphasis rather than sincere sparkle',
+    );
     expect(
       within(section).getByText('Smiling shiba giving an enthusiastic thumbs up'),
     ).toBeInTheDocument();
-    expect(within(section).getByText('agreeing enthusiastically to a plan')).toBeInTheDocument();
+    expect(within(section).getByLabelText('Sticker stk-shiba-1 usage hint')).toHaveValue(
+      'agreeing enthusiastically to a plan',
+    );
+    expect(within(section).getByLabelText('Sticker stk-shiba-1 tone')).toHaveValue('playful');
     expect(within(section).getByText('1 / 2 enabled')).toBeInTheDocument();
+
+    // 0. Edit emoji hint and sticker usage hint + tone, then Save Hints
+    const emojiInput = within(section).getByLabelText('Emoji ✨ usage hint');
+    await user.clear(emojiInput);
+    await user.type(emojiInput, 'deadpan sarcasm only');
+    const stickerWhenInput = within(section).getByLabelText('Sticker stk-shiba-1 usage hint');
+    await user.clear(stickerWhenInput);
+    await user.type(stickerWhenInput, 'confirming dinner plans');
+    const stickerToneInput = within(section).getByLabelText('Sticker stk-shiba-1 tone');
+    await user.clear(stickerToneInput);
+    await user.type(stickerToneInput, 'warm');
+
+    await user.click(within(section).getByRole('button', { name: 'Save Hints' }));
+    await waitFor(() => {
+      expect(updatePragmaticsSpy).toHaveBeenCalledWith(100042, {
+        stickers: [
+          {
+            sticker_id: 'stk-shiba-1',
+            when_to_use: 'confirming dinner plans',
+            tone: 'warm',
+          },
+        ],
+        emojis: [
+          {
+            emoji: '✨',
+            meaning_and_register: 'deadpan sarcasm only',
+          },
+        ],
+      });
+    });
 
     // 1. Toggle sticker enabled -> disabled
     const shibaSwitch = within(section).getByLabelText('Enable sticker stk-shiba-1');

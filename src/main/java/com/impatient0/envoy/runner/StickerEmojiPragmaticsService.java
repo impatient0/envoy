@@ -535,27 +535,170 @@ public class StickerEmojiPragmaticsService {
      * {@link CacheSession} (pinning alone does not alter Block 2 content).
      */
     public ChatPragmaticsProfile setPinned(long chatId, boolean pinned) {
+        return updatePersistedProfile(chatId, null, null, pinned);
+    }
+
+    /**
+     * Applies operator edits to persisted sticker usage hints ({@code when_to_use}, {@code tone}),
+     * emoji register notes ({@code meaning_and_register}), and/or {@code pinned} state
+     * (ADR 0013 §2, §3.4).
+     *
+     * <p>Rejects unknown {@code sticker_id} or {@code emoji} entries fail-closed so operators never
+     * invent ungrounded entities. Any text edit auto-pins the pragmatics profile (unless
+     * {@code pinned} is explicitly provided) and immediately evicts any active {@link CacheSession}.
+     */
+    public ChatPragmaticsProfile updatePersistedProfile(
+            long chatId,
+            List<StickerHintUpdate> stickerUpdates,
+            List<EmojiHintUpdate> emojiUpdates,
+            Boolean pinned) {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
+        if (stickerUpdates == null && emojiUpdates == null && pinned == null) {
+            throw new IllegalArgumentException(
+                    "At least one of stickers, emojis, or pinned must be provided");
         }
         ChatPragmaticsProfile existing = pragmaticsRepository.findByChatId(chatId)
                 .orElseThrow(() -> new IllegalArgumentException(
                         "No curated pragmatics profile exists for chat_id=" + chatId));
-        if (existing.pinned() == pinned) {
+
+        boolean stickersChanged = false;
+        boolean emojisChanged = false;
+        String nextStickersJson = existing.stickersJson();
+        String nextEmojisJson = existing.emojisJson();
+
+        if (stickerUpdates != null || emojiUpdates != null) {
+            CuratedPragmaticsProfile parsed = parsePersistedProfile(existing)
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "No curated pragmatics profile exists for chat_id=" + chatId));
+
+            if (stickerUpdates != null && !stickerUpdates.isEmpty()) {
+                Map<String, StickerHintUpdate> updatesById = new LinkedHashMap<>();
+                for (StickerHintUpdate upd : stickerUpdates) {
+                    if (upd == null || upd.stickerId() == null || upd.stickerId().isBlank()) {
+                        throw new IllegalArgumentException("sticker_id must not be blank");
+                    }
+                    String sid = upd.stickerId().strip();
+                    if (upd.whenToUse() != null && upd.whenToUse().isBlank()) {
+                        throw new IllegalArgumentException(
+                                "when_to_use must not be blank for sticker_id '" + sid + "'");
+                    }
+                    updatesById.put(sid, upd);
+                }
+                Set<String> matchedIds = new HashSet<>();
+                List<CuratedStickerEntry> updatedStickers = new ArrayList<>(parsed.stickers().size());
+                for (CuratedStickerEntry entry : parsed.stickers()) {
+                    if (entry != null && updatesById.containsKey(entry.stickerId())) {
+                        matchedIds.add(entry.stickerId());
+                        StickerHintUpdate upd = updatesById.get(entry.stickerId());
+                        String nextWhen = upd.whenToUse() != null
+                                ? upd.whenToUse().strip()
+                                : entry.whenToUse();
+                        String nextTone = upd.tone() != null
+                                ? (upd.tone().isBlank() ? null : upd.tone().strip())
+                                : entry.tone();
+                        if (!Objects.equals(nextWhen, entry.whenToUse())
+                                || !Objects.equals(nextTone, entry.tone())) {
+                            stickersChanged = true;
+                            updatedStickers.add(new CuratedStickerEntry(
+                                    entry.stickerId(),
+                                    entry.stickerSetName(),
+                                    entry.stickerEmoji(),
+                                    entry.animated(),
+                                    entry.ownerSendCount(),
+                                    nextWhen,
+                                    nextTone,
+                                    entry.disabled()));
+                        } else {
+                            updatedStickers.add(entry);
+                        }
+                    } else {
+                        updatedStickers.add(entry);
+                    }
+                }
+                for (String requestedId : updatesById.keySet()) {
+                    if (!matchedIds.contains(requestedId)) {
+                        throw new IllegalArgumentException(
+                                "Unknown sticker_id '" + requestedId + "' for chat_id=" + chatId);
+                    }
+                }
+                if (stickersChanged) {
+                    try {
+                        nextStickersJson = jsonMapper.writeValueAsString(updatedStickers);
+                    } catch (JacksonException ex) {
+                        throw new IllegalStateException("Failed to serialize updated pragmatics stickers", ex);
+                    }
+                }
+            }
+
+            if (emojiUpdates != null && !emojiUpdates.isEmpty()) {
+                Map<String, EmojiHintUpdate> updatesByEmoji = new LinkedHashMap<>();
+                for (EmojiHintUpdate upd : emojiUpdates) {
+                    if (upd == null || upd.emoji() == null || upd.emoji().isBlank()) {
+                        throw new IllegalArgumentException("emoji must not be blank");
+                    }
+                    String em = upd.emoji().strip();
+                    if (upd.meaningAndRegister() == null || upd.meaningAndRegister().isBlank()) {
+                        throw new IllegalArgumentException(
+                                "meaning_and_register must not be blank for emoji '" + em + "'");
+                    }
+                    updatesByEmoji.put(em, upd);
+                }
+                Set<String> matchedEmojis = new HashSet<>();
+                List<CuratedEmojiEntry> updatedEmojis = new ArrayList<>(parsed.emojis().size());
+                for (CuratedEmojiEntry entry : parsed.emojis()) {
+                    if (entry != null && updatesByEmoji.containsKey(entry.emoji())) {
+                        matchedEmojis.add(entry.emoji());
+                        String nextMeaning = updatesByEmoji.get(entry.emoji()).meaningAndRegister().strip();
+                        if (!Objects.equals(nextMeaning, entry.meaningAndRegister())) {
+                            emojisChanged = true;
+                            updatedEmojis.add(new CuratedEmojiEntry(
+                                    entry.emoji(), entry.ownerSendCount(), nextMeaning));
+                        } else {
+                            updatedEmojis.add(entry);
+                        }
+                    } else {
+                        updatedEmojis.add(entry);
+                    }
+                }
+                for (String requestedEmoji : updatesByEmoji.keySet()) {
+                    if (!matchedEmojis.contains(requestedEmoji)) {
+                        throw new IllegalArgumentException(
+                                "Unknown emoji '" + requestedEmoji + "' for chat_id=" + chatId);
+                    }
+                }
+                if (emojisChanged) {
+                    try {
+                        nextEmojisJson = jsonMapper.writeValueAsString(updatedEmojis);
+                    } catch (JacksonException ex) {
+                        throw new IllegalStateException("Failed to serialize updated pragmatics emojis", ex);
+                    }
+                }
+            }
+        }
+
+        boolean contentEdited = stickersChanged || emojisChanged;
+        boolean nextPinned = pinned != null ? pinned : (existing.pinned() || contentEdited);
+        if (!contentEdited && existing.pinned() == nextPinned) {
             return existing;
         }
+
         ChatPragmaticsProfile updated = new ChatPragmaticsProfile(
                 chatId,
-                existing.stickersJson(),
-                existing.emojisJson(),
+                nextStickersJson,
+                nextEmojisJson,
                 existing.status(),
                 existing.sourceSampleMsgs(),
                 existing.sourceLatestMsgId(),
                 existing.curatedModel(),
                 existing.curatedAt(),
-                pinned,
+                nextPinned,
                 clock.instant());
         pragmaticsRepository.upsert(updated);
+        if (contentEdited && sessionStore != null) {
+            sessionStore.evict(chatId);
+        }
         return updated;
     }
 
@@ -1308,6 +1451,15 @@ public class StickerEmojiPragmaticsService {
         String lower = rawMime.strip().toLowerCase(Locale.ROOT);
         return isSupportedRasterImageMime(lower) ? lower : defaultMime;
     }
+
+    public record StickerHintUpdate(
+            @JsonProperty("sticker_id") String stickerId,
+            @JsonProperty("when_to_use") String whenToUse,
+            @JsonProperty("tone") String tone) {}
+
+    public record EmojiHintUpdate(
+            @JsonProperty("emoji") String emoji,
+            @JsonProperty("meaning_and_register") String meaningAndRegister) {}
 
     public record PragmaticsCurationResult(
             long chatId,
