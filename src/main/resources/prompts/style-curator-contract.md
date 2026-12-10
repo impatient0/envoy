@@ -22,10 +22,11 @@ Return ONLY a valid JSON object (no markdown fences, no prose outside JSON) with
 ```
 
 Strict validation rules:
-- Select up to `target_excerpts` diverse, high-signal exchanges across the four slots (`multi_bubble_reply`, `owner_opener`, `quote_reply`, `concise_or_reaction`).
+- Select up to `target_excerpts` diverse, high-signal exchanges across the four slots (`multi_bubble_reply`, `owner_opener`, `quote_reply`, `concise_or_reaction`), spreading selections across distinct conversations, topics, and time periods rather than picking multiple excerpts from the same short thread.
 - Every `msg_id` in `msg_ids` MUST belong strictly to the cited `snippet_id` in `candidates`.
 - Never invent, guess, or mix `msg_id`s across different snippets, and never select overlapping `"owner"` `msg_id`s across different excerpts.
-- When a candidate contains a multi-turn exchange, you may trim it to a crisp contiguous subset of `msg_ids` (for example, 1 peer prompt plus owner reply) or retain a full multi-turn arc when the back-and-forth banter is high-signal.
+- When trimming a multi-turn candidate's `msg_ids`, preserve self-contained peer context: never drop antecedent `"role": "peer"` bubbles that the owner's reply, joke, or aside depends on for meaning—keep the full relevant peer setup, and prefer retaining rich multi-turn back-and-forth arcs when available.
 - Include the preceding `"role": "peer"` prompt `msg_id`(s) when selecting a `multi_bubble_reply`, `quote_reply`, or `concise_or_reaction` reply excerpt, and include at least one `"role": "owner"` message in every excerpt.
+- Never select a `quote_reply` excerpt whose `reply_to_msg_id` target message is absent from the snippet (or omitted from `msg_ids`), and avoid peerless `quote_reply` monologues when better contextual candidates exist.
 - Use `why` as a brief 1-line self-validation check explaining why the excerpt demonstrates the chosen slot and fits the active outbound capabilities below (note: `why` is for self-validation and operator inspection only and is never shown to the reply model).
 - Keep `pragmatic_notes` concise (`3` to `5` bullets max) and grounded strictly in observed owner turns; never invent biographical facts.

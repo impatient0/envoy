@@ -852,14 +852,41 @@ public class StyleProfileCuratorService {
             }
         }
 
+        int cap = Math.max(1, targetExcerpts);
+        List<CuratedStyleExcerpt> reconstructed = reconstructExcerpts(
+                parsed.excerpts(), rawBySnippetId, availableTools, cap, false);
+        if (reconstructed.isEmpty()) {
+            // Fail-open fallback: if every valid candidate was a dangling quote_reply, retain them
+            // rather than failing curation to empty.
+            reconstructed = reconstructExcerpts(
+                    parsed.excerpts(), rawBySnippetId, availableTools, cap, true);
+        }
+
+        if (reconstructed.isEmpty()) {
+            return Optional.empty();
+        }
+
+        List<String> notes = sanitizePragmaticNotes(parsed.pragmaticNotes(), MAX_PRAGMATIC_NOTES);
+        return Optional.of(new CuratedStyleProfile(
+                notes,
+                reconstructed,
+                rawProfile.topEmojis(),
+                rawProfile.topReactions()));
+    }
+
+    private static List<CuratedStyleExcerpt> reconstructExcerpts(
+            List<CuratorLlmExcerpt> candidates,
+            Map<String, StyleCandidateSnippet> rawBySnippetId,
+            Set<String> availableTools,
+            int cap,
+            boolean allowDanglingQuoteReply) {
         List<CuratedStyleExcerpt> reconstructed = new ArrayList<>();
         Set<String> seenSnippets = new HashSet<>();
         // ADR 0013 §2: deduplicate selected owner msg_ids across excerpts so overlapping multi-turn
         // candidates never emit duplicate owner turns in Block 2.
         Set<Long> seenOwnerMsgIds = new HashSet<>();
-        int cap = Math.max(1, targetExcerpts);
 
-        for (CuratorLlmExcerpt candidate : parsed.excerpts()) {
+        for (CuratorLlmExcerpt candidate : candidates) {
             if (reconstructed.size() >= cap) {
                 break;
             }
@@ -921,23 +948,42 @@ public class StyleProfileCuratorService {
                 continue;
             }
 
+            String slot = normalizeSlot(candidate.slot(), rawSnippet.kind());
+            if (!allowDanglingQuoteReply && isDanglingQuoteReply(slot, verbatimMessages)) {
+                continue;
+            }
+
             seenSnippets.add(snippetId);
             seenOwnerMsgIds.addAll(excerptOwnerMsgIds);
-            String slot = normalizeSlot(candidate.slot(), rawSnippet.kind());
             String why = (candidate.why() == null || candidate.why().isBlank()) ? null : candidate.why().strip();
             reconstructed.add(new CuratedStyleExcerpt(snippetId, slot, why, verbatimMessages));
         }
+        return reconstructed;
+    }
 
-        if (reconstructed.isEmpty()) {
-            return Optional.empty();
+    private static boolean isDanglingQuoteReply(String slot, List<StyleCandidateMessage> verbatimMessages) {
+        if (!"quote_reply".equals(slot)) {
+            return false;
         }
-
-        List<String> notes = sanitizePragmaticNotes(parsed.pragmaticNotes(), MAX_PRAGMATIC_NOTES);
-        return Optional.of(new CuratedStyleProfile(
-                notes,
-                reconstructed,
-                rawProfile.topEmojis(),
-                rawProfile.topReactions()));
+        boolean hasPeer = false;
+        Set<Long> excerptMsgIds = new HashSet<>(verbatimMessages.size());
+        for (StyleCandidateMessage msg : verbatimMessages) {
+            excerptMsgIds.add(msg.msgId());
+            if ("peer".equalsIgnoreCase(msg.role())) {
+                hasPeer = true;
+            }
+        }
+        if (!hasPeer) {
+            return true;
+        }
+        for (StyleCandidateMessage msg : verbatimMessages) {
+            if ("owner".equalsIgnoreCase(msg.role())
+                    && msg.replyToMsgId() != null
+                    && excerptMsgIds.contains(msg.replyToMsgId())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isActionableOwnerMessage(StyleCandidateMessage msg, Set<String> availableTools) {
