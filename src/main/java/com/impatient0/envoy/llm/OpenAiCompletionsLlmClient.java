@@ -404,6 +404,17 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
                 : (usage.promptTokensDetails() != null && usage.promptTokensDetails().cachedTokens() != null
                         ? usage.promptTokensDetails().cachedTokens()
                         : 0);
+        // ADR 0003 §2: OpenRouter+Gemini creates cachedContents and immediately reads from it in the same turn,
+        // overlapping prompt_tokens_details.cache_write_tokens and cached_tokens under a single-pass prompt_tokens total.
+        // Leave top-level cache_creation_input_tokens / cache_read_input_tokens (Anthropic-compat gateways) untouched.
+        if (usage.cacheCreationInputTokens() == null
+                && usage.cacheReadInputTokens() == null
+                && usage.promptTokens() != null
+                && cacheCreation > 0
+                && cacheRead > 0
+                && (long) cacheCreation + cacheRead > usage.promptTokens()) {
+            cacheRead = Math.max(0, cacheRead - cacheCreation);
+        }
         // Canonically store uncached input tokens (total prompt tokens minus cached write/read).
         int inputTokens = usage.promptTokens() != null
                 ? Math.max(0, usage.promptTokens() - cacheCreation - cacheRead)

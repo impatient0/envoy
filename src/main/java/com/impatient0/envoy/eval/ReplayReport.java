@@ -2,6 +2,7 @@ package com.impatient0.envoy.eval;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.impatient0.envoy.llm.LlmUsage;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -286,7 +287,7 @@ public record ReplayReport(
                 }
             }
 
-            long totalPromptTokens = input + cacheCreation + cacheRead;
+            long totalPromptTokens = LlmUsage.totalInputTokens(input, cacheCreation, cacheRead);
             double hitRatio = totalPromptTokens == 0L
                     ? 0.0
                     : Math.round(((double) cacheRead / totalPromptTokens) * 10_000.0) / 10_000.0;
