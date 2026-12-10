@@ -2,8 +2,12 @@ package com.impatient0.envoy.eval;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.impatient0.envoy.eval.ReplayReport.BubbleSummary;
 import com.impatient0.envoy.eval.ReplayReport.LatencyQuantiles;
+import com.impatient0.envoy.eval.ReplayReport.PeerMessageSummary;
+import com.impatient0.envoy.eval.ReplayReport.PriorMessageSummary;
 import com.impatient0.envoy.eval.ReplayReport.TokenSummary;
+import com.impatient0.envoy.eval.ReplayReport.TurnResult;
 import com.impatient0.envoy.eval.ReplayReport.WindowSummary;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -145,6 +149,153 @@ class ReplayReportTest {
                 WindowSummary.class);
         assertThat(deserializedWithoutSource.usedFrozenStyleProfile()).isTrue();
         assertThat(deserializedWithoutSource.styleProfileSource()).isEqualTo(ReplayReport.STYLE_SOURCE_JSON);
+        assertThat(deserializedWithoutSource.pragmaticsSource()).isEqualTo(ReplayReport.PRAGMATICS_SOURCE_NONE);
+        assertThat(deserializedWithoutSource.groundedStickerCount()).isZero();
+        assertThat(deserializedWithoutSource.priorContext()).isEmpty();
+
+        TurnResult legacyTurn = JSON_MAPPER.readValue(
+                """
+                {
+                  "chat_id": 201,
+                  "window_index": 0,
+                  "turn_index": 0,
+                  "peer_burst": [{"msg_id": 1, "timestamp": 1764310000, "text": "hi", "media_type": null}],
+                  "historical_owner_bubbles": ["yo"],
+                  "historical_reply_to_msg_id": 1,
+                  "envoy_terminal_action": "send_message",
+                  "envoy_bubbles": ["hey"],
+                  "envoy_reply_to_msg_id": 1,
+                  "tool_rounds": 1,
+                  "input_tokens": 100,
+                  "output_tokens": 10,
+                  "reasoning_tokens": 0,
+                  "cache_creation_input_tokens": 0,
+                  "cache_read_input_tokens": 0,
+                  "latency_ms": 50,
+                  "estimated_prompt_tokens": 90
+                }
+                """,
+                TurnResult.class);
+        assertThat(legacyTurn.envoyBubblesStructured()).containsExactly(new BubbleSummary("hey", 1L));
+        assertThat(legacyTurn.historicalOwnerBubblesStructured()).containsExactly(new BubbleSummary("yo", 1L));
+        assertThat(legacyTurn.invalidStickerIdCount()).isZero();
+
+        StyleTellAnalyzer.StyleMetrics legacyMetrics = JSON_MAPPER.readValue(
+                """
+                {
+                  "total_turns": 1,
+                  "reply_turns": 1,
+                  "total_bubbles": 1,
+                  "em_dash_count": 0,
+                  "guillemet_count": 0,
+                  "markdown_tell_count": 0,
+                  "trailing_period_rate": 0.0,
+                  "trailing_question_rate": 0.0,
+                  "avg_bubbles_per_turn": 1.0,
+                  "avg_chars_per_bubble": 3.0,
+                  "noop_count": 0,
+                  "noop_rate": 0.0,
+                  "reply_to_msg_id_count": 1,
+                  "send_reaction_count": 0
+                }
+                """,
+                StyleTellAnalyzer.StyleMetrics.class);
+        assertThat(legacyMetrics.sendStickerCount()).isZero();
+        assertThat(legacyMetrics.invalidStickerIdCount()).isZero();
+        assertThat(legacyMetrics.emojiRate()).isZero();
+        assertThat(legacyMetrics.lowercaseRate()).isZero();
+        assertThat(legacyMetrics.shortBackchannelRate()).isZero();
+    }
+
+    @Test
+    void formatsExtendedV18PragmaticsStickersPriorContextAndStyleMetricsInJsonAndMarkdown() throws Exception {
+        WindowSummary win = new WindowSummary(
+                101L,
+                "Alice",
+                0,
+                "friend",
+                "google:gemini-4-hydrogen",
+                "low",
+                true,
+                ReplayReport.STYLE_SOURCE_CURATED,
+                ReplayReport.PRAGMATICS_SOURCE_CURATED,
+                3,
+                List.of("read_chat", "send_message", "send_sticker"),
+                120,
+                340,
+                400,
+                5,
+                List.of(new PriorMessageSummary(1L, 1_764_309_900L, false, "peer", "earlier", null, null)),
+                1_764_310_000L,
+                1_764_310_200L);
+        TurnResult turn = new TurnResult(
+                101L,
+                0,
+                0,
+                List.of(new PeerMessageSummary(2L, 1_764_310_000L, "prod broke", null)),
+                List.of(),
+                List.of(),
+                2L,
+                "stk_cat",
+                "send_sticker",
+                List.of(),
+                List.of(),
+                2L,
+                null,
+                "stk_cat",
+                1,
+                2,
+                150,
+                12,
+                0,
+                0,
+                100,
+                0.0005,
+                null,
+                180L,
+                140);
+        ReplayReport report = new ReplayReport(
+                "messages.db",
+                "envoy.db",
+                null,
+                "config/policies.yaml",
+                "+03:00",
+                42L,
+                false,
+                null,
+                null,
+                60,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                TokenSummary.fromTurns(List.of(turn)),
+                LatencyQuantiles.fromTurns(List.of(turn), false),
+                StyleTellAnalyzer.analyze(List.of(turn)),
+                List.of(win),
+                List.of(turn));
+
+        String md = report.formatMarkdown();
+        assertThat(md)
+                .contains("| Emoji rate |")
+                .contains("| Lowercase rate |")
+                .contains("| Short-backchannel rate |")
+                .contains("| `send_sticker` count | 1 | 1 |")
+                .contains("| Invalid sticker ID attempts | 1 | 0 |")
+                .contains("**Pragmatics:** `curated` (3 grounded stickers)")
+                .contains("`[sticker: stk_cat]` `(reply_to=#2)`")
+                .contains("**Envoy (`send_sticker`):** `stk_cat` `(reply_to=#2)`")
+                .contains("invalid_sticker_ids=1");
+
+        JsonNode json = JSON_MAPPER.readTree(report.formatJson(JSON_MAPPER));
+        assertThat(json.path("windows").get(0).path("pragmatics_source").asString()).isEqualTo("curated");
+        assertThat(json.path("windows").get(0).path("grounded_sticker_count").asInt()).isEqualTo(3);
+        assertThat(json.path("windows").get(0).path("prior_context")).hasSize(1);
+        assertThat(json.path("turns").get(0).path("envoy_sticker_id").asString()).isEqualTo("stk_cat");
+        assertThat(json.path("turns").get(0).path("historical_owner_sticker_id").asString()).isEqualTo("stk_cat");
+        assertThat(json.path("turns").get(0).path("invalid_sticker_id_count").asInt()).isEqualTo(1);
     }
 
     private static WindowSummary window(

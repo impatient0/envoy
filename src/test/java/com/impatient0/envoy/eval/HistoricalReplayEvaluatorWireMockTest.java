@@ -14,11 +14,13 @@ import com.impatient0.envoy.eval.HistoricalReplayEvaluator.EvalConfig;
 import com.impatient0.envoy.eval.HistoricalReplayEvaluator.StyleProfileSource;
 import com.impatient0.envoy.eval.ReplayMessagesDbReader.ContactHistory;
 import com.impatient0.envoy.eval.ReplayMessagesDbReader.ReplayDataset;
+import com.impatient0.envoy.eval.ReplayReport.BubbleSummary;
 import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.SearchChatHistoryResponse;
@@ -32,14 +34,17 @@ import com.impatient0.envoy.runner.DialogToolCatalog;
 import com.impatient0.envoy.runner.PromptAssembler;
 import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.runner.RunnerProperties;
+import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.MediaArtifact;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -363,6 +368,8 @@ class HistoricalReplayEvaluatorWireMockTest {
         assertThat(teacherAssistant.path("role").asString()).isEqualTo("assistant");
         assertThat(teacherAssistant.path("tool_calls").get(0).path("function").path("name").asString())
                 .isEqualTo("send_message");
+        // Non-Gemini route must NEVER receive extra_content.google.thought_signature on synthetic calls
+        assertThat(teacherAssistant.path("tool_calls").get(0).has("extra_content")).isFalse();
         String teacherArgs = teacherAssistant.path("tool_calls").get(0).path("function").path("arguments").asString();
         assertThat(teacherArgs)
                 .contains("в пятницу в 15")
@@ -377,6 +384,10 @@ class HistoricalReplayEvaluatorWireMockTest {
         assertThat(nextPeerChunk.path("role").asString()).isEqualTo("user");
         assertThat(nextPeerChunk.path("content").get(0).path("text").asString())
                 .contains("<new_messages>")
+                .contains("[#4 ")
+                .contains("envoy (proxy): (reply to #3) в пятницу в 15")
+                .contains("[#5 ")
+                .contains("envoy (proxy): не забудь")
                 .contains("FUTURE_LEAK_TOKEN ок супер");
         assertThat(nextPeerChunk.path("content").get(0).has("cache_control")).isTrue();
 
@@ -593,29 +604,261 @@ class HistoricalReplayEvaluatorWireMockTest {
                 new com.impatient0.envoy.llm.LlmToolCall(
                         "call_s1", "send_sticker", Map.of("sticker_id", "AgAD_cat_1", "reply_to_msg_id", 10L)),
                 contact,
-                10L);
+                10L,
+                Set.of("AgAD_cat_1"));
         assertThat(ok.terminal()).isTrue();
         assertThat(ok.isError()).isFalse();
+        assertThat(ok.invalidStickerId()).isFalse();
         assertThat(ok.terminalAction()).isEqualTo("send_sticker");
+        assertThat(ok.stickerId()).isEqualTo("AgAD_cat_1");
         assertThat(ok.replyToMsgId()).isEqualTo(10L);
         assertThat(ok.resultJson()).contains("\"status\":\"queued\"").contains("eval-sticker");
+
+        var ungrounded = evaluator.executeInMemoryTool(
+                new com.impatient0.envoy.llm.LlmToolCall(
+                        "call_s_bad", "send_sticker", Map.of("sticker_id", "hallucinated_id")),
+                contact,
+                10L,
+                Set.of("AgAD_cat_1"));
+        assertThat(ungrounded.terminal()).isFalse();
+        assertThat(ungrounded.isError()).isTrue();
+        assertThat(ungrounded.invalidStickerId()).isTrue();
+        assertThat(ungrounded.resultJson()).contains("active grounded Sticker library");
 
         var missingId = evaluator.executeInMemoryTool(
                 new com.impatient0.envoy.llm.LlmToolCall("call_s2", "send_sticker", Map.of("sticker_id", "  ")),
                 contact,
-                10L);
+                10L,
+                Set.of("AgAD_cat_1"));
         assertThat(missingId.terminal()).isFalse();
         assertThat(missingId.isError()).isTrue();
+        assertThat(missingId.invalidStickerId()).isTrue();
         assertThat(missingId.resultJson()).contains("sticker_id is required");
 
         var badReply = evaluator.executeInMemoryTool(
                 new com.impatient0.envoy.llm.LlmToolCall(
                         "call_s3", "send_sticker", Map.of("sticker_id", "AgAD_cat_1", "reply_to_msg_id", 0)),
                 contact,
-                10L);
+                10L,
+                Set.of("AgAD_cat_1"));
         assertThat(badReply.terminal()).isFalse();
         assertThat(badReply.isError()).isTrue();
-        assertThat(badReply.resultJson()).contains("reply_to_msg_id must be positive");
+        assertThat(badReply.invalidStickerId()).isFalse();
+        assertThat(badReply.resultJson()).contains("reply_to_msg_id must be a positive");
+    }
+
+    @Test
+    void v18PlusParityWiresPragmaticsStickersFailClosedValidationTeacherForcedStickerAndGeminiSentinel()
+            throws Exception {
+        long t0 = Instant.parse("2026-12-01T14:00:00Z").getEpochSecond();
+        List<MessageRecord> messages = new ArrayList<>();
+        // 25 prior-context messages (>60m earlier, ending in a single paired turn so Session 1 has < 2 turns)
+        // -> bounded prior_context must keep last 20 (msgs 6..25)
+        for (int i = 1; i <= 25; i++) {
+            boolean out = (i % 2 == 0);
+            String origin = out ? "daemon" : "peer";
+            messages.add(msg(505L, i, out, origin, "prior-" + i, null, null, t0 - 10_000L + i * 10L));
+        }
+        // Turn 0: peer #26 -> grounded owner sticker-only #27 (stk_cat_1)
+        messages.add(msg(505L, 26L, false, "peer", "prod just crashed", null, null, t0));
+        messages.add(new MessageRecord(
+                505L, 27L, 1L, true, "human", null, "sticker",
+                new MediaMetadata(null, null, "image/webp", "💀", 4200L, "stk_cat_1", "cats", false),
+                26L, t0 + 15L, null, null, List.of(), t0 + 15L));
+        // Turn 1: peer #28 (reply to #27!) and #29 -> owner multi-bubble quote-replies #30, #31
+        messages.add(msg(505L, 28L, false, "peer", "хаха точный стикер", null, 27L, t0 + 60L));
+        messages.add(msg(505L, 29L, false, "peer", "во сколько чиним?", null, null, t0 + 65L));
+        messages.add(msg(505L, 30L, true, "human", "ага)", null, 28L, t0 + 80L));
+        messages.add(msg(505L, 31L, true, "human", "в 19:00", null, 29L, t0 + 85L));
+
+        ContactHistory contact = new ContactHistory(
+                505L, "Eva", "eva_tg", List.of("friend"), null, messages, Map.of());
+        ChatPragmaticsProfile pragmaticsRow = new ChatPragmaticsProfile(
+                505L,
+                "[{\"sticker_id\":\"stk_cat_1\",\"sticker_set_name\":\"cats\",\"sticker_emoji\":\"💀\",\"animated\":false,\"owner_send_count\":5,\"when_to_use\":\"when prod breaks\",\"tone\":\"deadpan\",\"disabled\":false}]",
+                "[{\"emoji\":\"🔥\",\"owner_send_count\":4,\"meaning_and_register\":\"hype\"}]",
+                "[{\"emoji\":\"👍\",\"owner_reaction_count\":6,\"when_to_use\":\"quick ack\"}]",
+                "ready",
+                5,
+                27L,
+                "curator-model",
+                Instant.ofEpochSecond(t0),
+                false,
+                Instant.ofEpochSecond(t0));
+
+        ReplayDataset dataset = new ReplayDataset(
+                List.of(contact),
+                messages.size(),
+                List.of(),
+                Map.of(),
+                Map.of(505L, pragmaticsRow),
+                Map.of("stk_cat_1", "Wide-eyed gray cat staring blankly"));
+
+        // Turn 0 Round 1: hallucinated sticker_id -> fail-closed tool error
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .inScenario("v18-parity")
+                .whenScenarioStateIs(STARTED)
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json").withBody("""
+                        {
+                          "id": "g-t0-r1",
+                          "model": "google/gemini-4-hydrogen",
+                          "choices": [{
+                            "message": {
+                              "role": "assistant",
+                              "content": null,
+                              "tool_calls": [{
+                                "id": "c_bad_stk",
+                                "type": "function",
+                                "function": { "name": "send_sticker", "arguments": "{\\"sticker_id\\":\\"bogus_stk\\"}" },
+                                "extra_content": { "google": { "thought_signature": "sig_r1" } }
+                              }]
+                            },
+                            "finish_reason": "tool_calls"
+                          }],
+                          "usage": { "prompt_tokens": 300, "completion_tokens": 10 }
+                        }
+                        """))
+                .willSetStateTo("t0-r2"));
+
+        // Turn 0 Round 2: recovers with grounded stk_cat_1
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .inScenario("v18-parity")
+                .whenScenarioStateIs("t0-r2")
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json").withBody("""
+                        {
+                          "id": "g-t0-r2",
+                          "model": "google/gemini-4-hydrogen",
+                          "choices": [{
+                            "message": {
+                              "role": "assistant",
+                              "content": null,
+                              "tool_calls": [{
+                                "id": "c_good_stk",
+                                "type": "function",
+                                "function": { "name": "send_sticker", "arguments": "{\\"sticker_id\\":\\"stk_cat_1\\",\\"reply_to_msg_id\\":26}" }
+                              }]
+                            },
+                            "finish_reason": "tool_calls"
+                          }],
+                          "usage": { "prompt_tokens": 350, "completion_tokens": 12 }
+                        }
+                        """))
+                .willSetStateTo("t1-r1"));
+
+        // Turn 1 Round 1: multi-bubble quote-replies
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .inScenario("v18-parity")
+                .whenScenarioStateIs("t1-r1")
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json").withBody("""
+                        {
+                          "id": "g-t1-r1",
+                          "model": "google/gemini-4-hydrogen",
+                          "choices": [{
+                            "message": {
+                              "role": "assistant",
+                              "content": null,
+                              "tool_calls": [{
+                                "id": "c_send_t1",
+                                "type": "function",
+                                "function": {
+                                  "name": "send_message",
+                                  "arguments": "{\\"bubbles\\":[{\\"text\\":\\"да)\\",\\"reply_to_msg_id\\":28},{\\"text\\":\\"в 19\\",\\"reply_to_msg_id\\":29}]}"
+                                }
+                              }]
+                            },
+                            "finish_reason": "tool_calls"
+                          }],
+                          "usage": { "prompt_tokens": 420, "completion_tokens": 18 }
+                        }
+                        """)));
+
+        HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
+                catalog, toolCatalog, new PromptAssembler(), promptResources, router, runnerProperties, JSON_MAPPER);
+        EvalConfig config = new EvalConfig(
+                ZoneId.of("+03:00"),
+                1,
+                2,
+                60,
+                42L,
+                "openrouter:google/gemini-4-hydrogen",
+                null,
+                false,
+                StyleProfileSource.empty(),
+                "messages.db",
+                "envoy.db",
+                null,
+                "config/policies.yaml");
+
+        ReplayReport report = evaluator.evaluate(dataset, config);
+
+        assertThat(report.windows()).hasSize(1);
+        var win = report.windows().getFirst();
+        assertThat(win.pragmaticsSource()).isEqualTo(ReplayReport.PRAGMATICS_SOURCE_CURATED);
+        assertThat(win.groundedStickerCount()).isEqualTo(1);
+        assertThat(win.toolNames()).contains("send_sticker");
+        assertThat(win.priorContext()).hasSize(20);
+        assertThat(win.priorContext().getFirst().msgId()).isEqualTo(6L);
+        assertThat(win.priorContext().getLast().msgId()).isEqualTo(25L);
+
+        var t0Result = report.turns().get(0);
+        assertThat(t0Result.envoyTerminalAction()).isEqualTo("send_sticker");
+        assertThat(t0Result.envoyStickerId()).isEqualTo("stk_cat_1");
+        assertThat(t0Result.envoyReplyToMsgId()).isEqualTo(26L);
+        assertThat(t0Result.invalidStickerIdCount()).isEqualTo(1);
+        assertThat(t0Result.historicalOwnerStickerId()).isEqualTo("stk_cat_1");
+        assertThat(t0Result.historicalReplyToMsgId()).isEqualTo(26L);
+
+        var t1Result = report.turns().get(1);
+        assertThat(t1Result.envoyBubblesStructured()).containsExactly(
+                new BubbleSummary("да)", 28L),
+                new BubbleSummary("в 19", 29L));
+        assertThat(t1Result.historicalOwnerBubblesStructured()).containsExactly(
+                new BubbleSummary("ага)", 28L),
+                new BubbleSummary("в 19:00", 29L));
+
+        assertThat(report.styleTells().envoy().sendStickerCount()).isEqualTo(1);
+        assertThat(report.styleTells().envoy().invalidStickerIdCount()).isEqualTo(1);
+        assertThat(report.styleTells().envoy().replyToMsgIdCount()).isEqualTo(3);
+        assertThat(report.styleTells().historicalBaseline().sendStickerCount()).isEqualTo(1);
+        assertThat(report.styleTells().historicalBaseline().replyToMsgIdCount()).isEqualTo(3);
+
+        List<LoggedRequest> requests = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
+        assertThat(requests).hasSize(3);
+
+        // req0: Block 2 must have grounded Sticker library, Emoji pragmatics, Reaction pragmatics, and send_sticker tool
+        JsonNode req0 = JSON_MAPPER.readTree(requests.get(0).getBodyAsString());
+        String systemText = req0.path("messages").get(0).path("content").toString();
+        assertThat(systemText)
+                .contains("Emoji pragmatics:")
+                .contains("Reaction pragmatics:")
+                .contains("Sticker library:")
+                .contains("stk_cat_1")
+                .contains("Wide-eyed gray cat staring blankly");
+        assertThat(req0.path("tools").toString()).contains("send_sticker");
+
+        // req1: fail-closed error returned to model on bogus_stk
+        JsonNode req1 = JSON_MAPPER.readTree(requests.get(1).getBodyAsString());
+        assertThat(req1.path("messages").get(3).path("content").get(0).path("text").asString())
+                .contains("active grounded Sticker library");
+
+        // req2 (Turn 1): synthetic teacher-forced send_sticker with Gemini thought_signature sentinel +
+        // <new_messages> containing Turn 0's delivered sticker as envoy (proxy) with [visual_summary: ...]
+        JsonNode req2 = JSON_MAPPER.readTree(requests.get(2).getBodyAsString());
+        JsonNode teacherAssistantCall = req2.path("messages").get(2).path("tool_calls").get(0);
+        assertThat(teacherAssistantCall.path("function").path("name").asString()).isEqualTo("send_sticker");
+        assertThat(teacherAssistantCall.path("function").path("arguments").asString())
+                .contains("\"sticker_id\":\"stk_cat_1\"")
+                .contains("\"reply_to_msg_id\":26");
+        assertThat(teacherAssistantCall.path("extra_content").path("google").path("thought_signature").asString())
+                .isEqualTo("skip_thought_signature_validator");
+
+        String newMessagesText = req2.path("messages").get(4).path("content").get(0).path("text").asString();
+        assertThat(newMessagesText)
+                .contains("[#27 ")
+                .contains("envoy (proxy): (reply to #26) [media: sticker")
+                .contains("[visual_summary: Wide-eyed gray cat staring blankly]")
+                .contains("[#28 ")
+                .contains("(reply to #27) хаха точный стикер");
     }
 
     private static MessageRecord msg(

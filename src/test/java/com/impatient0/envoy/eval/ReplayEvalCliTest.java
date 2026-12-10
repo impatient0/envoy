@@ -59,7 +59,10 @@ class ReplayEvalCliTest {
         assertThat(out.toString(StandardCharsets.UTF_8))
                 .contains("--db <path>")
                 .contains("--envoy-db <path>")
+                .contains("chat_pragmatics_profiles")
+                .contains("sticker_visual_cache")
                 .contains("--style-profile-json <path>")
+                .contains("v1.7/v1.8")
                 .contains("--app-config <path>")
                 .contains("--dry-run-prompts")
                 .contains("--format <markdown|json>")
@@ -421,6 +424,81 @@ class ReplayEvalCliTest {
         assertThat(mdCode).isZero();
         assertThat(mdErr.toString(StandardCharsets.UTF_8)).isEmpty();
         assertThat(mdOut.toString(StandardCharsets.UTF_8)).contains("**Style Profile:** `curated`");
+    }
+
+    @Test
+    void loadsV10PragmaticsAndStickerVisualCacheFromEnvoyDbInDryRun() throws Exception {
+        Path dbPath = tempDir.resolve("messages-pragmatics.db");
+        Path envoyDbPath = tempDir.resolve("envoy-pragmatics.db");
+        createSampleDb(dbPath, envoyDbPath);
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + envoyDbPath.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE sticker_visual_cache (
+                        sticker_id TEXT PRIMARY KEY,
+                        sticker_set_name TEXT,
+                        sticker_emoji TEXT,
+                        animated INTEGER NOT NULL DEFAULT 0,
+                        visual_summary TEXT NOT NULL,
+                        vision_model TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """);
+            st.execute("""
+                    CREATE TABLE chat_pragmatics_profiles (
+                        chat_id INTEGER PRIMARY KEY,
+                        stickers_json TEXT,
+                        emojis_json TEXT,
+                        reactions_json TEXT,
+                        status TEXT NOT NULL,
+                        source_sample_msgs INTEGER NOT NULL DEFAULT 0,
+                        source_latest_msg_id INTEGER,
+                        curated_model TEXT,
+                        curated_at TEXT,
+                        pinned INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL
+                    )
+                    """);
+            st.execute("""
+                    INSERT INTO sticker_visual_cache VALUES (
+                        'stk_101', 'cats', '💀', 0, 'wide-eyed cat', 'vis', '2026-12-08T10:00:00Z', '2026-12-08T10:00:00Z'
+                    )
+                    """);
+            st.execute("""
+                    INSERT INTO chat_pragmatics_profiles VALUES (
+                        101,
+                        '[{"sticker_id":"stk_101","sticker_set_name":"cats","sticker_emoji":"💀","animated":false,"owner_send_count":4,"when_to_use":"panic","tone":"dry","disabled":false}]',
+                        '[{"emoji":"🔥","owner_send_count":3,"meaning_and_register":"hype"}]',
+                        '[{"emoji":"👍","owner_reaction_count":5,"when_to_use":"ack"}]',
+                        'ready', 4, 4, 'cur-model', '2026-12-08T10:00:00Z', 0, '2026-12-08T10:00:00Z'
+                    )
+                    """);
+        }
+
+        ByteArrayOutputStream jsonOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream jsonErr = new ByteArrayOutputStream();
+        int code = ReplayEvalCli.run(
+                new String[] {
+                    "--db", dbPath.toString(),
+                    "--envoy-db", envoyDbPath.toString(),
+                    "--chat-id", "101",
+                    "--windows", "1",
+                    "--turns-per-window", "2",
+                    "--format", "json",
+                    "--dry-run-prompts"
+                },
+                new PrintStream(jsonOut, true, StandardCharsets.UTF_8),
+                new PrintStream(jsonErr, true, StandardCharsets.UTF_8));
+
+        assertThat(code).isZero();
+        assertThat(jsonErr.toString(StandardCharsets.UTF_8)).isEmpty();
+        JsonNode reportJson = JSON_MAPPER.readTree(jsonOut.toString(StandardCharsets.UTF_8));
+        JsonNode win = reportJson.path("windows").get(0);
+        assertThat(win.path("pragmatics_source").asString()).isEqualTo("curated");
+        assertThat(win.path("grounded_sticker_count").asInt()).isEqualTo(1);
+        assertThat(win.path("tool_names").toString()).contains("send_sticker");
     }
 
     private static void createSampleDb(Path dbPath, Path envoyDbPath) throws Exception {

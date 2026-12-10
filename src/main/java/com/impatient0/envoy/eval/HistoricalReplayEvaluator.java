@@ -2,8 +2,10 @@ package com.impatient0.envoy.eval;
 
 import com.impatient0.envoy.eval.ReplayMessagesDbReader.ContactHistory;
 import com.impatient0.envoy.eval.ReplayMessagesDbReader.ReplayDataset;
+import com.impatient0.envoy.eval.ReplayReport.BubbleSummary;
 import com.impatient0.envoy.eval.ReplayReport.LatencyQuantiles;
 import com.impatient0.envoy.eval.ReplayReport.PeerMessageSummary;
+import com.impatient0.envoy.eval.ReplayReport.PriorMessageSummary;
 import com.impatient0.envoy.eval.ReplayReport.TokenSummary;
 import com.impatient0.envoy.eval.ReplayReport.TurnResult;
 import com.impatient0.envoy.eval.ReplayReport.WindowSummary;
@@ -35,9 +37,11 @@ import com.impatient0.envoy.runner.DialogToolCatalog;
 import com.impatient0.envoy.runner.DialogTurnRunner;
 import com.impatient0.envoy.runner.PromptAssembler;
 import com.impatient0.envoy.runner.PromptResourceLoader;
+import com.impatient0.envoy.runner.ResolvedPragmaticsProfile;
 import com.impatient0.envoy.runner.ResolvedStyleProfile;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.runner.TokenEstimator;
+import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -146,12 +150,21 @@ public final class HistoricalReplayEvaluator {
         List<WindowSummary> windowSummaries = new ArrayList<>(sampled.size());
         List<TurnResult> allTurnResults = new ArrayList<>();
 
+        PolicyCatalog.Defaults.StyleCurator styleCuratorConfig = effectiveCatalog.defaults().styleCurator();
         for (int windowIdx = 0; windowIdx < sampled.size(); windowIdx++) {
             CandidateWindow window = sampled.get(windowIdx);
-            ResolvedStyleProfile curatedFromDb =
-                    dataset.curatedStyleProfiles().get(window.contact().contact().chatId());
+            long chatId = window.contact().contact().chatId();
+            ResolvedStyleProfile curatedFromDb = dataset.curatedStyleProfiles().get(chatId);
+            ChatPragmaticsProfile rawPragmatics = dataset.curatedPragmaticsProfiles().get(chatId);
             WindowExecutionOutcome outcome = evaluateWindow(
-                    window, windowIdx, config, effectiveShaper, curatedFromDb);
+                    window,
+                    windowIdx,
+                    config,
+                    effectiveShaper,
+                    styleCuratorConfig,
+                    curatedFromDb,
+                    rawPragmatics,
+                    dataset.stickerVisualSummaries());
             windowSummaries.add(outcome.summary());
             allTurnResults.addAll(outcome.turns());
         }
@@ -189,11 +202,16 @@ public final class HistoricalReplayEvaluator {
             int windowIndex,
             EvalConfig config,
             ToolpackShaper effectiveShaper,
-            ResolvedStyleProfile curatedFromDb)
+            PolicyCatalog.Defaults.StyleCurator styleCuratorConfig,
+            ResolvedStyleProfile curatedFromDb,
+            ChatPragmaticsProfile rawPragmatics,
+            Map<String, String> stickerVisualSummaries)
             throws InterruptedException {
         ContactHistory contact = window.contact().contact();
         ResolvedPolicy policy = window.contact().policy();
         ZoneId zoneId = config.timezone();
+        Map<String, String> effectiveStickerVisuals =
+                stickerVisualSummaries == null ? Map.of() : stickerVisualSummaries;
 
         StyleProfile styleProfile = config.styleProfileSource().forChat(contact.chatId());
         // ADR 0012 §3.6: explicit --style-profile-json benchmarks mechanical v1.7 fallback;
@@ -201,7 +219,25 @@ public final class HistoricalReplayEvaluator {
         ResolvedStyleProfile resolvedStyle = styleProfile != null
                 ? ResolvedStyleProfile.fromMechanical(styleProfile, policy.styleSampleTurns())
                 : curatedFromDb;
-        List<String> shapedToolNames = effectiveShaper.shapeTools(policy, false, false, false, false);
+
+        // ADR 0014 §2: resolve persisted V9/V10 pragmatics + sticker visual cache identically to DialogTurnRunner.
+        ResolvedPragmaticsProfile resolvedPragmatics = ReplayMessagesDbReader.resolvePragmaticsForBlock2(
+                rawPragmatics, styleCuratorConfig, effectiveStickerVisuals, jsonMapper).orElse(null);
+        boolean pragmaticsEnabledInConfig = styleCuratorConfig != null
+                && styleCuratorConfig.pragmaticsEnabled()
+                && (styleCuratorConfig.model() == null
+                        || !"none".equalsIgnoreCase(styleCuratorConfig.model().trim()));
+        boolean pragmaticsCurationActive = pragmaticsEnabledInConfig
+                && (resolvedPragmatics != null || hasCuratorModelConfigured(styleCuratorConfig, policy));
+        Set<String> candidateGroundedStickerIds = extractGroundedStickerIds(resolvedPragmatics);
+        boolean hasGroundedStickerCatalog = !candidateGroundedStickerIds.isEmpty();
+
+        List<String> shapedToolNames = effectiveShaper.shapeTools(
+                policy, false, false, false, false, hasGroundedStickerCatalog);
+        Set<String> sessionGroundedStickerIds = shapedToolNames.contains(ToolpackShaper.SEND_STICKER_TOOL)
+                ? candidateGroundedStickerIds
+                : Set.of();
+
         String block1 = promptAssembler.buildBlock1(promptResources.runtimeRules(), promptResources.ownerProfile());
         String block2 = promptAssembler.buildBlock2Resolved(
                 contact.chatId(),
@@ -209,6 +245,8 @@ public final class HistoricalReplayEvaluator {
                 contact.username(),
                 policy,
                 resolvedStyle,
+                resolvedPragmatics,
+                pragmaticsCurationActive,
                 null,
                 List.of(),
                 shapedToolNames);
@@ -247,7 +285,8 @@ public final class HistoricalReplayEvaluator {
                 zoneId,
                 true,
                 contact.mediaArtifacts(),
-                Set.of());
+                Set.of(),
+                effectiveStickerVisuals);
 
         int budget = policy.initialHistoryBudgetTokens();
         if (TokenEstimator.estimateTokens(initialHistoryText) > budget && maxStartIndex > 0) {
@@ -267,7 +306,8 @@ public final class HistoricalReplayEvaluator {
                         zoneId,
                         true,
                         contact.mediaArtifacts(),
-                        Set.of());
+                        Set.of(),
+                        effectiveStickerVisuals);
                 if (TokenEstimator.estimateTokens(sliceText) <= budget) {
                     bestIdx = mid;
                     bestText = sliceText;
@@ -287,7 +327,8 @@ public final class HistoricalReplayEvaluator {
                         zoneId,
                         true,
                         contact.mediaArtifacts(),
-                        Set.of());
+                        Set.of(),
+                        effectiveStickerVisuals);
             }
             initialHistoryText = bestText;
             snapshots = bestSnapshots;
@@ -309,8 +350,13 @@ public final class HistoricalReplayEvaluator {
                 stickySessionId,
                 CacheSession.SessionFingerprint.of(policy, List.of()),
                 styleProfile,
+                sessionGroundedStickerIds,
                 block1,
+                List.of(),
                 block2,
+                List.of(),
+                List.of(),
+                Map.of(),
                 windowStartMsgId,
                 initialLastMsgId,
                 initialLastTs,
@@ -321,6 +367,22 @@ public final class HistoricalReplayEvaluator {
         int block1Tokens = TokenEstimator.estimateTokens(block1);
         int block2Tokens = TokenEstimator.estimateTokens(block2);
         int initialBlock3Tokens = TokenEstimator.estimateTokens(initialHistoryText);
+
+        long firstTurnPeerStartId = firstPeerMsg.msgId();
+        List<MessageRecord> priorOnly = keptMessages.stream()
+                .filter(m -> m.msgId() < firstTurnPeerStartId)
+                .toList();
+        int priorFrom = Math.max(0, priorOnly.size() - ReplayReport.MAX_PRIOR_CONTEXT_MESSAGES);
+        List<PriorMessageSummary> priorContext = priorOnly.subList(priorFrom, priorOnly.size()).stream()
+                .map(m -> new PriorMessageSummary(
+                        m.msgId(),
+                        m.timestamp(),
+                        m.isOutgoing(),
+                        m.origin(),
+                        m.text(),
+                        m.mediaType(),
+                        m.replyToMsgId()))
+                .toList();
 
         List<TurnResult> turnResults = new ArrayList<>(turns.size());
         int maxRounds = Math.max(1, runnerProperties.getMaxToolRounds());
@@ -347,8 +409,11 @@ public final class HistoricalReplayEvaluator {
                         turn,
                         "dry_run",
                         List.of(),
+                        List.of(),
                         null,
                         null,
+                        null,
+                        0,
                         0,
                         LlmUsage.ZERO,
                         0L,
@@ -378,7 +443,8 @@ public final class HistoricalReplayEvaluator {
                         turn,
                         turns.get(turnIdx + 1),
                         turnIdx,
-                        zoneId);
+                        zoneId,
+                        effectiveStickerVisuals);
             }
         }
 
@@ -387,6 +453,9 @@ public final class HistoricalReplayEvaluator {
                 : (resolvedStyle.curated()
                         ? ReplayReport.STYLE_SOURCE_CURATED
                         : ReplayReport.STYLE_SOURCE_JSON);
+        String pragmaticsSource = resolvedPragmatics != null
+                ? ReplayReport.PRAGMATICS_SOURCE_CURATED
+                : ReplayReport.PRAGMATICS_SOURCE_NONE;
         WindowSummary summary = new WindowSummary(
                 contact.chatId(),
                 contact.displayName(),
@@ -396,11 +465,14 @@ public final class HistoricalReplayEvaluator {
                 policy.reasoningEffort().yamlValue(),
                 resolvedStyle != null,
                 styleProfileSource,
+                pragmaticsSource,
+                sessionGroundedStickerIds.size(),
                 shapedToolNames,
                 block1Tokens,
                 block2Tokens,
                 initialBlock3Tokens,
                 keptMessages.size(),
+                priorContext,
                 firstTurn.peerBurst().getFirst().timestamp(),
                 turns.getLast().ownerMessages().getLast().timestamp());
 
@@ -429,8 +501,11 @@ public final class HistoricalReplayEvaluator {
 
         String terminalAction = "noop";
         List<String> envoyBubbles = List.of();
+        List<BubbleSummary> envoyBubblesStructured = List.of();
         Long envoyReplyToMsgId = null;
         String envoyReactionEmoji = null;
+        String envoyStickerId = null;
+        int invalidStickerIdCount = 0;
 
         for (int round = 0; round < maxRounds; round++) {
             List<LlmMessage> requestMessages = assembleRequestMessages(workingHistory, block4Suffix);
@@ -470,14 +545,20 @@ public final class HistoricalReplayEvaluator {
             boolean turnFinished = false;
 
             for (LlmToolCall call : response.toolCalls()) {
-                ToolEvalOutcome outcome = executeInMemoryTool(call, contact, currentMaxPeerMsgId);
+                ToolEvalOutcome outcome = executeInMemoryTool(
+                        call, contact, currentMaxPeerMsgId, session.groundedStickerIds());
+                if (outcome.invalidStickerId()) {
+                    invalidStickerIdCount++;
+                }
                 toolResults.add(new LlmContentPart.ToolResultPart(
                         call.id(), call.name(), outcome.resultJson(), outcome.isError()));
                 if (outcome.terminal()) {
                     terminalAction = outcome.terminalAction();
                     envoyBubbles = outcome.bubbles();
+                    envoyBubblesStructured = outcome.structuredBubbles();
                     envoyReplyToMsgId = outcome.replyToMsgId();
                     envoyReactionEmoji = outcome.reactionEmoji();
+                    envoyStickerId = outcome.stickerId();
                     turnFinished = true;
                 }
             }
@@ -498,8 +579,11 @@ public final class HistoricalReplayEvaluator {
                 turn,
                 terminalAction,
                 envoyBubbles,
+                envoyBubblesStructured,
                 envoyReplyToMsgId,
                 envoyReactionEmoji,
+                envoyStickerId,
+                invalidStickerIdCount,
                 toolRounds,
                 totalUsage,
                 totalLatencyMs,
@@ -507,12 +591,12 @@ public final class HistoricalReplayEvaluator {
     }
 
     /**
-     * Advances Block 3 strictly append-only via teacher forcing (ADR 0003 §2):
-     * appends a canonical synthetic {@code ASSISTANT} {@code send_message} + {@code TOOL_RESULT}
-     * {@code {"status":"queued"}} pair for any text bubbles in the actual historical owner turn
-     * (or {@code noop} when the owner turn was media-only), followed by the next turn's
-     * {@code <new_messages>} {@code USER} chunk (which includes any media-only owner messages so
-     * models never see synthetic {@code send_message(["[media: photo]"])} tool calls).
+     * Advances Block 3 strictly append-only via teacher forcing (ADR 0003 §2, ADR 0014 §2):
+     * appends a canonical synthetic {@code ASSISTANT} {@code send_message} (or {@code send_sticker} for
+     * grounded sticker-only turns, or {@code noop} for other media-only turns) + {@code TOOL_RESULT}
+     * pair with {@code synthetic = true}, followed by the next turn's {@code <new_messages>} {@code USER}
+     * chunk reconciling delivered {@code daemon} bubbles and any un-tooled media-only owner messages
+     * identically to {@code DialogTurnRunner.reconcileWarmSession}.
      */
     private void advanceTeacherForcedBlock3(
             ContactHistory contact,
@@ -520,21 +604,20 @@ public final class HistoricalReplayEvaluator {
             PairedTurn completedTurn,
             PairedTurn nextTurn,
             int turnIndex,
-            ZoneId zoneId) {
+            ZoneId zoneId,
+            Map<String, String> stickerVisualSummaries) {
         List<MessageRecord> textOwnerMessages = new ArrayList<>();
-        List<String> teacherBubbles = new ArrayList<>();
-        Set<Long> syntheticSentIds = new LinkedHashSet<>();
+        Set<Long> daemonSentIds = new LinkedHashSet<>();
         for (MessageRecord ownerMsg : completedTurn.ownerMessages()) {
             if (ownerMsg.text() != null && !ownerMsg.text().isBlank()) {
                 textOwnerMessages.add(ownerMsg);
-                teacherBubbles.add(ownerMsg.text());
-                syntheticSentIds.add(ownerMsg.msgId());
+                daemonSentIds.add(ownerMsg.msgId());
             }
         }
 
         String toolCallId = "hist_turn_" + turnIndex + "_" + completedTurn.ownerMessages().getFirst().msgId();
-        if (!teacherBubbles.isEmpty()) {
-            // ADR 0011 §4: teacher-forced send_message uses structured v1.6 bubbles with per-bubble reply_to_msg_id.
+        if (!textOwnerMessages.isEmpty()) {
+            // ADR 0011 §4, ADR 0014 §2: teacher-forced send_message uses structured v1.6 bubbles with synthetic=true.
             List<Map<String, Object>> structuredBubbles = new ArrayList<>(textOwnerMessages.size());
             for (MessageRecord ownerMsg : textOwnerMessages) {
                 Map<String, Object> bubble = new LinkedHashMap<>();
@@ -549,7 +632,7 @@ public final class HistoricalReplayEvaluator {
 
             LlmMessage syntheticAssistant = new LlmMessage(
                     LlmMessage.Role.ASSISTANT,
-                    List.of(new LlmContentPart.ToolUsePart(toolCallId, "send_message", sendArgs)),
+                    List.of(new LlmContentPart.ToolUsePart(toolCallId, "send_message", sendArgs, null, true)),
                     false,
                     null);
             LlmMessage syntheticToolResult = new LlmMessage(
@@ -560,34 +643,60 @@ public final class HistoricalReplayEvaluator {
 
             session.appendHistoryMessage(syntheticAssistant);
             session.appendHistoryMessage(syntheticToolResult);
-
-            for (MessageRecord ownerMsg : textOwnerMessages) {
-                session.seenSnapshots().put(ownerMsg.msgId(), CacheSession.MessageSnapshot.from(ownerMsg));
-                session.advanceWatermark(ownerMsg.msgId(), ownerMsg.timestamp());
-            }
         } else {
-            LlmMessage syntheticAssistant = new LlmMessage(
-                    LlmMessage.Role.ASSISTANT,
-                    List.of(new LlmContentPart.ToolUsePart(toolCallId, "noop", Map.of())),
-                    false,
-                    null);
-            LlmMessage syntheticToolResult = new LlmMessage(
-                    LlmMessage.Role.TOOL_RESULT,
-                    List.of(new LlmContentPart.ToolResultPart(toolCallId, "noop", "{\"status\":\"ok\"}", false)),
-                    false,
-                    null);
+            MessageRecord groundedStickerMsg = findFirstGroundedSticker(
+                    completedTurn.ownerMessages(), session.groundedStickerIds());
+            if (groundedStickerMsg != null) {
+                // ADR 0014 §2: grounded sticker-only historical owner turns emit synthetic send_sticker.
+                String stickerId = groundedStickerMsg.mediaMeta().stickerId().strip();
+                Map<String, Object> stickerArgs = new LinkedHashMap<>();
+                stickerArgs.put("sticker_id", stickerId);
+                if (groundedStickerMsg.replyToMsgId() != null) {
+                    stickerArgs.put("reply_to_msg_id", groundedStickerMsg.replyToMsgId());
+                }
+                daemonSentIds.add(groundedStickerMsg.msgId());
 
-            session.appendHistoryMessage(syntheticAssistant);
-            session.appendHistoryMessage(syntheticToolResult);
+                LlmMessage syntheticAssistant = new LlmMessage(
+                        LlmMessage.Role.ASSISTANT,
+                        List.of(new LlmContentPart.ToolUsePart(toolCallId, "send_sticker", stickerArgs, null, true)),
+                        false,
+                        null);
+                LlmMessage syntheticToolResult = new LlmMessage(
+                        LlmMessage.Role.TOOL_RESULT,
+                        List.of(new LlmContentPart.ToolResultPart(toolCallId, "send_sticker", "{\"status\":\"queued\"}", false)),
+                        false,
+                        null);
+
+                session.appendHistoryMessage(syntheticAssistant);
+                session.appendHistoryMessage(syntheticToolResult);
+            } else {
+                LlmMessage syntheticAssistant = new LlmMessage(
+                        LlmMessage.Role.ASSISTANT,
+                        List.of(new LlmContentPart.ToolUsePart(toolCallId, "noop", Map.of(), null, true)),
+                        false,
+                        null);
+                LlmMessage syntheticToolResult = new LlmMessage(
+                        LlmMessage.Role.TOOL_RESULT,
+                        List.of(new LlmContentPart.ToolResultPart(toolCallId, "noop", "{\"status\":\"ok\"}", false)),
+                        false,
+                        null);
+
+                session.appendHistoryMessage(syntheticAssistant);
+                session.appendHistoryMessage(syntheticToolResult);
+            }
         }
 
+        // ADR 0014 §2: match DialogTurnRunner.reconcileWarmSession — render Turn k's tool-sent messages
+        // with origin="daemon" in <new_messages> so reply-to #ids resolve and baseline Block 3 matches production,
+        // while keeping un-tooled media-only owner messages intact without duplication.
         long firstOwnerMsgId = completedTurn.ownerMessages().getFirst().msgId();
         long upToNextPeerMsgId = nextTurn.peerBurst().getLast().msgId();
-        List<MessageRecord> nextMessages = contact.messages().stream()
-                .filter(m -> m.msgId() >= firstOwnerMsgId
-                        && m.msgId() <= upToNextPeerMsgId
-                        && !syntheticSentIds.contains(m.msgId()))
-                .toList();
+        List<MessageRecord> nextMessages = new ArrayList<>();
+        for (MessageRecord m : contact.messages()) {
+            if (m.msgId() >= firstOwnerMsgId && m.msgId() <= upToNextPeerMsgId) {
+                nextMessages.add(daemonSentIds.contains(m.msgId()) ? withDaemonOrigin(m) : m);
+            }
+        }
         if (nextMessages.isEmpty()) {
             nextMessages = nextTurn.peerBurst();
         }
@@ -599,7 +708,8 @@ public final class HistoricalReplayEvaluator {
                 zoneId,
                 false,
                 contact.mediaArtifacts(),
-                Set.of());
+                Set.of(),
+                stickerVisualSummaries);
         if (!nextChunk.isEmpty()) {
             session.appendHistoryMessage(LlmMessage.userText(nextChunk));
         }
@@ -624,6 +734,14 @@ public final class HistoricalReplayEvaluator {
 
     ToolEvalOutcome executeInMemoryTool(
             LlmToolCall call, ContactHistory contact, long maxAllowedMsgId) {
+        return executeInMemoryTool(call, contact, maxAllowedMsgId, Set.of());
+    }
+
+    ToolEvalOutcome executeInMemoryTool(
+            LlmToolCall call,
+            ContactHistory contact,
+            long maxAllowedMsgId,
+            Set<String> groundedStickerIds) {
         Map<String, Object> args = call.arguments();
         return switch (call.name()) {
             case "read_chat" -> {
@@ -653,6 +771,9 @@ public final class HistoricalReplayEvaluator {
                     yield ToolEvalOutcome.error(toJson(Map.of("error", ex.getMessage())));
                 }
                 List<String> bubbleTexts = bubbles.stream().map(OutboundBubble::text).toList();
+                List<BubbleSummary> structuredBubbles = bubbles.stream()
+                        .map(b -> new BubbleSummary(b.text(), b.replyToMsgId()))
+                        .toList();
                 Long replyTo = bubbles.stream()
                         .map(OutboundBubble::replyToMsgId)
                         .filter(Objects::nonNull)
@@ -661,7 +782,9 @@ public final class HistoricalReplayEvaluator {
                 yield ToolEvalOutcome.terminal(
                         "send_message",
                         bubbleTexts,
+                        structuredBubbles,
                         replyTo,
+                        null,
                         null,
                         toJson(Map.of("status", "queued", "job_id", "eval-send")));
             }
@@ -674,24 +797,40 @@ public final class HistoricalReplayEvaluator {
                 yield ToolEvalOutcome.terminal(
                         "send_reaction",
                         List.of(),
+                        List.of(),
                         null,
                         emoji,
+                        null,
                         toJson(Map.of("status", "queued", "job_id", "eval-react")));
             }
             case "send_sticker" -> {
-                String stickerId = asString(args.get("sticker_id"));
-                if (stickerId == null || stickerId.isBlank()) {
-                    yield ToolEvalOutcome.error("{\"error\":\"sticker_id is required\"}");
+                String rawStickerId = asString(args.get("sticker_id"));
+                if (rawStickerId == null || rawStickerId.isBlank()) {
+                    yield ToolEvalOutcome.invalidStickerIdError("{\"error\":\"sticker_id is required\"}");
                 }
-                Long replyToMsgId = asLong(args.get("reply_to_msg_id"));
-                if (replyToMsgId != null && replyToMsgId <= 0) {
-                    yield ToolEvalOutcome.error("{\"error\":\"reply_to_msg_id must be positive\"}");
+                String stickerId = rawStickerId.strip();
+                // ADR 0013 §3, ADR 0014 §2: fail-closed anti-hallucination guard matching DialogTurnRunner.
+                if (groundedStickerIds == null || !groundedStickerIds.contains(stickerId)) {
+                    yield ToolEvalOutcome.invalidStickerIdError(toJson(Map.of(
+                            "error", "sticker_id is not in this chat's active grounded Sticker library")));
+                }
+                Object rawReplyTo = args.get("reply_to_msg_id");
+                Long replyToMsgId = asLong(rawReplyTo);
+                if (rawReplyTo != null
+                        && (replyToMsgId == null
+                                || replyToMsgId <= 0L
+                                || (rawReplyTo instanceof Double d && (!Double.isFinite(d) || Math.rint(d) != d))
+                                || (rawReplyTo instanceof Float f && (!Float.isFinite(f) || Math.rint(f) != f)))) {
+                    yield ToolEvalOutcome.error(toJson(Map.of(
+                            "error", "reply_to_msg_id must be a positive integer message ID")));
                 }
                 yield ToolEvalOutcome.terminal(
                         "send_sticker",
                         List.of(),
+                        List.of(),
                         replyToMsgId,
                         null,
+                        stickerId,
                         toJson(Map.of("status", "queued", "job_id", "eval-sticker")));
             }
             case "edit_message" -> {
@@ -703,6 +842,8 @@ public final class HistoricalReplayEvaluator {
                 yield ToolEvalOutcome.terminal(
                         "edit_message",
                         List.of(text),
+                        List.of(),
+                        null,
                         null,
                         null,
                         toJson(Map.of("status", "queued", "job_id", "eval-edit")));
@@ -715,6 +856,8 @@ public final class HistoricalReplayEvaluator {
                 yield ToolEvalOutcome.terminal(
                         "delete_message",
                         List.of(),
+                        List.of(),
+                        null,
                         null,
                         null,
                         toJson(Map.of("status", "queued", "job_id", "eval-delete")));
@@ -727,6 +870,8 @@ public final class HistoricalReplayEvaluator {
                 yield ToolEvalOutcome.terminal(
                         "mark_as_read",
                         List.of(),
+                        List.of(),
+                        null,
                         null,
                         null,
                         toJson(Map.of("status", "queued", "job_id", "eval-read")));
@@ -739,6 +884,8 @@ public final class HistoricalReplayEvaluator {
                 yield ToolEvalOutcome.terminal(
                         "save_shadow_draft",
                         bubbles,
+                        List.of(),
+                        null,
                         null,
                         null,
                         toJson(Map.of("draft_id", "eval-draft", "status", "pending")));
@@ -752,6 +899,8 @@ public final class HistoricalReplayEvaluator {
                 yield ToolEvalOutcome.terminal(
                         "escalate_to_owner",
                         stallBubbles,
+                        List.of(),
+                        null,
                         null,
                         null,
                         toJson(Map.of("status", "escalated", "reason", reason)));
@@ -759,6 +908,8 @@ public final class HistoricalReplayEvaluator {
             case "noop" -> ToolEvalOutcome.terminal(
                     "noop",
                     List.of(),
+                    List.of(),
+                    null,
                     null,
                     null,
                     toJson(Map.of("status", "noop", "reason", Objects.requireNonNullElse(asString(args.get("reason")), ""))));
@@ -1017,8 +1168,11 @@ public final class HistoricalReplayEvaluator {
             PairedTurn turn,
             String terminalAction,
             List<String> envoyBubbles,
+            List<BubbleSummary> envoyBubblesStructured,
             Long envoyReplyToMsgId,
             String envoyReactionEmoji,
+            String envoyStickerId,
+            int invalidStickerIdCount,
             int toolRounds,
             LlmUsage usage,
             long latencyMs,
@@ -1026,10 +1180,21 @@ public final class HistoricalReplayEvaluator {
         List<PeerMessageSummary> peerSummaries = turn.peerBurst().stream()
                 .map(m -> new PeerMessageSummary(m.msgId(), m.timestamp(), m.text(), m.mediaType()))
                 .toList();
-        List<String> historicalBubbles = turn.ownerMessages().stream()
-                .map(MessageRecord::text)
-                .filter(t -> t != null && !t.isBlank())
-                .toList();
+        List<String> historicalBubbles = new ArrayList<>();
+        List<BubbleSummary> historicalBubblesStructured = new ArrayList<>();
+        String historicalOwnerStickerId = null;
+        for (MessageRecord m : turn.ownerMessages()) {
+            if (m.text() != null && !m.text().isBlank()) {
+                historicalBubbles.add(m.text());
+                historicalBubblesStructured.add(new BubbleSummary(m.text(), m.replyToMsgId()));
+            }
+            if (historicalOwnerStickerId == null
+                    && m.mediaMeta() != null
+                    && m.mediaMeta().stickerId() != null
+                    && !m.mediaMeta().stickerId().isBlank()) {
+                historicalOwnerStickerId = m.mediaMeta().stickerId().strip();
+            }
+        }
         Long historicalReplyTo = extractFirstReplyToMsgId(turn.ownerMessages());
         return new TurnResult(
                 chatId,
@@ -1037,11 +1202,16 @@ public final class HistoricalReplayEvaluator {
                 turnIndex,
                 peerSummaries,
                 historicalBubbles,
+                historicalBubblesStructured,
                 historicalReplyTo,
+                historicalOwnerStickerId,
                 terminalAction,
                 envoyBubbles,
+                envoyBubblesStructured,
                 envoyReplyToMsgId,
                 envoyReactionEmoji,
+                envoyStickerId,
+                invalidStickerIdCount,
                 toolRounds,
                 usage.inputTokens(),
                 usage.outputTokens(),
@@ -1052,6 +1222,73 @@ public final class HistoricalReplayEvaluator {
                 usage.costRub(),
                 latencyMs,
                 estimatedPromptTokens);
+    }
+
+    private static boolean hasCuratorModelConfigured(
+            PolicyCatalog.Defaults.StyleCurator config, ResolvedPolicy policy) {
+        if (config == null || config.model() == null || config.model().isBlank()) {
+            return false;
+        }
+        String configured = config.model().trim();
+        if ("same".equalsIgnoreCase(configured)) {
+            if (policy == null || policy.model() == null || policy.model().isBlank()) {
+                return false;
+            }
+            return !"none".equalsIgnoreCase(policy.model().trim());
+        }
+        return !"none".equalsIgnoreCase(configured);
+    }
+
+    private static Set<String> extractGroundedStickerIds(ResolvedPragmaticsProfile pragmatics) {
+        if (pragmatics == null || pragmatics.stickers().isEmpty()) {
+            return Set.of();
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        for (ResolvedPragmaticsProfile.ResolvedSticker sticker : pragmatics.stickers()) {
+            if (sticker != null && sticker.stickerId() != null && !sticker.stickerId().isBlank()) {
+                ids.add(sticker.stickerId().strip());
+            }
+        }
+        return Set.copyOf(ids);
+    }
+
+    private static MessageRecord findFirstGroundedSticker(
+            List<MessageRecord> ownerMessages, Set<String> groundedStickerIds) {
+        if (ownerMessages == null || ownerMessages.isEmpty()
+                || groundedStickerIds == null || groundedStickerIds.isEmpty()) {
+            return null;
+        }
+        for (MessageRecord msg : ownerMessages) {
+            if (msg != null
+                    && "sticker".equalsIgnoreCase(msg.mediaType())
+                    && msg.mediaMeta() != null
+                    && msg.mediaMeta().stickerId() != null
+                    && groundedStickerIds.contains(msg.mediaMeta().stickerId().strip())) {
+                return msg;
+            }
+        }
+        return null;
+    }
+
+    private static MessageRecord withDaemonOrigin(MessageRecord m) {
+        if ("daemon".equals(m.origin())) {
+            return m;
+        }
+        return new MessageRecord(
+                m.chatId(),
+                m.msgId(),
+                m.senderId(),
+                m.isOutgoing(),
+                "daemon",
+                m.text(),
+                m.mediaType(),
+                m.mediaMeta(),
+                m.replyToMsgId(),
+                m.timestamp(),
+                m.editedAt(),
+                m.deletedAt(),
+                m.reactions(),
+                m.ingestedAt());
     }
 
     private static Long extractFirstReplyToMsgId(List<MessageRecord> ownerMessages) {
@@ -1214,23 +1451,37 @@ public final class HistoricalReplayEvaluator {
     record ToolEvalOutcome(
             boolean terminal,
             boolean isError,
+            boolean invalidStickerId,
             String terminalAction,
             List<String> bubbles,
+            List<BubbleSummary> structuredBubbles,
             Long replyToMsgId,
             String reactionEmoji,
+            String stickerId,
             String resultJson) {
 
         static ToolEvalOutcome nonTerminal(String json) {
-            return new ToolEvalOutcome(false, false, null, List.of(), null, null, json);
+            return new ToolEvalOutcome(false, false, false, null, List.of(), List.of(), null, null, null, json);
         }
 
         static ToolEvalOutcome terminal(
-                String action, List<String> bubbles, Long replyToMsgId, String reactionEmoji, String json) {
-            return new ToolEvalOutcome(true, false, action, bubbles, replyToMsgId, reactionEmoji, json);
+                String action,
+                List<String> bubbles,
+                List<BubbleSummary> structuredBubbles,
+                Long replyToMsgId,
+                String reactionEmoji,
+                String stickerId,
+                String json) {
+            return new ToolEvalOutcome(
+                    true, false, false, action, bubbles, structuredBubbles, replyToMsgId, reactionEmoji, stickerId, json);
         }
 
         static ToolEvalOutcome error(String json) {
-            return new ToolEvalOutcome(false, true, null, List.of(), null, null, json);
+            return new ToolEvalOutcome(false, true, false, null, List.of(), List.of(), null, null, null, json);
+        }
+
+        static ToolEvalOutcome invalidStickerIdError(String json) {
+            return new ToolEvalOutcome(false, true, true, null, List.of(), List.of(), null, null, null, json);
         }
     }
 }

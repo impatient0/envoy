@@ -769,6 +769,65 @@ class GoogleGeminiLlmClientWireMockTest {
         assertThat(withoutToolsBody.has("toolConfig")).isFalse();
     }
 
+    @Test
+    void emitsSyntheticThoughtSignatureSentinelOnlyForSyntheticNullSignatureToolCalls() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "responseId": "resp-synth-1",
+                                  "modelVersion": "gemini-4-hydrogen",
+                                  "candidates": [{
+                                    "content": { "role": "model", "parts": [{ "text": "ok" }] },
+                                    "finishReason": "STOP"
+                                  }]
+                                }
+                                """)));
+
+        DialogToolCatalog catalog = new DialogToolCatalog();
+        List<LlmToolDefinition> tools = catalog.resolve(List.of("noop", "send_message"));
+
+        router.complete(new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "google:gemini-4-hydrogen",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.LOW,
+                tools,
+                List.of(new PromptBlock("System", true)),
+                List.of(
+                        LlmMessage.userText("Turn 0"),
+                        new LlmMessage(
+                                LlmMessage.Role.ASSISTANT,
+                                List.of(
+                                        new LlmContentPart.ToolUsePart("c_synth", "send_message", Map.of("bubbles", List.of(Map.of("text", "hi"))), null, true),
+                                        new LlmContentPart.ToolUsePart("c_prod_nosig", "noop", Map.of(), null, false),
+                                        new LlmContentPart.ToolUsePart("c_synth_realsig", "noop", Map.of(), "real_sig_123", true)),
+                                false,
+                                null),
+                        new LlmMessage(
+                                LlmMessage.Role.TOOL_RESULT,
+                                List.of(
+                                        new LlmContentPart.ToolResultPart("c_synth", "send_message", "{\"status\":\"queued\"}", false),
+                                        new LlmContentPart.ToolResultPart("c_prod_nosig", "noop", "{\"status\":\"ok\"}", false),
+                                        new LlmContentPart.ToolResultPart("c_synth_realsig", "noop", "{\"status\":\"ok\"}", false)),
+                                false,
+                                null),
+                        LlmMessage.userText("Turn 1")),
+                512));
+
+        JsonNode reqBody = JSON_MAPPER.readTree(
+                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        JsonNode modelParts = reqBody.path("contents").get(1).path("parts");
+        assertThat(modelParts).hasSize(3);
+        assertThat(modelParts.get(0).path("thoughtSignature").asString())
+                .isEqualTo("skip_thought_signature_validator");
+        assertThat(modelParts.get(1).has("thoughtSignature")).isFalse();
+        assertThat(modelParts.get(2).path("thoughtSignature").asString()).isEqualTo("real_sig_123");
+    }
+
     private static LlmRequest basicRequest(String model, ReasoningEffort effort) {
         return new LlmRequest(
                 42L,

@@ -29,6 +29,7 @@ import tools.jackson.databind.json.JsonMapper;
 public final class GoogleGeminiLlmClient implements LlmClient {
 
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+    static final String SYNTHETIC_THOUGHT_SIGNATURE_SENTINEL = "skip_thought_signature_validator";
 
     private final HttpClient httpClient;
     private final JsonMapper jsonMapper;
@@ -202,8 +203,11 @@ public final class GoogleGeminiLlmClient implements LlmClient {
                         functionCall.put("args", tu.input());
                         Map<String, Object> p = new LinkedHashMap<>();
                         p.put("functionCall", functionCall);
-                        if (tu.thoughtSignature() != null && !tu.thoughtSignature().isBlank()) {
+                        // ADR 0014 §2: emit Gemini's validator bypass ONLY for synthetic replay/history tool calls without a real signature.
+                        if (tu.thoughtSignature() != null) {
                             p.put("thoughtSignature", tu.thoughtSignature());
+                        } else if (tu.synthetic()) {
+                            p.put("thoughtSignature", SYNTHETIC_THOUGHT_SIGNATURE_SENTINEL);
                         }
                         parts.add(p);
                     }
