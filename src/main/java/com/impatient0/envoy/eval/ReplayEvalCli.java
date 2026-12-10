@@ -23,8 +23,10 @@ import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.DateTimeException;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -62,6 +64,9 @@ public final class ReplayEvalCli {
             "--turns-per-window",
             "--session-gap-min",
             "--seed",
+            "--prompt-variant",
+            "--compare",
+            "--diff",
             "--format",
             "--out");
 
@@ -99,9 +104,30 @@ public final class ReplayEvalCli {
         }
 
         try {
-            ZoneId zoneId = ZoneId.of(parsed.timezone());
             // ADR 0003 §1: preserve LinkedHashMap insertion order matching LlmConfiguration.
             JsonMapper jsonMapper = JsonMapper.builder().build();
+
+            if (!parsed.diffPaths().isEmpty()) {
+                List<ReplayReport> reports = new ArrayList<>(parsed.diffPaths().size());
+                List<String> labels = new ArrayList<>(parsed.diffPaths().size());
+                for (Path p : parsed.diffPaths()) {
+                    if (!Files.exists(p) || !Files.isRegularFile(p)) {
+                        throw new IllegalArgumentException("ReplayReport JSON file not found: " + p.toAbsolutePath());
+                    }
+                    String raw = Files.readString(p, StandardCharsets.UTF_8);
+                    try {
+                        reports.add(jsonMapper.readValue(raw, ReplayReport.class));
+                    } catch (JacksonException ex) {
+                        throw new IllegalArgumentException(
+                                "Invalid ReplayReport JSON (" + p + "): " + ex.getOriginalMessage(), ex);
+                    }
+                    labels.add(p.getFileName() == null ? p.toString() : p.getFileName().toString());
+                }
+                writeComparisonOutput(parsed.format(), parsed.outPath(), reports, labels, jsonMapper, out);
+                return 0;
+            }
+
+            ZoneId zoneId = ZoneId.of(parsed.timezone());
 
             AppConfigLoader.LoadedAppConfig appConfig = AppConfigLoader.load(parsed.appConfigPath(), envLookup);
             PolicyLoader policyLoader = new PolicyLoader();
@@ -137,7 +163,10 @@ public final class ReplayEvalCli {
                     appConfig.runnerProperties(),
                     jsonMapper);
 
-            EvalConfig evalConfig = new EvalConfig(
+            PromptFormatVariant effectiveVariant = parsed.promptVariant() == null
+                    ? PromptFormatVariant.BASELINE
+                    : parsed.promptVariant();
+            EvalConfig baseEvalConfig = new EvalConfig(
                     zoneId,
                     parsed.windows(),
                     parsed.turnsPerWindow(),
@@ -150,22 +179,31 @@ public final class ReplayEvalCli {
                     parsed.dbPath().toString(),
                     parsed.envoyDbPath() == null ? null : parsed.envoyDbPath().toString(),
                     parsed.styleProfilePath() == null ? null : parsed.styleProfilePath().toString(),
-                    parsed.policiesPath().toString());
+                    parsed.policiesPath().toString(),
+                    effectiveVariant);
 
-            ReplayReport report = evaluator.evaluate(dataset, evalConfig);
+            if (!parsed.compareVariants().isEmpty()) {
+                List<ReplayReport> reports = new ArrayList<>(parsed.compareVariants().size());
+                List<String> labels = new ArrayList<>(parsed.compareVariants().size());
+                for (PromptFormatVariant variant : parsed.compareVariants()) {
+                    reports.add(evaluator.evaluate(dataset, baseEvalConfig.withPromptVariant(variant)));
+                    labels.add(variant.id());
+                }
+                writeComparisonOutput(parsed.format(), parsed.outPath(), reports, labels, jsonMapper, out);
+                return 0;
+            }
+
+            ReplayReport report = evaluator.evaluate(dataset, baseEvalConfig);
+            if (parsed.format() == OutputFormat.HTML) {
+                ReplayDiffHtmlRenderer.renderDirectory(
+                        parsed.outPath(), List.of(report), List.of(effectiveVariant.id()), jsonMapper);
+                return 0;
+            }
             String rendered = parsed.format() == OutputFormat.JSON
                     ? report.formatJson(jsonMapper) + System.lineSeparator()
                     : report.formatMarkdown();
 
-            if (parsed.outPath() != null) {
-                Path parent = parsed.outPath().toAbsolutePath().getParent();
-                if (parent != null) {
-                    Files.createDirectories(parent);
-                }
-                Files.writeString(parsed.outPath(), rendered, StandardCharsets.UTF_8);
-            } else {
-                out.print(rendered);
-            }
+            writeTextOutput(parsed.outPath(), rendered, out);
             return 0;
         } catch (PolicyValidationException
                 | LlmException
@@ -262,6 +300,9 @@ public final class ReplayEvalCli {
         int turnsPerWindow = DEFAULT_TURNS_PER_WINDOW;
         int sessionGapMin = DEFAULT_SESSION_GAP_MIN;
         long seed = DEFAULT_SEED;
+        PromptFormatVariant promptVariant = null;
+        List<PromptFormatVariant> compareVariants = new ArrayList<>();
+        List<Path> diffPaths = new ArrayList<>();
         OutputFormat format = OutputFormat.MARKDOWN;
         Path outPath = null;
         boolean dryRunPrompts = false;
@@ -329,14 +370,62 @@ public final class ReplayEvalCli {
                         throw new CliUsageException("Invalid --seed value: " + val);
                     }
                 }
+                case "--prompt-variant" -> {
+                    try {
+                        promptVariant = PromptFormatVariant.parse(requireNonBlank(flag, val));
+                    } catch (IllegalArgumentException ex) {
+                        throw new CliUsageException(ex.getMessage());
+                    }
+                }
+                case "--compare" -> {
+                    for (String part : requireNonBlank(flag, val).split(",")) {
+                        String trimmed = part.strip();
+                        if (trimmed.isEmpty()) {
+                            continue;
+                        }
+                        try {
+                            compareVariants.add(PromptFormatVariant.parse(trimmed));
+                        } catch (IllegalArgumentException ex) {
+                            throw new CliUsageException(ex.getMessage());
+                        }
+                    }
+                }
+                case "--diff" -> {
+                    for (String part : requireNonBlank(flag, val).split(",")) {
+                        String trimmed = part.strip();
+                        if (!trimmed.isEmpty()) {
+                            diffPaths.add(Path.of(trimmed));
+                        }
+                    }
+                }
                 case "--format" -> format = OutputFormat.parse(val);
                 case "--out" -> outPath = Path.of(requireNonBlank(flag, val));
                 default -> throw new CliUsageException("Unknown option: " + rawArg);
             }
         }
 
-        if (!help && dbPath == null) {
-            throw new CliUsageException("--db <path> is required");
+        if (!help) {
+            if (!diffPaths.isEmpty()) {
+                if (diffPaths.size() < 2) {
+                    throw new CliUsageException("--diff requires at least 2 ReplayReport JSON files");
+                }
+                if (!compareVariants.isEmpty() || promptVariant != null || dbPath != null) {
+                    throw new CliUsageException("--diff cannot be combined with --db, --prompt-variant, or --compare");
+                }
+            } else {
+                if (dbPath == null) {
+                    throw new CliUsageException("--db <path> is required");
+                }
+                if (promptVariant != null && !compareVariants.isEmpty()) {
+                    throw new CliUsageException("Cannot combine --prompt-variant with --compare");
+                }
+                if (!compareVariants.isEmpty() && compareVariants.size() < 2) {
+                    throw new CliUsageException("--compare requires at least 2 comma-separated variants");
+                }
+            }
+            if (format == OutputFormat.HTML && outPath == null) {
+                throw new CliUsageException("--format html requires --out <dir>");
+            }
         }
 
         return new ParsedArgs(
@@ -355,9 +444,43 @@ public final class ReplayEvalCli {
                 turnsPerWindow,
                 sessionGapMin,
                 seed,
+                promptVariant,
+                List.copyOf(compareVariants),
+                List.copyOf(diffPaths),
                 format,
                 outPath,
                 dryRunPrompts);
+    }
+
+    private static void writeComparisonOutput(
+            OutputFormat format,
+            Path outPath,
+            List<ReplayReport> reports,
+            List<String> labels,
+            JsonMapper jsonMapper,
+            PrintStream out)
+            throws IOException {
+        if (format == OutputFormat.HTML) {
+            ReplayDiffHtmlRenderer.renderDirectory(outPath, reports, labels, jsonMapper);
+            return;
+        }
+        ReplayDiffReport diff = ReplayDiffReport.compare(reports, labels);
+        String rendered = format == OutputFormat.JSON
+                ? diff.formatJson(jsonMapper) + System.lineSeparator()
+                : diff.formatMarkdown();
+        writeTextOutput(outPath, rendered, out);
+    }
+
+    private static void writeTextOutput(Path outPath, String rendered, PrintStream out) throws IOException {
+        if (outPath != null) {
+            Path parent = outPath.toAbsolutePath().getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            Files.writeString(outPath, rendered, StandardCharsets.UTF_8);
+        } else {
+            out.print(rendered);
+        }
     }
 
     private static String requireNonBlank(String flag, String val) throws CliUsageException {
@@ -390,9 +513,10 @@ public final class ReplayEvalCli {
     private static void printUsage(PrintStream stream) {
         stream.println("""
                 Usage: ReplayEvalCli --db <path> [options]
+                       ReplayEvalCli --diff <report1.json> --diff <report2.json> [options]
 
                 Options:
-                  --db <path>                               Path to read-only tg-cadence messages.db (required)
+                  --db <path>                               Path to read-only tg-cadence messages.db (required unless --diff)
                   --envoy-db <path>                         Optional read-only Envoy envoy.db (chat_settings, policy_overrides, media_artifacts, chat_style_profiles, chat_pragmatics_profiles, sticker_visual_cache)
                   --style-profile-json <path>               Optional Cadence v1.7/v1.8 JSON StyleProfile exported from tg-cadence
                   --policies <path>                         Path to policies.yaml (default: config/policies.yaml)
@@ -406,21 +530,27 @@ public final class ReplayEvalCli {
                   --turns-per-window <int>                  Turns per sampled window (default: 6)
                   --session-gap-min <int>                   Session gap threshold in minutes (default: 60)
                   --seed <long>                             Deterministic RNG seed (default: 42)
-                  --format <markdown|json>                  Output format (default: markdown)
-                  --out <path>                              Optional output file path (defaults to stdout)
+                  --prompt-variant <id>                     Isolated prompt-format variant (baseline|v1_clean|v2_b2_tool_excerpts|v3_b3_compact_echo|v4_b3_multiturn_tools)
+                  --compare <v1,v2,...>                     Run multiple prompt variants on identical windows and produce an A/B comparison
+                  --diff <report.json>                      Offline A/B diff across 2+ saved ReplayReport JSON files (repeatable or comma-separated)
+                  --format <markdown|json|html>             Output format (default: markdown; html requires --out <dir>)
+                  --out <path>                              Output file path (or output directory for --format html)
                   --dry-run-prompts                         Build Block 1-4 prompts and window plan without LLM calls
                   -h, --help                                Show this help message""");
     }
 
     private enum OutputFormat {
         MARKDOWN,
-        JSON;
+        JSON,
+        HTML;
 
         static OutputFormat parse(String raw) throws CliUsageException {
             return switch (raw.strip().toLowerCase(Locale.ROOT)) {
                 case "markdown", "md" -> MARKDOWN;
                 case "json" -> JSON;
-                default -> throw new CliUsageException("Invalid --format value (expected markdown|json): " + raw);
+                case "html" -> HTML;
+                default -> throw new CliUsageException(
+                        "Invalid --format value (expected markdown|json|html): " + raw);
             };
         }
     }
@@ -441,6 +571,9 @@ public final class ReplayEvalCli {
             int turnsPerWindow,
             int sessionGapMin,
             long seed,
+            PromptFormatVariant promptVariant,
+            List<PromptFormatVariant> compareVariants,
+            List<Path> diffPaths,
             OutputFormat format,
             Path outPath,
             boolean dryRunPrompts) {}
