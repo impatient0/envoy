@@ -1234,6 +1234,94 @@ class LlmWireAdaptersWireMockTest {
     }
 
     @Test
+    void openRouterUsageDeduplicatesOverlappingGeminiCacheWriteAndReadWhilePreservingDisjointWrites() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-or-gem-overlap",
+                                  "model": "google/gemini-2.5-flash",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": "ok" },
+                                    "finish_reason": "stop"
+                                  }],
+                                  "usage": {
+                                    "prompt_tokens": 2526,
+                                    "completion_tokens": 14,
+                                    "prompt_tokens_details": {
+                                      "cache_write_tokens": 1910,
+                                      "cached_tokens": 1910
+                                    }
+                                  }
+                                }
+                                """)));
+
+        LlmResponse overlap = router.complete(sampleRequest("google/gemini-2.5-flash", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE));
+        assertThat(overlap.usage().cacheCreationInputTokens()).isEqualTo(1910);
+        assertThat(overlap.usage().cacheReadInputTokens()).isZero();
+        assertThat(overlap.usage().inputTokens()).isEqualTo(616);
+        assertThat(overlap.usage().totalInputTokens()).isEqualTo(2526);
+
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-or-disjoint",
+                                  "model": "anthropic/claude-sonnet-4",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": "ok" },
+                                    "finish_reason": "stop"
+                                  }],
+                                  "usage": {
+                                    "prompt_tokens": 2526,
+                                    "completion_tokens": 14,
+                                    "prompt_tokens_details": {
+                                      "cache_write_tokens": 300,
+                                      "cached_tokens": 1610
+                                    }
+                                  }
+                                }
+                                """)));
+
+        LlmResponse disjoint = router.complete(sampleRequest("anthropic/claude-sonnet-4", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE));
+        assertThat(disjoint.usage().cacheCreationInputTokens()).isEqualTo(300);
+        assertThat(disjoint.usage().cacheReadInputTokens()).isEqualTo(1610);
+        assertThat(disjoint.usage().inputTokens()).isEqualTo(616);
+        assertThat(disjoint.usage().totalInputTokens()).isEqualTo(2526);
+
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-or-top-level",
+                                  "model": "anthropic/claude-sonnet-4",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": "ok" },
+                                    "finish_reason": "stop"
+                                  }],
+                                  "usage": {
+                                    "prompt_tokens": 200,
+                                    "completion_tokens": 14,
+                                    "cache_creation_input_tokens": 150,
+                                    "cache_read_input_tokens": 1100
+                                  }
+                                }
+                                """)));
+
+        LlmResponse topLevelPreserved = router.complete(sampleRequest("anthropic/claude-sonnet-4", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE));
+        assertThat(topLevelPreserved.usage().cacheCreationInputTokens()).isEqualTo(150);
+        assertThat(topLevelPreserved.usage().cacheReadInputTokens()).isEqualTo(1100);
+        assertThat(topLevelPreserved.usage().inputTokens()).isZero();
+        assertThat(topLevelPreserved.usage().totalInputTokens()).isEqualTo(1250);
+    }
+
+    @Test
     void openAiAndAnthropicTruncateErrorBodiesAt1200Chars() {
         String longBody = "X".repeat(1500);
         wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
