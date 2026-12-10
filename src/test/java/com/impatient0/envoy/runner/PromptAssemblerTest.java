@@ -15,6 +15,7 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.state.CuratedEmojiEntry;
+import com.impatient0.envoy.state.CuratedReactionEntry;
 import com.impatient0.envoy.state.CuratedStyleExcerpt;
 import com.impatient0.envoy.state.CuratedStyleProfile;
 import com.impatient0.envoy.state.Directive;
@@ -670,5 +671,163 @@ class PromptAssemblerTest {
                 .doesNotContain("Cache flame summary that must not duplicate")
                 .contains("[#12 11-28 08:53] peer: [media: sticker 😂]");
         assertThat(chunk.substring(chunk.indexOf("[#12"))).doesNotContain("[visual_summary:");
+    }
+
+    @Test
+    void buildBlock2ResolvedRendersReactionPragmaticsRetiresBareTopReactionsCleanlyAndOrdersReactionSlot() {
+        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+                .resolve(101L, List.of("friend"));
+        CuratedStyleProfile curatedStyle = new CuratedStyleProfile(
+                List.of("Reacts quickly with fire or thumbs up"),
+                List.of(
+                        new CuratedStyleExcerpt(
+                                "s_concise",
+                                "concise_or_reaction",
+                                null,
+                                List.of(
+                                        new StyleCandidateMessage(100L, "peer", 1_764_310_000L, "bet", null, null, null, List.of()),
+                                        new StyleCandidateMessage(101L, "owner", 1_764_310_005L, "bet", null, null, null, List.of()))),
+                        new CuratedStyleExcerpt(
+                                "s_reaction",
+                                "reaction",
+                                null,
+                                List.of(
+                                        new StyleCandidateMessage(
+                                                102L,
+                                                "peer",
+                                                1_764_310_010L,
+                                                "booked the ramen place",
+                                                null,
+                                                null,
+                                                null,
+                                                List.of(new MessageReaction("🔥", 1, true))))),
+                        new CuratedStyleExcerpt(
+                                "s_quote",
+                                "quote_reply",
+                                null,
+                                List.of(
+                                        new StyleCandidateMessage(103L, "peer", 1_764_310_020L, "where?", null, null, null, List.of()),
+                                        new StyleCandidateMessage(104L, "owner", 1_764_310_025L, "downtown", 103L, null, null, List.of())))),
+                List.of("✨"),
+                List.of("👍", "🔥"));
+        ResolvedStyleProfile resolvedStyle = ResolvedStyleProfile.fromCurated(
+                30,
+                new StyleMetrics(2.0, 20, 0.5, 0.1, 0.15, 0.1, 0.2),
+                curatedStyle);
+
+        // 1. V10 curated reactions + send_reaction active -> renders Reaction pragmatics:, retires bare Top reactions:,
+        // and places [reaction] slot after [quote_reply] and before [concise_or_reaction].
+        ResolvedPragmaticsProfile withReactions = new ResolvedPragmaticsProfile(
+                List.of(),
+                List.of(new CuratedEmojiEntry("✨", 9, "Ironic hype")),
+                List.of(new CuratedReactionEntry("🔥", 6, "Genuine hype on good news or plans")),
+                true);
+        PromptAssembler.AssembledBlock rendered = assembler.buildBlock2ResolvedWithSpans(
+                101L,
+                "Alice",
+                "alice",
+                policy,
+                resolvedStyle,
+                withReactions,
+                true,
+                null,
+                List.of(),
+                null,
+                List.of("read_chat", "send_message", "send_reaction"));
+        assertThat(rendered.text())
+                .doesNotContain("Top reactions:")
+                .contains("Reaction pragmatics:\n- 🔥: Genuine hype on good news or plans")
+                .contains("- Exchange:\n  [#102] peer: booked the ramen place [reactions: 🔥]");
+        int quoteIdx = rendered.text().indexOf("[quote_reply]");
+        int reactionIdx = rendered.text().indexOf("[reaction]");
+        int conciseIdx = rendered.text().indexOf("[concise_or_reaction]");
+        assertThat(quoteIdx).isPositive();
+        assertThat(reactionIdx).isGreaterThan(quoteIdx);
+        assertThat(conciseIdx).isGreaterThan(reactionIdx);
+        assertThat(rendered.spans()).anySatisfy(span -> {
+            assertThat(span.sourceId()).isEqualTo("runtime:pragmatics_profile_curated");
+            assertThat(span.text()).contains("Reaction pragmatics:\n- 🔥: Genuine hype on good news or plans");
+        });
+
+        // 2. Without send_reaction tool -> omits Reaction pragmatics: AND Top reactions:.
+        String withoutReactionTool = assembler.buildBlock2Resolved(
+                101L,
+                "Alice",
+                "alice",
+                policy,
+                resolvedStyle,
+                withReactions,
+                true,
+                null,
+                List.of(),
+                List.of("read_chat", "send_message"));
+        assertThat(withoutReactionTool)
+                .doesNotContain("Top reactions:")
+                .doesNotContain("Reaction pragmatics:");
+
+        // 3. Un-migrated V9 row (reactionsCurated = false, reactions = []) -> retains bare Top reactions:
+        // even when pragmatics curation is active and style is curated.
+        ResolvedPragmaticsProfile legacyV9 = new ResolvedPragmaticsProfile(
+                List.of(),
+                List.of(new CuratedEmojiEntry("✨", 9, "Ironic hype")),
+                List.of(),
+                false);
+        String v9Retained = assembler.buildBlock2Resolved(
+                101L,
+                "Alice",
+                "alice",
+                policy,
+                resolvedStyle,
+                legacyV9,
+                true,
+                null,
+                List.of(),
+                List.of("read_chat", "send_message", "send_reaction"));
+        assertThat(v9Retained)
+                .contains("Top reactions: 👍 🔥")
+                .doesNotContain("Reaction pragmatics:");
+
+        // 4. Curated-empty V10 row (reactions_json = "[]", reactionsCurated = true, pragmaticsCurationActive = true)
+        // -> retires bare Top reactions: cleanly without emitting an empty Reaction pragmatics: header.
+        ResolvedPragmaticsProfile curatedEmptyReactions = new ResolvedPragmaticsProfile(
+                List.of(), List.of(), List.of(), true);
+        String curatedEmptyBlock2 = assembler.buildBlock2Resolved(
+                101L,
+                "Alice",
+                "alice",
+                policy,
+                resolvedStyle,
+                curatedEmptyReactions,
+                true,
+                null,
+                List.of(),
+                List.of("read_chat", "send_message", "send_reaction"));
+        assertThat(curatedEmptyBlock2)
+                .doesNotContain("Top reactions:")
+                .doesNotContain("Reaction pragmatics:");
+
+        // 5. Mechanical fallback + curated reactions -> retires bare Top reactions: in favor of Reaction pragmatics:.
+        ResolvedStyleProfile mechanical = new ResolvedStyleProfile(
+                false,
+                25,
+                new StyleMetrics(1.8, 16, 0.7, 0.1, 0.1, 0.05, 0.2),
+                List.of(),
+                List.of("👍", "🔥"),
+                List.of(),
+                List.of());
+        String mechanicalWithReactions = assembler.buildBlock2Resolved(
+                101L,
+                "Alice",
+                "alice",
+                policy,
+                mechanical,
+                withReactions,
+                true,
+                null,
+                List.of(),
+                List.of("read_chat", "send_message", "send_reaction"));
+        assertThat(mechanicalWithReactions)
+                .doesNotContain("Top reactions:")
+                .contains("Reaction pragmatics:\n- 🔥: Genuine hype on good news or plans");
     }
 }

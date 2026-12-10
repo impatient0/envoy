@@ -159,6 +159,8 @@ public final class PolicyOverrideSchema {
                 "Maximum enabled curated stickers rendered inline in Block 2 per chat (1..30).");
         register(defaults, "style_curator.max_emojis_per_chat", FieldType.INTEGER,
                 "Maximum curated emoji pragmatics notes rendered inline in Block 2 per chat (1..20).");
+        register(defaults, "style_curator.max_reactions_per_chat", FieldType.INTEGER,
+                "Maximum curated reaction pragmatics notes rendered inline in Block 2 per chat (1..20).");
         register(defaults, "recent_in_chat_window", FieldType.DURATION,
                 "Window after last activity during which the peer is still considered recently in-chat.");
         register(defaults, "style_sample_turns", FieldType.INTEGER,

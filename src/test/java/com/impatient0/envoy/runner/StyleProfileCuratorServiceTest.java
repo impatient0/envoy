@@ -437,7 +437,8 @@ class StyleProfileCuratorServiceTest {
                 .contains("self-contained peer context")
                 .contains("reply_to_msg_id")
                 .contains("distinct conversations, topics, and time periods")
-                .contains("dedicated sticker & emoji pragmatics pass")
+                .contains("1–2 `reaction` slot examples")
+                .contains("dedicated sticker, emoji & reaction pragmatics pass")
                 .contains("do NOT restate numeric percentages")
                 .contains("Toolpack: `personal`")
                 .contains("Available outbound capabilities:")
@@ -1110,6 +1111,108 @@ class StyleProfileCuratorServiceTest {
         assertThat(curated.excerpts().getFirst().messages())
                 .extracting(StyleCandidateMessage::msgId)
                 .containsExactly(101L, 102L);
+    }
+
+    @Test
+    void validateAndReconstructSupportsPureReactionOnlyExcerptsDeduplicationAndManualTrimming() throws Exception {
+        StyleProfile raw = new StyleProfile(
+                20,
+                502L,
+                List.of(),
+                List.of("🔥", "👍"),
+                new StyleMetrics(1.6, 14, 0.9, 0.05, 0.05, 0.0, 0.4),
+                List.of(
+                        new StyleCandidateSnippet(
+                                "r1",
+                                "reaction",
+                                List.of(
+                                        new StyleCandidateMessage(501L, "peer", 1_764_320_000L, "landed the interview", null, null, null, List.of()),
+                                        new StyleCandidateMessage(502L, "peer", 1_764_320_005L, "it's next Tuesday", null, null, null, List.of(new MessageReaction("🔥", 1, true))))),
+                        new StyleCandidateSnippet(
+                                "r1_dup",
+                                "reaction",
+                                List.of(
+                                        new StyleCandidateMessage(502L, "peer", 1_764_320_005L, "it's next Tuesday", null, null, null, List.of(new MessageReaction("🔥", 1, true))))),
+                        new StyleCandidateSnippet(
+                                "r_unchosen",
+                                "reaction",
+                                List.of(
+                                        new StyleCandidateMessage(503L, "peer", 1_764_320_010L, "peer reacted only", null, null, null, List.of(new MessageReaction("👍", 1, false)))))));
+
+        String llmJson = """
+                {
+                  "pragmatic_notes": ["reacts silently with 🔥 on wins"],
+                  "excerpts": [
+                    { "snippet_id": "r1", "msg_ids": [501, 502], "slot": "reaction", "why": "pure reaction", "preview": "x" },
+                    { "snippet_id": "r1_dup", "msg_ids": [502], "slot": "reaction", "why": "duplicate target", "preview": "x" },
+                    { "snippet_id": "r_unchosen", "msg_ids": [503], "slot": "reaction", "why": "not chosen by owner", "preview": "x" }
+                  ]
+                }
+                """;
+
+        // Without send_reaction: pure reaction-only excerpts are rejected.
+        assertThat(StyleProfileCuratorService.validateAndReconstruct(
+                        llmJson, raw, 8, java.util.Set.of("read_chat", "send_message"), JSON_MAPPER))
+                .isEmpty();
+
+        // With send_reaction: accepts r1, deduplicates r1_dup on target msg_id=502, rejects r_unchosen.
+        CuratedStyleProfile curated = StyleProfileCuratorService
+                .validateAndReconstruct(
+                        llmJson, raw, 8, java.util.Set.of("read_chat", "send_message", "send_reaction"), JSON_MAPPER)
+                .orElseThrow();
+        assertThat(curated.excerpts()).hasSize(1);
+        assertThat(curated.excerpts().getFirst().snippetId()).isEqualTo("r1");
+        assertThat(curated.excerpts().getFirst().slot()).isEqualTo("reaction");
+        assertThat(curated.excerpts().getFirst().messages())
+                .extracting(StyleCandidateMessage::msgId)
+                .containsExactly(501L, 502L);
+
+        // Kind fallback normalization: kind="reaction" -> slot="reaction" when LLM emits unknown slot.
+        String unknownSlotJson = """
+                {
+                  "pragmatic_notes": ["reacts silently"],
+                  "excerpts": [
+                    { "snippet_id": "r1", "msg_ids": [501, 502], "slot": "unknown_slot", "why": "test", "preview": "x" }
+                  ]
+                }
+                """;
+        CuratedStyleProfile normalized = StyleProfileCuratorService
+                .validateAndReconstruct(
+                        unknownSlotJson, raw, 8, java.util.Set.of("send_reaction"), JSON_MAPPER)
+                .orElseThrow();
+        assertThat(normalized.excerpts().getFirst().slot()).isEqualTo("reaction");
+
+        // Manual trimming: retaining chosen-reaction peer message [502] succeeds; trimming to [501] (no owner, no chosen reaction) fails.
+        long chatId = 7099L;
+        repo.saveReady(
+                chatId,
+                JSON_MAPPER.writeValueAsString(curated),
+                null,
+                20,
+                502L,
+                "curator-model",
+                clock.instant(),
+                clock.instant());
+        StyleProfileCuratorService curator = new StyleProfileCuratorService(
+                repo, new StubRoClient(raw, new AtomicInteger()), llmRouter, catalogProvider, sessionStore, JSON_MAPPER, clock);
+
+        assertThatThrownBy(() -> curator.updatePersistedProfile(
+                        chatId,
+                        null,
+                        List.of(new StyleProfileCuratorService.ExcerptSelection("r1", List.of(501L))),
+                        null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("must retain at least 1 owner message");
+
+        ChatStyleProfile trimmed = curator.updatePersistedProfile(
+                chatId,
+                null,
+                List.of(new StyleProfileCuratorService.ExcerptSelection("r1", List.of(502L))),
+                null);
+        CuratedStyleProfile persistedAfterTrim = JSON_MAPPER.readValue(trimmed.curatedJson(), CuratedStyleProfile.class);
+        assertThat(persistedAfterTrim.excerpts().getFirst().messages())
+                .extracting(StyleCandidateMessage::msgId)
+                .containsExactly(502L);
     }
 
     private static StyleProfile sampleRawProfile(int sampleTurns, long latestOwnerMsgId) {

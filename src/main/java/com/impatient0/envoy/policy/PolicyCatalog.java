@@ -807,8 +807,8 @@ public record PolicyCatalog(
         }
 
         /**
-         * Global async LLM Style Curator & Sticker/Emoji Pragmatics configuration under
-         * {@code defaults.style_curator} (ADR 0012 §3.2, ADR 0013 §3).
+         * Global async LLM Style Curator & Sticker/Emoji/Reaction Pragmatics configuration under
+         * {@code defaults.style_curator} (ADR 0012 §3.2, ADR 0013 §3, ADR 0015 §3.1).
          * Empty {@code model} disables curation fail-closed; {@code "same"} inherits the contact's resolved primary model.
          */
         public record StyleCurator(
@@ -823,7 +823,8 @@ public record PolicyCatalog(
                 int maxExchangeTurns,
                 boolean pragmaticsEnabled,
                 int maxStickersPerChat,
-                int maxEmojisPerChat) {
+                int maxEmojisPerChat,
+                int maxReactionsPerChat) {
 
             public static final ReasoningEffort DEFAULT_REASONING_EFFORT = ReasoningEffort.LOW;
             public static final int DEFAULT_MAX_CANDIDATE_SNIPPETS = 40;
@@ -837,6 +838,7 @@ public record PolicyCatalog(
             public static final boolean DEFAULT_PRAGMATICS_ENABLED = true;
             public static final int DEFAULT_MAX_STICKERS_PER_CHAT = 12;
             public static final int DEFAULT_MAX_EMOJIS_PER_CHAT = 8;
+            public static final int DEFAULT_MAX_REACTIONS_PER_CHAT = 8;
 
             public StyleCurator {
                 model = model == null ? "" : model.trim();
@@ -880,6 +882,11 @@ public record PolicyCatalog(
                     throw new PolicyValidationException(
                             "defaults.style_curator.max_emojis_per_chat must be in [1, 20]");
                 }
+                // ADR 0015 §3.1: enforce reaction pragmatics cap.
+                if (maxReactionsPerChat < 1 || maxReactionsPerChat > 20) {
+                    throw new PolicyValidationException(
+                            "defaults.style_curator.max_reactions_per_chat must be in [1, 20]");
+                }
             }
 
             public StyleCurator(
@@ -903,7 +910,37 @@ public record PolicyCatalog(
                         DEFAULT_MAX_EXCHANGE_TURNS,
                         DEFAULT_PRAGMATICS_ENABLED,
                         DEFAULT_MAX_STICKERS_PER_CHAT,
-                        DEFAULT_MAX_EMOJIS_PER_CHAT);
+                        DEFAULT_MAX_EMOJIS_PER_CHAT,
+                        DEFAULT_MAX_REACTIONS_PER_CHAT);
+            }
+
+            public StyleCurator(
+                    String model,
+                    ReasoningEffort reasoningEffort,
+                    int maxCandidateSnippets,
+                    Duration maxPromptGap,
+                    int targetExcerpts,
+                    int refreshMinNewTurns,
+                    Duration refreshInterval,
+                    String instructions,
+                    int maxExchangeTurns,
+                    boolean pragmaticsEnabled,
+                    int maxStickersPerChat,
+                    int maxEmojisPerChat) {
+                this(
+                        model,
+                        reasoningEffort,
+                        maxCandidateSnippets,
+                        maxPromptGap,
+                        targetExcerpts,
+                        refreshMinNewTurns,
+                        refreshInterval,
+                        instructions,
+                        maxExchangeTurns,
+                        pragmaticsEnabled,
+                        maxStickersPerChat,
+                        maxEmojisPerChat,
+                        DEFAULT_MAX_REACTIONS_PER_CHAT);
             }
 
             public int maxPromptGapSec() {
@@ -923,7 +960,8 @@ public record PolicyCatalog(
                         DEFAULT_MAX_EXCHANGE_TURNS,
                         DEFAULT_PRAGMATICS_ENABLED,
                         DEFAULT_MAX_STICKERS_PER_CHAT,
-                        DEFAULT_MAX_EMOJIS_PER_CHAT);
+                        DEFAULT_MAX_EMOJIS_PER_CHAT,
+                        DEFAULT_MAX_REACTIONS_PER_CHAT);
             }
         }
     }

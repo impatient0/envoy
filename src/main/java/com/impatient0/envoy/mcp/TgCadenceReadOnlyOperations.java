@@ -70,6 +70,28 @@ public interface TgCadenceReadOnlyOperations {
             Integer maxEmojis,
             Integer samplesPerItem,
             Integer contextMessagesBefore) {
+        return getStickerEmojiContext(
+                chatId,
+                lookbackDays,
+                maxStickers,
+                maxEmojis,
+                null,
+                samplesPerItem,
+                contextMessagesBefore);
+    }
+
+    /**
+     * Fetches Cadence Protocol {@code v1.9} {@code get_sticker_emoji_context} with optional sampling bounds
+     * including {@code max_reactions} ({@code 1..30}, ADR 0015 §1).
+     */
+    default StickerEmojiContextResponse getStickerEmojiContext(
+            long chatId,
+            Integer lookbackDays,
+            Integer maxStickers,
+            Integer maxEmojis,
+            Integer maxReactions,
+            Integer samplesPerItem,
+            Integer contextMessagesBefore) {
         return StickerEmojiContextResponse.empty(chatId);
     }
 

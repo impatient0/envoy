@@ -450,6 +450,9 @@ public final class PolicyLoader {
         int maxEmojisPerChat = sc.maxEmojisPerChat() != null
                 ? sc.maxEmojisPerChat()
                 : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_EMOJIS_PER_CHAT;
+        int maxReactionsPerChat = sc.maxReactionsPerChat() != null
+                ? sc.maxReactionsPerChat()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_REACTIONS_PER_CHAT;
         return new PolicyCatalog.Defaults.StyleCurator(
                 model,
                 reasoningEffort,
@@ -462,7 +465,8 @@ public final class PolicyLoader {
                 maxExchangeTurns,
                 pragmaticsEnabled,
                 maxStickersPerChat,
-                maxEmojisPerChat);
+                maxEmojisPerChat,
+                maxReactionsPerChat);
     }
 
     private Map<String, List<String>> buildToolpacks(Map<String, PoliciesConfigYaml.ToolpackYaml> rawToolpacks) {

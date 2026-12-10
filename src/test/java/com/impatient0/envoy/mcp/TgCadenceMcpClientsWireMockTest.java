@@ -811,6 +811,83 @@ class TgCadenceMcpClientsWireMockTest {
     }
 
     @Test
+    void getStickerEmojiContextDeserializesV19ReactionsAndValidatesMaxReactions() throws Exception {
+        String roToken = "ro-secret-token";
+        stubMcpSession("/mcp/ro", roToken, "sess-ro-v19");
+        stubToolResult("/mcp/ro", roToken, "get_sticker_emoji_context", """
+                {
+                  "chat_id": 1002,
+                  "sample_size_sticker_msgs": 4,
+                  "sample_size_reaction_msgs": 14,
+                  "latest_owner_msg_id": 862714,
+                  "stickers": [],
+                  "emojis": [],
+                  "reactions": [
+                    {
+                      "emoji": "🔥",
+                      "owner_reaction_count": 6,
+                      "samples": [
+                        {
+                          "messages": [
+                            {
+                              "msg_id": 862714,
+                              "role": "peer",
+                              "timestamp": 1796679500,
+                              "text": "booked the ramen place for 8pm",
+                              "reactions": [
+                                { "emoji": "🔥", "count": 1, "chosen": true }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """, false);
+
+        TgCadenceMcpProperties props = new TgCadenceMcpProperties(
+                wireMock.baseUrl(), "ctrl", roToken, Duration.ofSeconds(5), Duration.ofSeconds(5));
+        try (TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(props, JSON_MAPPER)) {
+            StickerEmojiContextResponse resp = ro.getStickerEmojiContext(1002L, 180, 15, 10, 18, 3, 4);
+            assertThat(resp.chatId()).isEqualTo(1002L);
+            assertThat(resp.sampleSizeStickerMsgs()).isEqualTo(4);
+            assertThat(resp.sampleSizeReactionMsgs()).isEqualTo(14);
+            assertThat(resp.reactions()).hasSize(1);
+            var reaction = resp.reactions().getFirst();
+            assertThat(reaction.emoji()).isEqualTo("🔥");
+            assertThat(reaction.ownerReactionCount()).isEqualTo(6);
+            assertThat(reaction.samples()).hasSize(1);
+            assertThat(reaction.samples().getFirst().messages().getFirst().reactions())
+                    .singleElement()
+                    .satisfies(r -> {
+                        assertThat(r.emoji()).isEqualTo("🔥");
+                        assertThat(r.chosen()).isTrue();
+                    });
+
+            // v1.8 compatibility: missing sample_size_reaction_msgs & reactions defaults to 0 / [].
+            StickerEmojiContextResponse v18 = JSON_MAPPER.readValue("""
+                    {"chat_id": 1002, "sample_size_sticker_msgs": 2, "stickers": [], "emojis": []}
+                    """, StickerEmojiContextResponse.class);
+            assertThat(v18.sampleSizeReactionMsgs()).isZero();
+            assertThat(v18.reactions()).isEmpty();
+
+            assertThatThrownBy(() -> ro.getStickerEmojiContext(1002L, null, null, null, 0, null, null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("maxReactions");
+            assertThatThrownBy(() -> ro.getStickerEmojiContext(1002L, null, null, null, 31, null, null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("maxReactions");
+        }
+
+        wireMock.verify(postRequestedFor(urlEqualTo("/mcp/ro"))
+                .withHeader("Authorization", equalTo("Bearer " + roToken))
+                .withRequestBody(matchingJsonPath("$.params.name", equalTo("get_sticker_emoji_context")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.chat_id", equalTo("1002")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.max_reactions", equalTo("18"))));
+    }
+
+    @Test
     void getInboxStatusPassesOptInVolumeWindowDaysAndValidatesBounds() {
         String roToken = "ro-secret-token";
         stubMcpSession("/mcp/ro", roToken, "sess-ro-vol");

@@ -297,7 +297,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                                 }
                                 """)));
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .withRequestBody(containing("Envoy Sticker & Emoji Pragmatics Curator"))
+                .withRequestBody(containing("Envoy Sticker, Emoji & Reaction Pragmatics Curator"))
                 .willReturn(aResponse()
                         .withFixedDelay(80)
                         .withStatus(200)

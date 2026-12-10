@@ -7,6 +7,7 @@ import com.impatient0.envoy.llm.LlmRequest;
 import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.llm.PromptBlock;
+import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.StyleCandidateMessage;
 import com.impatient0.envoy.mcp.StyleCandidateSnippet;
 import com.impatient0.envoy.mcp.StyleMetrics;
@@ -70,6 +71,7 @@ public class StyleProfileCuratorService {
             "multi_bubble_reply",
             "owner_opener",
             "quote_reply",
+            "reaction",
             "concise_or_reaction");
 
     private static final List<CapabilitySpec> OUTBOUND_CAPABILITIES = List.of(
@@ -885,6 +887,9 @@ public class StyleProfileCuratorService {
         // ADR 0013 §2: deduplicate selected owner msg_ids across excerpts so overlapping multi-turn
         // candidates never emit duplicate owner turns in Block 2.
         Set<Long> seenOwnerMsgIds = new HashSet<>();
+        // ADR 0015 §3.2: deduplicate pure reaction-only excerpts by reacted target msg_id.
+        Set<Long> seenReactedTargetMsgIds = new HashSet<>();
+        boolean reactionToolAllowed = availableTools == null || availableTools.contains("send_reaction");
 
         for (CuratorLlmExcerpt candidate : candidates) {
             if (reconstructed.size() >= cap) {
@@ -926,6 +931,7 @@ public class StyleProfileCuratorService {
             // Reconstruct strictly in chronological rawSnippet order directly from raw connector rows.
             List<StyleCandidateMessage> verbatimMessages = new ArrayList<>();
             Set<Long> excerptOwnerMsgIds = new HashSet<>();
+            List<Long> excerptChosenReactionMsgIds = new ArrayList<>();
             boolean hasOwnerMessage = false;
             boolean hasActionableOwnerMessage = false;
             for (StyleCandidateMessage rawMsg : rawSnippet.messages()) {
@@ -942,9 +948,16 @@ public class StyleProfileCuratorService {
                             hasActionableOwnerMessage = true;
                         }
                     }
+                    if (hasOwnerChosenReaction(rawMsg)) {
+                        excerptChosenReactionMsgIds.add(rawMsg.msgId());
+                    }
                 }
             }
-            if (verbatimMessages.isEmpty() || !hasOwnerMessage || !hasActionableOwnerMessage) {
+            boolean validOwnerTurn = hasOwnerMessage && hasActionableOwnerMessage;
+            boolean hasFreshReactionTarget = reactionToolAllowed
+                    && excerptChosenReactionMsgIds.stream().anyMatch(id -> !seenReactedTargetMsgIds.contains(id));
+            boolean validReactionOnlyTurn = !hasOwnerMessage && hasFreshReactionTarget;
+            if (verbatimMessages.isEmpty() || (!validOwnerTurn && !validReactionOnlyTurn)) {
                 continue;
             }
 
@@ -955,6 +968,7 @@ public class StyleProfileCuratorService {
 
             seenSnippets.add(snippetId);
             seenOwnerMsgIds.addAll(excerptOwnerMsgIds);
+            seenReactedTargetMsgIds.addAll(excerptChosenReactionMsgIds);
             String why = (candidate.why() == null || candidate.why().isBlank()) ? null : candidate.why().strip();
             reconstructed.add(new CuratedStyleExcerpt(snippetId, slot, why, verbatimMessages));
         }
@@ -984,6 +998,18 @@ public class StyleProfileCuratorService {
             }
         }
         return true;
+    }
+
+    private static boolean hasOwnerChosenReaction(StyleCandidateMessage msg) {
+        if (msg == null || msg.reactions() == null || msg.reactions().isEmpty()) {
+            return false;
+        }
+        for (MessageReaction reaction : msg.reactions()) {
+            if (reaction != null && reaction.chosen()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isActionableOwnerMessage(StyleCandidateMessage msg, Set<String> availableTools) {
@@ -1046,17 +1072,21 @@ public class StyleProfileCuratorService {
 
             List<StyleCandidateMessage> verbatim = new ArrayList<>();
             boolean hasOwner = false;
+            boolean hasChosenReaction = false;
             for (StyleCandidateMessage persistedMsg : existing.messages()) {
                 if (persistedMsg != null && selectedMsgIds.contains(persistedMsg.msgId())) {
                     verbatim.add(persistedMsg);
                     if ("owner".equalsIgnoreCase(persistedMsg.role())) {
                         hasOwner = true;
                     }
+                    if (hasOwnerChosenReaction(persistedMsg)) {
+                        hasChosenReaction = true;
+                    }
                 }
             }
-            if (verbatim.isEmpty() || !hasOwner) {
+            if (verbatim.isEmpty() || (!hasOwner && !hasChosenReaction)) {
                 throw new IllegalArgumentException(
-                        "Excerpt '" + snippetId + "' must retain at least 1 owner message");
+                        "Excerpt '" + snippetId + "' must retain at least 1 owner message or chosen reaction");
             }
 
             reconstructed.add(new CuratedStyleExcerpt(
@@ -1131,6 +1161,7 @@ public class StyleProfileCuratorService {
         return switch (kind) {
             case "owner_initiated" -> "owner_opener";
             case "quote_reply" -> "quote_reply";
+            case "reaction" -> "reaction";
             case "reaction_or_short" -> "concise_or_reaction";
             default -> "multi_bubble_reply";
         };

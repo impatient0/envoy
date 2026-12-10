@@ -20,10 +20,12 @@ import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
 import com.impatient0.envoy.mcp.InboxStatusResponse;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
+import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse.ContextWindow;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse.EmojiContextEntry;
+import com.impatient0.envoy.mcp.StickerEmojiContextResponse.ReactionContextEntry;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse.StickerContextEntry;
 import com.impatient0.envoy.mcp.StyleCandidateMessage;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
@@ -42,6 +44,7 @@ import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
 import com.impatient0.envoy.state.CuratedEmojiEntry;
 import com.impatient0.envoy.state.CuratedPragmaticsProfile;
+import com.impatient0.envoy.state.CuratedReactionEntry;
 import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.StickerVisualCacheRepository;
@@ -666,7 +669,9 @@ class StickerEmojiPragmaticsServiceTest {
                 .orElseThrow()
                 .get(5, TimeUnit.SECONDS);
         assertThat(emptyRes.outcome()).isEqualTo(CurationOutcome.SKIPPED);
-        assertThat(service.resolvePragmaticsForBlock2(chatId)).isEmpty();
+        ResolvedPragmaticsProfile resolvedEmpty = service.resolvePragmaticsForBlock2(chatId).orElseThrow();
+        assertThat(resolvedEmpty.isEmpty()).isTrue();
+        assertThat(resolvedEmpty.reactionsCurated()).isTrue();
         assertThat(service.hasGroundedStickerCatalog(chatId)).isFalse();
         wireMock.verify(0, postRequestedFor(urlEqualTo("/v1/chat/completions")));
 
@@ -752,6 +757,259 @@ class StickerEmojiPragmaticsServiceTest {
                 .hasMessageContaining("when_to_use must not be blank");
     }
 
+    @Test
+    void curatesReactionOnlyChatStoresCombinedSampleCountAndValidatesStrictly() throws Exception {
+        long chatId = 9008L;
+        ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
+        ReactionContextEntry fireReaction = new ReactionContextEntry(
+                "🔥",
+                6,
+                List.of(new ContextWindow(List.of(
+                        new StyleCandidateMessage(
+                                862714L,
+                                "peer",
+                                1_796_679_500L,
+                                "booked the ramen place for 8pm",
+                                null,
+                                null,
+                                null,
+                                List.of(new MessageReaction("🔥", 1, true)))))));
+        ReactionContextEntry thumbsReaction = new ReactionContextEntry(
+                "👍",
+                4,
+                List.of(new ContextWindow(List.of(
+                        new StyleCandidateMessage(
+                                862720L,
+                                "peer",
+                                1_796_679_600L,
+                                "omw",
+                                null,
+                                null,
+                                null,
+                                List.of(new MessageReaction("👍", 1, true)))))));
+        StickerEmojiContextResponse reactionOnlyContext = new StickerEmojiContextResponse(
+                chatId,
+                3,
+                14,
+                862710L,
+                List.of(),
+                List.of(),
+                List.of(fireReaction, thumbsReaction));
+
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "p-react",
+                                  "model": "curator-teacher",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": "{\\"stickers\\":[],\\"emojis\\":[],\\"reactions\\":[{\\"emoji\\":\\"🔥\\",\\"when_to_use\\":\\"Genuine hype on dinner or travel plans\\"},{\\"emoji\\":\\"🦄\\",\\"when_to_use\\":\\"Hallucinated emoji\\"},{\\"emoji\\":\\"🔥\\",\\"when_to_use\\":\\"Duplicate\\"},{\\"emoji\\":\\"👍\\",\\"when_to_use\\":\\"Quick logistics ack\\"}]}"
+                                    },
+                                    "finish_reason": "stop"
+                                  }]
+                                }
+                                """)));
+
+        catalogRef.set(withStyleCurator(baseCatalog, "curator-teacher", true, 12, 8, 1));
+        AtomicInteger roCalls = new AtomicInteger();
+        StubRoClient roClient = new StubRoClient(reactionOnlyContext, roCalls);
+        StickerEmojiPragmaticsService service = new StickerEmojiPragmaticsService(
+                visualRepo,
+                pragmaticsRepo,
+                roClient,
+                null,
+                null,
+                null,
+                llmRouter,
+                catalogProvider,
+                sessionStore,
+                JSON_MAPPER,
+                clock);
+
+        PragmaticsCurationResult result = service
+                .maybeTriggerBackgroundCurationOnColdWake(chatId, friendPolicy)
+                .orElseThrow()
+                .get(5, TimeUnit.SECONDS);
+        assertThat(result.outcome()).isEqualTo(CurationOutcome.READY);
+        assertThat(roClient.lastMaxReactions()).isNull();
+
+        // Cap of 1 kept only 🔥 and discarded hallucinated 🦄, duplicate 🔥, and overflow 👍.
+        ChatPragmaticsProfile persisted = pragmaticsRepo.findByChatId(chatId).orElseThrow();
+        assertThat(persisted.sourceSampleMsgs()).isEqualTo(17); // 3 + 14
+        assertThat(persisted.stickersJson()).isEqualTo("[]");
+        assertThat(persisted.emojisJson()).isEqualTo("[]");
+        assertThat(persisted.reactionsJson()).contains("🔥").doesNotContain("🦄").doesNotContain("👍");
+
+        ResolvedPragmaticsProfile block2 = service.resolvePragmaticsForBlock2(chatId).orElseThrow();
+        assertThat(block2.reactionsCurated()).isTrue();
+        assertThat(block2.reactions())
+                .singleElement()
+                .satisfies(r -> {
+                    assertThat(r.emoji()).isEqualTo("🔥");
+                    assertThat(r.ownerReactionCount()).isEqualTo(6);
+                    assertThat(r.whenToUse()).isEqualTo("Genuine hype on dinner or travel plans");
+                });
+
+        // Verify Run 2 LLM prompt payload contained max_reactions, sample_size_reaction_msgs, and reactions[].
+        String llmBody = wireMock.findAll(postRequestedFor(urlEqualTo("/v1/chat/completions")))
+                .getFirst()
+                .getBodyAsString();
+        assertThat(llmBody)
+                .contains("max_reactions")
+                .contains("sample_size_reaction_msgs")
+                .contains("booked the ramen place for 8pm");
+    }
+
+    @Test
+    void passiveV9UpgradeDoesNotBurstRefreshOnColdWakeButBackfillsAfterIntervalBypassingMinTurns() throws Exception {
+        long chatId = 9009L;
+        ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
+        // Seed a V9 row (reactions_json = null) curated 1 day ago with source_sample_msgs = 20.
+        Instant oneDayAgo = clock.instant().minus(Duration.ofDays(1));
+        pragmaticsRepo.saveReady(
+                chatId,
+                "[]",
+                "[{\"emoji\":\"✨\",\"owner_send_count\":5,\"meaning_and_register\":\"ironic\"}]",
+                20,
+                862710L,
+                "curator-v9",
+                oneDayAgo,
+                oneDayAgo);
+
+        StickerEmojiContextResponse v19Context = new StickerEmojiContextResponse(
+                chatId,
+                5,
+                15, // sum = 20, deltaMsgs = 0 (< refresh_min_new_turns = 25), latest_owner_msg_id unchanged!
+                862710L,
+                List.of(),
+                List.of(new EmojiContextEntry("✨", 5, List.of(sampleWindow(862710L, null, "great ✨")))),
+                List.of(new ReactionContextEntry("🔥", 6, List.of(sampleWindow(862711L, null, "nice")))));
+
+        // 1. Even with max_stickers_per_chat = 20 (>15) and max_reactions_per_chat = 8 (<=10), max_reactions is NOT sent.
+        catalogRef.set(withStyleCurator(baseCatalog, "curator-teacher", true, 20, 8, 8));
+        AtomicInteger roCalls = new AtomicInteger();
+        StubRoClient roClient = new StubRoClient(v19Context, roCalls);
+        StickerEmojiPragmaticsService service = new StickerEmojiPragmaticsService(
+                visualRepo,
+                pragmaticsRepo,
+                roClient,
+                null,
+                null,
+                null,
+                llmRouter,
+                catalogProvider,
+                sessionStore,
+                JSON_MAPPER,
+                clock);
+
+        // Passive V9 upgrade: within 14d refresh_interval, cold wake must NOT trigger an upgrade burst.
+        assertThat(service.maybeTriggerBackgroundCurationOnColdWake(chatId, friendPolicy)).isEmpty();
+        assertThat(roCalls.get()).isZero();
+        // Block 2 reports reactionsCurated = false while reactions_json IS NULL.
+        assertThat(service.resolvePragmaticsForBlock2(chatId).orElseThrow().reactionsCurated()).isFalse();
+
+        // 2. Advance past 14d refresh_interval and raise max_reactions_per_chat = 16 (>10).
+        clock.advance(Duration.ofDays(14));
+        catalogRef.set(withStyleCurator(baseCatalog, "curator-teacher", true, 20, 8, 16));
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "p-backfill",
+                                  "model": "curator-teacher",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": "{\\"stickers\\":[],\\"emojis\\":[{\\"emoji\\":\\"✨\\",\\"meaning_and_register\\":\\"ironic\\"}],\\"reactions\\":[{\\"emoji\\":\\"🔥\\",\\"when_to_use\\":\\"Hype reaction\\"}]}"
+                                    },
+                                    "finish_reason": "stop"
+                                  }]
+                                }
+                                """)));
+
+        // Even though deltaMsgs = 0 < 25 and latest_owner_msg_id is unchanged, null reactions_json bypasses skip guard.
+        PragmaticsCurationResult backfill = service
+                .maybeTriggerBackgroundCurationOnColdWake(chatId, friendPolicy)
+                .orElseThrow()
+                .get(5, TimeUnit.SECONDS);
+        assertThat(backfill.outcome()).isEqualTo(CurationOutcome.READY);
+        assertThat(roClient.lastMaxReactions()).isEqualTo(16);
+
+        ChatPragmaticsProfile afterBackfill = pragmaticsRepo.findByChatId(chatId).orElseThrow();
+        assertThat(afterBackfill.reactionsJson()).contains("🔥").contains("Hype reaction");
+        assertThat(service.resolvePragmaticsForBlock2(chatId).orElseThrow().reactionsCurated()).isTrue();
+    }
+
+    @Test
+    void updatePersistedProfileEditsReactionHintsPreservesReactionsOnStickerToggleAndRejectsUnknown() {
+        long chatId = 9010L;
+        ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
+        StickerEmojiPragmaticsService service = new StickerEmojiPragmaticsService(
+                visualRepo,
+                pragmaticsRepo,
+                new StubRoClient(StickerEmojiContextResponse.empty(chatId), new AtomicInteger()),
+                null,
+                null,
+                null,
+                llmRouter,
+                catalogProvider,
+                sessionStore,
+                JSON_MAPPER,
+                clock);
+
+        Instant t0 = clock.instant();
+        pragmaticsRepo.saveReady(
+                chatId,
+                "[{\"sticker_id\":\"stk-1\",\"sticker_set_name\":\"cats\",\"sticker_emoji\":\"💀\",\"animated\":false,\"owner_send_count\":3,\"when_to_use\":\"deadpan\",\"tone\":\"dry\",\"disabled\":false}]",
+                "[]",
+                "[{\"emoji\":\"🔥\",\"owner_reaction_count\":5,\"when_to_use\":\"old trigger\"}]",
+                10,
+                500L,
+                "curator-model",
+                t0,
+                t0);
+
+        sessionStore.put(dummySession(chatId, friendPolicy));
+        ChatPragmaticsProfile edited = service.updatePersistedProfile(
+                chatId,
+                null,
+                null,
+                List.of(new StickerEmojiPragmaticsService.ReactionHintUpdate("🔥", "Sincere hype for plans")),
+                null);
+        assertThat(edited.pinned()).isTrue();
+        assertThat(sessionStore.peek(chatId)).isEmpty();
+        assertThat(service.resolvePragmaticsForBlock2(chatId).orElseThrow().reactions())
+                .containsExactly(new CuratedReactionEntry("🔥", 5, "Sincere hype for plans"));
+
+        // setStickerDisabled must preserve reactions_json losslessly.
+        ChatPragmaticsProfile toggled = service.setStickerDisabled(chatId, "stk-1", true);
+        assertThat(toggled.reactionsJson()).contains("Sincere hype for plans");
+
+        // Fail-closed rejections.
+        assertThatThrownBy(() -> service.updatePersistedProfile(
+                        chatId,
+                        null,
+                        null,
+                        List.of(new StickerEmojiPragmaticsService.ReactionHintUpdate("🥳", "unknown")),
+                        null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Unknown reaction emoji");
+        assertThatThrownBy(() -> service.updatePersistedProfile(
+                        chatId,
+                        null,
+                        null,
+                        List.of(new StickerEmojiPragmaticsService.ReactionHintUpdate("🔥", "   ")),
+                        null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("when_to_use must not be blank");
+    }
+
     private static StickerContextEntry stickerEntry(
             String id, String setName, String emoji, boolean animated, int count, long sampleMsgId) {
         return new StickerContextEntry(
@@ -784,6 +1042,16 @@ class StickerEmojiPragmaticsServiceTest {
             boolean pragmaticsEnabled,
             int maxStickersPerChat,
             int maxEmojisPerChat) {
+        return withStyleCurator(source, model, pragmaticsEnabled, maxStickersPerChat, maxEmojisPerChat, 8);
+    }
+
+    private static PolicyCatalog withStyleCurator(
+            PolicyCatalog source,
+            String model,
+            boolean pragmaticsEnabled,
+            int maxStickersPerChat,
+            int maxEmojisPerChat,
+            int maxReactionsPerChat) {
         PolicyCatalog.Defaults.StyleCurator next = new PolicyCatalog.Defaults.StyleCurator(
                 model,
                 ReasoningEffort.LOW,
@@ -796,7 +1064,8 @@ class StickerEmojiPragmaticsServiceTest {
                 6,
                 pragmaticsEnabled,
                 maxStickersPerChat,
-                maxEmojisPerChat);
+                maxEmojisPerChat,
+                maxReactionsPerChat);
         return new PolicyCatalog(
                 source.defaults().withStyleCurator(next),
                 source.toolpacks(),
@@ -825,10 +1094,15 @@ class StickerEmojiPragmaticsServiceTest {
     private static final class StubRoClient implements TgCadenceReadOnlyOperations {
         private final StickerEmojiContextResponse response;
         private final AtomicInteger calls;
+        private volatile Integer lastMaxReactions;
 
         StubRoClient(StickerEmojiContextResponse response, AtomicInteger calls) {
             this.response = response;
             this.calls = calls;
+        }
+
+        Integer lastMaxReactions() {
+            return lastMaxReactions;
         }
 
         @Override
@@ -847,9 +1121,11 @@ class StickerEmojiPragmaticsServiceTest {
                 Integer lookbackDays,
                 Integer maxStickers,
                 Integer maxEmojis,
+                Integer maxReactions,
                 Integer samplesPerItem,
                 Integer contextMessagesBefore) {
             calls.incrementAndGet();
+            lastMaxReactions = maxReactions;
             return response;
         }
     }

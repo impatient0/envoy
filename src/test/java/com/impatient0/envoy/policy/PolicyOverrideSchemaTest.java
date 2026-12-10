@@ -232,7 +232,8 @@ class PolicyOverrideSchemaTest {
                 "style_curator.max_exchange_turns",
                 "style_curator.pragmatics_enabled",
                 "style_curator.max_stickers_per_chat",
-                "style_curator.max_emojis_per_chat");
+                "style_curator.max_emojis_per_chat",
+                "style_curator.max_reactions_per_chat");
 
         for (String field : styleCuratorFields) {
             assertThat(PolicyOverrideSchema.validateFieldPath(ScopeType.DEFAULTS, field).fieldPath())

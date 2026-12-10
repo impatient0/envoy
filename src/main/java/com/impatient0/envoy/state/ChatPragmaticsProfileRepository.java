@@ -20,7 +20,7 @@ public interface ChatPragmaticsProfileRepository {
     String STATUS_FAILED = "failed";
 
     @SqlQuery("""
-            SELECT chat_id, stickers_json, emojis_json, status,
+            SELECT chat_id, stickers_json, emojis_json, reactions_json, status,
                    source_sample_msgs, source_latest_msg_id,
                    curated_model, curated_at, pinned, updated_at
             FROM chat_pragmatics_profiles
@@ -29,7 +29,7 @@ public interface ChatPragmaticsProfileRepository {
     Optional<ChatPragmaticsProfile> findByChatId(@Bind("chatId") long chatId);
 
     @SqlQuery("""
-            SELECT chat_id, stickers_json, emojis_json, status,
+            SELECT chat_id, stickers_json, emojis_json, reactions_json, status,
                    source_sample_msgs, source_latest_msg_id,
                    curated_model, curated_at, pinned, updated_at
             FROM chat_pragmatics_profiles
@@ -39,17 +39,18 @@ public interface ChatPragmaticsProfileRepository {
 
     @SqlUpdate("""
             INSERT INTO chat_pragmatics_profiles (
-                chat_id, stickers_json, emojis_json, status,
+                chat_id, stickers_json, emojis_json, reactions_json, status,
                 source_sample_msgs, source_latest_msg_id,
                 curated_model, curated_at, pinned, updated_at
             ) VALUES (
-                :chatId, :stickersJson, :emojisJson, :status,
+                :chatId, :stickersJson, :emojisJson, :reactionsJson, :status,
                 :sourceSampleMsgs, :sourceLatestMsgId,
                 :curatedModel, :curatedAt, :pinned, :updatedAt
             )
             ON CONFLICT(chat_id) DO UPDATE SET
                 stickers_json = excluded.stickers_json,
                 emojis_json = excluded.emojis_json,
+                reactions_json = excluded.reactions_json,
                 status = excluded.status,
                 source_sample_msgs = excluded.source_sample_msgs,
                 source_latest_msg_id = excluded.source_latest_msg_id,
@@ -62,15 +63,15 @@ public interface ChatPragmaticsProfileRepository {
 
     /**
      * Marks a chat as {@code refreshing} while preserving any existing {@code stickers_json},
-     * {@code emojis_json}, and {@code pinned} fields (ADR 0013 §2).
+     * {@code emojis_json}, {@code reactions_json}, and {@code pinned} fields (ADR 0013 §2, ADR 0015 §2).
      */
     @SqlUpdate("""
             INSERT INTO chat_pragmatics_profiles (
-                chat_id, stickers_json, emojis_json, status,
+                chat_id, stickers_json, emojis_json, reactions_json, status,
                 source_sample_msgs, source_latest_msg_id,
                 curated_model, curated_at, pinned, updated_at
             ) VALUES (
-                :chatId, NULL, NULL, 'refreshing',
+                :chatId, NULL, NULL, NULL, 'refreshing',
                 0, NULL, NULL, NULL, 0, :now
             )
             ON CONFLICT(chat_id) DO UPDATE SET
@@ -84,17 +85,18 @@ public interface ChatPragmaticsProfileRepository {
      */
     @SqlUpdate("""
             INSERT INTO chat_pragmatics_profiles (
-                chat_id, stickers_json, emojis_json, status,
+                chat_id, stickers_json, emojis_json, reactions_json, status,
                 source_sample_msgs, source_latest_msg_id,
                 curated_model, curated_at, pinned, updated_at
             ) VALUES (
-                :chatId, :stickersJson, :emojisJson, 'ready',
+                :chatId, :stickersJson, :emojisJson, :reactionsJson, 'ready',
                 :sourceSampleMsgs, :sourceLatestMsgId,
                 :curatedModel, :curatedAt, 0, :now
             )
             ON CONFLICT(chat_id) DO UPDATE SET
                 stickers_json = excluded.stickers_json,
                 emojis_json = excluded.emojis_json,
+                reactions_json = excluded.reactions_json,
                 status = 'ready',
                 source_sample_msgs = excluded.source_sample_msgs,
                 source_latest_msg_id = excluded.source_latest_msg_id,
@@ -106,11 +108,33 @@ public interface ChatPragmaticsProfileRepository {
             @Bind("chatId") long chatId,
             @Bind("stickersJson") String stickersJson,
             @Bind("emojisJson") String emojisJson,
+            @Bind("reactionsJson") String reactionsJson,
             @Bind("sourceSampleMsgs") int sourceSampleMsgs,
             @Bind("sourceLatestMsgId") Long sourceLatestMsgId,
             @Bind("curatedModel") String curatedModel,
             @Bind("curatedAt") Instant curatedAt,
             @Bind("now") Instant now);
+
+    default void saveReady(
+            long chatId,
+            String stickersJson,
+            String emojisJson,
+            int sourceSampleMsgs,
+            Long sourceLatestMsgId,
+            String curatedModel,
+            Instant curatedAt,
+            Instant now) {
+        saveReady(
+                chatId,
+                stickersJson,
+                emojisJson,
+                null,
+                sourceSampleMsgs,
+                sourceLatestMsgId,
+                curatedModel,
+                curatedAt,
+                now);
+    }
 
     /**
      * Records {@code status = 'failed'} without overwriting any prior {@code ready} pragmatics profile
@@ -118,11 +142,11 @@ public interface ChatPragmaticsProfileRepository {
      */
     @SqlUpdate("""
             INSERT INTO chat_pragmatics_profiles (
-                chat_id, stickers_json, emojis_json, status,
+                chat_id, stickers_json, emojis_json, reactions_json, status,
                 source_sample_msgs, source_latest_msg_id,
                 curated_model, curated_at, pinned, updated_at
             ) VALUES (
-                :chatId, NULL, NULL, 'failed',
+                :chatId, NULL, NULL, NULL, 'failed',
                 0, NULL, NULL, NULL, 0, :now
             )
             ON CONFLICT(chat_id) DO UPDATE SET
@@ -133,14 +157,14 @@ public interface ChatPragmaticsProfileRepository {
 
     /**
      * Restores {@code status = 'ready'} when a background staleness check determines the LLM call
-     * should be skipped (fewer than {@code refresh_min_new_turns} new sticker/emoji messages).
+     * should be skipped (fewer than {@code refresh_min_new_turns} new sticker/emoji/reaction messages).
      */
     @SqlUpdate("""
             UPDATE chat_pragmatics_profiles
             SET status = 'ready',
                 updated_at = :now
             WHERE chat_id = :chatId
-              AND (stickers_json IS NOT NULL OR emojis_json IS NOT NULL)
+              AND (stickers_json IS NOT NULL OR emojis_json IS NOT NULL OR reactions_json IS NOT NULL)
               AND status = 'refreshing'
             """)
     int restoreReadyIfCurated(@Bind("chatId") long chatId, @Bind("now") Instant now);

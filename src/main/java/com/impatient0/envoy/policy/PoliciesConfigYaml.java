@@ -102,7 +102,8 @@ final class PoliciesConfigYaml {
             @JsonProperty("max_exchange_turns") Integer maxExchangeTurns,
             @JsonProperty("pragmatics_enabled") Boolean pragmaticsEnabled,
             @JsonProperty("max_stickers_per_chat") Integer maxStickersPerChat,
-            @JsonProperty("max_emojis_per_chat") Integer maxEmojisPerChat) {}
+            @JsonProperty("max_emojis_per_chat") Integer maxEmojisPerChat,
+            @JsonProperty("max_reactions_per_chat") Integer maxReactionsPerChat) {}
 
     record ToolpackYaml(@JsonProperty("tools") List<String> tools) {}
 

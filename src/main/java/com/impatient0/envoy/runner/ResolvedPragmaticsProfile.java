@@ -1,24 +1,34 @@
 package com.impatient0.envoy.runner;
 
 import com.impatient0.envoy.state.CuratedEmojiEntry;
+import com.impatient0.envoy.state.CuratedReactionEntry;
 import java.util.List;
 
 /**
  * Non-blocking Block 2 / runtime pragmatics view combining enabled per-chat curated stickers
- * enriched with cached global {@code visual_summary} descriptions and curated emoji register
- * notes (ADR 0013 §2–§3).
+ * enriched with cached global {@code visual_summary} descriptions, curated emoji register notes,
+ * and curated reaction pragmatics triggers (ADR 0013 §2–§3, ADR 0015 §2–§3).
  */
 public record ResolvedPragmaticsProfile(
         List<ResolvedSticker> stickers,
-        List<CuratedEmojiEntry> emojis) {
+        List<CuratedEmojiEntry> emojis,
+        List<CuratedReactionEntry> reactions,
+        boolean reactionsCurated) {
 
     public ResolvedPragmaticsProfile {
         stickers = stickers == null ? List.of() : List.copyOf(stickers);
         emojis = emojis == null ? List.of() : List.copyOf(emojis);
+        reactions = reactions == null ? List.of() : List.copyOf(reactions);
+    }
+
+    public ResolvedPragmaticsProfile(
+            List<ResolvedSticker> stickers,
+            List<CuratedEmojiEntry> emojis) {
+        this(stickers, emojis, List.of(), false);
     }
 
     public boolean isEmpty() {
-        return stickers.isEmpty() && emojis.isEmpty();
+        return stickers.isEmpty() && emojis.isEmpty() && reactions.isEmpty();
     }
 
     /**
