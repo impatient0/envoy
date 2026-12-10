@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
@@ -74,11 +75,57 @@ public class TgCadenceMediaClient {
         }
 
         String baseUrl = deriveBaseUrl(dialogMcpUrl, fallbackBaseUrl);
-        String url = baseUrl + "/media/dialog/" + msgId + (thumbOnly ? "?thumb_only=true" : "");
+        String endpointPath = "/media/dialog/" + msgId;
+        String url = baseUrl + endpointPath + (thumbOnly ? "?thumb_only=true" : "");
+        return executeDownload(url, dialogMcpToken.strip(), "msg_id=" + msgId, endpointPath);
+    }
 
+    /**
+     * Downloads a sticker or static preview thumbnail keyed by connector-opaque {@code sticker_id}
+     * via {@code GET /media/sticker/{sticker_id}} using a multi-chat {@code ro} or {@code control}
+     * Bearer token (Cadence Protocol {@code v1.8}, ADR 0013 §1.4).
+     */
+    public DownloadedMedia downloadSticker(
+            String roOrControlToken,
+            String stickerId,
+            boolean thumbOnly)
+            throws InterruptedException {
+        String validStickerId = validateStickerId(stickerId);
+        if (roOrControlToken == null || roOrControlToken.isBlank()) {
+            throw new MediaDownloadException(0, "missing_token", false, "roOrControlToken must not be blank");
+        }
+        String encodedStickerId = URLEncoder.encode(validStickerId, StandardCharsets.UTF_8)
+                .replace("+", "%20");
+        String endpointPath = "/media/sticker/" + encodedStickerId;
+        String url = fallbackBaseUrl + endpointPath + (thumbOnly ? "?thumb_only=true" : "");
+        return executeDownload(url, roOrControlToken.strip(), "sticker_id=" + validStickerId, endpointPath);
+    }
+
+    public static String validateStickerId(String stickerId) {
+        if (stickerId == null || stickerId.isBlank()) {
+            throw new IllegalArgumentException("stickerId must not be blank");
+        }
+        if (".".equals(stickerId) || "..".equals(stickerId) || stickerId.contains("..")) {
+            throw new IllegalArgumentException("stickerId must not contain '..'");
+        }
+        for (int i = 0; i < stickerId.length(); i++) {
+            char ch = stickerId.charAt(i);
+            if (ch == '/' || ch == '\\' || Character.isWhitespace(ch) || Character.isISOControl(ch)) {
+                throw new IllegalArgumentException("stickerId contains disallowed characters");
+            }
+        }
+        return stickerId;
+    }
+
+    private DownloadedMedia executeDownload(
+            String url,
+            String bearerToken,
+            String targetLabel,
+            String endpointPath)
+            throws InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(downloadTimeout)
-                .header("Authorization", "Bearer " + dialogMcpToken.strip())
+                .header("Authorization", "Bearer " + bearerToken)
                 .GET()
                 .build();
 
@@ -87,7 +134,11 @@ public class TgCadenceMediaClient {
             response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
         } catch (IOException ex) {
             throw new MediaDownloadException(
-                    0, "transport_error", false, "Failed to download media for msg_id=" + msgId + ": " + ex.getMessage(), ex);
+                    0,
+                    "transport_error",
+                    false,
+                    "Failed to download media for " + targetLabel + ": " + ex.getMessage(),
+                    ex);
         }
 
         try (InputStream bodyStream = response.body()) {
@@ -101,7 +152,7 @@ public class TgCadenceMediaClient {
                         status,
                         errCode,
                         oversized,
-                        "tg-cadence /media/dialog/" + msgId + " returned HTTP " + status + " (" + errCode + ")");
+                        "tg-cadence " + endpointPath + " returned HTTP " + status + " (" + errCode + ")");
             }
 
             HttpHeaders headers = response.headers();
@@ -114,7 +165,7 @@ public class TgCadenceMediaClient {
                         "Media Content-Length " + contentLength + " exceeds download byte cap " + maxBytes);
             }
 
-            byte[] bytes = readBounded(bodyStream, maxBytes, msgId);
+            byte[] bytes = readBounded(bodyStream, maxBytes, targetLabel);
             String mimeType = normalizeMimeType(headers.firstValue("Content-Type").orElse(null));
             String mediaType = headers.firstValue("X-Tg-Cadence-Media-Type")
                     .map(String::strip)
@@ -129,7 +180,11 @@ public class TgCadenceMediaClient {
             return new DownloadedMedia(bytes, mimeType, mediaType, fileName, isThumb);
         } catch (IOException ex) {
             throw new MediaDownloadException(
-                    0, "stream_read_error", false, "Failed reading media stream for msg_id=" + msgId + ": " + ex.getMessage(), ex);
+                    0,
+                    "stream_read_error",
+                    false,
+                    "Failed reading media stream for " + targetLabel + ": " + ex.getMessage(),
+                    ex);
         }
     }
 
@@ -166,7 +221,7 @@ public class TgCadenceMediaClient {
         }
     }
 
-    private static byte[] readBounded(InputStream in, long maxBytes, long msgId) throws IOException {
+    private static byte[] readBounded(InputStream in, long maxBytes, String targetLabel) throws IOException {
         if (in == null) {
             return new byte[0];
         }
@@ -185,7 +240,7 @@ public class TgCadenceMediaClient {
                         413,
                         "media_too_large",
                         true,
-                        "Media stream for msg_id=" + msgId + " exceeded download byte cap " + maxBytes);
+                        "Media stream for " + targetLabel + " exceeded download byte cap " + maxBytes);
             }
             out.write(buffer, 0, read);
         }

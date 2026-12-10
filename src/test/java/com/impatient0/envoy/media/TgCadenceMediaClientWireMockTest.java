@@ -89,6 +89,64 @@ class TgCadenceMediaClientWireMockTest {
     }
 
     @Test
+    void downloadsStickerStaticWebpAnimatedThumbAndRejectsInvalidIds() throws Exception {
+        byte[] webpBytes = new byte[] {'R', 'I', 'F', 'F', 1, 2, 3};
+        wireMock.stubFor(get(urlEqualTo("/media/sticker/stk-shiba-1"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "image/webp")
+                        .withHeader("X-Tg-Cadence-Media-Type", "sticker")
+                        .withHeader("X-Tg-Cadence-Thumb", "false")
+                        .withBody(webpBytes)));
+
+        TgCadenceMediaClient.DownloadedMedia staticSticker =
+                client.downloadSticker("ro-token-1", "stk-shiba-1", false);
+        assertThat(staticSticker.bytes()).isEqualTo(webpBytes);
+        assertThat(staticSticker.mimeType()).isEqualTo("image/webp");
+        assertThat(staticSticker.mediaType()).isEqualTo("sticker");
+        assertThat(staticSticker.isThumb()).isFalse();
+        wireMock.verify(getRequestedFor(urlEqualTo("/media/sticker/stk-shiba-1"))
+                .withHeader("Authorization", equalTo("Bearer ro-token-1")));
+
+        byte[] thumbJpeg = new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF};
+        wireMock.stubFor(get(urlEqualTo("/media/sticker/stk%3Acat%2B2?thumb_only=true"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "image/jpeg")
+                        .withHeader("X-Tg-Cadence-Media-Type", "sticker")
+                        .withHeader("X-Tg-Cadence-Thumb", "true")
+                        .withBody(thumbJpeg)));
+
+        TgCadenceMediaClient.DownloadedMedia animThumb =
+                client.downloadSticker("ctrl-token-2", "stk:cat+2", true);
+        assertThat(animThumb.bytes()).isEqualTo(thumbJpeg);
+        assertThat(animThumb.mimeType()).isEqualTo("image/jpeg");
+        assertThat(animThumb.mediaType()).isEqualTo("sticker");
+        assertThat(animThumb.isThumb()).isTrue();
+        wireMock.verify(getRequestedFor(urlEqualTo("/media/sticker/stk%3Acat%2B2?thumb_only=true"))
+                .withHeader("Authorization", equalTo("Bearer ctrl-token-2")));
+
+        wireMock.stubFor(get(urlEqualTo("/media/sticker/stk-missing?thumb_only=true"))
+                .willReturn(aResponse()
+                        .withStatus(404)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"error\":\"sticker_not_found\",\"detail\":\"missing\"}")));
+
+        assertThatThrownBy(() -> client.downloadSticker("ro-token-1", "stk-missing", true))
+                .isInstanceOf(TgCadenceMediaClient.MediaDownloadException.class)
+                .satisfies(ex -> {
+                    var dlEx = (TgCadenceMediaClient.MediaDownloadException) ex;
+                    assertThat(dlEx.statusCode()).isEqualTo(404);
+                    assertThat(dlEx.reason()).isEqualTo("sticker_not_found");
+                });
+
+        for (String invalid : new String[] {null, "", "   ", ".", "..", "a..b", "a/b", "a\\b", "a b", "a\nb"}) {
+            assertThatThrownBy(() -> client.downloadSticker("ro-token-1", invalid, true))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
     void enforcesStreamingByteCapAndSurfacesTgCadenceErrors() {
         byte[] oversized = new byte[2048];
         wireMock.stubFor(get(urlEqualTo("/media/dialog/99"))
