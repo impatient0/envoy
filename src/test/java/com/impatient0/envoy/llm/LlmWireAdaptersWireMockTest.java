@@ -109,8 +109,9 @@ class LlmWireAdaptersWireMockTest {
         assertThat(response.toolCalls()).hasSize(1);
         assertThat(response.toolCalls().getFirst().name()).isEqualTo("send_message");
         assertThat(response.toolCalls().getFirst().arguments().get("text")).isEqualTo(List.of("hey!", "all good"));
-        assertThat(response.usage().inputTokens()).isEqualTo(1200);
+        assertThat(response.usage().inputTokens()).isEqualTo(200);
         assertThat(response.usage().cacheCreationInputTokens()).isEqualTo(1000);
+        assertThat(response.usage().totalInputTokens()).isEqualTo(1200);
         assertThat(response.usage().costUsd()).isNull();
         assertThat(response.usage().reasoningTokens()).isZero();
 
@@ -172,7 +173,9 @@ class LlmWireAdaptersWireMockTest {
 
         LlmResponse response = router.complete(sampleRequest("aitunnel:claude-sonnet-5.5", CacheTtl.ONE_HOUR, ReasoningEffort.MEDIUM));
 
+        assertThat(response.usage().inputTokens()).isEqualTo(400);
         assertThat(response.usage().cacheReadInputTokens()).isEqualTo(2100);
+        assertThat(response.usage().totalInputTokens()).isEqualTo(2500);
         assertThat(response.usage().costRub()).isEqualTo(1.42);
         assertThat(response.toolCalls().getFirst().name()).isEqualTo("noop");
 
@@ -241,7 +244,9 @@ class LlmWireAdaptersWireMockTest {
         LlmResponse response = router.complete(req);
 
         assertThat(response.reasoningContent()).isEqualTo("checking style profile");
+        assertThat(response.usage().inputTokens()).isEqualTo(150);
         assertThat(response.usage().cacheReadInputTokens()).isEqualTo(750);
+        assertThat(response.usage().totalInputTokens()).isEqualTo(900);
 
         String rawReq = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
         assertThat(rawReq).doesNotContain("cache_control");
@@ -284,7 +289,9 @@ class LlmWireAdaptersWireMockTest {
 
         LlmResponse response = router.complete(sampleRequest("google:gemini-3.8-flash", CacheTtl.ONE_HOUR, ReasoningEffort.LOW));
 
+        assertThat(response.usage().inputTokens()).isEqualTo(400);
         assertThat(response.usage().cacheReadInputTokens()).isEqualTo(4100);
+        assertThat(response.usage().totalInputTokens()).isEqualTo(4500);
         assertThat(response.usage().reasoningTokens()).isEqualTo(33);
         assertThat(response.toolCalls()).hasSize(1);
         assertThat(response.toolCalls().getFirst().thoughtSignature()).isEqualTo("sig_g1");
@@ -1083,6 +1090,173 @@ class LlmWireAdaptersWireMockTest {
         assertThat(sentToolCalls.get(1).has("extra_content")).isFalse();
     }
 
+    @Test
+    void openAiAndAnthropicProjectSymmetricJsonSchemaForAllCatalogTools() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-schema",
+                                  "model": "moonshotai/kimi-k3.1-pro",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": null, "tool_calls": [{ "id": "c1", "type": "function", "function": { "name": "noop", "arguments": "{}" } }] },
+                                    "finish_reason": "tool_calls"
+                                  }],
+                                  "usage": {"prompt_tokens": 50, "completion_tokens": 5}
+                                }
+                                """)));
+        wireMock.stubFor(post(urlEqualTo("/anthropic/v1/messages"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "msg-schema",
+                                  "model": "claude-sonnet-5-5",
+                                  "stop_reason": "tool_use",
+                                  "content": [{ "type": "tool_use", "id": "t1", "name": "noop", "input": {} }],
+                                  "usage": { "input_tokens": 50, "output_tokens": 5 }
+                                }
+                                """)));
+
+        DialogToolCatalog catalog = new DialogToolCatalog();
+        List<LlmToolDefinition> tools = catalog.resolve(List.of("list_jailed_docs", "noop", "record_directive_outcome", "send_message"));
+
+        router.complete(new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "moonshotai/kimi-k3.1-pro",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.NONE,
+                tools,
+                List.of(new PromptBlock("Rules", true)),
+                List.of(LlmMessage.userText("hi")),
+                256));
+        router.complete(new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "anthropic:claude-sonnet-5-5",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.NONE,
+                tools,
+                List.of(new PromptBlock("Rules", true)),
+                List.of(LlmMessage.userText("hi")),
+                256));
+
+        var events = wireMock.getAllServeEvents();
+        JsonNode anthropicReq = JSON_MAPPER.readTree(events.get(0).getRequest().getBodyAsString());
+        JsonNode openAiReq = JSON_MAPPER.readTree(events.get(1).getRequest().getBodyAsString());
+
+        JsonNode openAiTools = openAiReq.path("tools");
+        JsonNode anthropicTools = anthropicReq.path("tools");
+        assertThat(openAiTools).hasSize(4);
+        assertThat(anthropicTools).hasSize(4);
+
+        for (int i = 0; i < 4; i++) {
+            JsonNode oaParams = openAiTools.get(i).path("function").path("parameters");
+            JsonNode anSchema = anthropicTools.get(i).path("input_schema");
+            assertThat(oaParams).isEqualTo(anSchema);
+            assertThat(oaParams.path("additionalProperties").asBoolean()).isFalse();
+        }
+
+        // Zero-property tool list_jailed_docs emits properties: {}, additionalProperties: false, and omits required
+        JsonNode listDocsOa = openAiTools.get(0).path("function").path("parameters");
+        assertThat(listDocsOa.path("properties").isObject()).isTrue();
+        assertThat(listDocsOa.path("properties").size()).isZero();
+        assertThat(listDocsOa.has("required")).isFalse();
+
+        // Optional-only tool noop omits required
+        JsonNode noopOa = openAiTools.get(1).path("function").path("parameters");
+        assertThat(noopOa.has("required")).isFalse();
+
+        // record_directive_outcome has required-first property order
+        JsonNode directiveProps = openAiTools.get(2).path("function").path("parameters").path("properties");
+        assertThat(directiveProps.propertyNames())
+                .containsExactly("status", "summary", "directive_id", "evidence_msg_id", "evidence_quote");
+
+        // send_message nested bubbles.items has additionalProperties: false and property order [text, reply_to_msg_id]
+        JsonNode sendItems = openAiTools.get(3).path("function").path("parameters").path("properties")
+                .path("bubbles").path("items");
+        assertThat(sendItems.path("additionalProperties").asBoolean()).isFalse();
+        assertThat(sendItems.path("properties").propertyNames()).containsExactly("text", "reply_to_msg_id");
+    }
+
+    @Test
+    void openAiUsageComputesUncachedInputTokensWithClampAndFallbackToInputTokens() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-clamp",
+                                  "model": "moonshotai/kimi-k3.1-pro",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": "ok" },
+                                    "finish_reason": "stop"
+                                  }],
+                                  "usage": {
+                                    "prompt_tokens": 100,
+                                    "completion_tokens": 5,
+                                    "prompt_tokens_details": { "cached_tokens": 150 }
+                                  }
+                                }
+                                """)));
+        LlmResponse clamped = router.complete(sampleRequest("moonshotai/kimi-k3.1-pro", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE));
+        assertThat(clamped.usage().inputTokens()).isZero();
+        assertThat(clamped.usage().cacheReadInputTokens()).isEqualTo(150);
+
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-input-tokens",
+                                  "model": "moonshotai/kimi-k3.1-pro",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": "ok" },
+                                    "finish_reason": "stop"
+                                  }],
+                                  "usage": {
+                                    "input_tokens": 321,
+                                    "output_tokens": 12,
+                                    "cache_read_input_tokens": 500
+                                  }
+                                }
+                                """)));
+        LlmResponse direct = router.complete(sampleRequest("moonshotai/kimi-k3.1-pro", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE));
+        assertThat(direct.usage().inputTokens()).isEqualTo(321);
+        assertThat(direct.usage().cacheReadInputTokens()).isEqualTo(500);
+        assertThat(direct.usage().totalInputTokens()).isEqualTo(821);
+    }
+
+    @Test
+    void openAiAndAnthropicTruncateErrorBodiesAt1200Chars() {
+        String longBody = "X".repeat(1500);
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse().withStatus(400).withBody(longBody)));
+        assertThatThrownBy(() -> router.complete(sampleRequest("moonshotai/kimi-k3.1-pro", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE)))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> {
+                    assertThat(ex.getMessage()).contains("X".repeat(1200));
+                    assertThat(ex.getMessage()).doesNotContain("X".repeat(1201));
+                    assertThat(ex.getMessage()).endsWith("...");
+                });
+
+        wireMock.stubFor(post(urlEqualTo("/anthropic/v1/messages"))
+                .willReturn(aResponse().withStatus(400).withBody(longBody)));
+        assertThatThrownBy(() -> router.complete(sampleRequest("anthropic:claude-sonnet-5-5", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE)))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> {
+                    assertThat(ex.getMessage()).contains("X".repeat(1200));
+                    assertThat(ex.getMessage()).doesNotContain("X".repeat(1201));
+                    assertThat(ex.getMessage()).endsWith("...");
+                });
+    }
+
     private static LlmRequest withRequestTimeout(LlmRequest base, Duration timeout) {
         return new LlmRequest(
                 base.chatId(),
@@ -1128,13 +1302,14 @@ class LlmWireAdaptersWireMockTest {
                 new LlmToolDefinition(
                         "noop",
                         "Stay silent",
-                        Map.of("type", "object", "properties", Map.of())),
+                        LlmParameterSchema.ObjectSchema.EMPTY),
                 new LlmToolDefinition(
                         "send_message",
                         "Send bubbles",
-                        Map.of(
-                                "type", "object",
-                                "properties", Map.of("text", Map.of("type", "array", "items", Map.of("type", "string"))),
-                                "required", List.of("text"))));
+                        new LlmParameterSchema.ObjectSchema(
+                                Map.of("text", new LlmParameterSchema.ArraySchema(
+                                        "Message bubbles",
+                                        new LlmParameterSchema.StringSchema())),
+                                List.of("text"))));
     }
 }

@@ -84,7 +84,8 @@ class LlmLiveCacheSmokeTest {
         List<LlmToolDefinition> tools = List.of(new LlmToolDefinition(
                 "noop",
                 "Terminal action to stay silent.",
-                Map.of("type", "object", "properties", Map.of("reason", Map.of("type", "string")))));
+                new LlmParameterSchema.ObjectSchema(
+                        Map.of("reason", new LlmParameterSchema.StringSchema("Brief reason.")))));
 
         LlmRequest turn1 = new LlmRequest(
                 999999L,
@@ -110,7 +111,7 @@ class LlmLiveCacheSmokeTest {
                 resp1.usage().costRub(),
                 resp1.latencyMs(),
                 resp1.toolCalls().stream().map(LlmToolCall::name).toList());
-        assertThat(resp1.usage().inputTokens() + resp1.usage().cacheCreationInputTokens() + resp1.usage().cacheReadInputTokens())
+        assertThat(resp1.usage().totalInputTokens())
                 .isPositive();
 
         LlmRequest turn2 = new LlmRequest(

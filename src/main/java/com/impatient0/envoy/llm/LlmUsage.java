@@ -2,6 +2,8 @@ package com.impatient0.envoy.llm;
 
 /**
  * Token accounting, optional router RUB/USD cost, and reasoning token counts reported by an LLM provider (ADR 0003 §2).
+ * {@code inputTokens} canonically represents uncached input tokens across all providers; use {@link #totalInputTokens()}
+ * when total prompt size (uncached + cache creation + cache read) is needed.
  */
 public record LlmUsage(
         int inputTokens,
@@ -21,6 +23,15 @@ public record LlmUsage(
             int cacheReadInputTokens,
             Double costRub) {
         this(inputTokens, outputTokens, cacheCreationInputTokens, cacheReadInputTokens, costRub, null, 0);
+    }
+
+    public int totalInputTokens() {
+        return inputTokens + cacheCreationInputTokens + cacheReadInputTokens;
+    }
+
+    public static long totalInputTokens(
+            long inputTokens, long cacheCreationInputTokens, long cacheReadInputTokens) {
+        return inputTokens + cacheCreationInputTokens + cacheReadInputTokens;
     }
 
     public LlmUsage plus(LlmUsage other) {

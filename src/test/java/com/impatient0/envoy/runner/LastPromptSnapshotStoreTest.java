@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.impatient0.envoy.llm.LlmContentPart;
 import com.impatient0.envoy.llm.LlmMessage;
+import com.impatient0.envoy.llm.LlmParameterSchema;
 import com.impatient0.envoy.llm.LlmToolDefinition;
 import com.impatient0.envoy.llm.LlmUsage;
 import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
@@ -92,8 +93,8 @@ class LastPromptSnapshotStoreTest {
                         null));
 
         List<LlmToolDefinition> tools = List.of(
-                new LlmToolDefinition("read_chat", "Read messages", Map.of()),
-                new LlmToolDefinition("send_message", "Send reply", Map.of()));
+                new LlmToolDefinition("read_chat", "Read messages", LlmParameterSchema.ObjectSchema.EMPTY),
+                new LlmToolDefinition("send_message", "Send reply", LlmParameterSchema.ObjectSchema.EMPTY));
 
         LlmUsage usage = new LlmUsage(1200, 150, 300, 900, null, 0.0042, 40);
 

@@ -2,6 +2,7 @@ package com.impatient0.envoy.mission;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.impatient0.envoy.llm.LlmUsage;
 import com.impatient0.envoy.runner.CacheSessionStore;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.state.MissionRepository;
@@ -48,9 +49,10 @@ public class EnvoyStatusService {
         Instant since24h = now.minus(Duration.ofHours(24));
 
         TurnTelemetryRepository.TurnTelemetrySummary summary = turnTelemetryRepository.summarizeSince(since24h);
-        long totalInputTokens = summary.inputTokens()
-                + summary.cacheCreationInputTokens()
-                + summary.cacheReadInputTokens();
+        long totalInputTokens = LlmUsage.totalInputTokens(
+                summary.inputTokens(),
+                summary.cacheCreationInputTokens(),
+                summary.cacheReadInputTokens());
         double cacheHitRatio = totalInputTokens == 0L
                 ? 0.0
                 : Math.round(((double) summary.cacheReadInputTokens() / totalInputTokens) * 10_000.0) / 10_000.0;

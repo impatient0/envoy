@@ -3,9 +3,12 @@ package com.impatient0.envoy.runner;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.impatient0.envoy.llm.LlmParameterSchema;
+import com.impatient0.envoy.llm.LlmSchemaWireFormats;
 import com.impatient0.envoy.llm.LlmToolDefinition;
 import com.impatient0.envoy.policy.ToolpackShaper;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -48,9 +51,8 @@ class DialogToolCatalogTest {
                     .satisfiesAnyOf(
                             d -> assertThat(d).startsWith("Terminal action:"),
                             d -> assertThat(d).startsWith("Non-terminal action:"));
-            assertThat(def.inputSchema()).containsEntry("type", "object");
-            assertThat(def.inputSchema()).containsEntry("additionalProperties", false);
-            assertThat(def.inputSchema().get("properties")).isInstanceOf(Map.class);
+            assertThat(def.parameters()).isNotNull();
+            assertThat(def.parameters().properties()).isNotNull();
         }
 
         LlmToolDefinition escalate = catalog.resolve(List.of("escalate_to_owner")).getFirst();
@@ -65,47 +67,34 @@ class DialogToolCatalogTest {
                 .contains("MUST populate soft_stall_bubbles");
 
         // Contract check: soft_stall_bubbles MUST remain schema-optional so Mode 1 silent escalations stay valid.
-        assertThat(escalate.inputSchema().get("required"))
-                .isEqualTo(List.of("reason", "summary"));
-        @SuppressWarnings("unchecked")
-        Map<String, Object> escalateProps = (Map<String, Object>) escalate.inputSchema().get("properties");
-        assertThat(escalateProps).containsOnlyKeys("reason", "summary", "suggested_reply", "soft_stall_bubbles");
-        @SuppressWarnings("unchecked")
-        Map<String, Object> summaryProp = (Map<String, Object>) escalateProps.get("summary");
-        assertThat(String.valueOf(summaryProp.get("description")))
+        assertThat(escalate.parameters().required()).containsExactly("reason", "summary");
+        Map<String, LlmParameterSchema> escalateProps = escalate.parameters().properties();
+        assertThat(escalateProps.keySet()).containsExactly("reason", "summary", "suggested_reply", "soft_stall_bubbles");
+        assertThat(escalateProps.get("summary").description())
                 .contains("third person")
                 .contains("the owner")
                 .contains("Envoy")
                 .contains("driving agent")
                 .doesNotContainIgnoringCase("hermes");
-        @SuppressWarnings("unchecked")
-        Map<String, Object> softStallProp = (Map<String, Object>) escalateProps.get("soft_stall_bubbles");
-        assertThat(softStallProp).containsEntry("type", "array");
-        assertThat(String.valueOf(softStallProp.get("description")))
+        assertThat(escalateProps.get("soft_stall_bubbles"))
+                .isInstanceOf(LlmParameterSchema.ArraySchema.class);
+        assertThat(escalateProps.get("soft_stall_bubbles").description())
                 .contains("REQUIRED (must be non-empty)")
                 .contains("[media_gate: escalate ...]")
                 .contains("recently_in_chat: true")
                 .contains("OMIT completely");
 
         LlmToolDefinition sendMessage = catalog.resolve(List.of("send_message")).getFirst();
-        assertThat(sendMessage.inputSchema().get("required")).isEqualTo(List.of("bubbles"));
-        @SuppressWarnings("unchecked")
-        Map<String, Object> sendMessageProps = (Map<String, Object>) sendMessage.inputSchema().get("properties");
-        assertThat(sendMessageProps).containsOnlyKeys("bubbles", "mark_read");
-        @SuppressWarnings("unchecked")
-        Map<String, Object> bubblesProp = (Map<String, Object>) sendMessageProps.get("bubbles");
-        assertThat(bubblesProp).containsEntry("type", "array");
-        @SuppressWarnings("unchecked")
-        Map<String, Object> bubbleItemSchema = (Map<String, Object>) bubblesProp.get("items");
-        assertThat(bubbleItemSchema).containsEntry("type", "object");
-        assertThat(bubbleItemSchema).containsEntry("additionalProperties", false);
-        assertThat(bubbleItemSchema.get("required")).isEqualTo(List.of("text"));
-        @SuppressWarnings("unchecked")
-        Map<String, Object> bubbleItemProps = (Map<String, Object>) bubbleItemSchema.get("properties");
-        assertThat(bubbleItemProps).containsOnlyKeys("text", "reply_to_msg_id");
-        @SuppressWarnings("unchecked")
-        Map<String, Object> replyToProp = (Map<String, Object>) bubbleItemProps.get("reply_to_msg_id");
-        assertThat(String.valueOf(replyToProp.get("description")))
+        assertThat(sendMessage.parameters().required()).containsExactly("bubbles");
+        Map<String, LlmParameterSchema> sendMessageProps = sendMessage.parameters().properties();
+        assertThat(sendMessageProps.keySet()).containsExactly("bubbles", "mark_read");
+        LlmParameterSchema.ArraySchema bubblesProp =
+                (LlmParameterSchema.ArraySchema) sendMessageProps.get("bubbles");
+        assertThat(bubblesProp.items()).isInstanceOf(LlmParameterSchema.ObjectSchema.class);
+        LlmParameterSchema.ObjectSchema bubbleItemSchema = (LlmParameterSchema.ObjectSchema) bubblesProp.items();
+        assertThat(bubbleItemSchema.required()).containsExactly("text");
+        assertThat(bubbleItemSchema.properties().keySet()).containsExactly("text", "reply_to_msg_id");
+        assertThat(bubbleItemSchema.properties().get("reply_to_msg_id").description())
                 .contains("earlier peer message with at least one message after it")
                 .contains("interleaved threads")
                 .contains("active_outbound_job")
@@ -115,6 +104,19 @@ class DialogToolCatalogTest {
                 .doesNotContain("You MUST set reply_to_msg_id")
                 .doesNotContain("NEVER set reply_to_msg_id")
                 .doesNotContain("quote-replying is fine");
+
+        LlmToolDefinition directiveOutcome = catalog.resolve(List.of("record_directive_outcome")).getFirst();
+        assertThat(directiveOutcome.parameters().required()).containsExactly("status", "summary");
+        assertThat(directiveOutcome.parameters().properties().keySet())
+                .containsExactly("status", "summary", "directive_id", "evidence_msg_id", "evidence_quote");
+        LlmParameterSchema.StringSchema statusProp =
+                (LlmParameterSchema.StringSchema) directiveOutcome.parameters().properties().get("status");
+        assertThat(statusProp.enumValues())
+                .containsExactly("confirmed", "declined", "tentative", "needs_owner_input");
+
+        LlmToolDefinition listDocs = catalog.resolve(List.of("list_jailed_docs")).getFirst();
+        assertThat(listDocs.parameters().properties()).isEmpty();
+        assertThat(listDocs.parameters().required()).isEmpty();
     }
 
     @Test
@@ -129,7 +131,8 @@ class DialogToolCatalogTest {
         String json2 = insertionOrderMapper.writeValueAsString(second.resolve(EXPECTED_RUNTIME_TOOLS));
         assertThat(json1).isEqualTo(json2);
 
-        String sendMessageJson = insertionOrderMapper.writeValueAsString(first.resolve(List.of("send_message")));
+        String sendMessageJson = insertionOrderMapper.writeValueAsString(
+                LlmSchemaWireFormats.toJsonSchema(first.resolve(List.of("send_message")).getFirst().parameters()));
         assertThat(sendMessageJson.indexOf("\"bubbles\""))
                 .isGreaterThan(-1)
                 .isLessThan(sendMessageJson.indexOf("\"mark_read\""));
@@ -137,7 +140,8 @@ class DialogToolCatalogTest {
                 .isGreaterThan(-1)
                 .isLessThan(sendMessageJson.indexOf("\"reply_to_msg_id\""));
 
-        String escalateJson = insertionOrderMapper.writeValueAsString(first.resolve(List.of("escalate_to_owner")));
+        String escalateJson = insertionOrderMapper.writeValueAsString(
+                LlmSchemaWireFormats.toJsonSchema(first.resolve(List.of("escalate_to_owner")).getFirst().parameters()));
         assertThat(escalateJson.indexOf("\"reason\""))
                 .isGreaterThan(-1)
                 .isLessThan(escalateJson.indexOf("\"summary\""));
@@ -146,7 +150,8 @@ class DialogToolCatalogTest {
         assertThat(escalateJson.indexOf("\"suggested_reply\""))
                 .isLessThan(escalateJson.indexOf("\"soft_stall_bubbles\""));
 
-        String reactionJson = insertionOrderMapper.writeValueAsString(first.resolve(List.of("send_reaction")));
+        String reactionJson = insertionOrderMapper.writeValueAsString(
+                LlmSchemaWireFormats.toJsonSchema(first.resolve(List.of("send_reaction")).getFirst().parameters()));
         assertThat(reactionJson.indexOf("\"msg_id\""))
                 .isGreaterThan(-1)
                 .isLessThan(reactionJson.indexOf("\"emoji\""));
@@ -155,11 +160,11 @@ class DialogToolCatalogTest {
 
         // Cadence Protocol v1.8 / ADR 0013 §1, §3: send_sticker schema preserves authored property order and omits presence timing args.
         LlmToolDefinition sendSticker = first.resolve(List.of("send_sticker")).getFirst();
-        assertThat(sendSticker.inputSchema().get("required")).isEqualTo(List.of("sticker_id"));
-        @SuppressWarnings("unchecked")
-        Map<String, Object> sendStickerProps = (Map<String, Object>) sendSticker.inputSchema().get("properties");
-        assertThat(sendStickerProps).containsOnlyKeys("sticker_id", "reply_to_msg_id", "mark_read");
-        String stickerJson = insertionOrderMapper.writeValueAsString(List.of(sendSticker));
+        assertThat(sendSticker.parameters().required()).containsExactly("sticker_id");
+        assertThat(sendSticker.parameters().properties().keySet())
+                .containsExactly("sticker_id", "reply_to_msg_id", "mark_read");
+        String stickerJson = insertionOrderMapper.writeValueAsString(
+                LlmSchemaWireFormats.toJsonSchema(sendSticker.parameters()));
         assertThat(stickerJson.indexOf("\"sticker_id\""))
                 .isGreaterThan(-1)
                 .isLessThan(stickerJson.indexOf("\"reply_to_msg_id\""));
@@ -176,7 +181,6 @@ class DialogToolCatalogTest {
                     input_schema:
                       type: object
                       properties: {}
-                      additionalProperties: false
                 """;
         ByteArrayResource resource = new ByteArrayResource(forbiddenYaml.getBytes(StandardCharsets.UTF_8));
         assertThatThrownBy(() -> new DialogToolCatalog(resource))
@@ -185,18 +189,159 @@ class DialogToolCatalogTest {
     }
 
     @Test
-    void rejectsSchemasMissingAdditionalPropertiesFalse() {
-        String invalidSchemaYaml = """
+    void rejectsProviderDialectKeysAndInvalidSchemas() {
+        String withAdditionalProperties = """
                 tools:
                   noop:
                     description: "Stay silent"
                     input_schema:
                       type: object
                       properties: {}
+                      additionalProperties: false
                 """;
-        ByteArrayResource resource = new ByteArrayResource(invalidSchemaYaml.getBytes(StandardCharsets.UTF_8));
-        assertThatThrownBy(() -> new DialogToolCatalog(resource))
+        assertThatThrownBy(() -> loadYaml(withAdditionalProperties))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("additionalProperties");
+
+        String withNestedAdditionalProperties = """
+                tools:
+                  send_message:
+                    description: "Send bubbles"
+                    input_schema:
+                      type: object
+                      properties:
+                        bubbles:
+                          type: array
+                          description: "Bubbles"
+                          items:
+                            type: object
+                            properties:
+                              text:
+                                type: string
+                                description: "Text"
+                            required: [text]
+                            additionalProperties: false
+                      required: [bubbles]
+                """;
+        assertThatThrownBy(() -> loadYaml(withNestedAdditionalProperties))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("additionalProperties");
+
+        String withPropertyOrdering = """
+                tools:
+                  noop:
+                    description: "Stay silent"
+                    input_schema:
+                      type: object
+                      properties:
+                        reason:
+                          type: string
+                          description: "Reason"
+                      propertyOrdering: [reason]
+                """;
+        assertThatThrownBy(() -> loadYaml(withPropertyOrdering))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("propertyOrdering");
+
+        String withOptionalBeforeRequired = """
+                tools:
+                  edit_message:
+                    description: "Edit"
+                    input_schema:
+                      type: object
+                      properties:
+                        optional_note:
+                          type: string
+                          description: "Optional"
+                        msg_id:
+                          type: integer
+                          description: "Required ID"
+                      required: [msg_id]
+                """;
+        assertThatThrownBy(() -> loadYaml(withOptionalBeforeRequired))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("before optional");
+
+        String withUnknownRequired = """
+                tools:
+                  noop:
+                    description: "Stay silent"
+                    input_schema:
+                      type: object
+                      properties: {}
+                      required: [missing_field]
+                """;
+        assertThatThrownBy(() -> loadYaml(withUnknownRequired))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("missing_field");
+
+        String withMissingArrayItems = """
+                tools:
+                  save_shadow_draft:
+                    description: "Draft"
+                    input_schema:
+                      type: object
+                      properties:
+                        bubbles:
+                          type: array
+                          description: "Bubbles"
+                      required: [bubbles]
+                """;
+        assertThatThrownBy(() -> loadYaml(withMissingArrayItems))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("items");
+
+        String withBlankPropertyDescription = """
+                tools:
+                  noop:
+                    description: "Stay silent"
+                    input_schema:
+                      type: object
+                      properties:
+                        reason:
+                          type: string
+                          description: "   "
+                """;
+        assertThatThrownBy(() -> loadYaml(withBlankPropertyDescription))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("description");
+
+        String withInvalidType = """
+                tools:
+                  noop:
+                    description: "Stay silent"
+                    input_schema:
+                      type: object
+                      properties:
+                        reason:
+                          type: map
+                          description: "Bad type"
+                """;
+        assertThatThrownBy(() -> loadYaml(withInvalidType))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("map");
+    }
+
+    @Test
+    void enforcesObjectSchemaInvariantsDirectlyAndDefaultsNullToolParametersToEmpty() {
+        LlmToolDefinition def = new LlmToolDefinition("list_jailed_docs", "List docs", null);
+        assertThat(def.parameters()).isSameAs(LlmParameterSchema.ObjectSchema.EMPTY);
+        assertThat(def.parameters().properties()).isEmpty();
+
+        Map<String, LlmParameterSchema> badOrder = new LinkedHashMap<>();
+        badOrder.put("opt", new LlmParameterSchema.StringSchema("optional"));
+        badOrder.put("req", new LlmParameterSchema.StringSchema("required"));
+        assertThatThrownBy(() -> new LlmParameterSchema.ObjectSchema(badOrder, List.of("req")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("before optional");
+
+        assertThatThrownBy(() -> new LlmParameterSchema.ObjectSchema(
+                        Map.of("a", new LlmParameterSchema.StringSchema("a")), List.of("b")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("not defined in properties");
+    }
+
+    private static DialogToolCatalog loadYaml(String yaml) {
+        return new DialogToolCatalog(new ByteArrayResource(yaml.getBytes(StandardCharsets.UTF_8)));
     }
 }

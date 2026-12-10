@@ -2959,9 +2959,7 @@ public final class DialogTurnRunner implements TurnHandler {
             toolRounds++;
             totalUsage = totalUsage.plus(response.usage());
             totalLatencyMs += response.latencyMs();
-            lastRoundInputTokens = response.usage().inputTokens()
-                    + response.usage().cacheCreationInputTokens()
-                    + response.usage().cacheReadInputTokens();
+            lastRoundInputTokens = response.usage().totalInputTokens();
 
             if (context.isCancelled()) {
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);

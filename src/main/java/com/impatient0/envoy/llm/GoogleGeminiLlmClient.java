@@ -122,8 +122,8 @@ public final class GoogleGeminiLlmClient implements LlmClient {
                 Map<String, Object> decl = new LinkedHashMap<>();
                 decl.put("name", tool.name());
                 decl.put("description", tool.description());
-                if (tool.inputSchema() != null && !tool.inputSchema().isEmpty()) {
-                    decl.put("parameters", tool.inputSchema());
+                if (!tool.parameters().properties().isEmpty()) {
+                    decl.put("parameters", LlmSchemaWireFormats.toGeminiSchema(tool.parameters()));
                 }
                 declarations.add(decl);
             }
@@ -143,11 +143,8 @@ public final class GoogleGeminiLlmClient implements LlmClient {
         if (maxTokens > 0) {
             generationConfig.put("maxOutputTokens", maxTokens);
         }
-        ReasoningEffort effort = request.reasoningEffort();
-        if (effort != null && effort != ReasoningEffort.NONE) {
-            // Gemini 3/4 models can reject disabling thinking; omit thinkingConfig on NONE.
-            Map<String, Object> thinkingConfig = new LinkedHashMap<>();
-            thinkingConfig.put("thinkingLevel", effort.yamlValue());
+        Map<String, Object> thinkingConfig = buildThinkingConfig(route.targetModel(), request.reasoningEffort());
+        if (thinkingConfig != null) {
             generationConfig.put("thinkingConfig", thinkingConfig);
         }
         if (!generationConfig.isEmpty()) {
@@ -222,10 +219,18 @@ public final class GoogleGeminiLlmClient implements LlmClient {
         }
 
         if (!parts.isEmpty()) {
-            Map<String, Object> entry = new LinkedHashMap<>();
-            entry.put("role", role);
-            entry.put("parts", parts);
-            contents.add(entry);
+            // Gemini generateContent requires strictly alternating user/model turns; coalesce adjacent same-role entries.
+            if (!contents.isEmpty() && role.equals(contents.getLast().get("role"))) {
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> existingParts =
+                        (List<Map<String, Object>>) contents.getLast().get("parts");
+                existingParts.addAll(parts);
+            } else {
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("role", role);
+                entry.put("parts", new ArrayList<>(parts));
+                contents.add(entry);
+            }
         }
     }
 
@@ -257,7 +262,14 @@ public final class GoogleGeminiLlmClient implements LlmClient {
             throw new LlmException(providerName, 200, false, "Malformed Google Gemini JSON response", ex);
         }
         if (parsed == null || parsed.candidates() == null || parsed.candidates().isEmpty()) {
-            throw new LlmException(providerName, 200, false, "Provider '" + providerName + "' returned zero candidates");
+            String blockReason = (parsed != null && parsed.promptFeedback() != null)
+                    ? parsed.promptFeedback().blockReason()
+                    : null;
+            String detail = (blockReason != null && !blockReason.isBlank())
+                    ? " (promptFeedback.blockReason=" + blockReason + ")"
+                    : "";
+            throw new LlmException(
+                    providerName, 200, false, "Provider '" + providerName + "' returned zero candidates" + detail);
         }
 
         GeminiCandidate candidate = parsed.candidates().getFirst();
@@ -310,14 +322,60 @@ public final class GoogleGeminiLlmClient implements LlmClient {
         if (u == null) {
             return LlmUsage.ZERO;
         }
+        int promptTokens = u.promptTokenCount() == null ? 0 : u.promptTokenCount();
+        int cachedTokens = u.cachedContentTokenCount() == null ? 0 : u.cachedContentTokenCount();
+        // Canonically store uncached input tokens (promptTokenCount includes cachedContentTokenCount on Gemini).
+        int uncachedInputTokens = Math.max(0, promptTokens - cachedTokens);
         return new LlmUsage(
-                u.promptTokenCount() == null ? 0 : u.promptTokenCount(),
+                uncachedInputTokens,
                 u.candidatesTokenCount() == null ? 0 : u.candidatesTokenCount(),
                 0,
-                u.cachedContentTokenCount() == null ? 0 : u.cachedContentTokenCount(),
+                cachedTokens,
                 null,
                 null,
                 u.thoughtsTokenCount() == null ? 0 : u.thoughtsTokenCount());
+    }
+
+    static Map<String, Object> buildThinkingConfig(String targetModel, ReasoningEffort effort) {
+        String slug = normalizeModelSlug(targetModel);
+        if (slug.startsWith("gemini-1.") || slug.startsWith("gemini-2.0")) {
+            return null;
+        }
+        ReasoningEffort effective = effort == null ? ReasoningEffort.NONE : effort;
+        boolean isFlashOrLite = slug.contains("flash") || slug.contains("lite");
+        Map<String, Object> thinkingConfig = new LinkedHashMap<>();
+        if (slug.startsWith("gemini-2.5")) {
+            int budget = switch (effective) {
+                case NONE -> isFlashOrLite ? 0 : 128;
+                case LOW -> 1024;
+                case MEDIUM -> 4096;
+                case HIGH -> 8192;
+            };
+            thinkingConfig.put("thinkingBudget", budget);
+            thinkingConfig.put("includeThoughts", effective != ReasoningEffort.NONE);
+            return thinkingConfig;
+        }
+        String level;
+        if (effective == ReasoningEffort.NONE) {
+            level = isFlashOrLite ? "minimal" : "low";
+        } else if (effective == ReasoningEffort.MEDIUM
+                && (slug.startsWith("gemini-3-pro") || slug.startsWith("gemini-3.0-pro"))) {
+            // Legacy gemini-3-pro* models (non-gemini-3.1-*) reject "medium"; clamp to "low".
+            level = "low";
+        } else {
+            level = effective.yamlValue();
+        }
+        thinkingConfig.put("thinkingLevel", level);
+        thinkingConfig.put("includeThoughts", effective != ReasoningEffort.NONE);
+        return thinkingConfig;
+    }
+
+    private static String normalizeModelSlug(String targetModel) {
+        String model = targetModel == null ? "" : targetModel.trim().toLowerCase(Locale.ROOT);
+        if (model.startsWith("models/")) {
+            model = model.substring("models/".length());
+        }
+        return model;
     }
 
     static URI resolveEndpoint(String baseUrl, String targetModel) {
@@ -369,7 +427,7 @@ public final class GoogleGeminiLlmClient implements LlmClient {
             return "";
         }
         String compact = body.replace('\n', ' ').trim();
-        return compact.length() <= 300 ? compact : compact.substring(0, 300) + "...";
+        return compact.length() <= 1200 ? compact : compact.substring(0, 1200) + "...";
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -377,7 +435,12 @@ public final class GoogleGeminiLlmClient implements LlmClient {
             @JsonProperty("responseId") String responseId,
             @JsonProperty("modelVersion") String modelVersion,
             @JsonProperty("candidates") List<GeminiCandidate> candidates,
+            @JsonProperty("promptFeedback") GeminiPromptFeedback promptFeedback,
             @JsonProperty("usageMetadata") GeminiUsageMetadata usageMetadata) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record GeminiPromptFeedback(
+            @JsonProperty("blockReason") String blockReason) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     record GeminiCandidate(

@@ -141,7 +141,7 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
                 Map<String, Object> fn = new LinkedHashMap<>();
                 fn.put("name", tool.name());
                 fn.put("description", tool.description());
-                fn.put("parameters", tool.inputSchema());
+                fn.put("parameters", LlmSchemaWireFormats.toJsonSchema(tool.parameters()));
                 Map<String, Object> wrapper = new LinkedHashMap<>();
                 wrapper.put("type", "function");
                 wrapper.put("function", fn);
@@ -391,9 +391,6 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
         if (usage == null) {
             return LlmUsage.ZERO;
         }
-        int inputTokens = usage.promptTokens() != null
-                ? usage.promptTokens()
-                : (usage.inputTokens() != null ? usage.inputTokens() : 0);
         int outputTokens = usage.completionTokens() != null
                 ? usage.completionTokens()
                 : (usage.outputTokens() != null ? usage.outputTokens() : 0);
@@ -407,6 +404,10 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
                 : (usage.promptTokensDetails() != null && usage.promptTokensDetails().cachedTokens() != null
                         ? usage.promptTokensDetails().cachedTokens()
                         : 0);
+        // Canonically store uncached input tokens (total prompt tokens minus cached write/read).
+        int inputTokens = usage.promptTokens() != null
+                ? Math.max(0, usage.promptTokens() - cacheCreation - cacheRead)
+                : (usage.inputTokens() != null ? usage.inputTokens() : 0);
         // ADR 0003 §2: capture OpenRouter `usage.cost` (USD) and `completion_tokens_details.reasoning_tokens`.
         int reasoningTokens = usage.completionTokensDetails() != null
                 && usage.completionTokensDetails().reasoningTokens() != null
@@ -479,7 +480,7 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
             return "";
         }
         String compact = body.replace('\n', ' ').trim();
-        return compact.length() <= 300 ? compact : compact.substring(0, 300) + "...";
+        return compact.length() <= 1200 ? compact : compact.substring(0, 1200) + "...";
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

@@ -174,9 +174,10 @@ class GoogleGeminiLlmClientWireMockTest {
         assertThat(resp.reasoningContent()).isEqualTo("Analyzing photo and voice note\nChecking tone before reply");
         assertThat(resp.stopReason()).isEqualTo("STOP");
 
-        assertThat(resp.usage().inputTokens()).isEqualTo(2400);
+        assertThat(resp.usage().inputTokens()).isEqualTo(500);
         assertThat(resp.usage().outputTokens()).isEqualTo(55);
         assertThat(resp.usage().cacheReadInputTokens()).isEqualTo(1900);
+        assertThat(resp.usage().totalInputTokens()).isEqualTo(2400);
         assertThat(resp.usage().reasoningTokens()).isEqualTo(310);
         assertThat(resp.usage().cacheCreationInputTokens()).isZero();
 
@@ -223,17 +224,20 @@ class GoogleGeminiLlmClientWireMockTest {
         assertThat(root.path("generationConfig").path("maxOutputTokens").asInt()).isEqualTo(512);
         assertThat(root.path("generationConfig").path("thinkingConfig").path("thinkingLevel").asString())
                 .isEqualTo("medium");
+        assertThat(root.path("generationConfig").path("thinkingConfig").path("includeThoughts").asBoolean())
+                .isTrue();
     }
 
     @Test
-    void mapsReasoningEffortAndOmitsThinkingConfigOnNone() throws Exception {
+    void projectsAll16CatalogToolsWithPropertyOrderingZeroAdditionalPropertiesAndOmitsEmptyParameters()
+            throws Exception {
         wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
                 .willReturn(aResponse()
                         .withStatus(200)
                         .withHeader("Content-Type", "application/json")
                         .withBody("""
                                 {
-                                  "responseId": "resp-effort",
+                                  "responseId": "resp-all-16",
                                   "modelVersion": "gemini-4-hydrogen",
                                   "candidates": [{
                                     "content": { "role": "model", "parts": [{ "text": "ok" }] },
@@ -242,18 +246,270 @@ class GoogleGeminiLlmClientWireMockTest {
                                 }
                                 """)));
 
-        for (ReasoningEffort effort : ReasoningEffort.values()) {
-            wireMock.resetRequests();
-            router.complete(basicRequest("google:gemini-4-hydrogen", effort));
-            JsonNode root = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
-            JsonNode genCfg = root.path("generationConfig");
-            if (effort == ReasoningEffort.NONE) {
-                assertThat(genCfg.has("thinkingConfig")).isFalse();
-            } else {
-                assertThat(genCfg.path("thinkingConfig").path("thinkingLevel").asString())
-                        .isEqualTo(effort.yamlValue());
-            }
+        DialogToolCatalog catalog = new DialogToolCatalog();
+        List<String> allToolNames = List.copyOf(catalog.toolNames());
+        assertThat(allToolNames).hasSize(16);
+        List<LlmToolDefinition> allTools = catalog.resolve(allToolNames);
+
+        LlmRequest req = new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "google:gemini-4-hydrogen",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.NONE,
+                allTools,
+                List.of(new PromptBlock("Rules", true)),
+                List.of(LlmMessage.userText("hi")),
+                512);
+        router.complete(req);
+
+        String rawReq = wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
+        assertThat(rawReq).doesNotContain("additionalProperties");
+
+        JsonNode decls = JSON_MAPPER.readTree(rawReq).path("tools").get(0).path("functionDeclarations");
+        assertThat(decls).hasSize(16);
+
+        Map<String, JsonNode> byName = new java.util.LinkedHashMap<>();
+        for (JsonNode decl : decls) {
+            byName.put(decl.path("name").asString(), decl);
         }
+
+        // Zero-parameter tool omits "parameters" completely
+        assertThat(byName.get("list_jailed_docs").has("parameters")).isFalse();
+
+        // Non-empty tools emit propertyOrdering matching authored order, including nested objects
+        JsonNode escalateParams = byName.get("escalate_to_owner").path("parameters");
+        assertThat(escalateParams.path("propertyOrdering"))
+                .extracting(JsonNode::asString)
+                .containsExactly("reason", "summary", "suggested_reply", "soft_stall_bubbles");
+        assertThat(escalateParams.path("required"))
+                .extracting(JsonNode::asString)
+                .containsExactly("reason", "summary");
+
+        JsonNode directiveParams = byName.get("record_directive_outcome").path("parameters");
+        assertThat(directiveParams.path("propertyOrdering"))
+                .extracting(JsonNode::asString)
+                .containsExactly("status", "summary", "directive_id", "evidence_msg_id", "evidence_quote");
+        assertThat(directiveParams.path("required"))
+                .extracting(JsonNode::asString)
+                .containsExactly("status", "summary");
+
+        JsonNode sendParams = byName.get("send_message").path("parameters");
+        assertThat(sendParams.path("propertyOrdering"))
+                .extracting(JsonNode::asString)
+                .containsExactly("bubbles", "mark_read");
+        JsonNode bubbleItemParams = sendParams.path("properties").path("bubbles").path("items");
+        assertThat(bubbleItemParams.path("propertyOrdering"))
+                .extracting(JsonNode::asString)
+                .containsExactly("text", "reply_to_msg_id");
+    }
+
+    @Test
+    void mapsModelAwareThinkingConfigAcrossGeminiFamilies() throws Exception {
+        wireMock.stubFor(post(com.github.tomakehurst.wiremock.client.WireMock.urlMatching(
+                        "/v1beta/models/.*:generateContent"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "responseId": "resp-effort",
+                                  "modelVersion": "gemini",
+                                  "candidates": [{
+                                    "content": { "role": "model", "parts": [{ "text": "ok" }] },
+                                    "finishReason": "STOP"
+                                  }]
+                                }
+                                """)));
+
+        // Legacy 1.x / 2.0 omit thinkingConfig
+        for (String legacyModel : List.of("google:gemini-1.5-pro", "google:gemini-2.0-flash")) {
+            wireMock.resetRequests();
+            router.complete(basicRequest(legacyModel, ReasoningEffort.HIGH));
+            JsonNode genCfg = JSON_MAPPER.readTree(
+                    wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString()).path("generationConfig");
+            assertThat(genCfg.has("thinkingConfig")).isFalse();
+        }
+
+        // Gemini 2.5 Flash/Lite vs Pro thinkingBudget + includeThoughts
+        assertThinkingBudget("google:gemini-2.5-flash", ReasoningEffort.NONE, 0, false);
+        assertThinkingBudget("google:gemini-2.5-flash-lite", ReasoningEffort.NONE, 0, false);
+        assertThinkingBudget("google:gemini-2.5-pro", ReasoningEffort.NONE, 128, false);
+        assertThinkingBudget("google:gemini-2.5-pro", ReasoningEffort.LOW, 1024, true);
+        assertThinkingBudget("google:gemini-2.5-pro", ReasoningEffort.MEDIUM, 4096, true);
+        assertThinkingBudget("google:gemini-2.5-pro", ReasoningEffort.HIGH, 8192, true);
+
+        // Gemini 3 Pro legacy clamps MEDIUM -> low, whereas 3.1 Pro keeps medium
+        assertThinkingLevel("google:gemini-3-pro-preview", ReasoningEffort.NONE, "low", false);
+        assertThinkingLevel("google:gemini-3-pro-preview", ReasoningEffort.LOW, "low", true);
+        assertThinkingLevel("google:gemini-3-pro-preview", ReasoningEffort.MEDIUM, "low", true);
+        assertThinkingLevel("google:gemini-3-pro-preview", ReasoningEffort.HIGH, "high", true);
+        assertThinkingLevel("google:gemini-3.1-pro-preview", ReasoningEffort.NONE, "low", false);
+        assertThinkingLevel("google:gemini-3.1-pro-preview", ReasoningEffort.MEDIUM, "medium", true);
+
+        // Gemini 3/4 Flash/Lite vs non-Flash on NONE -> minimal vs low
+        assertThinkingLevel("google:gemini-3-flash-preview", ReasoningEffort.NONE, "minimal", false);
+        assertThinkingLevel("google:gemini-3.1-flash-lite", ReasoningEffort.NONE, "minimal", false);
+        assertThinkingLevel("google:gemini-3-flash-preview", ReasoningEffort.MEDIUM, "medium", true);
+        assertThinkingLevel("google:gemini-4-hydrogen", ReasoningEffort.NONE, "low", false);
+        assertThinkingLevel("google:gemini-4-hydrogen", ReasoningEffort.LOW, "low", true);
+        assertThinkingLevel("google:gemini-4-hydrogen", ReasoningEffort.MEDIUM, "medium", true);
+        assertThinkingLevel("google:gemini-4-hydrogen", ReasoningEffort.HIGH, "high", true);
+    }
+
+    @Test
+    void coalescesAdjacentSameRoleContentsWhilePreservingFunctionResponseOrder() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "responseId": "resp-coalesce",
+                                  "modelVersion": "gemini-4-hydrogen",
+                                  "candidates": [{
+                                    "content": { "role": "model", "parts": [{ "text": "ok" }] },
+                                    "finishReason": "STOP"
+                                  }]
+                                }
+                                """)));
+
+        // Case 1: [USER, USER(block4)] -> single user turn with 2 parts
+        router.complete(new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "google:gemini-4-hydrogen",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.LOW,
+                List.of(),
+                List.of(new PromptBlock("System", true)),
+                List.of(LlmMessage.userText("Block 3 msg"), LlmMessage.userText("Block 4 suffix")),
+                512));
+        JsonNode contents1 = JSON_MAPPER.readTree(
+                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString()).path("contents");
+        assertThat(contents1).hasSize(1);
+        assertThat(contents1.get(0).path("role").asString()).isEqualTo("user");
+        assertThat(contents1.get(0).path("parts")).hasSize(2);
+        assertThat(contents1.get(0).path("parts").get(0).path("text").asString()).isEqualTo("Block 3 msg");
+        assertThat(contents1.get(0).path("parts").get(1).path("text").asString()).isEqualTo("Block 4 suffix");
+
+        // Case 2: [USER, ASSISTANT(functionCall), TOOL_RESULT(functionResponse), USER(newBurst), USER(block4)]
+        wireMock.resetRequests();
+        router.complete(new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "google:gemini-4-hydrogen",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.LOW,
+                List.of(),
+                List.of(new PromptBlock("System", true)),
+                List.of(
+                        LlmMessage.userText("Initial burst"),
+                        new LlmMessage(
+                                LlmMessage.Role.ASSISTANT,
+                                List.of(new LlmContentPart.ToolUsePart(
+                                        "c0", "read_chat", Map.of("limit", 5), "sig_r1")),
+                                false,
+                                null),
+                        new LlmMessage(
+                                LlmMessage.Role.TOOL_RESULT,
+                                List.of(new LlmContentPart.ToolResultPart(
+                                        "c0", "read_chat", "{\"messages\":[]}", false)),
+                                false,
+                                null),
+                        LlmMessage.userText("Follow-up burst"),
+                        LlmMessage.userText("Block 4 suffix")),
+                512));
+        JsonNode contents2 = JSON_MAPPER.readTree(
+                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString()).path("contents");
+        assertThat(contents2).hasSize(3);
+        assertThat(contents2.get(0).path("role").asString()).isEqualTo("user");
+        assertThat(contents2.get(1).path("role").asString()).isEqualTo("model");
+        assertThat(contents2.get(2).path("role").asString()).isEqualTo("user");
+        JsonNode trailingParts = contents2.get(2).path("parts");
+        assertThat(trailingParts).hasSize(3);
+        assertThat(trailingParts.get(0).has("functionResponse")).isTrue();
+        assertThat(trailingParts.get(0).path("functionResponse").path("name").asString()).isEqualTo("read_chat");
+        assertThat(trailingParts.get(1).path("text").asString()).isEqualTo("Follow-up burst");
+        assertThat(trailingParts.get(2).path("text").asString()).isEqualTo("Block 4 suffix");
+    }
+
+    @Test
+    void surfacesPromptFeedbackBlockReasonTruncatesErrorsAt1200AndClampsUncachedInputTokens() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "promptFeedback": { "blockReason": "SAFETY" },
+                                  "candidates": []
+                                }
+                                """)));
+        assertThatThrownBy(() -> router.complete(basicRequest("google:gemini-4-hydrogen", ReasoningEffort.LOW)))
+                .isInstanceOf(LlmException.class)
+                .hasMessageContaining("zero candidates")
+                .hasMessageContaining("SAFETY");
+
+        String longError = "E".repeat(1500);
+        wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse().withStatus(400).withBody(longError)));
+        assertThatThrownBy(() -> router.complete(basicRequest("google:gemini-4-hydrogen", ReasoningEffort.LOW)))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> {
+                    assertThat(ex.getMessage()).contains("E".repeat(1200));
+                    assertThat(ex.getMessage()).doesNotContain("E".repeat(1201));
+                    assertThat(ex.getMessage()).endsWith("...");
+                });
+
+        wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "responseId": "resp-clamp",
+                                  "modelVersion": "gemini-4-hydrogen",
+                                  "candidates": [{
+                                    "content": { "role": "model", "parts": [{ "text": "ok" }] },
+                                    "finishReason": "STOP"
+                                  }],
+                                  "usageMetadata": {
+                                    "promptTokenCount": 100,
+                                    "cachedContentTokenCount": 120,
+                                    "candidatesTokenCount": 5
+                                  }
+                                }
+                                """)));
+        LlmResponse clamped = router.complete(basicRequest("google:gemini-4-hydrogen", ReasoningEffort.NONE));
+        assertThat(clamped.usage().inputTokens()).isZero();
+        assertThat(clamped.usage().cacheReadInputTokens()).isEqualTo(120);
+    }
+
+    private void assertThinkingBudget(
+            String model, ReasoningEffort effort, int expectedBudget, boolean expectedIncludeThoughts)
+            throws Exception {
+        wireMock.resetRequests();
+        router.complete(basicRequest(model, effort));
+        JsonNode tc = JSON_MAPPER.readTree(
+                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString())
+                .path("generationConfig").path("thinkingConfig");
+        assertThat(tc.path("thinkingBudget").asInt()).isEqualTo(expectedBudget);
+        assertThat(tc.path("includeThoughts").asBoolean()).isEqualTo(expectedIncludeThoughts);
+        assertThat(tc.has("thinkingLevel")).isFalse();
+    }
+
+    private void assertThinkingLevel(
+            String model, ReasoningEffort effort, String expectedLevel, boolean expectedIncludeThoughts)
+            throws Exception {
+        wireMock.resetRequests();
+        router.complete(basicRequest(model, effort));
+        JsonNode tc = JSON_MAPPER.readTree(
+                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString())
+                .path("generationConfig").path("thinkingConfig");
+        assertThat(tc.path("thinkingLevel").asString()).isEqualTo(expectedLevel);
+        assertThat(tc.path("includeThoughts").asBoolean()).isEqualTo(expectedIncludeThoughts);
+        assertThat(tc.has("thinkingBudget")).isFalse();
     }
 
     @Test
