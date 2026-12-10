@@ -385,7 +385,8 @@ public class AdminContactsController {
     }
 
     /**
-     * Updates the {@code pinned} flag on a persisted per-chat pragmatics profile (ADR 0013 §3.4).
+     * Updates sticker usage hints, emoji register notes, and/or {@code pinned} state on a
+     * persisted per-chat pragmatics profile (ADR 0013 §3.4).
      */
     @PutMapping("/{chatId}/pragmatics")
     public ContactPragmaticsResponse updateContactPragmatics(
@@ -397,10 +398,14 @@ public class AdminContactsController {
         if (pragmaticsService == null) {
             throw new IllegalStateException("StickerEmojiPragmaticsService is not configured");
         }
-        if (request == null || request.pinned() == null) {
-            throw new IllegalArgumentException("pinned must be provided");
+        if (request == null || (request.stickers() == null
+                && request.emojis() == null
+                && request.pinned() == null)) {
+            throw new IllegalArgumentException(
+                    "At least one of stickers, emojis, or pinned must be provided");
         }
-        ChatPragmaticsProfile updated = pragmaticsService.setPinned(chatId, request.pinned());
+        ChatPragmaticsProfile updated = pragmaticsService.updatePersistedProfile(
+                chatId, request.stickers(), request.emojis(), request.pinned());
         return updated == null
                 ? buildPragmaticsResponse(chatId)
                 : toPragmaticsResponse(chatId, updated);
@@ -683,7 +688,10 @@ public class AdminContactsController {
             @JsonProperty("pinned") boolean pinned,
             @JsonProperty("updated_at") Instant updatedAt) {}
 
-    public record PragmaticsUpdateRequest(@JsonProperty("pinned") Boolean pinned) {}
+    public record PragmaticsUpdateRequest(
+            @JsonProperty("stickers") List<StickerEmojiPragmaticsService.StickerHintUpdate> stickers,
+            @JsonProperty("emojis") List<StickerEmojiPragmaticsService.EmojiHintUpdate> emojis,
+            @JsonProperty("pinned") Boolean pinned) {}
 
     public record StickerDisabledRequest(@JsonProperty("disabled") Boolean disabled) {}
 

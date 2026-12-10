@@ -681,6 +681,77 @@ class StickerEmojiPragmaticsServiceTest {
                 .isInstanceOf(IllegalStateException.class);
     }
 
+    @Test
+    void updatePersistedProfileEditsHintsAutoPinsEvictsSessionAndRejectsUnknownIds() throws Exception {
+        long chatId = 9007L;
+        PolicyCatalog enabledCatalog = withStyleCurator(baseCatalog, "test/curator", true, 12, 8);
+        PolicyResolver resolver = new PolicyResolver(PolicyCatalogProvider.staticCatalog(enabledCatalog));
+        ResolvedPolicy friendPolicy = resolver.resolve(chatId, List.of("friend"));
+
+        StickerEmojiPragmaticsService service = new StickerEmojiPragmaticsService(
+                visualRepo,
+                pragmaticsRepo,
+                new StubRoClient(null, new AtomicInteger()),
+                null,
+                null,
+                null,
+                null,
+                PolicyCatalogProvider.staticCatalog(enabledCatalog),
+                sessionStore,
+                JSON_MAPPER,
+                clock);
+
+        Instant t0 = clock.instant();
+        pragmaticsRepo.saveReady(
+                chatId,
+                JSON_MAPPER.writeValueAsString(List.of(
+                        new CuratedStickerEntry("stk-1", "PackA", "🐶", false, 5, "original trigger", "playful", false))),
+                JSON_MAPPER.writeValueAsString(List.of(
+                        new CuratedEmojiEntry("✨", 9, "original irony"))),
+                14,
+                500L,
+                "test/curator",
+                t0,
+                t0);
+        sessionStore.put(dummySession(chatId, friendPolicy));
+
+        ChatPragmaticsProfile updated = service.updatePersistedProfile(
+                chatId,
+                List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("stk-1", "updated trigger", "warm")),
+                List.of(new StickerEmojiPragmaticsService.EmojiHintUpdate("✨", "updated deadpan irony")),
+                null);
+
+        assertThat(updated.pinned()).isTrue();
+        assertThat(sessionStore.peek(chatId)).isEmpty();
+        CuratedPragmaticsProfile parsed = service.parsePersistedProfile(updated).orElseThrow();
+        assertThat(parsed.stickers().get(0).whenToUse()).isEqualTo("updated trigger");
+        assertThat(parsed.stickers().get(0).tone()).isEqualTo("warm");
+        assertThat(parsed.emojis().get(0).meaningAndRegister()).isEqualTo("updated deadpan irony");
+
+        // Rejects unknown sticker_id, unknown emoji, and blank text fail-closed.
+        assertThatThrownBy(() -> service.updatePersistedProfile(
+                        chatId,
+                        List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("unknown-stk", "x", null)),
+                        null,
+                        null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Unknown sticker_id");
+        assertThatThrownBy(() -> service.updatePersistedProfile(
+                        chatId,
+                        null,
+                        List.of(new StickerEmojiPragmaticsService.EmojiHintUpdate("🎉", "x")),
+                        null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Unknown emoji");
+        assertThatThrownBy(() -> service.updatePersistedProfile(
+                        chatId,
+                        List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("stk-1", "   ", null)),
+                        null,
+                        null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("when_to_use must not be blank");
+    }
+
     private static StickerContextEntry stickerEntry(
             String id, String setName, String emoji, boolean animated, int count, long sampleMsgId) {
         return new StickerContextEntry(
