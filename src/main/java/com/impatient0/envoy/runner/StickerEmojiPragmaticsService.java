@@ -724,15 +724,22 @@ public class StickerEmojiPragmaticsService {
             if (existing != null) {
                 if (manual) {
                     existing.evictOnSuccess().set(true);
-                    if (!existing.forceBypassMinTurns().get()) {
-                        existing.forceBypassMinTurns().set(true);
-                        return existing.future().thenCompose(res -> {
-                            if (res.outcome() == CurationOutcome.SKIPPED) {
-                                return launchCoalesced(chatId, policy, true);
+                    existing.forceBypassMinTurns().set(true);
+                    // Existing background run may have already passed the skip or eviction check;
+                    // enforce both invariants once it completes (after it has been removed from inFlightByChat).
+                    return existing.future().thenCompose(res -> {
+                        if (res.outcome() == CurationOutcome.SKIPPED) {
+                            return launchCoalesced(chatId, policy, true);
+                        }
+                        if (res.outcome() == CurationOutcome.READY && !res.sessionEvicted()) {
+                            if (sessionStore != null) {
+                                sessionStore.evict(chatId);
                             }
-                            return CompletableFuture.completedFuture(res);
-                        });
-                    }
+                            return CompletableFuture.completedFuture(new PragmaticsCurationResult(
+                                    res.chatId(), res.outcome(), true, res.visionSummariesAdded(), res.detail()));
+                        }
+                        return CompletableFuture.completedFuture(res);
+                    });
                 }
                 return existing.future();
             }
@@ -752,9 +759,9 @@ public class StickerEmojiPragmaticsService {
     }
 
     private void executeAndComplete(long chatId, ResolvedPolicy policy, InFlightRun run) {
+        PragmaticsCurationResult result = null;
         try {
-            PragmaticsCurationResult result = executeCuration(chatId, policy, run);
-            run.future().complete(result);
+            result = executeCuration(chatId, policy, run);
         } catch (Throwable ex) {
             log.warn("Unexpected error during pragmatics curation for chat_id={}: {}", chatId, ex.getMessage(), ex);
             try {
@@ -762,10 +769,16 @@ public class StickerEmojiPragmaticsService {
             } catch (RuntimeException dbEx) {
                 log.debug("Failed to record pragmatics failure for chat_id={}: {}", chatId, dbEx.getMessage());
             }
-            run.future().complete(
-                    new PragmaticsCurationResult(chatId, CurationOutcome.FAILED, false, 0, ex.getMessage()));
+            result = new PragmaticsCurationResult(chatId, CurationOutcome.FAILED, false, 0, ex.getMessage());
         } finally {
+            // Remove from inFlightByChat strictly before completing the future so waiters and
+            // synchronous thenCompose follow-ups never coalesce onto an already-finished run.
             inFlightByChat.remove(chatId, run);
+            run.future().complete(
+                    result != null
+                            ? result
+                            : new PragmaticsCurationResult(
+                                    chatId, CurationOutcome.FAILED, false, 0, "unexpected termination"));
         }
     }
 

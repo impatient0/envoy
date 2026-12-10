@@ -372,23 +372,27 @@ public class StyleProfileCuratorService {
 
     private CompletableFuture<CurationResult> launchCoalesced(
             long chatId, ResolvedPolicy policy, StyleProfile initialProfileOrNull, boolean manual) {
-        CompletableFuture<CurationResult> chainedFollowUp = null;
         while (true) {
             InFlightRun existing = inFlightByChat.get(chatId);
             if (existing != null) {
                 if (manual) {
                     existing.evictOnSuccess().set(true);
-                    if (!existing.forceBypassMinTurns().get()) {
-                        // Existing background run may have already passed the skip check; if it skips, run forced.
-                        existing.forceBypassMinTurns().set(true);
-                        chainedFollowUp = existing.future().thenCompose(res -> {
-                            if (res.outcome() == CurationOutcome.SKIPPED) {
-                                return launchCoalesced(chatId, policy, null, true);
+                    existing.forceBypassMinTurns().set(true);
+                    // Existing background run may have already passed the skip or eviction check;
+                    // enforce both invariants once it completes (after it has been removed from inFlightByChat).
+                    return existing.future().thenCompose(res -> {
+                        if (res.outcome() == CurationOutcome.SKIPPED) {
+                            return launchCoalesced(chatId, policy, null, true);
+                        }
+                        if (res.outcome() == CurationOutcome.READY && !res.sessionEvicted()) {
+                            if (sessionStore != null) {
+                                sessionStore.evict(chatId);
                             }
-                            return CompletableFuture.completedFuture(res);
-                        });
-                        return chainedFollowUp;
-                    }
+                            return CompletableFuture.completedFuture(
+                                    new CurationResult(res.chatId(), res.outcome(), true, res.detail()));
+                        }
+                        return CompletableFuture.completedFuture(res);
+                    });
                 }
                 return existing.future();
             }
@@ -412,9 +416,9 @@ public class StyleProfileCuratorService {
             ResolvedPolicy policy,
             StyleProfile initialProfileOrNull,
             InFlightRun run) {
+        CurationResult result = null;
         try {
-            CurationResult result = executeCuration(chatId, policy, initialProfileOrNull, run);
-            run.future().complete(result);
+            result = executeCuration(chatId, policy, initialProfileOrNull, run);
         } catch (Throwable ex) {
             log.warn("Unexpected error during style curation for chat_id={}: {}", chatId, ex.getMessage(), ex);
             try {
@@ -422,9 +426,15 @@ public class StyleProfileCuratorService {
             } catch (RuntimeException dbEx) {
                 log.debug("Failed to record style curation failure for chat_id={}: {}", chatId, dbEx.getMessage());
             }
-            run.future().complete(new CurationResult(chatId, CurationOutcome.FAILED, false, ex.getMessage()));
+            result = new CurationResult(chatId, CurationOutcome.FAILED, false, ex.getMessage());
         } finally {
+            // Remove from inFlightByChat strictly before completing the future so waiters and
+            // synchronous thenCompose follow-ups never coalesce onto an already-finished run.
             inFlightByChat.remove(chatId, run);
+            run.future().complete(
+                    result != null
+                            ? result
+                            : new CurationResult(chatId, CurationOutcome.FAILED, false, "unexpected termination"));
         }
     }
 

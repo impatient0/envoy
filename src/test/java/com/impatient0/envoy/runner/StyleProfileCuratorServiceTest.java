@@ -878,6 +878,84 @@ class StyleProfileCuratorServiceTest {
                 source.chatOverrides());
     }
 
+    @Test
+    void manualRefreshImmediatelyAfterBackgroundRefreshNeverCoalescesOntoCompletedRun() throws Exception {
+        long chatId = 7011L;
+        ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
+
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "cur-race",
+                                  "model": "curator-teacher",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": "{\\"pragmatic_notes\\":[\\"concise\\"],\\"excerpts\\":[{\\"snippet_id\\":\\"s1\\",\\"msg_ids\\":[101,102],\\"slot\\":\\"multi_bubble_reply\\",\\"why\\":\\"ok\\",\\"preview\\":\\"x\\"}]}"
+                                    },
+                                    "finish_reason": "stop"
+                                  }]
+                                }
+                                """)));
+
+        AtomicInteger roCalls = new AtomicInteger();
+        AtomicReference<StyleProfile> liveProfile = new AtomicReference<>(sampleRawProfile(30, 106L));
+        TgCadenceReadOnlyOperations ro = new TgCadenceReadOnlyOperations() {
+            @Override
+            public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    long id, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public Optional<StyleProfile> getStyleProfile(
+                    long id, Integer lookbackDays, Integer maxCandidates, Integer maxPromptGapSec) {
+                roCalls.incrementAndGet();
+                return Optional.ofNullable(liveProfile.get());
+            }
+        };
+
+        StyleProfileCuratorService curator = new StyleProfileCuratorService(
+                repo, ro, llmRouter, catalogProvider, sessionStore, JSON_MAPPER, clock);
+
+        // Seed initial curated profile.
+        CurationResult initial = curator.triggerManualRefresh(chatId, friendPolicy).get(5, TimeUnit.SECONDS);
+        assertThat(initial.outcome()).isEqualTo(CurationOutcome.READY);
+
+        // Hammer back-to-back routine refresh -> immediate manual refresh to ensure
+        // inFlightByChat.remove(chatId, run) always happens-before future completion.
+        int iterations = 10;
+        for (int i = 1; i <= iterations; i++) {
+            clock.advance(Duration.ofDays(15));
+            liveProfile.set(sampleRawProfile(30 + (i * 30), 106L + i));
+            sessionStore.put(dummySession(chatId, friendPolicy));
+
+            CurationResult routine = curator
+                    .maybeTriggerBackgroundCurationOnColdWake(chatId, friendPolicy, null)
+                    .orElseThrow()
+                    .get(5, TimeUnit.SECONDS);
+            assertThat(routine.outcome()).isEqualTo(CurationOutcome.READY);
+            assertThat(routine.sessionEvicted()).isFalse();
+            assertThat(sessionStore.peek(chatId)).isPresent();
+
+            CurationResult manual = curator.triggerManualRefresh(chatId, friendPolicy).get(5, TimeUnit.SECONDS);
+            assertThat(manual.outcome()).isEqualTo(CurationOutcome.READY);
+            assertThat(manual.sessionEvicted()).isTrue();
+            assertThat(sessionStore.peek(chatId)).isEmpty();
+        }
+
+        wireMock.verify(1 + (iterations * 2), postRequestedFor(urlEqualTo("/v1/chat/completions")));
+        assertThat(roCalls.get()).isEqualTo(1 + (iterations * 2));
+    }
+
     private static StyleProfile sampleRawProfile(int sampleTurns, long latestOwnerMsgId) {
         return new StyleProfile(
                 sampleTurns,
