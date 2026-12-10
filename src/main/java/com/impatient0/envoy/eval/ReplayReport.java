@@ -1,5 +1,7 @@
 package com.impatient0.envoy.eval;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.llm.LlmUsage;
@@ -43,6 +45,9 @@ public record ReplayReport(
     public static final String STYLE_SOURCE_CURATED = "curated";
     public static final String STYLE_SOURCE_JSON = "json";
     public static final String STYLE_SOURCE_COLD_START = "cold_start_voice_notes";
+    public static final String PRAGMATICS_SOURCE_CURATED = "curated";
+    public static final String PRAGMATICS_SOURCE_NONE = "none";
+    public static final int MAX_PRIOR_CONTEXT_MESSAGES = 20;
 
     public ReplayReport {
         windows = windows == null ? List.of() : List.copyOf(windows);
@@ -121,11 +126,16 @@ public record ReplayReport(
         sb.append(metricRow("Markdown tells (`**`, headers, bullets)", Integer.toString(envoy.markdownTellCount()), Integer.toString(baseline.markdownTellCount())));
         sb.append(metricRow("Trailing-period rate", formatPct(envoy.trailingPeriodRate()), formatPct(baseline.trailingPeriodRate())));
         sb.append(metricRow("Trailing-question rate", formatPct(envoy.trailingQuestionRate()), formatPct(baseline.trailingQuestionRate())));
+        sb.append(metricRow("Emoji rate", formatPct(envoy.emojiRate()), formatPct(baseline.emojiRate())));
+        sb.append(metricRow("Lowercase rate", formatPct(envoy.lowercaseRate()), formatPct(baseline.lowercaseRate())));
+        sb.append(metricRow("Short-backchannel rate", formatPct(envoy.shortBackchannelRate()), formatPct(baseline.shortBackchannelRate())));
         sb.append(metricRow("Avg bubbles / turn", String.format(Locale.ROOT, "%.2f", envoy.avgBubblesPerTurn()), String.format(Locale.ROOT, "%.2f", baseline.avgBubblesPerTurn())));
         sb.append(metricRow("Avg chars / bubble", String.format(Locale.ROOT, "%.1f", envoy.avgCharsPerBubble()), String.format(Locale.ROOT, "%.1f", baseline.avgCharsPerBubble())));
         sb.append(metricRow("`noop` rate", formatPct(envoy.noopRate()) + " (" + envoy.noopCount() + ")", formatPct(baseline.noopRate()) + " (" + baseline.noopCount() + ")"));
         sb.append(metricRow("`reply_to_msg_id` count", Integer.toString(envoy.replyToMsgIdCount()), Integer.toString(baseline.replyToMsgIdCount())));
         sb.append(metricRow("`send_reaction` count", Integer.toString(envoy.sendReactionCount()), Integer.toString(baseline.sendReactionCount())));
+        sb.append(metricRow("`send_sticker` count", Integer.toString(envoy.sendStickerCount()), Integer.toString(baseline.sendStickerCount())));
+        sb.append(metricRow("Invalid sticker ID attempts", Integer.toString(envoy.invalidStickerIdCount()), Integer.toString(baseline.invalidStickerIdCount())));
         sb.append('\n');
 
         if (windows.isEmpty()) {
@@ -149,11 +159,13 @@ public record ReplayReport(
                     win.chatId()));
             sb.append(String.format(
                     Locale.ROOT,
-                    "- **Profile:** `%s` | **Model:** `%s` | **Reasoning:** `%s` | **Style Profile:** `%s`%n",
+                    "- **Profile:** `%s` | **Model:** `%s` | **Reasoning:** `%s` | **Style Profile:** `%s` | **Pragmatics:** `%s` (%d grounded stickers)%n",
                     win.policyProfile(),
                     win.model(),
                     win.reasoningEffort(),
-                    win.styleProfileSource()));
+                    win.styleProfileSource(),
+                    win.pragmaticsSource(),
+                    win.groundedStickerCount()));
             sb.append(String.format(
                     Locale.ROOT,
                     "- **Prompt Blocks (est. tokens):** Block1=%d, Block2=%d, InitialBlock3=%d (%d msgs) | **Tools:** `%s`%n%n",
@@ -170,8 +182,7 @@ public record ReplayReport(
                         .append(formatPeerBurst(turn.peerBurst()))
                         .append('\n');
                 sb.append("- **Historical owner:** ")
-                        .append(formatBubbles(turn.historicalOwnerBubbles()))
-                        .append(turn.historicalReplyToMsgId() != null ? " `(reply_to=#" + turn.historicalReplyToMsgId() + ")`" : "")
+                        .append(formatHistoricalOwnerDetail(turn))
                         .append('\n');
                 sb.append("- **Envoy (`")
                         .append(turn.envoyTerminalAction())
@@ -180,7 +191,7 @@ public record ReplayReport(
                         .append('\n');
                 sb.append(String.format(
                         Locale.ROOT,
-                        "- **Usage:** rounds=%d, in=%d, out=%d, reasoning=%d, cache_write=%d, cache_read=%d, est_prompt=%d, cost_usd=%s, latency=%dms%n%n",
+                        "- **Usage:** rounds=%d, in=%d, out=%d, reasoning=%d, cache_write=%d, cache_read=%d, est_prompt=%d, cost_usd=%s, latency=%dms%s%n%n",
                         turn.toolRounds(),
                         turn.inputTokens(),
                         turn.outputTokens(),
@@ -189,7 +200,10 @@ public record ReplayReport(
                         turn.cacheReadInputTokens(),
                         turn.estimatedPromptTokens(),
                         turn.costUsd() == null ? "-" : String.format(Locale.ROOT, "$%.6f", turn.costUsd()),
-                        turn.latencyMs()));
+                        turn.latencyMs(),
+                        turn.invalidStickerIdCount() > 0
+                                ? ", invalid_sticker_ids=" + turn.invalidStickerIdCount()
+                                : ""));
             }
         }
         return sb.toString();
@@ -234,18 +248,58 @@ public record ReplayReport(
                 .orElse("[]");
     }
 
+    private static String formatStructuredBubbles(
+            List<BubbleSummary> structured, List<String> fallbackFlat, Long fallbackReplyTo) {
+        if (structured != null && !structured.isEmpty()) {
+            return structured.stream()
+                    .map(b -> "\"" + b.text().replace('\n', ' ') + "\""
+                            + (b.replyToMsgId() != null ? " `(reply_to=#" + b.replyToMsgId() + ")`" : ""))
+                    .reduce((a, b) -> a + " | " + b)
+                    .orElse("[]");
+        }
+        String base = formatBubbles(fallbackFlat);
+        if (fallbackReplyTo != null) {
+            return base + " `(reply_to=#" + fallbackReplyTo + ")`";
+        }
+        return base;
+    }
+
+    private static String formatHistoricalOwnerDetail(TurnResult turn) {
+        boolean hasText = !turn.historicalOwnerBubbles().isEmpty()
+                || !turn.historicalOwnerBubblesStructured().isEmpty();
+        if (!hasText && turn.historicalOwnerStickerId() != null) {
+            String sticker = "`[sticker: " + turn.historicalOwnerStickerId() + "]`";
+            return turn.historicalReplyToMsgId() != null
+                    ? sticker + " `(reply_to=#" + turn.historicalReplyToMsgId() + ")`"
+                    : sticker;
+        }
+        String base = formatStructuredBubbles(
+                turn.historicalOwnerBubblesStructured(),
+                turn.historicalOwnerBubbles(),
+                turn.historicalReplyToMsgId());
+        if (turn.historicalOwnerStickerId() != null) {
+            return base + " + `[sticker: " + turn.historicalOwnerStickerId() + "]`";
+        }
+        return base;
+    }
+
     private static String formatEnvoyActionDetail(TurnResult turn) {
         if ("send_reaction".equals(turn.envoyTerminalAction())) {
             return turn.envoyReactionEmoji() == null ? "(empty reaction)" : turn.envoyReactionEmoji();
         }
+        if ("send_sticker".equals(turn.envoyTerminalAction())) {
+            String sticker = turn.envoyStickerId() == null ? "(empty sticker)" : "`" + turn.envoyStickerId() + "`";
+            return turn.envoyReplyToMsgId() != null
+                    ? sticker + " `(reply_to=#" + turn.envoyReplyToMsgId() + ")`"
+                    : sticker;
+        }
         if ("noop".equals(turn.envoyTerminalAction()) || "dry_run".equals(turn.envoyTerminalAction())) {
             return "(" + turn.envoyTerminalAction() + ")";
         }
-        String base = formatBubbles(turn.envoyBubbles());
-        if (turn.envoyReplyToMsgId() != null) {
-            return base + " `(reply_to=#" + turn.envoyReplyToMsgId() + ")`";
-        }
-        return base;
+        return formatStructuredBubbles(
+                turn.envoyBubblesStructured(),
+                turn.envoyBubbles(),
+                turn.envoyReplyToMsgId());
     }
 
     private static String nullToDash(String value) {
@@ -336,6 +390,23 @@ public record ReplayReport(
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PriorMessageSummary(
+            @JsonProperty("msg_id") long msgId,
+            @JsonProperty("timestamp") long timestamp,
+            @JsonProperty("is_outgoing") boolean isOutgoing,
+            @JsonProperty("origin") String origin,
+            @JsonProperty("text") String text,
+            @JsonProperty("media_type") String mediaType,
+            @JsonProperty("reply_to_msg_id") Long replyToMsgId) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record BubbleSummary(
+            @JsonProperty("text") String text,
+            @JsonProperty("reply_to_msg_id") Long replyToMsgId) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WindowSummary(
             @JsonProperty("chat_id") long chatId,
             @JsonProperty("display_name") String displayName,
@@ -345,19 +416,104 @@ public record ReplayReport(
             @JsonProperty("reasoning_effort") String reasoningEffort,
             @JsonProperty("used_frozen_style_profile") boolean usedFrozenStyleProfile,
             @JsonProperty("style_profile_source") String styleProfileSource,
+            @JsonProperty("pragmatics_source") String pragmaticsSource,
+            @JsonProperty("grounded_sticker_count") int groundedStickerCount,
             @JsonProperty("tool_names") List<String> toolNames,
             @JsonProperty("block1_tokens") int block1Tokens,
             @JsonProperty("block2_tokens") int block2Tokens,
             @JsonProperty("initial_block3_tokens") int initialBlock3Tokens,
             @JsonProperty("initial_history_messages") int initialHistoryMessages,
+            @JsonProperty("prior_context") List<PriorMessageSummary> priorContext,
             @JsonProperty("session_start_timestamp") long sessionStartTimestamp,
             @JsonProperty("session_end_timestamp") long sessionEndTimestamp) {
 
         public WindowSummary {
             toolNames = toolNames == null ? List.of() : List.copyOf(toolNames);
+            priorContext = priorContext == null ? List.of() : List.copyOf(priorContext);
             if (styleProfileSource == null || styleProfileSource.isBlank()) {
                 styleProfileSource = usedFrozenStyleProfile ? STYLE_SOURCE_JSON : STYLE_SOURCE_COLD_START;
             }
+            if (pragmaticsSource == null || pragmaticsSource.isBlank()) {
+                pragmaticsSource = PRAGMATICS_SOURCE_NONE;
+            }
+        }
+
+        @JsonCreator
+        static WindowSummary fromJson(
+                @JsonProperty("chat_id") long chatId,
+                @JsonProperty("display_name") String displayName,
+                @JsonProperty("window_index") int windowIndex,
+                @JsonProperty("policy_profile") String policyProfile,
+                @JsonProperty("model") String model,
+                @JsonProperty("reasoning_effort") String reasoningEffort,
+                @JsonProperty("used_frozen_style_profile") boolean usedFrozenStyleProfile,
+                @JsonProperty("style_profile_source") String styleProfileSource,
+                @JsonProperty("pragmatics_source") String pragmaticsSource,
+                @JsonProperty("grounded_sticker_count") Integer groundedStickerCount,
+                @JsonProperty("tool_names") List<String> toolNames,
+                @JsonProperty("block1_tokens") int block1Tokens,
+                @JsonProperty("block2_tokens") int block2Tokens,
+                @JsonProperty("initial_block3_tokens") int initialBlock3Tokens,
+                @JsonProperty("initial_history_messages") int initialHistoryMessages,
+                @JsonProperty("prior_context") List<PriorMessageSummary> priorContext,
+                @JsonProperty("session_start_timestamp") long sessionStartTimestamp,
+                @JsonProperty("session_end_timestamp") long sessionEndTimestamp) {
+            return new WindowSummary(
+                    chatId,
+                    displayName,
+                    windowIndex,
+                    policyProfile,
+                    model,
+                    reasoningEffort,
+                    usedFrozenStyleProfile,
+                    styleProfileSource,
+                    pragmaticsSource,
+                    groundedStickerCount == null ? 0 : groundedStickerCount,
+                    toolNames,
+                    block1Tokens,
+                    block2Tokens,
+                    initialBlock3Tokens,
+                    initialHistoryMessages,
+                    priorContext,
+                    sessionStartTimestamp,
+                    sessionEndTimestamp);
+        }
+
+        public WindowSummary(
+                long chatId,
+                String displayName,
+                int windowIndex,
+                String policyProfile,
+                String model,
+                String reasoningEffort,
+                boolean usedFrozenStyleProfile,
+                String styleProfileSource,
+                List<String> toolNames,
+                int block1Tokens,
+                int block2Tokens,
+                int initialBlock3Tokens,
+                int initialHistoryMessages,
+                long sessionStartTimestamp,
+                long sessionEndTimestamp) {
+            this(
+                    chatId,
+                    displayName,
+                    windowIndex,
+                    policyProfile,
+                    model,
+                    reasoningEffort,
+                    usedFrozenStyleProfile,
+                    styleProfileSource,
+                    PRAGMATICS_SOURCE_NONE,
+                    0,
+                    toolNames,
+                    block1Tokens,
+                    block2Tokens,
+                    initialBlock3Tokens,
+                    initialHistoryMessages,
+                    List.of(),
+                    sessionStartTimestamp,
+                    sessionEndTimestamp);
         }
 
         public WindowSummary(
@@ -384,11 +540,14 @@ public record ReplayReport(
                     reasoningEffort,
                     usedFrozenStyleProfile,
                     usedFrozenStyleProfile ? STYLE_SOURCE_JSON : STYLE_SOURCE_COLD_START,
+                    PRAGMATICS_SOURCE_NONE,
+                    0,
                     toolNames,
                     block1Tokens,
                     block2Tokens,
                     initialBlock3Tokens,
                     initialHistoryMessages,
+                    List.of(),
                     sessionStartTimestamp,
                     sessionEndTimestamp);
         }
@@ -400,6 +559,7 @@ public record ReplayReport(
             @JsonProperty("text") String text,
             @JsonProperty("media_type") String mediaType) {}
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record TurnResult(
             @JsonProperty("chat_id") long chatId,
@@ -407,11 +567,16 @@ public record ReplayReport(
             @JsonProperty("turn_index") int turnIndex,
             @JsonProperty("peer_burst") List<PeerMessageSummary> peerBurst,
             @JsonProperty("historical_owner_bubbles") List<String> historicalOwnerBubbles,
+            @JsonProperty("historical_owner_bubbles_structured") List<BubbleSummary> historicalOwnerBubblesStructured,
             @JsonProperty("historical_reply_to_msg_id") Long historicalReplyToMsgId,
+            @JsonProperty("historical_owner_sticker_id") String historicalOwnerStickerId,
             @JsonProperty("envoy_terminal_action") String envoyTerminalAction,
             @JsonProperty("envoy_bubbles") List<String> envoyBubbles,
+            @JsonProperty("envoy_bubbles_structured") List<BubbleSummary> envoyBubblesStructured,
             @JsonProperty("envoy_reply_to_msg_id") Long envoyReplyToMsgId,
             @JsonProperty("envoy_reaction_emoji") String envoyReactionEmoji,
+            @JsonProperty("envoy_sticker_id") String envoyStickerId,
+            @JsonProperty("invalid_sticker_id_count") int invalidStickerIdCount,
             @JsonProperty("tool_rounds") int toolRounds,
             @JsonProperty("input_tokens") int inputTokens,
             @JsonProperty("output_tokens") int outputTokens,
@@ -426,7 +591,131 @@ public record ReplayReport(
         public TurnResult {
             peerBurst = peerBurst == null ? List.of() : List.copyOf(peerBurst);
             historicalOwnerBubbles = historicalOwnerBubbles == null ? List.of() : List.copyOf(historicalOwnerBubbles);
+            historicalOwnerBubblesStructured = historicalOwnerBubblesStructured == null
+                    ? synthesizeStructured(historicalOwnerBubbles, historicalReplyToMsgId)
+                    : List.copyOf(historicalOwnerBubblesStructured);
             envoyBubbles = envoyBubbles == null ? List.of() : List.copyOf(envoyBubbles);
+            envoyBubblesStructured = envoyBubblesStructured == null
+                    ? synthesizeStructured(envoyBubbles, envoyReplyToMsgId)
+                    : List.copyOf(envoyBubblesStructured);
+        }
+
+        @JsonCreator
+        static TurnResult fromJson(
+                @JsonProperty("chat_id") long chatId,
+                @JsonProperty("window_index") int windowIndex,
+                @JsonProperty("turn_index") int turnIndex,
+                @JsonProperty("peer_burst") List<PeerMessageSummary> peerBurst,
+                @JsonProperty("historical_owner_bubbles") List<String> historicalOwnerBubbles,
+                @JsonProperty("historical_owner_bubbles_structured") List<BubbleSummary> historicalOwnerBubblesStructured,
+                @JsonProperty("historical_reply_to_msg_id") Long historicalReplyToMsgId,
+                @JsonProperty("historical_owner_sticker_id") String historicalOwnerStickerId,
+                @JsonProperty("envoy_terminal_action") String envoyTerminalAction,
+                @JsonProperty("envoy_bubbles") List<String> envoyBubbles,
+                @JsonProperty("envoy_bubbles_structured") List<BubbleSummary> envoyBubblesStructured,
+                @JsonProperty("envoy_reply_to_msg_id") Long envoyReplyToMsgId,
+                @JsonProperty("envoy_reaction_emoji") String envoyReactionEmoji,
+                @JsonProperty("envoy_sticker_id") String envoyStickerId,
+                @JsonProperty("invalid_sticker_id_count") Integer invalidStickerIdCount,
+                @JsonProperty("tool_rounds") int toolRounds,
+                @JsonProperty("input_tokens") int inputTokens,
+                @JsonProperty("output_tokens") int outputTokens,
+                @JsonProperty("reasoning_tokens") int reasoningTokens,
+                @JsonProperty("cache_creation_input_tokens") int cacheCreationInputTokens,
+                @JsonProperty("cache_read_input_tokens") int cacheReadInputTokens,
+                @JsonProperty("cost_usd") Double costUsd,
+                @JsonProperty("cost_rub") Double costRub,
+                @JsonProperty("latency_ms") long latencyMs,
+                @JsonProperty("estimated_prompt_tokens") int estimatedPromptTokens) {
+            return new TurnResult(
+                    chatId,
+                    windowIndex,
+                    turnIndex,
+                    peerBurst,
+                    historicalOwnerBubbles,
+                    historicalOwnerBubblesStructured,
+                    historicalReplyToMsgId,
+                    historicalOwnerStickerId,
+                    envoyTerminalAction,
+                    envoyBubbles,
+                    envoyBubblesStructured,
+                    envoyReplyToMsgId,
+                    envoyReactionEmoji,
+                    envoyStickerId,
+                    invalidStickerIdCount == null ? 0 : invalidStickerIdCount,
+                    toolRounds,
+                    inputTokens,
+                    outputTokens,
+                    reasoningTokens,
+                    cacheCreationInputTokens,
+                    cacheReadInputTokens,
+                    costUsd,
+                    costRub,
+                    latencyMs,
+                    estimatedPromptTokens);
+        }
+
+        public TurnResult(
+                long chatId,
+                int windowIndex,
+                int turnIndex,
+                List<PeerMessageSummary> peerBurst,
+                List<String> historicalOwnerBubbles,
+                Long historicalReplyToMsgId,
+                String envoyTerminalAction,
+                List<String> envoyBubbles,
+                Long envoyReplyToMsgId,
+                String envoyReactionEmoji,
+                int toolRounds,
+                int inputTokens,
+                int outputTokens,
+                int reasoningTokens,
+                int cacheCreationInputTokens,
+                int cacheReadInputTokens,
+                Double costUsd,
+                Double costRub,
+                long latencyMs,
+                int estimatedPromptTokens) {
+            this(
+                    chatId,
+                    windowIndex,
+                    turnIndex,
+                    peerBurst,
+                    historicalOwnerBubbles,
+                    null,
+                    historicalReplyToMsgId,
+                    null,
+                    envoyTerminalAction,
+                    envoyBubbles,
+                    null,
+                    envoyReplyToMsgId,
+                    envoyReactionEmoji,
+                    null,
+                    0,
+                    toolRounds,
+                    inputTokens,
+                    outputTokens,
+                    reasoningTokens,
+                    cacheCreationInputTokens,
+                    cacheReadInputTokens,
+                    costUsd,
+                    costRub,
+                    latencyMs,
+                    estimatedPromptTokens);
+        }
+
+        private static List<BubbleSummary> synthesizeStructured(List<String> flat, Long firstReplyTo) {
+            if (flat == null || flat.isEmpty()) {
+                return List.of();
+            }
+            List<BubbleSummary> out = new ArrayList<>(flat.size());
+            for (int i = 0; i < flat.size(); i++) {
+                String text = flat.get(i);
+                if (text != null && !text.isBlank()) {
+                    out.add(new BubbleSummary(text, i == 0 ? firstReplyTo : null));
+                }
+            }
+            return List.copyOf(out);
         }
     }
 }

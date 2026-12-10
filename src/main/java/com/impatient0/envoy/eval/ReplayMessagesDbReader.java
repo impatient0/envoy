@@ -3,12 +3,19 @@ package com.impatient0.envoy.eval;
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.MessageRecord;
+import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyMode;
+import com.impatient0.envoy.runner.ResolvedPragmaticsProfile;
 import com.impatient0.envoy.runner.ResolvedStyleProfile;
 import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader.Filter;
+import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.ChatStyleProfile;
+import com.impatient0.envoy.state.CuratedEmojiEntry;
+import com.impatient0.envoy.state.CuratedPragmaticsProfile;
+import com.impatient0.envoy.state.CuratedReactionEntry;
+import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.PolicyOverride;
 import java.nio.file.Files;
@@ -27,18 +34,26 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import org.sqlite.SQLiteConfig;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Strictly read-only loader for {@code tg-cadence}'s {@code messages.db} (full {@link MessageRecord} fields
- * and {@code contacts.username}) plus optional Envoy {@code envoy.db} {@code chat_settings} and cached
- * {@code media_artifacts} (ADR 0003 §2, ADR 0006 §5).
+ * and {@code contacts.username}) plus optional Envoy {@code envoy.db} {@code chat_settings},
+ * {@code policy_overrides}, cached {@code media_artifacts}, {@code chat_style_profiles},
+ * {@code chat_pragmatics_profiles}, and {@code sticker_visual_cache}
+ * (ADR 0003 §2, ADR 0006 §5, ADR 0013 §2, ADR 0014 §2, ADR 0015 §2).
  */
 public final class ReplayMessagesDbReader {
+
+    private static final TypeReference<List<CuratedStickerEntry>> STICKER_LIST_TYPE = new TypeReference<>() {};
+    private static final TypeReference<List<CuratedEmojiEntry>> EMOJI_LIST_TYPE = new TypeReference<>() {};
+    private static final TypeReference<List<CuratedReactionEntry>> REACTION_LIST_TYPE = new TypeReference<>() {};
 
     private final JsonMapper jsonMapper;
 
@@ -220,7 +235,130 @@ public final class ReplayMessagesDbReader {
                 contacts,
                 totalMessages,
                 envoyOverlay.policyOverrides(),
-                envoyOverlay.curatedStyleProfiles());
+                envoyOverlay.curatedStyleProfiles(),
+                envoyOverlay.curatedPragmaticsProfiles(),
+                envoyOverlay.stickerVisualSummaries());
+    }
+
+    /**
+     * Resolves per-chat Block 2 pragmatics from a loaded {@link ReplayDataset} respecting
+     * {@code defaults.style_curator} caps and disabled-sticker filtering (ADR 0014 §2).
+     */
+    public Optional<ResolvedPragmaticsProfile> resolvePragmaticsForBlock2(
+            long chatId, ReplayDataset dataset, PolicyCatalog.Defaults.StyleCurator config) {
+        if (dataset == null) {
+            return Optional.empty();
+        }
+        return resolvePragmaticsForBlock2(
+                dataset.curatedPragmaticsProfiles().get(chatId),
+                config,
+                dataset.stickerVisualSummaries(),
+                jsonMapper);
+    }
+
+    /**
+     * Resolves a persisted {@link ChatPragmaticsProfile} row into a {@link ResolvedPragmaticsProfile}
+     * identically to {@code StickerEmojiPragmaticsService.resolvePragmaticsForBlock2} (ADR 0014 §2).
+     */
+    public Optional<ResolvedPragmaticsProfile> resolvePragmaticsForBlock2(
+            ChatPragmaticsProfile row,
+            PolicyCatalog.Defaults.StyleCurator config,
+            Map<String, String> stickerVisualSummaries) {
+        return resolvePragmaticsForBlock2(row, config, stickerVisualSummaries, jsonMapper);
+    }
+
+    public static Optional<ResolvedPragmaticsProfile> resolvePragmaticsForBlock2(
+            ChatPragmaticsProfile row,
+            PolicyCatalog.Defaults.StyleCurator config,
+            Map<String, String> stickerVisualSummaries,
+            JsonMapper jsonMapper) {
+        Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
+        if (row == null) {
+            return Optional.empty();
+        }
+        if (config != null) {
+            if (!config.pragmaticsEnabled()
+                    || (config.model() != null && "none".equalsIgnoreCase(config.model().trim()))) {
+                return Optional.empty();
+            }
+        }
+        Optional<CuratedPragmaticsProfile> parsedOpt = parsePersistedPragmaticsProfile(row, jsonMapper);
+        if (parsedOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        CuratedPragmaticsProfile parsed = parsedOpt.get();
+        int maxStickers = config != null
+                ? config.maxStickersPerChat()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_STICKERS_PER_CHAT;
+        int maxEmojis = config != null
+                ? config.maxEmojisPerChat()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_EMOJIS_PER_CHAT;
+        int maxReactions = config != null
+                ? config.maxReactionsPerChat()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_REACTIONS_PER_CHAT;
+
+        // ADR 0013 §2-§3, ADR 0014 §2: filter disabled stickers before applying maxStickersPerChat cap.
+        List<CuratedStickerEntry> enabledStickers = parsed.stickers().stream()
+                .filter(Objects::nonNull)
+                .filter(s -> !s.disabled())
+                .limit(maxStickers)
+                .toList();
+        List<CuratedEmojiEntry> cappedEmojis = parsed.emojis().stream()
+                .filter(Objects::nonNull)
+                .limit(maxEmojis)
+                .toList();
+        List<CuratedReactionEntry> cappedReactions = parsed.reactions().stream()
+                .filter(Objects::nonNull)
+                .limit(maxReactions)
+                .toList();
+        boolean reactionsCurated = row.reactionsJson() != null;
+
+        if (enabledStickers.isEmpty() && cappedEmojis.isEmpty() && cappedReactions.isEmpty() && !reactionsCurated) {
+            return Optional.empty();
+        }
+
+        Map<String, String> visualMap = stickerVisualSummaries == null ? Map.of() : stickerVisualSummaries;
+        List<ResolvedPragmaticsProfile.ResolvedSticker> resolvedStickers = new ArrayList<>(enabledStickers.size());
+        for (CuratedStickerEntry sticker : enabledStickers) {
+            String visualSummary = sticker.stickerId() == null
+                    ? null
+                    : visualMap.get(sticker.stickerId().strip());
+            resolvedStickers.add(new ResolvedPragmaticsProfile.ResolvedSticker(
+                    sticker.stickerId(),
+                    sticker.stickerSetName(),
+                    sticker.stickerEmoji(),
+                    sticker.animated(),
+                    sticker.ownerSendCount(),
+                    visualSummary,
+                    sticker.whenToUse(),
+                    sticker.tone()));
+        }
+        return Optional.of(new ResolvedPragmaticsProfile(
+                resolvedStickers, cappedEmojis, cappedReactions, reactionsCurated));
+    }
+
+    private static Optional<CuratedPragmaticsProfile> parsePersistedPragmaticsProfile(
+            ChatPragmaticsProfile row, JsonMapper jsonMapper) {
+        boolean hasStickers = row.stickersJson() != null && !row.stickersJson().isBlank();
+        boolean hasEmojis = row.emojisJson() != null && !row.emojisJson().isBlank();
+        boolean hasReactions = row.reactionsJson() != null && !row.reactionsJson().isBlank();
+        if (!hasStickers && !hasEmojis && !hasReactions) {
+            return Optional.empty();
+        }
+        try {
+            List<CuratedStickerEntry> stickers = hasStickers
+                    ? jsonMapper.readValue(row.stickersJson(), STICKER_LIST_TYPE)
+                    : List.of();
+            List<CuratedEmojiEntry> emojis = hasEmojis
+                    ? jsonMapper.readValue(row.emojisJson(), EMOJI_LIST_TYPE)
+                    : List.of();
+            List<CuratedReactionEntry> reactions = hasReactions
+                    ? jsonMapper.readValue(row.reactionsJson(), REACTION_LIST_TYPE)
+                    : List.of();
+            return Optional.of(new CuratedPragmaticsProfile(stickers, emojis, reactions));
+        } catch (JacksonException ex) {
+            return Optional.empty();
+        }
     }
 
     private EnvoyOverlay loadEnvoyOverlay(Path envoyDbPath) throws SQLException {
@@ -236,6 +374,8 @@ public final class ReplayMessagesDbReader {
         List<PolicyOverride> policyOverrides = List.of();
         Map<Long, Map<Long, MediaArtifact>> artifactsByChat = new LinkedHashMap<>();
         Map<Long, ResolvedStyleProfile> curatedStyleProfiles = new LinkedHashMap<>();
+        Map<Long, ChatPragmaticsProfile> curatedPragmaticsProfiles = new LinkedHashMap<>();
+        Map<String, String> stickerVisualSummaries = new LinkedHashMap<>();
 
         try (Connection conn = DriverManager.getConnection(jdbcUrl, config.toProperties())) {
             Set<String> tables = readTableNames(conn);
@@ -323,11 +463,73 @@ public final class ReplayMessagesDbReader {
                     }
                 }
             }
+            if (tables.contains("sticker_visual_cache")) {
+                try (PreparedStatement stmt = conn.prepareStatement("""
+                        SELECT sticker_id, visual_summary
+                        FROM sticker_visual_cache
+                        ORDER BY sticker_id ASC
+                        """);
+                        ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        String stickerId = rs.getString("sticker_id");
+                        String visualSummary = rs.getString("visual_summary");
+                        if (stickerId != null && !stickerId.isBlank()
+                                && visualSummary != null && !visualSummary.isBlank()) {
+                            stickerVisualSummaries.put(stickerId.strip(), visualSummary.strip());
+                        }
+                    }
+                }
+            }
+            if (tables.contains("chat_pragmatics_profiles")) {
+                // ADR 0014 §2: gracefully handle pre-V10 schemas without reactions_json.
+                Set<String> pragCols = readTableColumns(conn, "chat_pragmatics_profiles");
+                boolean hasReactionsJson = pragCols.contains("reactions_json");
+                String pragSql = hasReactionsJson
+                        ? """
+                          SELECT chat_id, stickers_json, emojis_json, reactions_json, status,
+                                 source_sample_msgs, source_latest_msg_id,
+                                 curated_model, curated_at, pinned, updated_at
+                          FROM chat_pragmatics_profiles
+                          ORDER BY chat_id ASC
+                          """
+                        : """
+                          SELECT chat_id, stickers_json, emojis_json, status,
+                                 source_sample_msgs, source_latest_msg_id,
+                                 curated_model, curated_at, pinned, updated_at
+                          FROM chat_pragmatics_profiles
+                          ORDER BY chat_id ASC
+                          """;
+                try (PreparedStatement stmt = conn.prepareStatement(pragSql);
+                        ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        long chatId = rs.getLong("chat_id");
+                        ChatPragmaticsProfile row = new ChatPragmaticsProfile(
+                                chatId,
+                                rs.getString("stickers_json"),
+                                rs.getString("emojis_json"),
+                                hasReactionsJson ? rs.getString("reactions_json") : null,
+                                rs.getString("status"),
+                                rs.getInt("source_sample_msgs"),
+                                getNullableLong(rs, "source_latest_msg_id"),
+                                rs.getString("curated_model"),
+                                parseInstant(rs.getString("curated_at")),
+                                rs.getInt("pinned") != 0,
+                                parseInstant(rs.getString("updated_at")));
+                        curatedPragmaticsProfiles.put(chatId, row);
+                    }
+                }
+            }
         }
         Map<Long, PolicyMode> chatModeOverrides =
                 MessagesDbTraceReader.extractChatModeOverrides(policyOverrides, jsonMapper);
         return new EnvoyOverlay(
-                settings, policyOverrides, chatModeOverrides, artifactsByChat, curatedStyleProfiles);
+                settings,
+                policyOverrides,
+                chatModeOverrides,
+                artifactsByChat,
+                curatedStyleProfiles,
+                curatedPragmaticsProfiles,
+                stickerVisualSummaries);
     }
 
     private static Set<String> readTableColumns(Connection conn, String tableName) throws SQLException {
@@ -478,23 +680,37 @@ public final class ReplayMessagesDbReader {
             List<ContactHistory> contacts,
             int totalMessages,
             List<PolicyOverride> policyOverrides,
-            Map<Long, ResolvedStyleProfile> curatedStyleProfiles) {
+            Map<Long, ResolvedStyleProfile> curatedStyleProfiles,
+            Map<Long, ChatPragmaticsProfile> curatedPragmaticsProfiles,
+            Map<String, String> stickerVisualSummaries) {
 
         public ReplayDataset(List<ContactHistory> contacts, int totalMessages) {
-            this(contacts, totalMessages, List.of(), Map.of());
+            this(contacts, totalMessages, List.of(), Map.of(), Map.of(), Map.of());
         }
 
         public ReplayDataset(
                 List<ContactHistory> contacts,
                 int totalMessages,
                 List<PolicyOverride> policyOverrides) {
-            this(contacts, totalMessages, policyOverrides, Map.of());
+            this(contacts, totalMessages, policyOverrides, Map.of(), Map.of(), Map.of());
+        }
+
+        public ReplayDataset(
+                List<ContactHistory> contacts,
+                int totalMessages,
+                List<PolicyOverride> policyOverrides,
+                Map<Long, ResolvedStyleProfile> curatedStyleProfiles) {
+            this(contacts, totalMessages, policyOverrides, curatedStyleProfiles, Map.of(), Map.of());
         }
 
         public ReplayDataset {
             contacts = contacts == null ? List.of() : List.copyOf(contacts);
             policyOverrides = policyOverrides == null ? List.of() : List.copyOf(policyOverrides);
             curatedStyleProfiles = curatedStyleProfiles == null ? Map.of() : Map.copyOf(curatedStyleProfiles);
+            curatedPragmaticsProfiles =
+                    curatedPragmaticsProfiles == null ? Map.of() : Map.copyOf(curatedPragmaticsProfiles);
+            stickerVisualSummaries =
+                    stickerVisualSummaries == null ? Map.of() : Map.copyOf(stickerVisualSummaries);
         }
     }
 
@@ -505,9 +721,12 @@ public final class ReplayMessagesDbReader {
             List<PolicyOverride> policyOverrides,
             Map<Long, PolicyMode> chatModeOverrides,
             Map<Long, Map<Long, MediaArtifact>> mediaArtifactsByChat,
-            Map<Long, ResolvedStyleProfile> curatedStyleProfiles) {
+            Map<Long, ResolvedStyleProfile> curatedStyleProfiles,
+            Map<Long, ChatPragmaticsProfile> curatedPragmaticsProfiles,
+            Map<String, String> stickerVisualSummaries) {
         static EnvoyOverlay empty() {
-            return new EnvoyOverlay(Map.of(), List.of(), Map.of(), Map.of(), Map.of());
+            return new EnvoyOverlay(
+                    Map.of(), List.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
         }
     }
 

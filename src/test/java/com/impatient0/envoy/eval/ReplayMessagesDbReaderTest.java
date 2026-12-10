@@ -6,7 +6,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.impatient0.envoy.eval.ReplayMessagesDbReader.ContactHistory;
 import com.impatient0.envoy.eval.ReplayMessagesDbReader.ReplayDataset;
 import com.impatient0.envoy.mcp.MessageRecord;
+import com.impatient0.envoy.policy.PolicyCatalog;
+import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyMode;
+import com.impatient0.envoy.policy.ReasoningEffort;
+import com.impatient0.envoy.runner.ResolvedPragmaticsProfile;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader.Filter;
 import com.impatient0.envoy.state.MediaArtifact;
 import java.nio.file.Path;
@@ -14,7 +18,9 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -213,6 +219,166 @@ class ReplayMessagesDbReaderTest {
         assertThat(contact.messages()).extracting(MessageRecord::msgId).containsExactly(1L, 2L);
         assertThat(contact.messages().getFirst().reactions()).isEmpty();
         assertThat(contact.messages().getFirst().mediaMeta()).isNull();
+    }
+
+    @Test
+    void loadsV10PragmaticsAndStickerVisualCacheRespectingCapsAndDisabledFiltering() throws Exception {
+        Path dbPath = tempDir.resolve("messages-v10.db");
+        Path envoyDbPath = tempDir.resolve("envoy-v10.db");
+        createFullMessagesDb(dbPath);
+        createFullEnvoyDb(envoyDbPath);
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath.toAbsolutePath())) {
+            insertContact(conn, 101L, "alice_tg", "Alice");
+            insertContact(conn, 102L, "bob_tg", "Bob");
+            insertFullMessage(conn, 101L, 1L, 101L, 0, "peer", "hi", null, null, null, 1_700_000_000L, null, null, null);
+        }
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + envoyDbPath.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE sticker_visual_cache (
+                        sticker_id TEXT PRIMARY KEY,
+                        sticker_set_name TEXT,
+                        sticker_emoji TEXT,
+                        animated INTEGER NOT NULL DEFAULT 0,
+                        visual_summary TEXT NOT NULL,
+                        vision_model TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """);
+            st.execute("""
+                    CREATE TABLE chat_pragmatics_profiles (
+                        chat_id INTEGER PRIMARY KEY,
+                        stickers_json TEXT,
+                        emojis_json TEXT,
+                        reactions_json TEXT,
+                        status TEXT NOT NULL,
+                        source_sample_msgs INTEGER NOT NULL DEFAULT 0,
+                        source_latest_msg_id INTEGER,
+                        curated_model TEXT,
+                        curated_at TEXT,
+                        pinned INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL
+                    )
+                    """);
+            st.execute("INSERT INTO chat_settings VALUES (101, '[\"friend\"]', NULL, NULL, 0, NULL, NULL, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+            st.execute("INSERT INTO chat_settings VALUES (102, '[\"friend\"]', NULL, NULL, 0, NULL, NULL, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+            st.execute("""
+                    INSERT INTO sticker_visual_cache VALUES
+                    ('stk_disabled', 'cats', '😿', 0, '  crying cat  ', 'vis', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    ('stk_1', 'cats', '💀', 1, '  wide-eyed gray cat  ', 'vis', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    ('stk_2', 'cats', '🔥', 0, 'cat with sunglasses', 'vis', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')
+                    """);
+            st.execute("""
+                    INSERT INTO chat_pragmatics_profiles VALUES
+                    (101,
+                     '[{"sticker_id":"stk_disabled","sticker_set_name":"cats","sticker_emoji":"😿","animated":false,"owner_send_count":9,"when_to_use":"disabled","tone":"sad","disabled":true},{"sticker_id":"stk_1","sticker_set_name":"cats","sticker_emoji":"💀","animated":true,"owner_send_count":6,"when_to_use":"when prod breaks","tone":"deadpan","disabled":false},{"sticker_id":"stk_2","sticker_set_name":"cats","sticker_emoji":"🔥","animated":false,"owner_send_count":4,"when_to_use":"hype","tone":"warm","disabled":false},{"sticker_id":"stk_3","sticker_set_name":"cats","sticker_emoji":"👀","animated":false,"owner_send_count":2,"when_to_use":"curious","tone":"dry","disabled":false}]',
+                     '[{"emoji":"✨","owner_send_count":5,"meaning_and_register":"ironic sparkle"},{"emoji":"😭","owner_send_count":4,"meaning_and_register":"playful overwhelm"}]',
+                     '[{"emoji":"👍","owner_reaction_count":8,"when_to_use":"brisk ack"},{"emoji":"🔥","owner_reaction_count":3,"when_to_use":"sincere hype"}]',
+                     'ready', 14, 1, 'cur-model', '2026-12-01T00:00:00Z', 0, '2026-12-01T00:00:00Z'),
+                    (102,
+                     '[]',
+                     '[]',
+                     '[]',
+                     'ready', 0, 1, 'cur-model', '2026-12-01T00:00:00Z', 0, '2026-12-01T00:00:00Z')
+                    """);
+        }
+
+        ReplayMessagesDbReader reader = new ReplayMessagesDbReader(JSON_MAPPER);
+        ReplayDataset dataset = reader.load(dbPath, envoyDbPath, Filter.none());
+
+        assertThat(dataset.stickerVisualSummaries())
+                .containsEntry("stk_1", "wide-eyed gray cat")
+                .containsEntry("stk_2", "cat with sunglasses");
+        assertThat(dataset.curatedPragmaticsProfiles()).containsKeys(101L, 102L);
+
+        PolicyCatalog.Defaults.StyleCurator cappedConfig = new PolicyCatalog.Defaults.StyleCurator(
+                "",
+                ReasoningEffort.LOW,
+                40,
+                Duration.ofMinutes(30),
+                8,
+                25,
+                Duration.ofDays(14),
+                "",
+                6,
+                true,
+                2,
+                1,
+                1);
+
+        ResolvedPragmaticsProfile alice = reader.resolvePragmaticsForBlock2(101L, dataset, cappedConfig).orElseThrow();
+        // Disabled sticker must be filtered BEFORE max_stickers_per_chat=2 cap
+        assertThat(alice.stickers()).extracting(ResolvedPragmaticsProfile.ResolvedSticker::stickerId)
+                .containsExactly("stk_1", "stk_2");
+        assertThat(alice.stickers().getFirst().visualSummary()).isEqualTo("wide-eyed gray cat");
+        assertThat(alice.emojis()).hasSize(1);
+        assertThat(alice.emojis().getFirst().emoji()).isEqualTo("✨");
+        assertThat(alice.reactions()).hasSize(1);
+        assertThat(alice.reactions().getFirst().emoji()).isEqualTo("👍");
+        assertThat(alice.reactionsCurated()).isTrue();
+
+        // Empty V10 reactions_json='[]' still resolves with reactionsCurated=true so Top reactions: retires
+        ResolvedPragmaticsProfile bob = reader.resolvePragmaticsForBlock2(102L, dataset, cappedConfig).orElseThrow();
+        assertThat(bob.isEmpty()).isTrue();
+        assertThat(bob.reactionsCurated()).isTrue();
+
+        PolicyCatalog.Defaults.StyleCurator disabledConfig = new PolicyCatalog.Defaults.StyleCurator(
+                "", ReasoningEffort.LOW, 40, Duration.ofMinutes(30), 8, 25, Duration.ofDays(14), "", 6, false, 12, 8, 8);
+        assertThat(reader.resolvePragmaticsForBlock2(101L, dataset, disabledConfig)).isEmpty();
+    }
+
+    @Test
+    void loadsPreV10PragmaticsSchemaGracefullyWithoutReactionsJsonColumn() throws Exception {
+        Path dbPath = tempDir.resolve("messages-v9.db");
+        Path envoyDbPath = tempDir.resolve("envoy-v9.db");
+        createFullMessagesDb(dbPath);
+        createFullEnvoyDb(envoyDbPath);
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath.toAbsolutePath())) {
+            insertContact(conn, 101L, "alice_tg", "Alice");
+            insertFullMessage(conn, 101L, 1L, 101L, 0, "peer", "hi", null, null, null, 1_700_000_000L, null, null, null);
+        }
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + envoyDbPath.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE chat_pragmatics_profiles (
+                        chat_id INTEGER PRIMARY KEY,
+                        stickers_json TEXT,
+                        emojis_json TEXT,
+                        status TEXT NOT NULL,
+                        source_sample_msgs INTEGER NOT NULL DEFAULT 0,
+                        source_latest_msg_id INTEGER,
+                        curated_model TEXT,
+                        curated_at TEXT,
+                        pinned INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL
+                    )
+                    """);
+            st.execute("INSERT INTO chat_settings VALUES (101, '[\"friend\"]', NULL, NULL, 0, NULL, NULL, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+            st.execute("""
+                    INSERT INTO chat_pragmatics_profiles VALUES
+                    (101,
+                     '[{"sticker_id":"stk_v9","sticker_set_name":"pack","sticker_emoji":"😎","animated":false,"owner_send_count":3,"when_to_use":"cool","tone":"chill","disabled":false}]',
+                     '[{"emoji":"🔥","owner_send_count":4,"meaning_and_register":"hype"}]',
+                     'ready', 3, 1, 'cur-model', '2026-12-01T00:00:00Z', 0, '2026-12-01T00:00:00Z')
+                    """);
+        }
+
+        ReplayMessagesDbReader reader = new ReplayMessagesDbReader(JSON_MAPPER);
+        ReplayDataset dataset = reader.load(dbPath, envoyDbPath, Filter.none());
+        PolicyCatalog defaults = new PolicyLoader().load(Path.of("config/policies.yaml"));
+        Optional<ResolvedPragmaticsProfile> resolved =
+                reader.resolvePragmaticsForBlock2(101L, dataset, defaults.defaults().styleCurator());
+
+        assertThat(resolved).isPresent();
+        assertThat(resolved.get().stickers()).hasSize(1);
+        assertThat(resolved.get().emojis()).hasSize(1);
+        assertThat(resolved.get().reactions()).isEmpty();
+        assertThat(resolved.get().reactionsCurated()).isFalse();
     }
 
     @Test

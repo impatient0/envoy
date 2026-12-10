@@ -2,6 +2,7 @@ package com.impatient0.envoy.eval;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.impatient0.envoy.eval.ReplayReport.BubbleSummary;
 import com.impatient0.envoy.eval.ReplayReport.PeerMessageSummary;
 import com.impatient0.envoy.eval.ReplayReport.TurnResult;
 import com.impatient0.envoy.eval.StyleTellAnalyzer.StyleComparison;
@@ -118,6 +119,11 @@ class StyleTellAnalyzerTest {
         assertThat(envoy.noopRate()).isEqualTo(0.25);
         assertThat(envoy.replyToMsgIdCount()).isEqualTo(1);
         assertThat(envoy.sendReactionCount()).isEqualTo(1);
+        assertThat(envoy.sendStickerCount()).isZero();
+        assertThat(envoy.invalidStickerIdCount()).isZero();
+        assertThat(envoy.emojiRate()).isZero();
+        assertThat(envoy.lowercaseRate()).isEqualTo(0.3333);
+        assertThat(envoy.shortBackchannelRate()).isEqualTo(0.5);
 
         StyleMetrics baseline = comparison.historicalBaseline();
         assertThat(baseline.totalTurns()).isEqualTo(4);
@@ -133,5 +139,84 @@ class StyleTellAnalyzerTest {
         assertThat(baseline.noopRate()).isZero();
         assertThat(baseline.replyToMsgIdCount()).isEqualTo(1);
         assertThat(baseline.sendReactionCount()).isZero();
+        assertThat(baseline.sendStickerCount()).isZero();
+        assertThat(baseline.emojiRate()).isZero();
+        assertThat(baseline.lowercaseRate()).isEqualTo(1.0);
+        assertThat(baseline.shortBackchannelRate()).isEqualTo(0.5);
+    }
+
+    @Test
+    void tracksPerBubbleQuoteRepliesStickersInvalidStickerIdsEmojisLowercaseAndShortBackchannels() {
+        List<TurnResult> turns = List.of(
+                // Turn 0: Envoy sends 2 bubbles both with reply_to_msg_id (+2), emoji in 1 bubble, 1 invalid sticker attempt recovered
+                new TurnResult(
+                        101L, 0, 0,
+                        List.of(new PeerMessageSummary(1L, 1000L, "ping", null), new PeerMessageSummary(2L, 1001L, "coffee?", null)),
+                        List.of("супер 🔥", "в 18 на тверской?"),
+                        List.of(new BubbleSummary("супер 🔥", 1L), new BubbleSummary("в 18 на тверской?", 2L)),
+                        1L,
+                        null,
+                        "send_message",
+                        List.of("погнали 🔥", "давай в 18 на тверской"),
+                        List.of(new BubbleSummary("погнали 🔥", 1L), new BubbleSummary("давай в 18 на тверской", 2L)),
+                        1L,
+                        null,
+                        null,
+                        1,
+                        2, 100, 20, 0, 0, 0, null, null, 200L, 90),
+                // Turn 1: Envoy sends grounded sticker with reply_to_msg_id (+1); historical owner sent sticker-only reply (+1)
+                new TurnResult(
+                        101L, 0, 1,
+                        List.of(new PeerMessageSummary(3L, 1100L, "lol", null)),
+                        List.of(),
+                        List.of(),
+                        3L,
+                        "stk_hist_1",
+                        "send_sticker",
+                        List.of(),
+                        List.of(),
+                        3L,
+                        null,
+                        "stk_envoy_1",
+                        0,
+                        1, 100, 10, 0, 0, 0, null, null, 150L, 95),
+                // Turn 2: Envoy sends 2-word >12-char reply ("хорошо, договорились" -> 2 words -> short backchannel!);
+                // Historical owner sends long multi-word non-backchannel ("давай тогда созвонимся вечером после шести")
+                new TurnResult(
+                        101L, 0, 2,
+                        List.of(new PeerMessageSummary(4L, 1200L, "ок?", null)),
+                        List.of("давай тогда созвонимся вечером после шести"),
+                        List.of(new BubbleSummary("давай тогда созвонимся вечером после шести", null)),
+                        null,
+                        null,
+                        "send_message",
+                        List.of("Хорошо, договорились"),
+                        List.of(new BubbleSummary("Хорошо, договорились", null)),
+                        null,
+                        null,
+                        null,
+                        2,
+                        1, 100, 10, 0, 0, 0, null, null, 150L, 95));
+
+        StyleComparison comparison = StyleTellAnalyzer.analyze(turns);
+        StyleMetrics envoy = comparison.envoy();
+        assertThat(envoy.replyTurns()).isEqualTo(2);
+        assertThat(envoy.totalBubbles()).isEqualTo(3);
+        assertThat(envoy.replyToMsgIdCount()).isEqualTo(3);
+        assertThat(envoy.sendStickerCount()).isEqualTo(1);
+        assertThat(envoy.invalidStickerIdCount()).isEqualTo(3);
+        assertThat(envoy.emojiRate()).isEqualTo(0.3333);
+        assertThat(envoy.lowercaseRate()).isEqualTo(0.6667);
+        assertThat(envoy.shortBackchannelRate()).isEqualTo(0.5);
+
+        StyleMetrics baseline = comparison.historicalBaseline();
+        assertThat(baseline.replyTurns()).isEqualTo(2);
+        assertThat(baseline.totalBubbles()).isEqualTo(3);
+        assertThat(baseline.replyToMsgIdCount()).isEqualTo(3);
+        assertThat(baseline.sendStickerCount()).isEqualTo(1);
+        assertThat(baseline.invalidStickerIdCount()).isZero();
+        assertThat(baseline.emojiRate()).isEqualTo(0.3333);
+        assertThat(baseline.lowercaseRate()).isEqualTo(1.0);
+        assertThat(baseline.shortBackchannelRate()).isZero();
     }
 }
