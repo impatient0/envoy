@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -547,5 +547,52 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     await waitFor(() => {
       expect(deletePragmaticsSpy).toHaveBeenCalledWith(100042);
     });
+  });
+
+  it('renders sticker thumbnails from /admin/api/stickers/.../thumbnail and falls back cleanly on image error', async () => {
+    vi.spyOn(adminApi, 'getContactStyleProfile').mockResolvedValue(SAMPLE_PROFILE);
+    vi.spyOn(adminApi, 'getContactPragmatics').mockResolvedValue({
+      ...SAMPLE_PRAGMATICS,
+      stickers: [
+        ...SAMPLE_PRAGMATICS.stickers,
+        {
+          sticker_id: 'stk-no-emoji-3',
+          sticker_set_name: 'MinimalPack',
+          sticker_emoji: null,
+          animated: false,
+          owner_send_count: 2,
+          visual_summary: 'Minimalist waving hand',
+          when_to_use: 'quick hello',
+          tone: 'friendly',
+          disabled: false,
+        },
+      ],
+    });
+
+    renderTab();
+
+    const section = await screen.findByTestId('pragmatics-section');
+    const shibaThumb = await within(section).findByTestId('sticker-thumbnail-stk-shiba-1');
+    const shibaImg = within(shibaThumb).getByRole('img', { name: 'Sticker 🐶 (ShibaPack)' });
+    expect(shibaImg).toHaveAttribute('src', '/admin/api/stickers/stk-shiba-1/thumbnail');
+    expect(shibaImg).toHaveAttribute('loading', 'lazy');
+    expect(shibaImg.className).toContain('opacity-0');
+
+    fireEvent.load(shibaImg);
+    expect(shibaImg.className).toContain('opacity-100');
+
+    const catThumb = within(section).getByTestId('sticker-thumbnail-stk-cat-2');
+    const catImg = within(catThumb).getByRole('img', { name: 'Sticker 😼 (CatPack)' });
+    expect(catImg).toHaveAttribute('src', '/admin/api/stickers/stk-cat-2/thumbnail');
+
+    fireEvent.error(catImg);
+    expect(within(catThumb).queryByRole('img')).not.toBeInTheDocument();
+    expect(within(catThumb).getByText('😼')).toBeInTheDocument();
+
+    const noEmojiThumb = within(section).getByTestId('sticker-thumbnail-stk-no-emoji-3');
+    const noEmojiImg = within(noEmojiThumb).getByRole('img', { name: 'Sticker stk-no-emoji-3' });
+    fireEvent.error(noEmojiImg);
+    expect(within(noEmojiThumb).queryByRole('img')).not.toBeInTheDocument();
+    expect(within(noEmojiThumb).getByText('stk')).toBeInTheDocument();
   });
 });

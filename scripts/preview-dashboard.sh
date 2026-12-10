@@ -49,12 +49,46 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "[preview] Starting disposable mock tg-cadence /mcp/ro stub on 127.0.0.1:${MOCK_CADENCE_PORT}..."
-python3 - "${MOCK_CADENCE_PORT}" <<'PYEOF' >/tmp/envoy-ui-preview-cadence.log 2>&1 &
-import json, sys, time
+python3 - "${MOCK_CADENCE_PORT}" "${RO_TOKEN}" "${CONTROL_TOKEN}" <<'PYEOF' >/tmp/envoy-ui-preview-cadence.log 2>&1 &
+import json, struct, sys, time, urllib.parse, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 port = int(sys.argv[1])
+ro_token = sys.argv[2]
+control_token = sys.argv[3]
+ALLOWED_MEDIA_TOKENS = {t for t in (ro_token, control_token) if t}
 now = int(time.time())
+
+def _make_png(width, height, bg_rgba, accent_rgba):
+    def _chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    rows = bytearray()
+    cx, cy = (width - 1) / 2.0, (height - 1) / 2.0
+    r_outer = (min(width, height) * 0.42) ** 2
+    r_inner = (min(width, height) * 0.20) ** 2
+    for y in range(height):
+        rows.append(0)
+        for x in range(width):
+            d2 = (x - cx) ** 2 + (y - cy) ** 2
+            if d2 <= r_inner:
+                rows.extend((255, 255, 255, 240))
+            elif d2 <= r_outer:
+                rows.extend(accent_rgba)
+            else:
+                rows.extend(bg_rgba)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(bytes(rows)))
+        + _chunk(b"IEND", b"")
+    )
+
+PREVIEW_STICKERS = {
+    "stk-preview-shiba": _make_png(32, 32, (254, 243, 199, 255), (217, 119, 6, 255)),
+    "stk-preview-cat": _make_png(32, 32, (224, 242, 254, 255), (2, 132, 199, 255)),
+    "stk-preview-coffee": _make_png(32, 32, (245, 235, 224, 255), (120, 53, 15, 255)),
+}
 
 DIALOGS = {
     100042: {
@@ -146,6 +180,36 @@ DIALOGS = {
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
+    def _send_json(self, status, obj):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if not parsed.path.startswith("/media/sticker/"):
+            self._send_json(404, {"error": "not_found"})
+            return
+        auth = self.headers.get("Authorization", "")
+        token = auth[7:].strip() if auth.startswith("Bearer ") else ""
+        if ALLOWED_MEDIA_TOKENS and token not in ALLOWED_MEDIA_TOKENS:
+            self._send_json(401, {"error": "unauthorized"})
+            return
+        sticker_id = urllib.parse.unquote(parsed.path[len("/media/sticker/"):])
+        png = PREVIEW_STICKERS.get(sticker_id)
+        if png is None:
+            self._send_json(404, {"error": "sticker_not_found", "detail": f"Unknown sticker {sticker_id}"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("X-Tg-Cadence-Media-Type", "sticker")
+        self.send_header("X-Tg-Cadence-Thumb", "true")
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.send_header("Content-Length", str(len(png)))
+        self.end_headers()
+        self.wfile.write(png)
     def do_DELETE(self):
         self.send_response(204)
         self.end_headers()
@@ -420,6 +484,102 @@ cur.execute(
         }),
         "ready",
         48,
+        503,
+        "anthropic/claude-sonnet-5.5",
+        t1,
+        0,
+        t1,
+    ),
+)
+cur.executemany(
+    """INSERT OR REPLACE INTO sticker_visual_cache
+       (sticker_id, sticker_set_name, sticker_emoji, animated, visual_summary, vision_model, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+    [
+        (
+            "stk-preview-shiba",
+            "ShibaPack",
+            "🐶",
+            0,
+            "Smiling shiba giving an enthusiastic thumbs up",
+            "google/gemini-3-flash-preview",
+            t1,
+            t1,
+        ),
+        (
+            "stk-preview-cat",
+            "CatPack",
+            "😼",
+            1,
+            "Smug animated cat sipping tea with raised eyebrow",
+            "google/gemini-3-flash-preview",
+            t1,
+            t1,
+        ),
+        (
+            "stk-preview-coffee",
+            "CafeVibes",
+            "☕",
+            0,
+            "Steaming espresso cup with tiny heart foam",
+            "google/gemini-3-flash-preview",
+            t1,
+            t1,
+        ),
+    ],
+)
+cur.execute(
+    """INSERT OR REPLACE INTO chat_pragmatics_profiles
+       (chat_id, stickers_json, emojis_json, status, source_sample_msgs, source_latest_msg_id, curated_model, curated_at, pinned, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+    (
+        100042,
+        json.dumps([
+            {
+                "sticker_id": "stk-preview-shiba",
+                "sticker_set_name": "ShibaPack",
+                "sticker_emoji": "🐶",
+                "animated": False,
+                "owner_send_count": 7,
+                "when_to_use": "agreeing enthusiastically to dinner or hangout plans",
+                "tone": "playful",
+                "disabled": False,
+            },
+            {
+                "sticker_id": "stk-preview-coffee",
+                "sticker_set_name": "CafeVibes",
+                "sticker_emoji": "☕",
+                "animated": False,
+                "owner_send_count": 4,
+                "when_to_use": "morning check-ins or suggesting grabbing coffee",
+                "tone": "warm",
+                "disabled": False,
+            },
+            {
+                "sticker_id": "stk-preview-cat",
+                "sticker_set_name": "CatPack",
+                "sticker_emoji": "😼",
+                "animated": True,
+                "owner_send_count": 3,
+                "when_to_use": "teasing back after a dry or sarcastic joke",
+                "tone": "ironic",
+                "disabled": True,
+            },
+        ]),
+        json.dumps([
+            {
+                "emoji": "✨",
+                "owner_send_count": 11,
+                "meaning_and_register": "dry ironic emphasis rather than sincere sparkle",
+            },
+            {
+                "emoji": "🔥",
+                "owner_send_count": 9,
+                "meaning_and_register": "genuine hype for food spots, playlists, or weekend plans",
+            },
+        ]),
+        "ready",
+        18,
         503,
         "anthropic/claude-sonnet-5.5",
         t1,

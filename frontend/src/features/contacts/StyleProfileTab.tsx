@@ -1593,7 +1593,13 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                               : 'border-[var(--border-subtle)] bg-[var(--surface-card)]',
                           ].join(' ')}
                         >
-                          <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex items-start gap-3 min-w-0 flex-1">
+                            <StickerThumbnail
+                              stickerId={sticker.sticker_id}
+                              stickerEmoji={sticker.sticker_emoji}
+                              stickerSetName={sticker.sticker_set_name}
+                            />
+                            <div className="min-w-0 flex-1 space-y-1.5">
                             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                               {sticker.sticker_emoji ? (
                                 <span className="text-base leading-none">
@@ -1669,6 +1675,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                                 />
                               </div>
                             </div>
+                          </div>
                           </div>
 
                           <div className="pt-0.5 shrink-0">
@@ -1770,5 +1777,62 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
         onConfirm={() => void handleReset()}
       />
     </section>
+  );
+}
+
+function StickerThumbnail({
+  stickerId,
+  stickerEmoji,
+  stickerSetName,
+}: {
+  stickerId: string;
+  stickerEmoji?: string | null;
+  stickerSetName?: string | null;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setLoaded(false);
+    setFailed(false);
+  }, [stickerId]);
+
+  const altText = stickerEmoji
+    ? `Sticker ${stickerEmoji}${stickerSetName ? ` (${stickerSetName})` : ''}`
+    : `Sticker ${stickerId}`;
+
+  return (
+    <div
+      data-testid={`sticker-thumbnail-${stickerId}`}
+      className="relative w-12 h-12 shrink-0 rounded-[var(--radius-ctrl)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)] flex items-center justify-center overflow-hidden select-none"
+    >
+      {!loaded || failed ? (
+        <span
+          aria-hidden={!failed}
+          className={
+            stickerEmoji
+              ? 'text-2xl leading-none'
+              : 'text-[10px] font-mono uppercase text-[var(--ink-muted)]'
+          }
+        >
+          {stickerEmoji || 'stk'}
+        </span>
+      ) : null}
+      {!failed ? (
+        <img
+          src={`/admin/api/stickers/${encodeURIComponent(stickerId)}/thumbnail`}
+          loading="lazy"
+          alt={altText}
+          onLoad={() => setLoaded(true)}
+          onError={() => {
+            setLoaded(false);
+            setFailed(true);
+          }}
+          className={`absolute inset-0 w-full h-full object-contain p-1 transition-opacity duration-200 ${
+            loaded ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      ) : null}
+    </div>
   );
 }
