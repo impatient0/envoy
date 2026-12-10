@@ -449,12 +449,13 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
   const isRefreshing = profile.status === 'refreshing';
 
   return (
-    <div className="space-y-4">
-      {feedback ? (
-        <Banner tone={feedback.tone} onDismiss={() => setFeedback(null)}>
-          {feedback.message}
-        </Banner>
-      ) : null}
+    <div>
+      <AnimatedFeedbackBanner
+        feedback={feedback}
+        onDismiss={() => setFeedback(null)}
+        openMarginClass="mb-4"
+      />
+      <div className="space-y-4">
 
       {/* Header & Lifecycle Controls */}
       <Card>
@@ -1028,6 +1029,49 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
         onCancel={() => setConfirmReset(false)}
         onConfirm={() => void handleReset()}
       />
+      </div>
+    </div>
+  );
+}
+
+function AnimatedFeedbackBanner({
+  feedback,
+  onDismiss,
+  openMarginClass = 'mb-3',
+}: {
+  feedback: { tone: 'ok' | 'danger'; message: string } | null;
+  onDismiss: () => void;
+  openMarginClass?: string;
+}) {
+  const [rendered, setRendered] = useState(feedback);
+  const open = feedback !== null;
+  const displayed = feedback ?? rendered;
+
+  useEffect(() => {
+    if (feedback) {
+      setRendered(feedback);
+      return;
+    }
+    const timer = window.setTimeout(() => setRendered(null), 220);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  return (
+    <div
+      aria-hidden={!open}
+      className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out ${
+        open
+          ? `grid-rows-[1fr] opacity-100 ${openMarginClass}`
+          : 'grid-rows-[0fr] opacity-0 mb-0 pointer-events-none'
+      }`}
+    >
+      <div className="overflow-hidden">
+        {displayed ? (
+          <Banner tone={displayed.tone} onDismiss={onDismiss}>
+            {displayed.message}
+          </Banner>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -1382,7 +1426,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
           }
         />
 
-        <CardBody className="space-y-3">
+        <CardBody>
           {loading ? (
             <div className="py-4 text-center text-xs text-[var(--ink-muted)]">
               Loading sticker &amp; emoji pragmatics…
@@ -1399,13 +1443,14 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
               {error ?? 'Failed to load sticker & emoji pragmatics.'}
             </Banner>
           ) : (
-            <>
-              {feedback ? (
-                <Banner tone={feedback.tone} onDismiss={() => setFeedback(null)}>
-                  {feedback.message}
-                </Banner>
-              ) : null}
+            <div>
+              <AnimatedFeedbackBanner
+                feedback={feedback}
+                onDismiss={() => setFeedback(null)}
+                openMarginClass="mb-3"
+              />
 
+              <div className="space-y-3">
               {isRefreshing ? (
                 <Banner tone="info">
                   Sticker &amp; emoji pragmatics curation is running in the background. This
@@ -1643,41 +1688,64 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                 </div>
               ) : null}
 
-              {saveHintsError ? (
-                <Banner tone="danger" onDismiss={() => setSaveHintsError(null)}>
-                  {saveHintsError}
-                </Banner>
-              ) : null}
+              </div>
 
-              {dirtyHintCount > 0 ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
-                  <span className="text-xs text-[var(--ink-secondary)]">
-                    <span className="font-mono font-semibold text-[var(--ink-primary)]">
-                      {dirtyHintCount}
-                    </span>{' '}
-                    unsaved pragmatics hint edit{dirtyHintCount === 1 ? '' : 's'}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={savingHints}
-                      onClick={clearHintDrafts}
-                    >
-                      Discard
-                    </Button>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      loading={savingHints}
-                      onClick={() => void handleSaveHints()}
-                    >
-                      Save Hints
-                    </Button>
+              <div
+                aria-hidden={!saveHintsError}
+                className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out ${
+                  saveHintsError
+                    ? 'grid-rows-[1fr] opacity-100 mt-3'
+                    : 'grid-rows-[0fr] opacity-0 mt-0 pointer-events-none'
+                }`}
+              >
+                <div className="overflow-hidden">
+                  {saveHintsError ? (
+                    <Banner tone="danger" onDismiss={() => setSaveHintsError(null)}>
+                      {saveHintsError}
+                    </Banner>
+                  ) : null}
+                </div>
+              </div>
+
+              <div
+                aria-hidden={dirtyHintCount === 0}
+                className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out ${
+                  dirtyHintCount > 0
+                    ? 'grid-rows-[1fr] opacity-100 mt-3'
+                    : 'grid-rows-[0fr] opacity-0 mt-0 pointer-events-none'
+                }`}
+              >
+                <div className="overflow-hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                    <span className="text-xs text-[var(--ink-secondary)]">
+                      <span className="font-mono font-semibold text-[var(--ink-primary)]">
+                        {dirtyHintCount}
+                      </span>{' '}
+                      unsaved pragmatics hint edit{dirtyHintCount === 1 ? '' : 's'}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={savingHints || dirtyHintCount === 0}
+                        onClick={clearHintDrafts}
+                      >
+                        Discard
+                      </Button>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        loading={savingHints}
+                        disabled={dirtyHintCount === 0}
+                        onClick={() => void handleSaveHints()}
+                      >
+                        Save Hints
+                      </Button>
+                    </div>
                   </div>
                 </div>
-              ) : null}
-            </>
+              </div>
+            </div>
           )}
         </CardBody>
       </Card>
