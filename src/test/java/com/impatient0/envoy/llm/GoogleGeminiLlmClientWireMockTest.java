@@ -206,6 +206,8 @@ class GoogleGeminiLlmClientWireMockTest {
         assertThat(sendProps.propertyNames()).containsExactly("bubbles", "mark_read");
         assertThat(sendProps.path("bubbles").path("items").path("properties").propertyNames())
                 .containsExactly("text", "reply_to_msg_id");
+        assertThat(root.path("toolConfig").path("functionCallingConfig").path("mode").asString())
+                .isEqualTo("ANY");
 
         // USER multimodal inlineData parts
         JsonNode userContent = root.path("contents").get(0);
@@ -385,8 +387,10 @@ class GoogleGeminiLlmClientWireMockTest {
                 List.of(new PromptBlock("System", true)),
                 List.of(LlmMessage.userText("Block 3 msg"), LlmMessage.userText("Block 4 suffix")),
                 512));
-        JsonNode contents1 = JSON_MAPPER.readTree(
-                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString()).path("contents");
+        JsonNode request1 = JSON_MAPPER.readTree(
+                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        assertThat(request1.has("toolConfig")).isFalse();
+        JsonNode contents1 = request1.path("contents");
         assertThat(contents1).hasSize(1);
         assertThat(contents1.get(0).path("role").asString()).isEqualTo("user");
         assertThat(contents1.get(0).path("parts")).hasSize(2);
@@ -695,6 +699,74 @@ class GoogleGeminiLlmClientWireMockTest {
         GoogleGeminiLlmClient shortDefaultClient =
                 new GoogleGeminiLlmClient(http, JSON_MAPPER, Duration.ofMillis(80));
         assertThat(shortDefaultClient.complete(longOverride, route).textContent()).isEqualTo("ok");
+    }
+
+    @Test
+    void emitsToolConfigFunctionCallingModeAnyOnlyWhenToolsArePresent() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "responseId": "resp-tc",
+                                  "modelVersion": "gemini-4-hydrogen",
+                                  "candidates": [{
+                                    "content": {
+                                      "role": "model",
+                                      "parts": [{
+                                        "functionCall": {
+                                          "name": "noop",
+                                          "args": { "reason": "silence" }
+                                        }
+                                      }]
+                                    },
+                                    "finishReason": "STOP"
+                                  }]
+                                }
+                                """)));
+
+        DialogToolCatalog catalog = new DialogToolCatalog();
+        List<LlmToolDefinition> tools = catalog.resolve(List.of("noop", "send_message"));
+
+        // Tool-enabled Turn 2 request (prior functionResponse + new peer message) must emit toolConfig.mode = ANY
+        router.complete(new LlmRequest(
+                42L,
+                "tg-chat-42",
+                "google:gemini-4-hydrogen",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.LOW,
+                tools,
+                List.of(new PromptBlock("System", true)),
+                List.of(
+                        LlmMessage.userText("Initial burst"),
+                        new LlmMessage(
+                                LlmMessage.Role.ASSISTANT,
+                                List.of(new LlmContentPart.ToolUsePart("c0", "noop", Map.of("reason", "step1"), null)),
+                                false,
+                                null),
+                        new LlmMessage(
+                                LlmMessage.Role.TOOL_RESULT,
+                                List.of(new LlmContentPart.ToolResultPart("c0", "noop", "{\"status\":\"ok\"}", false)),
+                                false,
+                                null),
+                        LlmMessage.userText("Follow-up burst")),
+                512));
+
+        JsonNode withToolsBody = JSON_MAPPER.readTree(
+                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        assertThat(withToolsBody.has("tools")).isTrue();
+        assertThat(withToolsBody.path("toolConfig").path("functionCallingConfig").path("mode").asString())
+                .isEqualTo("ANY");
+
+        // Tool-less request (classifiers, vision/audio summaries, style curators) must omit toolConfig completely
+        wireMock.resetRequests();
+        router.complete(basicRequest("google:gemini-4-hydrogen", ReasoningEffort.NONE));
+
+        JsonNode withoutToolsBody = JSON_MAPPER.readTree(
+                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        assertThat(withoutToolsBody.has("tools")).isFalse();
+        assertThat(withoutToolsBody.has("toolConfig")).isFalse();
     }
 
     private static LlmRequest basicRequest(String model, ReasoningEffort effort) {

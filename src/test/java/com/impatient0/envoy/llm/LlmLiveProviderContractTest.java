@@ -125,6 +125,8 @@ class LlmLiveProviderContractTest {
         logSummary("contract1-step3", preset, env.model(), resp3);
 
         assertThat(resp3.usage().totalInputTokens()).isPositive();
+        assertThat(resp3.toolCalls()).isNotEmpty();
+        assertThat(resp3.toolCalls()).extracting(LlmToolCall::name).contains("noop");
     }
 
     @ParameterizedTest(name = "{0}")

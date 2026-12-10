@@ -130,6 +130,13 @@ public final class GoogleGeminiLlmClient implements LlmClient {
             Map<String, Object> toolEntry = new LinkedHashMap<>();
             toolEntry.put("functionDeclarations", declarations);
             body.put("tools", List.of(toolEntry));
+
+            // ADR 0003 §2, ADR 0004 §1: tool-enabled dialog turns forbid raw prose delivery, so force function calling.
+            Map<String, Object> functionCallingConfig = new LinkedHashMap<>();
+            functionCallingConfig.put("mode", "ANY");
+            Map<String, Object> toolConfig = new LinkedHashMap<>();
+            toolConfig.put("functionCallingConfig", functionCallingConfig);
+            body.put("toolConfig", toolConfig);
         }
 
         List<Map<String, Object>> contents = new ArrayList<>(request.messages().size());
