@@ -12,6 +12,7 @@ import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse.ContextWindow;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse.EmojiContextEntry;
+import com.impatient0.envoy.mcp.StickerEmojiContextResponse.ReactionContextEntry;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse.StickerContextEntry;
 import com.impatient0.envoy.mcp.StyleCandidateMessage;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
@@ -28,6 +29,7 @@ import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
 import com.impatient0.envoy.state.CuratedEmojiEntry;
 import com.impatient0.envoy.state.CuratedPragmaticsProfile;
+import com.impatient0.envoy.state.CuratedReactionEntry;
 import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.StickerVisualCacheRepository;
 import com.impatient0.envoy.state.StickerVisualEntry;
@@ -76,6 +78,7 @@ public class StickerEmojiPragmaticsService {
     private static final int VISION_MAX_OUTPUT_TOKENS = 256;
     private static final int RO_DEFAULT_MAX_STICKERS = 15;
     private static final int RO_DEFAULT_MAX_EMOJIS = 10;
+    private static final int RO_DEFAULT_MAX_REACTIONS = 10;
 
     public static final Duration DEFAULT_REQUEST_TIMEOUT = StyleCuratorProperties.DEFAULT_TIMEOUT;
     public static final Duration DEFAULT_VISION_SUMMARY_TIMEOUT = Duration.ofSeconds(20);
@@ -86,6 +89,7 @@ public class StickerEmojiPragmaticsService {
 
     private static final TypeReference<List<CuratedStickerEntry>> STICKER_LIST_TYPE = new TypeReference<>() {};
     private static final TypeReference<List<CuratedEmojiEntry>> EMOJI_LIST_TYPE = new TypeReference<>() {};
+    private static final TypeReference<List<CuratedReactionEntry>> REACTION_LIST_TYPE = new TypeReference<>() {};
 
     private final StickerVisualCacheRepository visualCacheRepository;
     private final ChatPragmaticsProfileRepository pragmaticsRepository;
@@ -299,7 +303,8 @@ public class StickerEmojiPragmaticsService {
         if (rowOpt.isEmpty()) {
             return Optional.empty();
         }
-        Optional<CuratedPragmaticsProfile> parsedOpt = parsePersistedProfile(rowOpt.get());
+        ChatPragmaticsProfile row = rowOpt.get();
+        Optional<CuratedPragmaticsProfile> parsedOpt = parsePersistedProfile(row);
         if (parsedOpt.isEmpty()) {
             return Optional.empty();
         }
@@ -315,8 +320,13 @@ public class StickerEmojiPragmaticsService {
                 .filter(Objects::nonNull)
                 .limit(config.maxEmojisPerChat())
                 .toList();
+        List<CuratedReactionEntry> cappedReactions = parsed.reactions().stream()
+                .filter(Objects::nonNull)
+                .limit(config.maxReactionsPerChat())
+                .toList();
+        boolean reactionsCurated = row.reactionsJson() != null;
 
-        if (enabledStickers.isEmpty() && cappedEmojis.isEmpty()) {
+        if (enabledStickers.isEmpty() && cappedEmojis.isEmpty() && cappedReactions.isEmpty() && !reactionsCurated) {
             return Optional.empty();
         }
 
@@ -336,7 +346,8 @@ public class StickerEmojiPragmaticsService {
                     sticker.whenToUse(),
                     sticker.tone()));
         }
-        return Optional.of(new ResolvedPragmaticsProfile(resolvedStickers, cappedEmojis));
+        return Optional.of(new ResolvedPragmaticsProfile(
+                resolvedStickers, cappedEmojis, cappedReactions, reactionsCurated));
     }
 
     /**
@@ -374,7 +385,7 @@ public class StickerEmojiPragmaticsService {
     }
 
     /**
-     * Parses persisted {@code stickers_json} and {@code emojis_json} into a
+     * Parses persisted {@code stickers_json}, {@code emojis_json}, and {@code reactions_json} into a
      * {@link CuratedPragmaticsProfile} when at least one JSON payload is present and valid.
      */
     public Optional<CuratedPragmaticsProfile> parsePersistedProfile(ChatPragmaticsProfile row) {
@@ -383,7 +394,8 @@ public class StickerEmojiPragmaticsService {
         }
         boolean hasStickers = row.stickersJson() != null && !row.stickersJson().isBlank();
         boolean hasEmojis = row.emojisJson() != null && !row.emojisJson().isBlank();
-        if (!hasStickers && !hasEmojis) {
+        boolean hasReactions = row.reactionsJson() != null && !row.reactionsJson().isBlank();
+        if (!hasStickers && !hasEmojis && !hasReactions) {
             return Optional.empty();
         }
         try {
@@ -393,16 +405,19 @@ public class StickerEmojiPragmaticsService {
             List<CuratedEmojiEntry> emojis = hasEmojis
                     ? jsonMapper.readValue(row.emojisJson(), EMOJI_LIST_TYPE)
                     : List.of();
-            return Optional.of(new CuratedPragmaticsProfile(stickers, emojis));
+            List<CuratedReactionEntry> reactions = hasReactions
+                    ? jsonMapper.readValue(row.reactionsJson(), REACTION_LIST_TYPE)
+                    : List.of();
+            return Optional.of(new CuratedPragmaticsProfile(stickers, emojis, reactions));
         } catch (JacksonException ex) {
             return Optional.empty();
         }
     }
 
     /**
-     * Non-blocking cold-wake hook (ADR 0013 §2): triggers async sticker/emoji pragmatics curation
-     * when {@code pragmatics_enabled == true}, curator model is configured, and {@code !pinned}
-     * if either no curated row exists yet or {@code now - curated_at >= refresh_interval}.
+     * Non-blocking cold-wake hook (ADR 0013 §2, ADR 0015 §2): triggers async sticker/emoji/reaction
+     * pragmatics curation when {@code pragmatics_enabled == true}, curator model is configured, and
+     * {@code !pinned} if either no curated row exists yet or {@code now - curated_at >= refresh_interval}.
      */
     public Optional<CompletableFuture<PragmaticsCurationResult>> maybeTriggerBackgroundCurationOnColdWake(
             long chatId, ResolvedPolicy policy) {
@@ -421,8 +436,11 @@ public class StickerEmojiPragmaticsService {
         if (existingOpt.isPresent() && existingOpt.get().pinned()) {
             return Optional.empty();
         }
+        // ADR 0015 §2.4: passive V9 upgrade keeps existing rows usable until refresh_interval elapses.
         boolean hasUsableCurated = existingOpt.isPresent()
-                && (existingOpt.get().stickersJson() != null || existingOpt.get().emojisJson() != null);
+                && (existingOpt.get().stickersJson() != null
+                        || existingOpt.get().emojisJson() != null
+                        || existingOpt.get().reactionsJson() != null);
         if (hasUsableCurated) {
             Instant curatedAt = existingOpt.get().curatedAt();
             Instant now = clock.instant();
@@ -516,6 +534,7 @@ public class StickerEmojiPragmaticsService {
                 chatId,
                 nextStickersJson,
                 existing.emojisJson(),
+                existing.reactionsJson(),
                 existing.status(),
                 existing.sourceSampleMsgs(),
                 existing.sourceLatestMsgId(),
@@ -535,13 +554,25 @@ public class StickerEmojiPragmaticsService {
      * {@link CacheSession} (pinning alone does not alter Block 2 content).
      */
     public ChatPragmaticsProfile setPinned(long chatId, boolean pinned) {
-        return updatePersistedProfile(chatId, null, null, pinned);
+        return updatePersistedProfile(chatId, null, null, null, pinned);
+    }
+
+    /**
+     * Backwards-compatible 4-argument overload delegating to
+     * {@link #updatePersistedProfile(long, List, List, List, Boolean)}.
+     */
+    public ChatPragmaticsProfile updatePersistedProfile(
+            long chatId,
+            List<StickerHintUpdate> stickerUpdates,
+            List<EmojiHintUpdate> emojiUpdates,
+            Boolean pinned) {
+        return updatePersistedProfile(chatId, stickerUpdates, emojiUpdates, null, pinned);
     }
 
     /**
      * Applies operator edits to persisted sticker usage hints ({@code when_to_use}, {@code tone}),
-     * emoji register notes ({@code meaning_and_register}), and/or {@code pinned} state
-     * (ADR 0013 §2, §3.4).
+     * emoji register notes ({@code meaning_and_register}), reaction usage triggers
+     * ({@code when_to_use}), and/or {@code pinned} state (ADR 0013 §2, §3.4; ADR 0015 §3.4).
      *
      * <p>Rejects unknown {@code sticker_id} or {@code emoji} entries fail-closed so operators never
      * invent ungrounded entities. Any text edit auto-pins the pragmatics profile (unless
@@ -551,13 +582,14 @@ public class StickerEmojiPragmaticsService {
             long chatId,
             List<StickerHintUpdate> stickerUpdates,
             List<EmojiHintUpdate> emojiUpdates,
+            List<ReactionHintUpdate> reactionUpdates,
             Boolean pinned) {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
         }
-        if (stickerUpdates == null && emojiUpdates == null && pinned == null) {
+        if (stickerUpdates == null && emojiUpdates == null && reactionUpdates == null && pinned == null) {
             throw new IllegalArgumentException(
-                    "At least one of stickers, emojis, or pinned must be provided");
+                    "At least one of stickers, emojis, reactions, or pinned must be provided");
         }
         ChatPragmaticsProfile existing = pragmaticsRepository.findByChatId(chatId)
                 .orElseThrow(() -> new IllegalArgumentException(
@@ -565,10 +597,12 @@ public class StickerEmojiPragmaticsService {
 
         boolean stickersChanged = false;
         boolean emojisChanged = false;
+        boolean reactionsChanged = false;
         String nextStickersJson = existing.stickersJson();
         String nextEmojisJson = existing.emojisJson();
+        String nextReactionsJson = existing.reactionsJson();
 
-        if (stickerUpdates != null || emojiUpdates != null) {
+        if (stickerUpdates != null || emojiUpdates != null || reactionUpdates != null) {
             CuratedPragmaticsProfile parsed = parsePersistedProfile(existing)
                     .orElseThrow(() -> new IllegalArgumentException(
                             "No curated pragmatics profile exists for chat_id=" + chatId));
@@ -676,9 +710,55 @@ public class StickerEmojiPragmaticsService {
                     }
                 }
             }
+
+            if (reactionUpdates != null && !reactionUpdates.isEmpty()) {
+                Map<String, ReactionHintUpdate> updatesByReaction = new LinkedHashMap<>();
+                for (ReactionHintUpdate upd : reactionUpdates) {
+                    if (upd == null || upd.emoji() == null || upd.emoji().isBlank()) {
+                        throw new IllegalArgumentException("reaction emoji must not be blank");
+                    }
+                    String em = upd.emoji().strip();
+                    if (upd.whenToUse() == null || upd.whenToUse().isBlank()) {
+                        throw new IllegalArgumentException(
+                                "when_to_use must not be blank for reaction emoji '" + em + "'");
+                    }
+                    updatesByReaction.put(em, upd);
+                }
+                Set<String> matchedReactions = new HashSet<>();
+                List<CuratedReactionEntry> updatedReactions = new ArrayList<>(parsed.reactions().size());
+                for (CuratedReactionEntry entry : parsed.reactions()) {
+                    if (entry != null && updatesByReaction.containsKey(entry.emoji())) {
+                        matchedReactions.add(entry.emoji());
+                        String nextWhen = updatesByReaction.get(entry.emoji()).whenToUse().strip();
+                        if (!Objects.equals(nextWhen, entry.whenToUse())) {
+                            reactionsChanged = true;
+                            updatedReactions.add(new CuratedReactionEntry(
+                                    entry.emoji(), entry.ownerReactionCount(), nextWhen));
+                        } else {
+                            updatedReactions.add(entry);
+                        }
+                    } else {
+                        updatedReactions.add(entry);
+                    }
+                }
+                for (String requestedEmoji : updatesByReaction.keySet()) {
+                    if (!matchedReactions.contains(requestedEmoji)) {
+                        throw new IllegalArgumentException(
+                                "Unknown reaction emoji '" + requestedEmoji + "' for chat_id=" + chatId);
+                    }
+                }
+                if (reactionsChanged) {
+                    try {
+                        nextReactionsJson = jsonMapper.writeValueAsString(updatedReactions);
+                    } catch (JacksonException ex) {
+                        throw new IllegalStateException(
+                                "Failed to serialize updated pragmatics reactions", ex);
+                    }
+                }
+            }
         }
 
-        boolean contentEdited = stickersChanged || emojisChanged;
+        boolean contentEdited = stickersChanged || emojisChanged || reactionsChanged;
         boolean nextPinned = pinned != null ? pinned : (existing.pinned() || contentEdited);
         if (!contentEdited && existing.pinned() == nextPinned) {
             return existing;
@@ -688,6 +768,7 @@ public class StickerEmojiPragmaticsService {
                 chatId,
                 nextStickersJson,
                 nextEmojisJson,
+                nextReactionsJson,
                 existing.status(),
                 existing.sourceSampleMsgs(),
                 existing.sourceLatestMsgId(),
@@ -797,7 +878,9 @@ public class StickerEmojiPragmaticsService {
 
         ChatPragmaticsProfile existingBefore = pragmaticsRepository.findByChatId(chatId).orElse(null);
         boolean wasOnFallback = existingBefore == null
-                || (existingBefore.stickersJson() == null && existingBefore.emojisJson() == null);
+                || (existingBefore.stickersJson() == null
+                        && existingBefore.emojisJson() == null
+                        && existingBefore.reactionsJson() == null);
         boolean wasEffectivelyEmpty = isEffectivelyEmpty(existingBefore);
 
         StickerEmojiContextResponse rawContext;
@@ -810,14 +893,18 @@ public class StickerEmojiPragmaticsService {
             return new PragmaticsCurationResult(chatId, CurationOutcome.FAILED, false, 0, ex.getMessage());
         }
 
-        // ADR 0013 §2: skip LLM call cleanly when chat has zero owner stickers and recurring emojis.
-        if (rawContext == null || (rawContext.stickers().isEmpty() && rawContext.emojis().isEmpty())) {
+        // ADR 0013 §2 & ADR 0015 §2: skip LLM call cleanly when chat has zero owner stickers, recurring emojis, and reactions.
+        if (rawContext == null || (rawContext.stickers().isEmpty()
+                && rawContext.emojis().isEmpty()
+                && rawContext.reactions().isEmpty())) {
             Instant now = clock.instant();
-            int sampleMsgs = rawContext == null ? 0 : rawContext.sampleSizeStickerMsgs();
+            int sampleMsgs = rawContext == null
+                    ? 0
+                    : rawContext.sampleSizeStickerMsgs() + rawContext.sampleSizeReactionMsgs();
             Long latestMsgId = rawContext == null ? null : rawContext.latestOwnerMsgId();
             if (wasOnFallback || run.forceBypassMinTurns().get()) {
                 pragmaticsRepository.saveReady(
-                        chatId, "[]", "[]", sampleMsgs, latestMsgId, null, now, now);
+                        chatId, "[]", "[]", "[]", sampleMsgs, latestMsgId, null, now, now);
             } else {
                 pragmaticsRepository.restoreReadyIfCurated(chatId, now);
             }
@@ -826,13 +913,16 @@ public class StickerEmojiPragmaticsService {
                 sessionStore.evict(chatId);
             }
             return new PragmaticsCurationResult(
-                    chatId, CurationOutcome.SKIPPED, shouldEvict, 0, "no stickers or emojis in context");
+                    chatId, CurationOutcome.SKIPPED, shouldEvict, 0, "no stickers, emojis, or reactions in context");
         }
 
-        // ADR 0013 §2: on routine refresh, skip vision & LLM calls when sample_size_sticker_msgs delta
-        // < refresh_min_new_turns AND latest_owner_msg_id is unchanged.
-        if (!run.forceBypassMinTurns().get() && !wasOnFallback) {
-            int deltaMsgs = rawContext.sampleSizeStickerMsgs() - existingBefore.sourceSampleMsgs();
+        // ADR 0013 §2 & ADR 0015 §2.4: on routine refresh, skip vision & LLM calls when total sample delta
+        // < refresh_min_new_turns AND latest_owner_msg_id is unchanged, EXCEPT when backfilling a V9 row
+        // where reactions_json IS NULL.
+        int totalSampleMsgs = rawContext.sampleSizeStickerMsgs() + rawContext.sampleSizeReactionMsgs();
+        boolean missingReactionsBackfill = existingBefore != null && existingBefore.reactionsJson() == null;
+        if (!run.forceBypassMinTurns().get() && !wasOnFallback && !missingReactionsBackfill) {
+            int deltaMsgs = totalSampleMsgs - existingBefore.sourceSampleMsgs();
             boolean sameLatest = Objects.equals(
                     rawContext.latestOwnerMsgId(), existingBefore.sourceLatestMsgId());
             if (deltaMsgs < config.refreshMinNewTurns() && sameLatest) {
@@ -886,6 +976,7 @@ public class StickerEmojiPragmaticsService {
                 priorDisabledById,
                 config.maxStickersPerChat(),
                 config.maxEmojisPerChat(),
+                config.maxReactionsPerChat(),
                 jsonMapper);
         if (validated.isEmpty()) {
             log.warn("Pragmatics curator produced zero valid entries for chat_id={}, failing open", chatId);
@@ -904,9 +995,11 @@ public class StickerEmojiPragmaticsService {
 
         String stickersJson;
         String emojisJson;
+        String reactionsJson;
         try {
             stickersJson = jsonMapper.writeValueAsString(validated.get().stickers());
             emojisJson = jsonMapper.writeValueAsString(validated.get().emojis());
+            reactionsJson = jsonMapper.writeValueAsString(validated.get().reactions());
         } catch (JacksonException ex) {
             pragmaticsRepository.markFailed(chatId, clock.instant());
             return new PragmaticsCurationResult(
@@ -918,7 +1011,8 @@ public class StickerEmojiPragmaticsService {
                 chatId,
                 stickersJson,
                 emojisJson,
-                rawContext.sampleSizeStickerMsgs(),
+                reactionsJson,
+                totalSampleMsgs,
                 rawContext.latestOwnerMsgId(),
                 targetModel,
                 now,
@@ -931,11 +1025,12 @@ public class StickerEmojiPragmaticsService {
             sessionStore.evict(chatId);
         }
         log.info(
-                "Saved curated pragmatics profile for chat_id={} model={} stickers={} emojis={} visionAdded={} sessionEvicted={}",
+                "Saved curated pragmatics profile for chat_id={} model={} stickers={} emojis={} reactions={} visionAdded={} sessionEvicted={}",
                 chatId,
                 targetModel,
                 validated.get().stickers().size(),
                 validated.get().emojis().size(),
+                validated.get().reactions().size(),
                 visionResult.addedCount(),
                 shouldEvict);
         return new PragmaticsCurationResult(
@@ -944,12 +1039,18 @@ public class StickerEmojiPragmaticsService {
 
     private StickerEmojiContextResponse fetchContext(long chatId, PolicyCatalog.Defaults.StyleCurator config) {
         if (config.maxStickersPerChat() > RO_DEFAULT_MAX_STICKERS
-                || config.maxEmojisPerChat() > RO_DEFAULT_MAX_EMOJIS) {
+                || config.maxEmojisPerChat() > RO_DEFAULT_MAX_EMOJIS
+                || config.maxReactionsPerChat() > RO_DEFAULT_MAX_REACTIONS) {
+            // ADR 0015 §1: transmit max_reactions only when > 10 for rolling-deploy safety against v1.8 connectors.
+            Integer maxReactionsArg = config.maxReactionsPerChat() > RO_DEFAULT_MAX_REACTIONS
+                    ? Math.min(30, config.maxReactionsPerChat())
+                    : null;
             return tgCadenceReadOnly.getStickerEmojiContext(
                     chatId,
                     null,
                     Math.min(50, Math.max(RO_DEFAULT_MAX_STICKERS, config.maxStickersPerChat())),
                     Math.min(30, Math.max(RO_DEFAULT_MAX_EMOJIS, config.maxEmojisPerChat())),
+                    maxReactionsArg,
                     null,
                     null);
         }
@@ -1265,20 +1366,32 @@ public class StickerEmojiPragmaticsService {
             emojiPayloads.add(item);
         }
 
+        List<Map<String, Object>> reactionPayloads = new ArrayList<>(rawContext.reactions().size());
+        for (ReactionContextEntry entry : rawContext.reactions()) {
+            if (entry == null || entry.emoji() == null || entry.emoji().isBlank()) {
+                continue;
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("emoji", entry.emoji().strip());
+            item.put("owner_reaction_count", entry.ownerReactionCount());
+            item.put("samples", entry.samples());
+            reactionPayloads.add(item);
+        }
+
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("max_stickers", config.maxStickersPerChat());
         payload.put("max_emojis", config.maxEmojisPerChat());
+        payload.put("max_reactions", config.maxReactionsPerChat());
         payload.put("sample_size_sticker_msgs", rawContext.sampleSizeStickerMsgs());
+        payload.put("sample_size_reaction_msgs", rawContext.sampleSizeReactionMsgs());
         payload.put("stickers", stickerPayloads);
         payload.put("emojis", emojiPayloads);
+        payload.put("reactions", reactionPayloads);
         return jsonMapper.writeValueAsString(payload);
     }
 
     /**
-     * Strict anti-hallucination validator (ADR 0013 §2): accepts ONLY {@code sticker_id}s present in
-     * {@code get_sticker_emoji_context.stickers[]} and {@code emoji} strings present in
-     * {@code get_sticker_emoji_context.emojis[]}, caps to {@code maxStickers} / {@code maxEmojis},
-     * and preserves prior {@code disabled} flags across refreshes.
+     * Backwards-compatible 6-arg overload delegating with default {@code maxReactions}.
      */
     static Optional<CuratedPragmaticsProfile> validateAndBuild(
             String rawLlmText,
@@ -1286,6 +1399,30 @@ public class StickerEmojiPragmaticsService {
             Map<String, Boolean> priorDisabledByStickerId,
             int maxStickers,
             int maxEmojis,
+            JsonMapper jsonMapper) {
+        return validateAndBuild(
+                rawLlmText,
+                rawContext,
+                priorDisabledByStickerId,
+                maxStickers,
+                maxEmojis,
+                PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_REACTIONS_PER_CHAT,
+                jsonMapper);
+    }
+
+    /**
+     * Strict anti-hallucination validator (ADR 0013 §2, ADR 0015 §2): accepts ONLY {@code sticker_id}s
+     * present in {@code get_sticker_emoji_context.stickers[]} and {@code emoji} strings present in
+     * {@code get_sticker_emoji_context.emojis[]} / {@code reactions[]}, caps to {@code maxStickers} /
+     * {@code maxEmojis} / {@code maxReactions}, and preserves prior {@code disabled} flags across refreshes.
+     */
+    static Optional<CuratedPragmaticsProfile> validateAndBuild(
+            String rawLlmText,
+            StickerEmojiContextResponse rawContext,
+            Map<String, Boolean> priorDisabledByStickerId,
+            int maxStickers,
+            int maxEmojis,
+            int maxReactions,
             JsonMapper jsonMapper) {
         if (rawLlmText == null || rawLlmText.isBlank() || rawContext == null) {
             return Optional.empty();
@@ -1315,6 +1452,12 @@ public class StickerEmojiPragmaticsService {
         for (EmojiContextEntry entry : rawContext.emojis()) {
             if (entry != null && entry.emoji() != null && !entry.emoji().isBlank()) {
                 rawEmojisBySymbol.putIfAbsent(entry.emoji().strip(), entry);
+            }
+        }
+        Map<String, ReactionContextEntry> rawReactionsBySymbol = new LinkedHashMap<>();
+        for (ReactionContextEntry entry : rawContext.reactions()) {
+            if (entry != null && entry.emoji() != null && !entry.emoji().isBlank()) {
+                rawReactionsBySymbol.putIfAbsent(entry.emoji().strip(), entry);
             }
         }
 
@@ -1382,10 +1525,37 @@ public class StickerEmojiPragmaticsService {
             }
         }
 
-        if (curatedStickers.isEmpty() && curatedEmojis.isEmpty()) {
+        int reactionCap = Math.max(1, maxReactions);
+        List<CuratedReactionEntry> curatedReactions = new ArrayList<>();
+        Set<String> seenReactions = new HashSet<>();
+        if (parsed.reactions() != null) {
+            for (PragmaticsLlmReaction candidate : parsed.reactions()) {
+                if (curatedReactions.size() >= reactionCap) {
+                    break;
+                }
+                if (candidate == null
+                        || candidate.emoji() == null
+                        || candidate.emoji().isBlank()
+                        || candidate.whenToUse() == null
+                        || candidate.whenToUse().isBlank()) {
+                    continue;
+                }
+                String emoji = candidate.emoji().strip();
+                ReactionContextEntry rawReaction = rawReactionsBySymbol.get(emoji);
+                if (rawReaction == null || !seenReactions.add(emoji)) {
+                    continue;
+                }
+                curatedReactions.add(new CuratedReactionEntry(
+                        emoji,
+                        rawReaction.ownerReactionCount(),
+                        candidate.whenToUse().strip()));
+            }
+        }
+
+        if (curatedStickers.isEmpty() && curatedEmojis.isEmpty() && curatedReactions.isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(new CuratedPragmaticsProfile(curatedStickers, curatedEmojis));
+        return Optional.of(new CuratedPragmaticsProfile(curatedStickers, curatedEmojis, curatedReactions));
     }
 
     private Map<String, Boolean> extractPriorDisabledFlags(ChatPragmaticsProfile existingBefore) {
@@ -1412,7 +1582,9 @@ public class StickerEmojiPragmaticsService {
 
     private boolean isEffectivelyEmpty(ChatPragmaticsProfile profile) {
         Optional<CuratedPragmaticsProfile> parsed = parsePersistedProfile(profile);
-        return parsed.map(p -> p.stickers().isEmpty() && p.emojis().isEmpty()).orElse(true);
+        return parsed.map(p -> p.stickers().isEmpty()
+                && p.emojis().isEmpty()
+                && p.reactions().isEmpty()).orElse(true);
     }
 
     private static boolean isCuratorModelDisabled(PolicyCatalog.Defaults.StyleCurator config) {
@@ -1474,6 +1646,10 @@ public class StickerEmojiPragmaticsService {
             @JsonProperty("emoji") String emoji,
             @JsonProperty("meaning_and_register") String meaningAndRegister) {}
 
+    public record ReactionHintUpdate(
+            @JsonProperty("emoji") String emoji,
+            @JsonProperty("when_to_use") String whenToUse) {}
+
     public record PragmaticsCurationResult(
             long chatId,
             CurationOutcome outcome,
@@ -1493,7 +1669,8 @@ public class StickerEmojiPragmaticsService {
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record PragmaticsLlmOutput(
             @JsonProperty("stickers") List<PragmaticsLlmSticker> stickers,
-            @JsonProperty("emojis") List<PragmaticsLlmEmoji> emojis) {}
+            @JsonProperty("emojis") List<PragmaticsLlmEmoji> emojis,
+            @JsonProperty("reactions") List<PragmaticsLlmReaction> reactions) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record PragmaticsLlmSticker(
@@ -1505,4 +1682,9 @@ public class StickerEmojiPragmaticsService {
     private record PragmaticsLlmEmoji(
             @JsonProperty("emoji") String emoji,
             @JsonProperty("meaning_and_register") String meaningAndRegister) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record PragmaticsLlmReaction(
+            @JsonProperty("emoji") String emoji,
+            @JsonProperty("when_to_use") String whenToUse) {}
 }

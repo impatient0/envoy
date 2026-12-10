@@ -131,7 +131,7 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
 
     @Override
     public StickerEmojiContextResponse getStickerEmojiContext(long chatId) {
-        return getStickerEmojiContext(chatId, null, null, null, null, null);
+        return getStickerEmojiContext(chatId, null, null, null, null, null, null);
     }
 
     @Override
@@ -142,10 +142,29 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
             Integer maxEmojis,
             Integer samplesPerItem,
             Integer contextMessagesBefore) {
+        return getStickerEmojiContext(
+                chatId,
+                lookbackDays,
+                maxStickers,
+                maxEmojis,
+                null,
+                samplesPerItem,
+                contextMessagesBefore);
+    }
+
+    @Override
+    public StickerEmojiContextResponse getStickerEmojiContext(
+            long chatId,
+            Integer lookbackDays,
+            Integer maxStickers,
+            Integer maxEmojis,
+            Integer maxReactions,
+            Integer samplesPerItem,
+            Integer contextMessagesBefore) {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chatId must be positive");
         }
-        // Cadence Protocol v1.8 §4.2 (ADR 0013 §1): enforce documented parameter bounds fail-fast on the client.
+        // Cadence Protocol v1.8/v1.9 §4.2 (ADR 0013 §1, ADR 0015 §1): enforce documented parameter bounds fail-fast on the client.
         if (lookbackDays != null && (lookbackDays < 1 || lookbackDays > 365)) {
             throw new IllegalArgumentException("lookbackDays must be in [1, 365]");
         }
@@ -154,6 +173,9 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
         }
         if (maxEmojis != null && (maxEmojis < 1 || maxEmojis > 30)) {
             throw new IllegalArgumentException("maxEmojis must be in [1, 30]");
+        }
+        if (maxReactions != null && (maxReactions < 1 || maxReactions > 30)) {
+            throw new IllegalArgumentException("maxReactions must be in [1, 30]");
         }
         if (samplesPerItem != null && (samplesPerItem < 1 || samplesPerItem > 10)) {
             throw new IllegalArgumentException("samplesPerItem must be in [1, 10]");
@@ -166,6 +188,7 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
         putIfNonNull(args, "lookback_days", lookbackDays);
         putIfNonNull(args, "max_stickers", maxStickers);
         putIfNonNull(args, "max_emojis", maxEmojis);
+        putIfNonNull(args, "max_reactions", maxReactions);
         putIfNonNull(args, "samples_per_item", samplesPerItem);
         putIfNonNull(args, "context_messages_before", contextMessagesBefore);
         return session.executeWithStaleSessionRetry(

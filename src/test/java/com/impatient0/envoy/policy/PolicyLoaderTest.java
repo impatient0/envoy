@@ -821,6 +821,7 @@ class PolicyLoaderTest {
         assertThat(sc.pragmaticsEnabled()).isTrue();
         assertThat(sc.maxStickersPerChat()).isEqualTo(12);
         assertThat(sc.maxEmojisPerChat()).isEqualTo(8);
+        assertThat(sc.maxReactionsPerChat()).isEqualTo(8);
         assertThat(sc.instructions()).isNotBlank();
         assertThat(repoCatalog.toolpacks().get("personal")).contains("send_sticker");
         assertThat(repoCatalog.toolpacks().get("colleague")).doesNotContain("send_sticker");
@@ -840,6 +841,7 @@ class PolicyLoaderTest {
                     pragmatics_enabled: false
                     max_stickers_per_chat: 20
                     max_emojis_per_chat: 15
+                    max_reactions_per_chat: 12
                     instructions: |
                       Capture natural bubble splitting.
                       Do not repeat raw numeric percentages.
@@ -851,6 +853,7 @@ class PolicyLoaderTest {
         assertThat(loaded.defaults().styleCurator().pragmaticsEnabled()).isFalse();
         assertThat(loaded.defaults().styleCurator().maxStickersPerChat()).isEqualTo(20);
         assertThat(loaded.defaults().styleCurator().maxEmojisPerChat()).isEqualTo(15);
+        assertThat(loaded.defaults().styleCurator().maxReactionsPerChat()).isEqualTo(12);
         assertThat(loaded.defaults().styleCurator().instructions())
                 .isEqualTo("Capture natural bubble splitting.\nDo not repeat raw numeric percentages.");
         String serialized = new PolicyYamlSerializer().toYaml(loaded);
@@ -893,6 +896,14 @@ class PolicyLoaderTest {
                         "defaults:\n  style_curator:\n    max_emojis_per_chat: 21\n" + baselineYaml()))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_emojis_per_chat");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  style_curator:\n    max_reactions_per_chat: 0\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("max_reactions_per_chat");
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "defaults:\n  style_curator:\n    max_reactions_per_chat: 21\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("max_reactions_per_chat");
     }
 
     private static String baselineYaml() {

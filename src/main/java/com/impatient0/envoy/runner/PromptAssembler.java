@@ -17,6 +17,7 @@ import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.OriginSource;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.TextSpan;
 import com.impatient0.envoy.state.CuratedEmojiEntry;
+import com.impatient0.envoy.state.CuratedReactionEntry;
 import com.impatient0.envoy.state.CuratedStyleExcerpt;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.MediaArtifact;
@@ -344,10 +345,13 @@ public final class PromptAssembler {
         sources.put(modeSrc.sourceId(), modeSrc);
         spans.add(new TextSpan(modeLine, modeSrc.sourceId()));
 
-        // ADR 0012 §1, §3.4 & ADR 0013 §3: unified Block 2 style & pragmatics renderer,
+        // ADR 0012 §1, §3.4, ADR 0013 §3 & ADR 0015 §3.3: unified Block 2 style & pragmatics renderer,
         // gating unactionable sticker and reaction habits directly from activeToolNames.
         Set<String> activeTools = toToolNameSet(activeToolNames);
         boolean hasCuratedEmojis = hasValidCuratedEmojis(resolvedPragmaticsProfile);
+        boolean hasCuratedReactions = hasValidCuratedReactions(resolvedPragmaticsProfile);
+        boolean reactionsCurated =
+                resolvedPragmaticsProfile != null && resolvedPragmaticsProfile.reactionsCurated();
         StringBuilder styleSb = new StringBuilder();
         styleSb.append("## Owner's Writing Style in This Chat (Imitate This Voice)\n");
         OriginSource styleSrc;
@@ -355,7 +359,11 @@ public final class PromptAssembler {
             styleSrc = resolvedStyleProfile.curated() ? SRC_CURATED_STYLE_PROFILE : SRC_STYLE_PROFILE;
             boolean omitBareTopEmojis =
                     hasCuratedEmojis || (resolvedStyleProfile.curated() && pragmaticsCurationActive);
-            renderUnifiedStyleSection(styleSb, resolvedStyleProfile, activeTools, omitBareTopEmojis);
+            boolean omitBareTopReactions =
+                    hasCuratedReactions
+                            || (resolvedStyleProfile.curated() && pragmaticsCurationActive && reactionsCurated);
+            renderUnifiedStyleSection(
+                    styleSb, resolvedStyleProfile, activeTools, omitBareTopEmojis, omitBareTopReactions);
         } else if (!policy.coldStartVoiceNotes().isEmpty()) {
             styleSrc = toOriginSource(effectiveOrigins.fieldOrigins().get("cold_start_voice_notes"), policy);
             styleSb.append("(No prior owner sample turns available; cold-start fallback voice notes:)\n");
@@ -984,6 +992,7 @@ public final class PromptAssembler {
             "reply",
             "owner_opener",
             "quote_reply",
+            "reaction",
             "concise_or_reaction");
 
     private static final Map<String, Pattern> CAPABILITY_NOTE_GUARDS = Map.of(
@@ -1007,7 +1016,8 @@ public final class PromptAssembler {
             StringBuilder styleSb,
             ResolvedStyleProfile style,
             Set<String> activeTools,
-            boolean omitBareTopEmojis) {
+            boolean omitBareTopEmojis,
+            boolean omitBareTopReactions) {
         boolean hasStickerTool = activeTools.contains("send_sticker");
         boolean hasReactionTool = activeTools.contains("send_reaction");
 
@@ -1019,7 +1029,8 @@ public final class PromptAssembler {
         } else {
             styleSb.append("Sampled authentic owner turns: ").append(style.sampleSizeTurns()).append('\n');
         }
-        if (hasReactionTool && !style.topReactions().isEmpty()) {
+        // ADR 0015 §3.3: retire bare Top reactions: once curated reactions exist (or curated-empty V10 row).
+        if (hasReactionTool && !omitBareTopReactions && !style.topReactions().isEmpty()) {
             styleSb.append("Top reactions: ").append(String.join(" ", style.topReactions())).append('\n');
         }
         // ADR 0013 §3: retire bare Top emojis: whenever context-grounded emoji pragmatics exist
@@ -1183,6 +1194,20 @@ public final class PromptAssembler {
         return false;
     }
 
+    private static boolean hasValidCuratedReactions(ResolvedPragmaticsProfile pragmatics) {
+        if (pragmatics == null || pragmatics.reactions().isEmpty()) {
+            return false;
+        }
+        for (CuratedReactionEntry entry : pragmatics.reactions()) {
+            if (entry != null
+                    && entry.emoji() != null && !entry.emoji().isBlank()
+                    && entry.whenToUse() != null && !entry.whenToUse().isBlank()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void renderPragmaticsSection(
             StringBuilder out,
             ResolvedPragmaticsProfile pragmatics,
@@ -1203,6 +1228,25 @@ public final class PromptAssembler {
                         .append(": ")
                         .append(sanitizeSingleLine(emoji.meaningAndRegister()))
                         .append('\n');
+            }
+        }
+
+        // ADR 0015 §3.3: expose Reaction pragmatics: only when send_reaction is active and >= 1 valid curated reaction exists.
+        if (activeTools.contains("send_reaction")) {
+            List<CuratedReactionEntry> reactions = pragmatics.reactions().stream()
+                    .filter(Objects::nonNull)
+                    .filter(r -> r.emoji() != null && !r.emoji().isBlank()
+                            && r.whenToUse() != null && !r.whenToUse().isBlank())
+                    .toList();
+            if (!reactions.isEmpty()) {
+                out.append("Reaction pragmatics:\n");
+                for (CuratedReactionEntry reaction : reactions) {
+                    out.append("- ")
+                            .append(sanitizeSingleLine(reaction.emoji()))
+                            .append(": ")
+                            .append(sanitizeSingleLine(reaction.whenToUse()))
+                            .append('\n');
+                }
             }
         }
 

@@ -53,6 +53,7 @@ class V9StickerPragmaticsRepositoryIntegrationTest {
                         "chat_id",
                         "stickers_json",
                         "emojis_json",
+                        "reactions_json",
                         "status",
                         "source_sample_msgs",
                         "source_latest_msg_id",
