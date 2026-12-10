@@ -12,8 +12,7 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 
 - **M5 Epic 2 — Slice `E2c`: Controlled 3-Model Historical A/B Sweep & Voice-Fidelity Evaluation (Wave 3, Gear 1 Interactive)** ([ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [`docs/replay-eval.md`](replay-eval.md)):
   - **Prerequisites:**
-    Fresh read-only post-Reaction-Pragmatics `messages.db` and `envoy.db` snapshots plus live provider API keys (`OPENROUTER_API_KEY`, `GEMINI_API_KEY`, and/or `ANTHROPIC_API_KEY`);
-    also run the deferred `E2a` main-session live wire-contract gate (`./mvnw test -Dtest=LlmLiveProviderContractTest -Dgroups=live -DexcludedGroups=none`) once credentials are loaded.
+    Fresh read-only post-Reaction-Pragmatics `messages.db` and `envoy.db` snapshots plus live provider API keys (`OPENROUTER_API_KEY`, `GEMINI_API_KEY`, and/or `ANTHROPIC_API_KEY`).
   - **Core files:**
     Operational evaluation run via [`src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java`](../src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java) writing gitignored Markdown/JSON/HTML artifacts under `data/eval/` (zero production code edits).
   - **Acceptance criteria:**
