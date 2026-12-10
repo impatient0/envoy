@@ -6,6 +6,7 @@ import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
+import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.StyleCandidateMessage;
 import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.mcp.StyleProfile;
@@ -86,6 +87,27 @@ public final class PromptAssembler {
             "static:fallback", "Envoy · built-in fallback", "static");
 
     /**
+     * Opt-in prompt representation flags for offline A/B evaluation variants (ADR 0014 §3).
+     * Production callers always use {@link #PRODUCTION}, keeping production prompts byte-identical.
+     */
+    public record EvalFormatOptions(
+            boolean stripEmDashes,
+            boolean reactionAttribution,
+            boolean enrichGroundedExcerptStickers,
+            boolean toolCallExcerpts,
+            Map<String, String> groundedStickerVisuals,
+            Set<Long> compactDeliveredMsgIds) {
+
+        public static final EvalFormatOptions PRODUCTION =
+                new EvalFormatOptions(false, false, false, false, Map.of(), Set.of());
+
+        public EvalFormatOptions {
+            groundedStickerVisuals = groundedStickerVisuals == null ? Map.of() : Map.copyOf(groundedStickerVisuals);
+            compactDeliveredMsgIds = compactDeliveredMsgIds == null ? Set.of() : Set.copyOf(compactDeliveredMsgIds);
+        }
+    }
+
+    /**
      * Block 1 — Global static prefix shared across all chats using the same toolpack (ADR 0003 §1).
      */
     public String buildBlock1(String runtimeRules, String ownerProfile) {
@@ -93,10 +115,26 @@ public final class PromptAssembler {
     }
 
     /**
+     * Eval-only Block 1 builder supporting opt-in {@link EvalFormatOptions} (ADR 0014 §3).
+     */
+    public String buildBlock1(String runtimeRules, String ownerProfile, EvalFormatOptions options) {
+        return buildBlock1WithSpans(runtimeRules, ownerProfile, options).text();
+    }
+
+    /**
      * Block 1 with parallel origin-trace spans (ADR 0007 §7); {@code text()} is byte-identical to {@link #buildBlock1}.
      */
     public AssembledBlock buildBlock1WithSpans(String runtimeRules, String ownerProfile) {
+        return buildBlock1WithSpans(runtimeRules, ownerProfile, EvalFormatOptions.PRODUCTION);
+    }
+
+    public AssembledBlock buildBlock1WithSpans(
+            String runtimeRules, String ownerProfile, EvalFormatOptions options) {
+        EvalFormatOptions effective = options == null ? EvalFormatOptions.PRODUCTION : options;
         String rules = runtimeRules == null ? "" : runtimeRules.trim();
+        if (effective.stripEmDashes() && !rules.isEmpty()) {
+            rules = stripRuleEmDashes(rules);
+        }
         StringBuilder sb = new StringBuilder();
         List<TextSpan> spans = new ArrayList<>();
         Map<String, OriginSource> sources = new LinkedHashMap<>();
@@ -203,6 +241,35 @@ public final class PromptAssembler {
             ContactMemorySnapshot memorySnapshot,
             List<Directive> activeDirectives,
             Collection<String> activeToolNames) {
+        return buildBlock2Resolved(
+                chatId,
+                displayName,
+                username,
+                policy,
+                resolvedStyleProfile,
+                resolvedPragmaticsProfile,
+                pragmaticsCurationActive,
+                memorySnapshot,
+                activeDirectives,
+                activeToolNames,
+                EvalFormatOptions.PRODUCTION);
+    }
+
+    /**
+     * Eval-only Block 2 builder supporting opt-in {@link EvalFormatOptions} (ADR 0014 §3).
+     */
+    public String buildBlock2Resolved(
+            long chatId,
+            String displayName,
+            String username,
+            ResolvedPolicy policy,
+            ResolvedStyleProfile resolvedStyleProfile,
+            ResolvedPragmaticsProfile resolvedPragmaticsProfile,
+            boolean pragmaticsCurationActive,
+            ContactMemorySnapshot memorySnapshot,
+            List<Directive> activeDirectives,
+            Collection<String> activeToolNames,
+            EvalFormatOptions options) {
         return buildBlock2ResolvedWithSpans(
                 chatId,
                 displayName,
@@ -214,7 +281,8 @@ public final class PromptAssembler {
                 memorySnapshot,
                 activeDirectives,
                 null,
-                activeToolNames).text();
+                activeToolNames,
+                options).text();
     }
 
     /**
@@ -313,7 +381,36 @@ public final class PromptAssembler {
             List<Directive> activeDirectives,
             PromptPolicyOrigins policyOrigins,
             Collection<String> activeToolNames) {
+        return buildBlock2ResolvedWithSpans(
+                chatId,
+                displayName,
+                username,
+                policy,
+                resolvedStyleProfile,
+                resolvedPragmaticsProfile,
+                pragmaticsCurationActive,
+                memorySnapshot,
+                activeDirectives,
+                policyOrigins,
+                activeToolNames,
+                EvalFormatOptions.PRODUCTION);
+    }
+
+    public AssembledBlock buildBlock2ResolvedWithSpans(
+            long chatId,
+            String displayName,
+            String username,
+            ResolvedPolicy policy,
+            ResolvedStyleProfile resolvedStyleProfile,
+            ResolvedPragmaticsProfile resolvedPragmaticsProfile,
+            boolean pragmaticsCurationActive,
+            ContactMemorySnapshot memorySnapshot,
+            List<Directive> activeDirectives,
+            PromptPolicyOrigins policyOrigins,
+            Collection<String> activeToolNames,
+            EvalFormatOptions options) {
         Objects.requireNonNull(policy, "policy must not be null");
+        EvalFormatOptions effectiveOptions = options == null ? EvalFormatOptions.PRODUCTION : options;
         PromptPolicyOrigins effectiveOrigins =
                 policyOrigins != null ? policyOrigins : PromptPolicyOrigins.fromBaseline(policy);
 
@@ -363,7 +460,12 @@ public final class PromptAssembler {
                     hasCuratedReactions
                             || (resolvedStyleProfile.curated() && pragmaticsCurationActive && reactionsCurated);
             renderUnifiedStyleSection(
-                    styleSb, resolvedStyleProfile, activeTools, omitBareTopEmojis, omitBareTopReactions);
+                    styleSb,
+                    resolvedStyleProfile,
+                    activeTools,
+                    omitBareTopEmojis,
+                    omitBareTopReactions,
+                    effectiveOptions);
         } else if (!policy.coldStartVoiceNotes().isEmpty()) {
             styleSrc = toOriginSource(effectiveOrigins.fieldOrigins().get("cold_start_voice_notes"), policy);
             styleSb.append("(No prior owner sample turns available; cold-start fallback voice notes:)\n");
@@ -379,7 +481,7 @@ public final class PromptAssembler {
         spans.add(new TextSpan(styleSb.toString().trim(), styleSrc.sourceId()));
 
         StringBuilder pragmaticsSb = new StringBuilder();
-        renderPragmaticsSection(pragmaticsSb, resolvedPragmaticsProfile, activeTools);
+        renderPragmaticsSection(pragmaticsSb, resolvedPragmaticsProfile, activeTools, effectiveOptions);
         if (!pragmaticsSb.isEmpty()) {
             sb.append(pragmaticsSb);
             sources.put(SRC_CURATED_PRAGMATICS_PROFILE.sourceId(), SRC_CURATED_PRAGMATICS_PROFILE);
@@ -550,9 +652,35 @@ public final class PromptAssembler {
             Map<Long, MediaArtifact> mediaArtifacts,
             Set<Long> activeVisualMsgIds,
             Map<String, String> stickerVisualSummariesByStickerId) {
+        return renderHistoryChunk(
+                rawMessages,
+                snapshotIndex,
+                previousLastTimestampSec,
+                zoneId,
+                initialWake,
+                mediaArtifacts,
+                activeVisualMsgIds,
+                stickerVisualSummariesByStickerId,
+                EvalFormatOptions.PRODUCTION);
+    }
+
+    /**
+     * Eval-only history chunk renderer supporting opt-in {@link EvalFormatOptions} (ADR 0014 §3).
+     */
+    public String renderHistoryChunk(
+            List<MessageRecord> rawMessages,
+            Map<Long, CacheSession.MessageSnapshot> snapshotIndex,
+            Long previousLastTimestampSec,
+            ZoneId zoneId,
+            boolean initialWake,
+            Map<Long, MediaArtifact> mediaArtifacts,
+            Set<Long> activeVisualMsgIds,
+            Map<String, String> stickerVisualSummariesByStickerId,
+            EvalFormatOptions options) {
         if (rawMessages == null || rawMessages.isEmpty()) {
             return "";
         }
+        EvalFormatOptions effectiveOptions = options == null ? EvalFormatOptions.PRODUCTION : options;
         Map<Long, MediaArtifact> artifacts = mediaArtifacts == null ? Map.of() : mediaArtifacts;
         Set<Long> activeVisuals = activeVisualMsgIds == null ? Set.of() : activeVisualMsgIds;
         Map<String, String> stickerVisuals =
@@ -565,19 +693,31 @@ public final class PromptAssembler {
 
         List<String> lines = new ArrayList<>();
         Long lastTs = previousLastTimestampSec;
+        List<Long> pendingDeliveredIds = new ArrayList<>();
 
         for (MessageRecord msg : sorted) {
             CacheSession.MessageSnapshot currentSnap = CacheSession.MessageSnapshot.from(msg);
             CacheSession.MessageSnapshot prevSnap = snapshotIndex.get(msg.msgId());
 
             if (prevSnap != null) {
+                flushDeliveredMarker(lines, pendingDeliveredIds);
                 if (!initialWake && !prevSnap.equals(currentSnap)) {
-                    lines.add(formatDeltaEntry(msg, prevSnap, currentSnap));
+                    lines.add(formatDeltaEntry(msg, prevSnap, currentSnap, effectiveOptions.reactionAttribution()));
                     snapshotIndex.put(msg.msgId(), currentSnap);
                 }
                 continue;
             }
 
+            if (!initialWake && effectiveOptions.compactDeliveredMsgIds().contains(msg.msgId())) {
+                // ADR 0014 §3 (v3_b3_compact_echo): collapse Turn k's re-echoed daemon messages into [delivered #id]
+                // so msg_id references stay resolvable while cutting token duplication and self-conditioning.
+                pendingDeliveredIds.add(msg.msgId());
+                snapshotIndex.put(msg.msgId(), currentSnap);
+                lastTs = msg.timestamp();
+                continue;
+            }
+
+            flushDeliveredMarker(lines, pendingDeliveredIds);
             if (lastTs != null && msg.timestamp() > lastTs) {
                 long gapSec = msg.timestamp() - lastTs;
                 if (gapSec >= GAP_ANNOTATION_THRESHOLD_SEC) {
@@ -588,10 +728,17 @@ public final class PromptAssembler {
             boolean includeVisualSummary = !activeVisuals.contains(msg.msgId());
             String stickerVisualSummary = resolveStickerVisualSummary(msg, stickerVisuals);
             lines.add(formatMessageLine(
-                    msg, zoneId, initialWake, artifact, includeVisualSummary, stickerVisualSummary));
+                    msg,
+                    zoneId,
+                    initialWake,
+                    artifact,
+                    includeVisualSummary,
+                    stickerVisualSummary,
+                    effectiveOptions.reactionAttribution()));
             snapshotIndex.put(msg.msgId(), currentSnap);
             lastTs = msg.timestamp();
         }
+        flushDeliveredMarker(lines, pendingDeliveredIds);
 
         if (lines.isEmpty()) {
             return "";
@@ -599,6 +746,91 @@ public final class PromptAssembler {
         String header = initialWake ? "<conversation_history>" : "<new_messages>";
         String footer = initialWake ? "</conversation_history>" : "</new_messages>";
         return header + "\n" + String.join("\n", lines) + "\n" + footer;
+    }
+
+    /**
+     * Eval-only compact enriched {@code read_chat} formatter matching Block 3 line syntax (ADR 0014 §3).
+     */
+    public String renderReadChatCompact(
+            ReadChatResponse response,
+            ZoneId zoneId,
+            Map<Long, MediaArtifact> mediaArtifacts,
+            Map<String, String> stickerVisualSummariesByStickerId,
+            boolean reactionAttribution) {
+        Objects.requireNonNull(response, "response must not be null");
+        Map<Long, MediaArtifact> artifacts = mediaArtifacts == null ? Map.of() : mediaArtifacts;
+        Map<String, String> stickerVisuals =
+                stickerVisualSummariesByStickerId == null ? Map.of() : stickerVisualSummariesByStickerId;
+        List<MessageRecord> sorted = response.messages().stream()
+                .filter(Objects::nonNull)
+                .filter(m -> m.deletedAt() == null)
+                .sorted(Comparator.comparingLong(MessageRecord::msgId))
+                .toList();
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("<read_chat_result chat_id=\"").append(response.chatId()).append('"');
+        sb.append(" has_more=\"").append(response.hasMore()).append('"');
+        if (response.nextBeforeMsgId() != null) {
+            sb.append(" next_before_msg_id=\"").append(response.nextBeforeMsgId()).append('"');
+        }
+        if (response.nextAfterMsgId() != null) {
+            sb.append(" next_after_msg_id=\"").append(response.nextAfterMsgId()).append('"');
+        }
+        sb.append(">\n");
+        if (sorted.isEmpty()) {
+            sb.append("(no messages)\n");
+        } else {
+            Long lastTs = null;
+            for (MessageRecord msg : sorted) {
+                if (lastTs != null && msg.timestamp() > lastTs) {
+                    long gapSec = msg.timestamp() - lastTs;
+                    if (gapSec >= GAP_ANNOTATION_THRESHOLD_SEC) {
+                        sb.append("[time gap: ").append(formatGap(gapSec)).append("]\n");
+                    }
+                }
+                MediaArtifact artifact = artifacts.get(msg.msgId());
+                String stickerVisual = resolveStickerVisualSummary(msg, stickerVisuals);
+                sb.append(formatMessageLine(
+                        msg, zoneId, true, artifact, true, stickerVisual, reactionAttribution)).append('\n');
+                lastTs = msg.timestamp();
+            }
+        }
+        sb.append("</read_chat_result>");
+        return sb.toString();
+    }
+
+    /**
+     * Eval-only single-message Block 3 line formatter for cold-start multi-turn splitting (ADR 0014 §3).
+     */
+    public String formatHistoryMessageLine(
+            MessageRecord msg,
+            ZoneId zoneId,
+            boolean initialWake,
+            MediaArtifact artifact,
+            boolean includeVisualSummary,
+            String stickerVisualSummary,
+            boolean reactionAttribution) {
+        return formatMessageLine(
+                msg, zoneId, initialWake, artifact, includeVisualSummary, stickerVisualSummary, reactionAttribution);
+    }
+
+    /**
+     * Formats a time-gap annotation matching Block 3 ({@code [time gap: ...]}).
+     */
+    public static String formatTimeGapAnnotation(long seconds) {
+        return "[time gap: " + formatGap(seconds) + "]";
+    }
+
+    private static void flushDeliveredMarker(List<String> lines, List<Long> pendingDeliveredIds) {
+        if (pendingDeliveredIds.isEmpty()) {
+            return;
+        }
+        String ids = pendingDeliveredIds.stream()
+                .map(id -> "#" + id)
+                .reduce((a, b) -> a + ", " + b)
+                .orElse("");
+        lines.add("[delivered " + ids + "]");
+        pendingDeliveredIds.clear();
     }
 
     /**
@@ -791,7 +1023,8 @@ public final class PromptAssembler {
             boolean initialWake,
             MediaArtifact artifact,
             boolean includeVisualSummary,
-            String stickerVisualSummary) {
+            String stickerVisualSummary,
+            boolean reactionAttribution) {
         StringBuilder sb = new StringBuilder();
         String timeStr = MSG_TIME_FORMAT.format(Instant.ofEpochSecond(msg.timestamp()).atZone(zoneId));
         sb.append("[#").append(msg.msgId()).append(' ').append(timeStr).append("] ");
@@ -837,7 +1070,10 @@ public final class PromptAssembler {
             sb.append(" [edited]");
         }
         if (!msg.reactions().isEmpty()) {
-            sb.append(" [reactions: ").append(formatReactions(msg.reactions())).append(']');
+            String renderedReactions = reactionAttribution
+                    ? formatReactionsWithAttribution(msg.reactions())
+                    : formatReactions(msg.reactions());
+            sb.append(" [reactions: ").append(renderedReactions).append(']');
         }
         return sb.toString().stripTrailing();
     }
@@ -915,14 +1151,18 @@ public final class PromptAssembler {
     private static String formatDeltaEntry(
             MessageRecord msg,
             CacheSession.MessageSnapshot prev,
-            CacheSession.MessageSnapshot curr) {
+            CacheSession.MessageSnapshot curr,
+            boolean reactionAttribution) {
         StringBuilder sb = new StringBuilder();
         sb.append("[message delta #").append(msg.msgId()).append("]");
         if (!Objects.equals(prev.text(), curr.text())) {
             sb.append(" edited_text=\"").append(sanitizeInline(curr.text())).append('"');
         }
         if (!Objects.equals(prev.reactionsSignature(), curr.reactionsSignature())) {
-            sb.append(" reactions=[").append(curr.reactionsSignature()).append(']');
+            String sig = reactionAttribution
+                    ? formatReactionsWithAttribution(msg.reactions())
+                    : curr.reactionsSignature();
+            sb.append(" reactions=[").append(sig).append(']');
         }
         return sb.toString();
     }
@@ -947,6 +1187,21 @@ public final class PromptAssembler {
     static String formatReactions(List<MessageReaction> reactions) {
         return reactions.stream()
                 .map(r -> r.emoji() + (r.count() > 1 ? "x" + r.count() : ""))
+                .reduce((a, b) -> a + ", " + b)
+                .orElse("");
+    }
+
+    /**
+     * Formats 1-on-1 DM reaction attribution using {@link MessageReaction#chosen()} (ADR 0014 §3).
+     */
+    static String formatReactionsWithAttribution(List<MessageReaction> reactions) {
+        return reactions.stream()
+                .map(r -> {
+                    String reactor = r.chosen()
+                            ? (r.count() >= 2 ? "owner+peer" : "owner")
+                            : "peer";
+                    return r.emoji() + (r.count() > 1 ? "x" + r.count() : "") + " (" + reactor + ")";
+                })
                 .reduce((a, b) -> a + ", " + b)
                 .orElse("");
     }
@@ -1017,7 +1272,8 @@ public final class PromptAssembler {
             ResolvedStyleProfile style,
             Set<String> activeTools,
             boolean omitBareTopEmojis,
-            boolean omitBareTopReactions) {
+            boolean omitBareTopReactions,
+            EvalFormatOptions options) {
         boolean hasStickerTool = activeTools.contains("send_sticker");
         boolean hasReactionTool = activeTools.contains("send_reaction");
 
@@ -1056,7 +1312,11 @@ public final class PromptAssembler {
                 for (Map.Entry<String, List<CuratedStyleExcerpt>> entry : grouped.entrySet()) {
                     styleSb.append("[").append(entry.getKey()).append("]\n");
                     for (CuratedStyleExcerpt excerpt : entry.getValue()) {
-                        renderExcerpt(styleSb, excerpt);
+                        if (options.toolCallExcerpts()) {
+                            renderExcerptToolCalls(styleSb, excerpt, activeTools, options);
+                        } else {
+                            renderExcerpt(styleSb, excerpt, options);
+                        }
                     }
                 }
             }
@@ -1107,7 +1367,8 @@ public final class PromptAssembler {
         return ordered;
     }
 
-    private static void renderExcerpt(StringBuilder styleSb, CuratedStyleExcerpt excerpt) {
+    private static void renderExcerpt(
+            StringBuilder styleSb, CuratedStyleExcerpt excerpt, EvalFormatOptions options) {
         List<StyleCandidateMessage> msgs = excerpt.messages();
         if (msgs.isEmpty()) {
             return;
@@ -1120,28 +1381,207 @@ public final class PromptAssembler {
             styleSb.append("- Exchange:\n");
         }
         for (StyleCandidateMessage msg : msgs) {
-            styleSb.append("  [#").append(msg.msgId()).append("] ");
-            styleSb.append("owner".equalsIgnoreCase(msg.role()) ? "owner (human): " : "peer: ");
-            if (msg.replyToMsgId() != null) {
-                styleSb.append("(reply to #").append(msg.replyToMsgId()).append(") ");
-            }
-            if (msg.mediaType() != null && !msg.mediaType().isBlank()) {
-                styleSb.append("[media: ").append(msg.mediaType());
-                if (msg.stickerEmoji() != null && !msg.stickerEmoji().isBlank()) {
-                    styleSb.append(' ').append(msg.stickerEmoji());
-                }
-                styleSb.append("] ");
-            }
-            if (msg.text() != null && !msg.text().isEmpty()) {
-                styleSb.append(msg.text());
-            } else if (msg.mediaType() == null || msg.mediaType().isBlank()) {
-                styleSb.append("[empty]");
-            }
-            if (!msg.reactions().isEmpty()) {
-                styleSb.append(" [reactions: ").append(formatReactions(msg.reactions())).append(']');
-            }
-            styleSb.append('\n');
+            renderExcerptMessageLine(styleSb, msg, options, msg.reactions());
         }
+    }
+
+    private static void renderExcerptMessageLine(
+            StringBuilder styleSb,
+            StyleCandidateMessage msg,
+            EvalFormatOptions options,
+            List<MessageReaction> reactionsToRender) {
+        styleSb.append("  [#").append(msg.msgId()).append("] ");
+        styleSb.append("owner".equalsIgnoreCase(msg.role()) ? "owner (human): " : "peer: ");
+        if (msg.replyToMsgId() != null) {
+            styleSb.append("(reply to #").append(msg.replyToMsgId()).append(") ");
+        }
+        String groundedStickerVisual = null;
+        if (msg.mediaType() != null && !msg.mediaType().isBlank()) {
+            String stickerId = msg.stickerId() == null ? null : msg.stickerId().strip();
+            boolean isGroundedSticker = options.enrichGroundedExcerptStickers()
+                    && "sticker".equalsIgnoreCase(msg.mediaType())
+                    && stickerId != null
+                    && !stickerId.isEmpty()
+                    && options.groundedStickerVisuals().containsKey(stickerId);
+            styleSb.append("[media: ").append(msg.mediaType());
+            if (msg.stickerEmoji() != null && !msg.stickerEmoji().isBlank()) {
+                styleSb.append(' ').append(msg.stickerEmoji());
+            }
+            if (isGroundedSticker) {
+                styleSb.append(" sticker_id=").append(stickerId);
+                String visual = options.groundedStickerVisuals().get(stickerId);
+                if (visual != null && !visual.isBlank()) {
+                    groundedStickerVisual = visual.strip();
+                }
+            }
+            styleSb.append("] ");
+        }
+        if (groundedStickerVisual != null) {
+            styleSb.append("[visual_summary: ").append(groundedStickerVisual).append("] ");
+        }
+        if (msg.text() != null && !msg.text().isEmpty()) {
+            styleSb.append(msg.text());
+        } else if (msg.mediaType() == null || msg.mediaType().isBlank()) {
+            styleSb.append("[empty]");
+        }
+        if (reactionsToRender != null && !reactionsToRender.isEmpty()) {
+            String renderedReactions = options.reactionAttribution()
+                    ? formatReactionsWithAttribution(reactionsToRender)
+                    : formatReactions(reactionsToRender);
+            styleSb.append(" [reactions: ").append(renderedReactions).append(']');
+        }
+        styleSb.append('\n');
+    }
+
+    /**
+     * ADR 0014 §3 ({@code v2_b2_tool_excerpts}): renders owner turns inside Block 2 excerpts in structured
+     * tool-call shapes matching {@code dialog-tools.yaml} while keeping peer lines in Block 3's {@code [#id] peer:} format.
+     */
+    private static void renderExcerptToolCalls(
+            StringBuilder styleSb,
+            CuratedStyleExcerpt excerpt,
+            Set<String> activeTools,
+            EvalFormatOptions options) {
+        List<StyleCandidateMessage> msgs = excerpt.messages();
+        if (msgs.isEmpty()) {
+            return;
+        }
+        boolean startsWithOwner = "owner".equalsIgnoreCase(msgs.getFirst().role());
+        styleSb.append(startsWithOwner ? "- [Owner initiated]\n" : "- Exchange:\n");
+
+        boolean hasReactionTool = activeTools.contains("send_reaction");
+        boolean hasStickerTool = activeTools.contains(ToolpackShaper.SEND_STICKER_TOOL);
+        int i = 0;
+        while (i < msgs.size()) {
+            StyleCandidateMessage msg = msgs.get(i);
+            if (!"owner".equalsIgnoreCase(msg.role())) {
+                List<MessageReaction> peerLineReactions = new ArrayList<>();
+                List<MessageReaction> ownerChosenReactions = new ArrayList<>();
+                for (MessageReaction r : msg.reactions()) {
+                    if (r == null) {
+                        continue;
+                    }
+                    if (hasReactionTool && r.chosen()) {
+                        ownerChosenReactions.add(r);
+                        if (r.count() >= 2) {
+                            peerLineReactions.add(new MessageReaction(r.emoji(), r.count() - 1, false));
+                        }
+                    } else {
+                        peerLineReactions.add(r);
+                    }
+                }
+                renderExcerptMessageLine(styleSb, msg, options, peerLineReactions);
+                for (MessageReaction chosen : ownerChosenReactions) {
+                    styleSb.append("  send_reaction(msg_id=")
+                            .append(msg.msgId())
+                            .append(", emoji=\"")
+                            .append(escapeJsonString(chosen.emoji()))
+                            .append("\")\n");
+                }
+                i++;
+                continue;
+            }
+
+            List<StyleCandidateMessage> ownerGroup = new ArrayList<>();
+            while (i < msgs.size() && "owner".equalsIgnoreCase(msgs.get(i).role())) {
+                ownerGroup.add(msgs.get(i));
+                i++;
+            }
+
+            List<StyleCandidateMessage> textBubbles = new ArrayList<>();
+            List<StyleCandidateMessage> nonTextMessages = new ArrayList<>();
+            for (StyleCandidateMessage om : ownerGroup) {
+                if (om.text() != null && !om.text().isBlank()) {
+                    textBubbles.add(om);
+                } else {
+                    nonTextMessages.add(om);
+                }
+            }
+
+            if (!textBubbles.isEmpty()) {
+                styleSb.append("  send_message(bubbles=[");
+                List<MessageReaction> groupReactions = new ArrayList<>();
+                for (int b = 0; b < textBubbles.size(); b++) {
+                    if (b > 0) {
+                        styleSb.append(',');
+                    }
+                    StyleCandidateMessage bubble = textBubbles.get(b);
+                    styleSb.append("{\"text\":\"").append(escapeJsonString(bubble.text())).append('"');
+                    if (bubble.replyToMsgId() != null) {
+                        styleSb.append(",\"reply_to_msg_id\":").append(bubble.replyToMsgId());
+                    }
+                    styleSb.append('}');
+                    groupReactions.addAll(bubble.reactions());
+                }
+                styleSb.append("])");
+                if (!groupReactions.isEmpty()) {
+                    String renderedReactions = options.reactionAttribution()
+                            ? formatReactionsWithAttribution(groupReactions)
+                            : formatReactions(groupReactions);
+                    styleSb.append(" [reactions: ").append(renderedReactions).append(']');
+                }
+                styleSb.append('\n');
+            }
+
+            for (StyleCandidateMessage mediaMsg : nonTextMessages) {
+                String stickerId = mediaMsg.stickerId() == null ? null : mediaMsg.stickerId().strip();
+                boolean isGroundedSticker = hasStickerTool
+                        && "sticker".equalsIgnoreCase(mediaMsg.mediaType())
+                        && stickerId != null
+                        && !stickerId.isEmpty()
+                        && options.groundedStickerVisuals().containsKey(stickerId);
+                if (isGroundedSticker) {
+                    styleSb.append("  send_sticker(sticker_id=\"")
+                            .append(escapeJsonString(stickerId))
+                            .append('"');
+                    if (mediaMsg.replyToMsgId() != null) {
+                        styleSb.append(", reply_to_msg_id=").append(mediaMsg.replyToMsgId());
+                    }
+                    styleSb.append(')');
+                    if (!mediaMsg.reactions().isEmpty()) {
+                        String renderedReactions = options.reactionAttribution()
+                                ? formatReactionsWithAttribution(mediaMsg.reactions())
+                                : formatReactions(mediaMsg.reactions());
+                        styleSb.append(" [reactions: ").append(renderedReactions).append(']');
+                    }
+                    styleSb.append('\n');
+                } else {
+                    renderExcerptMessageLine(styleSb, mediaMsg, options, mediaMsg.reactions());
+                }
+            }
+        }
+    }
+
+    private static String stripRuleEmDashes(String rules) {
+        String cleaned = rules
+                .replace("(em-dashes `\u2014`", "(em-dashes")
+                .replace("`\u2014`", "em-dash");
+        return cleaned.replaceAll("[ \\t]*\u2014[ \\t]*", " - ");
+    }
+
+    private static String escapeJsonString(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int idx = 0; idx < raw.length(); idx++) {
+            char c = raw.charAt(idx);
+            switch (c) {
+                case '\\' -> sb.append("\\\\");
+                case '"' -> sb.append("\\\"");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        sb.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        return sb.toString();
     }
 
     static List<String> filterPragmaticNotes(List<String> notes, Set<String> activeTools) {
@@ -1211,7 +1651,8 @@ public final class PromptAssembler {
     private static void renderPragmaticsSection(
             StringBuilder out,
             ResolvedPragmaticsProfile pragmatics,
-            Set<String> activeTools) {
+            Set<String> activeTools,
+            EvalFormatOptions options) {
         if (pragmatics == null) {
             return;
         }
@@ -1259,13 +1700,18 @@ public final class PromptAssembler {
             if (!stickers.isEmpty()) {
                 out.append("Sticker library:\n");
                 for (ResolvedPragmaticsProfile.ResolvedSticker sticker : stickers) {
-                    out.append(formatStickerLibraryLine(sticker)).append('\n');
+                    out.append(formatStickerLibraryLine(sticker, options.stripEmDashes())).append('\n');
                 }
             }
         }
     }
 
     static String formatStickerLibraryLine(ResolvedPragmaticsProfile.ResolvedSticker sticker) {
+        return formatStickerLibraryLine(sticker, false);
+    }
+
+    static String formatStickerLibraryLine(
+            ResolvedPragmaticsProfile.ResolvedSticker sticker, boolean stripEmDashes) {
         StringBuilder sb = new StringBuilder("- ").append(sanitizeSingleLine(sticker.stickerId()));
         String emoji = blankToNull(sticker.stickerEmoji());
         String set = blankToNull(sticker.stickerSetName());
@@ -1283,14 +1729,26 @@ public final class PromptAssembler {
         String visual = blankToNull(sticker.visualSummary());
         String whenToUse = blankToNull(sticker.whenToUse());
         if (visual != null && whenToUse != null) {
+            String cleanVisual = stripEmDashes
+                    ? sanitizeSingleLine(visual).replaceAll("[ \\t]*\u2014[ \\t]*", " - ")
+                    : sanitizeSingleLine(visual);
+            String cleanWhen = stripEmDashes
+                    ? sanitizeSingleLine(whenToUse).replaceAll("[ \\t]*\u2014[ \\t]*", " - ")
+                    : sanitizeSingleLine(whenToUse);
             sb.append(": ")
-                    .append(sanitizeSingleLine(visual))
-                    .append(" — use when: ")
-                    .append(sanitizeSingleLine(whenToUse));
+                    .append(cleanVisual)
+                    .append(stripEmDashes ? " - use when: " : " — use when: ")
+                    .append(cleanWhen);
         } else if (visual != null) {
-            sb.append(": ").append(sanitizeSingleLine(visual));
+            String cleanVisual = stripEmDashes
+                    ? sanitizeSingleLine(visual).replaceAll("[ \\t]*\u2014[ \\t]*", " - ")
+                    : sanitizeSingleLine(visual);
+            sb.append(": ").append(cleanVisual);
         } else if (whenToUse != null) {
-            sb.append(": use when: ").append(sanitizeSingleLine(whenToUse));
+            String cleanWhen = stripEmDashes
+                    ? sanitizeSingleLine(whenToUse).replaceAll("[ \\t]*\u2014[ \\t]*", " - ")
+                    : sanitizeSingleLine(whenToUse);
+            sb.append(": use when: ").append(cleanWhen);
         }
         return sb.toString();
     }

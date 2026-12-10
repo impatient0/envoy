@@ -65,7 +65,10 @@ class ReplayEvalCliTest {
                 .contains("v1.7/v1.8")
                 .contains("--app-config <path>")
                 .contains("--dry-run-prompts")
-                .contains("--format <markdown|json>")
+                .contains("--prompt-variant <id>")
+                .contains("--compare <v1,v2,...>")
+                .contains("--diff <report.json>")
+                .contains("--format <markdown|json|html>")
                 .contains("--out <path>");
     }
 
@@ -236,6 +239,136 @@ class ReplayEvalCliTest {
         assertThat(reportJson.path("total_turns").asInt()).isEqualTo(2);
         assertThat(reportJson.path("turns")).hasSize(2);
         assertThat(reportJson.path("style_tells").path("historical_baseline").path("total_turns").asInt()).isEqualTo(2);
+    }
+
+    @Test
+    void compareAndDiffAndHtmlFormatWorkOfflineAndValidateFlags() throws Exception {
+        Path dbPath = tempDir.resolve("messages-compare.db");
+        Path envoyDbPath = tempDir.resolve("envoy-compare.db");
+        createSampleDb(dbPath, envoyDbPath);
+
+        // 1. --compare all 5 variants in dry-run JSON
+        ByteArrayOutputStream cmpJsonOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream cmpJsonErr = new ByteArrayOutputStream();
+        int cmpCode = ReplayEvalCli.run(
+                new String[] {
+                    "--db", dbPath.toString(),
+                    "--envoy-db", envoyDbPath.toString(),
+                    "--chat-id", "101",
+                    "--windows", "1",
+                    "--turns-per-window", "2",
+                    "--compare", "baseline,v1_clean,v2_b2_tool_excerpts,v3_b3_compact_echo,v4_b3_multiturn_tools",
+                    "--format", "json",
+                    "--dry-run-prompts"
+                },
+                new PrintStream(cmpJsonOut, true, StandardCharsets.UTF_8),
+                new PrintStream(cmpJsonErr, true, StandardCharsets.UTF_8));
+        assertThat(cmpCode).isZero();
+        assertThat(cmpJsonErr.toString(StandardCharsets.UTF_8)).isEmpty();
+        JsonNode cmpNode = JSON_MAPPER.readTree(cmpJsonOut.toString(StandardCharsets.UTF_8));
+        assertThat(cmpNode.path("baseline_arm_id").asString()).isEqualTo("baseline");
+        assertThat(cmpNode.path("arms")).hasSize(5);
+        assertThat(cmpNode.path("arms").get(4).path("prompt_variant").asString()).isEqualTo("v4_b3_multiturn_tools");
+
+        // 2. Save 2 separate reports via --prompt-variant, then --diff them offline into HTML dir
+        Path r1Path = tempDir.resolve("reports/r1.json");
+        Path r2Path = tempDir.resolve("reports/r2.json");
+        assertThat(ReplayEvalCli.run(
+                new String[] {
+                    "--db", dbPath.toString(),
+                    "--envoy-db", envoyDbPath.toString(),
+                    "--chat-id", "101",
+                    "--windows", "1",
+                    "--turns-per-window", "2",
+                    "--prompt-variant", "baseline",
+                    "--format", "json",
+                    "--dry-run-prompts",
+                    "--out", r1Path.toString()
+                },
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8))).isZero();
+        assertThat(ReplayEvalCli.run(
+                new String[] {
+                    "--db", dbPath.toString(),
+                    "--envoy-db", envoyDbPath.toString(),
+                    "--chat-id", "101",
+                    "--windows", "1",
+                    "--turns-per-window", "2",
+                    "--prompt-variant", "v1_clean",
+                    "--format", "json",
+                    "--dry-run-prompts",
+                    "--out", r2Path.toString()
+                },
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8))).isZero();
+
+        Path htmlOutDir = tempDir.resolve("html-diff");
+        ByteArrayOutputStream diffErr = new ByteArrayOutputStream();
+        int diffCode = ReplayEvalCli.run(
+                new String[] {
+                    "--diff", r1Path.toString(),
+                    "--diff", r2Path.toString(),
+                    "--format", "html",
+                    "--out", htmlOutDir.toString()
+                },
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new PrintStream(diffErr, true, StandardCharsets.UTF_8));
+        assertThat(diffCode).isZero();
+        assertThat(diffErr.toString(StandardCharsets.UTF_8)).isEmpty();
+        assertThat(htmlOutDir.resolve("index.html")).exists();
+        assertThat(htmlOutDir.resolve("window-0.html")).exists();
+        assertThat(Files.readString(htmlOutDir.resolve("index.html"), StandardCharsets.UTF_8))
+                .contains("baseline")
+                .contains("v1_clean")
+                .contains("window-0.html");
+
+        // 3. Comma-separated --diff in markdown mode
+        ByteArrayOutputStream diffMdOut = new ByteArrayOutputStream();
+        int diffMdCode = ReplayEvalCli.run(
+                new String[] {
+                    "--diff", r1Path + "," + r2Path,
+                    "--format", "markdown"
+                },
+                new PrintStream(diffMdOut, true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
+        assertThat(diffMdCode).isZero();
+        assertThat(diffMdOut.toString(StandardCharsets.UTF_8))
+                .contains("# Envoy Offline Replay A/B Comparison")
+                .contains("v1_clean");
+
+        // 4. Single-report --format html --out <dir>
+        Path singleHtmlDir = tempDir.resolve("html-single");
+        int singleHtmlCode = ReplayEvalCli.run(
+                new String[] {
+                    "--db", dbPath.toString(),
+                    "--envoy-db", envoyDbPath.toString(),
+                    "--chat-id", "101",
+                    "--windows", "1",
+                    "--turns-per-window", "2",
+                    "--format", "html",
+                    "--out", singleHtmlDir.toString(),
+                    "--dry-run-prompts"
+                },
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
+        assertThat(singleHtmlCode).isZero();
+        assertThat(singleHtmlDir.resolve("index.html")).exists();
+        assertThat(singleHtmlDir.resolve("window-0.html")).exists();
+
+        // 5. Validation errors (exit code 2)
+        PrintStream sink = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        assertThat(ReplayEvalCli.run(
+                new String[] {"--db", dbPath.toString(), "--format", "html"}, sink, sink)).isEqualTo(2);
+        assertThat(ReplayEvalCli.run(
+                new String[] {"--diff", r1Path.toString()}, sink, sink)).isEqualTo(2);
+        assertThat(ReplayEvalCli.run(
+                new String[] {"--db", dbPath.toString(), "--prompt-variant", "bogus"}, sink, sink)).isEqualTo(2);
+        assertThat(ReplayEvalCli.run(
+                new String[] {"--db", dbPath.toString(), "--prompt-variant", "v1_clean", "--compare", "baseline,v1_clean"},
+                sink, sink)).isEqualTo(2);
+        assertThat(ReplayEvalCli.run(
+                new String[] {"--diff", r1Path.toString(), "--diff", r2Path.toString(), "--db", dbPath.toString()},
+                sink, sink)).isEqualTo(2);
     }
 
     @Test
