@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -169,6 +169,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -594,5 +595,277 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     fireEvent.error(noEmojiImg);
     expect(within(noEmojiThumb).queryByRole('img')).not.toBeInTheDocument();
     expect(within(noEmojiThumb).getByText('stk')).toBeInTheDocument();
+  });
+
+  it('continues StyleProfileTab polling with unchanged updated_at without restarting timer on draft edits until ready', async () => {
+    vi.useFakeTimers();
+    const refreshingProfile: ContactStyleProfileResponse = {
+      ...SAMPLE_PROFILE,
+      status: 'refreshing',
+      updated_at: '2026-12-09T12:00:00Z',
+    };
+    const readyProfile: ContactStyleProfileResponse = {
+      ...SAMPLE_PROFILE,
+      status: 'ready',
+      updated_at: '2026-12-09T12:00:10Z',
+    };
+
+    const getSpy = vi
+      .spyOn(adminApi, 'getContactStyleProfile')
+      .mockResolvedValueOnce(refreshingProfile)
+      .mockResolvedValueOnce(refreshingProfile)
+      .mockResolvedValueOnce(refreshingProfile)
+      .mockResolvedValueOnce(refreshingProfile)
+      .mockResolvedValueOnce(readyProfile);
+
+    renderTab();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(
+      screen.getByText(/Style curation is running in the background for this contact\. This view polls automatically/i),
+    ).toBeInTheDocument();
+    expect(getSpy).toHaveBeenCalledTimes(1);
+
+    // Edit a draft note halfway through the first 2000ms interval -> must NOT reset poll timer.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    fireEvent.change(screen.getByLabelText('Pragmatic note 1'), {
+      target: { value: 'Edited draft while polling' },
+    });
+    expect(getSpy).toHaveBeenCalledTimes(1);
+
+    // Advancing the remaining 1000ms triggers poll #1 at the 2000ms mark and preserves the draft.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(getSpy).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText('Pragmatic note 1')).toHaveValue('Edited draft while polling');
+
+    // Polls #2 and #3 still return status='refreshing' with identical updated_at; polling must continue.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(getSpy).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(getSpy).toHaveBeenCalledTimes(4);
+
+    // Poll #4 transitions to ready and stops polling while keeping unsaved draft.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(getSpy).toHaveBeenCalledTimes(5);
+    expect(
+      screen.queryByText(/Style curation is running in the background/i),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Pragmatic note 1')).toHaveValue('Edited draft while polling');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(getSpy).toHaveBeenCalledTimes(5);
+  });
+
+  it('continues PragmaticsSection polling with unchanged updated_at until ready and preserves hint drafts', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(adminApi, 'getContactStyleProfile').mockResolvedValue(SAMPLE_PROFILE);
+
+    const refreshingPragmatics: ContactPragmaticsResponse = {
+      ...SAMPLE_PRAGMATICS,
+      status: 'refreshing',
+      updated_at: '2026-12-09T12:15:00Z',
+    };
+    const readyPragmatics: ContactPragmaticsResponse = {
+      ...SAMPLE_PRAGMATICS,
+      status: 'ready',
+      updated_at: '2026-12-09T12:15:10Z',
+    };
+
+    const getPragSpy = vi
+      .spyOn(adminApi, 'getContactPragmatics')
+      .mockResolvedValueOnce(refreshingPragmatics)
+      .mockResolvedValueOnce(refreshingPragmatics)
+      .mockResolvedValueOnce(refreshingPragmatics)
+      .mockResolvedValueOnce(readyPragmatics);
+
+    renderTab();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const section = screen.getByTestId('pragmatics-section');
+    expect(
+      within(section).getByText(/Sticker & emoji pragmatics curation is running in the background\. This section polls automatically/i),
+    ).toBeInTheDocument();
+    expect(getPragSpy).toHaveBeenCalledTimes(1);
+
+    // Edit an emoji draft at +1000ms -> timer must still fire at 2000ms.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    fireEvent.change(within(section).getByLabelText('Emoji ✨ usage hint'), {
+      target: { value: 'edited hint draft' },
+    });
+    expect(getPragSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(getPragSpy).toHaveBeenCalledTimes(2);
+    expect(within(section).getByLabelText('Emoji ✨ usage hint')).toHaveValue('edited hint draft');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(getPragSpy).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(getPragSpy).toHaveBeenCalledTimes(4);
+    expect(
+      within(section).queryByText(/Sticker & emoji pragmatics curation is running in the background/i),
+    ).not.toBeInTheDocument();
+    expect(within(section).getByLabelText('Emoji ✨ usage hint')).toHaveValue('edited hint draft');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(getPragSpy).toHaveBeenCalledTimes(4);
+  });
+
+  it('stops StyleProfileTab polling after 45 attempts (90s), updates banner in-place, and resets on manual refresh', async () => {
+    vi.useFakeTimers();
+    const refreshingProfile: ContactStyleProfileResponse = {
+      ...SAMPLE_PROFILE,
+      status: 'refreshing',
+    };
+    const getSpy = vi
+      .spyOn(adminApi, 'getContactStyleProfile')
+      .mockResolvedValue(refreshingProfile);
+    const refreshSpy = vi
+      .spyOn(adminApi, 'refreshContactStyleProfile')
+      .mockResolvedValue(refreshingProfile);
+
+    renderTab();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getSpy).toHaveBeenCalledTimes(1);
+
+    // 44 polls (88s): still actively polling.
+    for (let i = 0; i < 44; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+    }
+    expect(getSpy).toHaveBeenCalledTimes(45);
+    expect(screen.getByText(/polls automatically and updates when complete/i)).toBeInTheDocument();
+
+    // 45th poll (90s): hits ceiling, stops polling, and updates banner copy in-place.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(getSpy).toHaveBeenCalledTimes(46);
+    expect(screen.queryByText(/polls automatically/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Style curation is still running in the background for this contact\. Auto-polling stopped after 90s — click Refresh or reload later to check status\./i),
+    ).toBeInTheDocument();
+
+    // No further polling occurs after timeout.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000);
+    });
+    expect(getSpy).toHaveBeenCalledTimes(46);
+
+    // Manual Refresh resets attempt counter and resumes polling.
+    fireEvent.click(screen.getByRole('button', { name: /Refreshing/i }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(refreshSpy).toHaveBeenCalledWith(100042);
+    expect(screen.getByText(/polls automatically and updates when complete/i)).toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(getSpy).toHaveBeenCalledTimes(47);
+  });
+
+  it('stops PragmaticsSection polling after 90 attempts (180s) and updates banner in-place', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(adminApi, 'getContactStyleProfile').mockResolvedValue(SAMPLE_PROFILE);
+    const refreshingPragmatics: ContactPragmaticsResponse = {
+      ...SAMPLE_PRAGMATICS,
+      status: 'refreshing',
+    };
+    const getPragSpy = vi
+      .spyOn(adminApi, 'getContactPragmatics')
+      .mockResolvedValue(refreshingPragmatics);
+
+    renderTab();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getPragSpy).toHaveBeenCalledTimes(1);
+
+    const section = screen.getByTestId('pragmatics-section');
+    for (let i = 0; i < 89; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+    }
+    expect(getPragSpy).toHaveBeenCalledTimes(90);
+    expect(
+      within(section).getByText(/polls automatically and updates when complete/i),
+    ).toBeInTheDocument();
+
+    // 90th poll (180s): hits ceiling, stops polling, and updates banner copy in-place.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(getPragSpy).toHaveBeenCalledTimes(91);
+    expect(within(section).queryByText(/polls automatically/i)).not.toBeInTheDocument();
+    expect(
+      within(section).getByText(/Sticker & emoji pragmatics curation is still running in the background\. Auto-polling stopped after 180s — click Refresh or reload later to check status\./i),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000);
+    });
+    expect(getPragSpy).toHaveBeenCalledTimes(91);
+  });
+
+  it('renders accurate failure banners without blaming pragmatics_enabled and omits ADR references from UI copy', async () => {
+    vi.spyOn(adminApi, 'getContactStyleProfile').mockResolvedValue({
+      chat_id: 100042,
+      available: false,
+      status: 'failed',
+      source_sample_turns: 0,
+      pinned: false,
+    });
+    vi.spyOn(adminApi, 'getContactPragmatics').mockResolvedValue({
+      ...EMPTY_PRAGMATICS,
+      status: 'failed',
+    });
+
+    const { container } = renderTab();
+
+    expect(
+      await screen.findByText(/Last style curation attempt failed\. Check Envoy logs, connector health\/version, and defaults\.style_curator\.model before retrying\./i),
+    ).toBeInTheDocument();
+
+    const section = screen.getByTestId('pragmatics-section');
+    const failedPragBanner = await within(section).findByText(
+      /Last pragmatics curation attempt failed\. Check Envoy logs and connector health\/version before retrying\./i,
+    );
+    expect(failedPragBanner).toBeInTheDocument();
+    expect(failedPragBanner.textContent).not.toContain('pragmatics_enabled');
+    expect(container.textContent).not.toMatch(/\bADR\s+\d+/);
   });
 });
