@@ -5,13 +5,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.ReasoningEffort;
+import com.impatient0.envoy.runner.DialogToolCatalog;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -66,9 +65,7 @@ class LlmLiveCacheSmokeTest {
         }
         props.getProviders().put(preset.configValue(), cfg);
 
-        JsonMapper mapper = JsonMapper.builder()
-                .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
-                .build();
+        JsonMapper mapper = LlmConfiguration.deterministicJsonMapper();
         HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
         LlmRouter router = new LlmRouter(
                 props,
@@ -81,11 +78,8 @@ class LlmLiveCacheSmokeTest {
         List<PromptBlock> systemBlocks = List.of(
                 new PromptBlock(paddedPrefix, true),
                 new PromptBlock("Chat context: live cache smoke test contact.", true));
-        List<LlmToolDefinition> tools = List.of(new LlmToolDefinition(
-                "noop",
-                "Terminal action to stay silent.",
-                new LlmParameterSchema.ObjectSchema(
-                        Map.of("reason", new LlmParameterSchema.StringSchema("Brief reason.")))));
+        DialogToolCatalog catalog = new DialogToolCatalog();
+        List<LlmToolDefinition> tools = catalog.resolve(catalog.toolNames().stream().sorted().toList());
 
         LlmRequest turn1 = new LlmRequest(
                 999999L,
@@ -101,9 +95,10 @@ class LlmLiveCacheSmokeTest {
                 512);
         LlmResponse resp1 = router.complete(turn1);
         System.out.printf(
-                "[LIVE-SMOKE] provider=%s model=%s turn=1 input=%d output=%d cache_create=%d cache_read=%d cost_rub=%s latency_ms=%d tools=%s%n",
+                "[LIVE-SMOKE] provider=%s model=%s turn=1 total_input=%d uncached_input=%d output=%d cache_create=%d cache_read=%d cost_rub=%s latency_ms=%d tools=%s%n",
                 preset.configValue(),
                 model,
+                resp1.usage().totalInputTokens(),
                 resp1.usage().inputTokens(),
                 resp1.usage().outputTokens(),
                 resp1.usage().cacheCreationInputTokens(),
@@ -111,8 +106,7 @@ class LlmLiveCacheSmokeTest {
                 resp1.usage().costRub(),
                 resp1.latencyMs(),
                 resp1.toolCalls().stream().map(LlmToolCall::name).toList());
-        assertThat(resp1.usage().totalInputTokens())
-                .isPositive();
+        assertThat(resp1.usage().totalInputTokens()).isPositive();
 
         LlmRequest turn2 = new LlmRequest(
                 999999L,
@@ -128,9 +122,10 @@ class LlmLiveCacheSmokeTest {
                 512);
         LlmResponse resp2 = router.complete(turn2);
         System.out.printf(
-                "[LIVE-SMOKE] provider=%s model=%s turn=2 input=%d output=%d cache_create=%d cache_read=%d cost_rub=%s latency_ms=%d tools=%s%n",
+                "[LIVE-SMOKE] provider=%s model=%s turn=2 total_input=%d uncached_input=%d output=%d cache_create=%d cache_read=%d cost_rub=%s latency_ms=%d tools=%s%n",
                 preset.configValue(),
                 model,
+                resp2.usage().totalInputTokens(),
                 resp2.usage().inputTokens(),
                 resp2.usage().outputTokens(),
                 resp2.usage().cacheCreationInputTokens(),
@@ -138,6 +133,7 @@ class LlmLiveCacheSmokeTest {
                 resp2.usage().costRub(),
                 resp2.latencyMs(),
                 resp2.toolCalls().stream().map(LlmToolCall::name).toList());
+        assertThat(resp2.usage().totalInputTokens()).isPositive();
         assertThat(resp2.usage().cacheReadInputTokens()).isPositive();
     }
 }
