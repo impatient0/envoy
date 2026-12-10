@@ -49,6 +49,7 @@ class ReplayReportTest {
         String markdown = report.formatMarkdown();
 
         assertThat(markdown)
+                .contains("**Prompt Variant:** `baseline`")
                 .contains("### Window 0 — Alice (`chat_id=101`)")
                 .contains("- **Profile:** `friend` | **Model:** `openai/gpt-5` | **Reasoning:** `low` | **Style Profile:** `curated`")
                 .contains("### Window 1 — Bob (`chat_id=102`)")
@@ -120,6 +121,7 @@ class ReplayReportTest {
                 List.of());
 
         JsonNode json = JSON_MAPPER.readTree(report.formatJson(JSON_MAPPER));
+        assertThat(json.path("prompt_variant").asString()).isEqualTo("baseline");
         assertThat(json.path("windows").get(0).path("used_frozen_style_profile").asBoolean()).isTrue();
         assertThat(json.path("windows").get(0).path("style_profile_source").asString()).isEqualTo("json");
         assertThat(json.path("windows").get(1).path("used_frozen_style_profile").asBoolean()).isFalse();
@@ -296,6 +298,55 @@ class ReplayReportTest {
         assertThat(json.path("turns").get(0).path("envoy_sticker_id").asString()).isEqualTo("stk_cat");
         assertThat(json.path("turns").get(0).path("historical_owner_sticker_id").asString()).isEqualTo("stk_cat");
         assertThat(json.path("turns").get(0).path("invalid_sticker_id_count").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    void defaultsMissingPromptVariantToBaselineWhenDeserializingLegacyReportJson() throws Exception {
+        String legacyJson = """
+                {
+                  "db_path": "messages.db",
+                  "policies_path": "config/policies.yaml",
+                  "timezone": "+03:00",
+                  "seed": 42,
+                  "dry_run": true,
+                  "session_gap_min": 60,
+                  "windows_requested": 1,
+                  "turns_per_window": 1,
+                  "contacts_loaded": 1,
+                  "contacts_evaluated": 1,
+                  "windows_sampled": 0,
+                  "total_turns": 0,
+                  "tokens": {
+                    "total_input_tokens": 0,
+                    "total_output_tokens": 0,
+                    "total_reasoning_tokens": 0,
+                    "total_cache_creation_input_tokens": 0,
+                    "total_cache_read_input_tokens": 0,
+                    "cache_hit_ratio": 0.0
+                  },
+                  "latency_ms": {"count": 0},
+                  "style_tells": {
+                    "envoy": {
+                      "total_turns": 0, "reply_turns": 0, "total_bubbles": 0,
+                      "em_dash_count": 0, "guillemet_count": 0, "markdown_tell_count": 0,
+                      "trailing_period_rate": 0.0, "trailing_question_rate": 0.0,
+                      "avg_bubbles_per_turn": 0.0, "avg_chars_per_bubble": 0.0,
+                      "noop_count": 0, "noop_rate": 0.0, "reply_to_msg_id_count": 0, "send_reaction_count": 0
+                    },
+                    "historical_baseline": {
+                      "total_turns": 0, "reply_turns": 0, "total_bubbles": 0,
+                      "em_dash_count": 0, "guillemet_count": 0, "markdown_tell_count": 0,
+                      "trailing_period_rate": 0.0, "trailing_question_rate": 0.0,
+                      "avg_bubbles_per_turn": 0.0, "avg_chars_per_bubble": 0.0,
+                      "noop_count": 0, "noop_rate": 0.0, "reply_to_msg_id_count": 0, "send_reaction_count": 0
+                    }
+                  },
+                  "windows": [],
+                  "turns": []
+                }
+                """;
+        ReplayReport deserialized = JSON_MAPPER.readValue(legacyJson, ReplayReport.class);
+        assertThat(deserialized.promptVariant()).isEqualTo("baseline");
     }
 
     private static WindowSummary window(

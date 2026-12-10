@@ -147,6 +147,8 @@ public final class HistoricalReplayEvaluator {
         sampled.sort(Comparator.comparingLong((CandidateWindow w) -> w.contact().contact().chatId())
                 .thenComparingLong(w -> w.turns().getFirst().peerBurst().getFirst().msgId()));
 
+        // ADR 0014 §3: isolate variant prompt assembly per EvalConfig without mutating production defaults.
+        PromptFormatVariant variant = config.promptVariant();
         List<WindowSummary> windowSummaries = new ArrayList<>(sampled.size());
         List<TurnResult> allTurnResults = new ArrayList<>();
 
@@ -181,6 +183,7 @@ public final class HistoricalReplayEvaluator {
                 config.timezone().getId(),
                 config.seed(),
                 config.dryRunPrompts(),
+                variant.id(),
                 config.modelOverride(),
                 config.reasoningEffortOverride() == null ? null : config.reasoningEffortOverride().yamlValue(),
                 config.sessionGapMin(),
@@ -238,7 +241,21 @@ public final class HistoricalReplayEvaluator {
                 ? candidateGroundedStickerIds
                 : Set.of();
 
-        String block1 = promptAssembler.buildBlock1(promptResources.runtimeRules(), promptResources.ownerProfile());
+        PromptFormatVariant variant = config.promptVariant();
+        Map<String, String> activeGroundedStickerVisuals = buildActiveGroundedStickerVisuals(
+                resolvedPragmatics, sessionGroundedStickerIds, effectiveStickerVisuals);
+        PromptAssembler.EvalFormatOptions formatOptions = variant.isCleanHygiene()
+                ? new PromptAssembler.EvalFormatOptions(
+                        true,
+                        true,
+                        true,
+                        variant.usesBlock2ToolExcerpts(),
+                        activeGroundedStickerVisuals,
+                        Set.of())
+                : PromptAssembler.EvalFormatOptions.PRODUCTION;
+
+        String block1 = promptAssembler.buildBlock1(
+                promptResources.runtimeRules(), promptResources.ownerProfile(), formatOptions);
         String block2 = promptAssembler.buildBlock2Resolved(
                 contact.chatId(),
                 contact.displayName(),
@@ -249,7 +266,8 @@ public final class HistoricalReplayEvaluator {
                 pragmaticsCurationActive,
                 null,
                 List.of(),
-                shapedToolNames);
+                shapedToolNames,
+                formatOptions);
 
         List<LlmToolDefinition> toolDefs = toolCatalog.resolve(shapedToolNames);
         List<PromptBlock> systemBlocks = List.of(
@@ -275,68 +293,131 @@ public final class HistoricalReplayEvaluator {
             }
         }
 
-        // ADR 0003 §1: trim older prior context to initial_history_budget_tokens while preserving Turn 0's peer burst.
+        // ADR 0003 §1, ADR 0014 §3: trim older prior context to initial_history_budget_tokens while preserving Turn 0's peer burst.
         Map<Long, CacheSession.MessageSnapshot> snapshots = new LinkedHashMap<>();
         List<MessageRecord> keptMessages = candidateInitial;
-        String initialHistoryText = promptAssembler.renderHistoryChunk(
-                candidateInitial,
-                snapshots,
-                null,
-                zoneId,
-                true,
-                contact.mediaArtifacts(),
-                Set.of(),
-                effectiveStickerVisuals);
-
+        List<LlmMessage> initialHistory;
+        int initialBlock3Tokens;
         int budget = policy.initialHistoryBudgetTokens();
-        if (TokenEstimator.estimateTokens(initialHistoryText) > budget && maxStartIndex > 0) {
-            int low = 1;
-            int high = maxStartIndex;
-            int bestIdx = maxStartIndex;
-            String bestText = null;
-            Map<Long, CacheSession.MessageSnapshot> bestSnapshots = null;
-            while (low <= high) {
-                int mid = (low + high) >>> 1;
-                List<MessageRecord> slice = candidateInitial.subList(mid, candidateInitial.size());
-                Map<Long, CacheSession.MessageSnapshot> sliceSnaps = new LinkedHashMap<>();
-                String sliceText = promptAssembler.renderHistoryChunk(
-                        slice,
-                        sliceSnaps,
-                        null,
-                        zoneId,
-                        true,
-                        contact.mediaArtifacts(),
-                        Set.of(),
-                        effectiveStickerVisuals);
-                if (TokenEstimator.estimateTokens(sliceText) <= budget) {
-                    bestIdx = mid;
-                    bestText = sliceText;
-                    bestSnapshots = sliceSnaps;
-                    high = mid - 1;
-                } else {
-                    low = mid + 1;
-                }
-            }
-            keptMessages = candidateInitial.subList(bestIdx, candidateInitial.size());
-            if (bestText == null) {
-                bestSnapshots = new LinkedHashMap<>();
-                bestText = promptAssembler.renderHistoryChunk(
-                        keptMessages,
-                        bestSnapshots,
-                        null,
-                        zoneId,
-                        true,
-                        contact.mediaArtifacts(),
-                        Set.of(),
-                        effectiveStickerVisuals);
-            }
-            initialHistoryText = bestText;
-            snapshots = bestSnapshots;
-        }
 
-        List<LlmMessage> initialHistory = new ArrayList<>();
-        if (!initialHistoryText.isEmpty()) {
-            initialHistory.add(LlmMessage.userText(initialHistoryText));
+        if (variant.usesBlock3MultiTurnTools()) {
+            initialHistory = buildV4InitialHistory(
+                    candidateInitial,
+                    snapshots,
+                    zoneId,
+                    contact.mediaArtifacts(),
+                    effectiveStickerVisuals,
+                    sessionGroundedStickerIds);
+            initialBlock3Tokens = estimateMessagesTokens(initialHistory);
+            if (initialBlock3Tokens > budget && maxStartIndex > 0) {
+                int low = 1;
+                int high = maxStartIndex;
+                int bestIdx = maxStartIndex;
+                List<LlmMessage> bestHistory = null;
+                Map<Long, CacheSession.MessageSnapshot> bestSnapshots = null;
+                int bestTokens = 0;
+                while (low <= high) {
+                    int mid = (low + high) >>> 1;
+                    List<MessageRecord> slice = candidateInitial.subList(mid, candidateInitial.size());
+                    Map<Long, CacheSession.MessageSnapshot> sliceSnaps = new LinkedHashMap<>();
+                    List<LlmMessage> sliceHistory = buildV4InitialHistory(
+                            slice,
+                            sliceSnaps,
+                            zoneId,
+                            contact.mediaArtifacts(),
+                            effectiveStickerVisuals,
+                            sessionGroundedStickerIds);
+                    int sliceTokens = estimateMessagesTokens(sliceHistory);
+                    if (sliceTokens <= budget) {
+                        bestIdx = mid;
+                        bestHistory = sliceHistory;
+                        bestSnapshots = sliceSnaps;
+                        bestTokens = sliceTokens;
+                        high = mid - 1;
+                    } else {
+                        low = mid + 1;
+                    }
+                }
+                keptMessages = candidateInitial.subList(bestIdx, candidateInitial.size());
+                if (bestHistory == null) {
+                    bestSnapshots = new LinkedHashMap<>();
+                    bestHistory = buildV4InitialHistory(
+                            keptMessages,
+                            bestSnapshots,
+                            zoneId,
+                            contact.mediaArtifacts(),
+                            effectiveStickerVisuals,
+                            sessionGroundedStickerIds);
+                    bestTokens = estimateMessagesTokens(bestHistory);
+                }
+                initialHistory = bestHistory;
+                snapshots = bestSnapshots;
+                initialBlock3Tokens = bestTokens;
+            }
+        } else {
+            String initialHistoryText = promptAssembler.renderHistoryChunk(
+                    candidateInitial,
+                    snapshots,
+                    null,
+                    zoneId,
+                    true,
+                    contact.mediaArtifacts(),
+                    Set.of(),
+                    effectiveStickerVisuals,
+                    formatOptions);
+
+            if (TokenEstimator.estimateTokens(initialHistoryText) > budget && maxStartIndex > 0) {
+                int low = 1;
+                int high = maxStartIndex;
+                int bestIdx = maxStartIndex;
+                String bestText = null;
+                Map<Long, CacheSession.MessageSnapshot> bestSnapshots = null;
+                while (low <= high) {
+                    int mid = (low + high) >>> 1;
+                    List<MessageRecord> slice = candidateInitial.subList(mid, candidateInitial.size());
+                    Map<Long, CacheSession.MessageSnapshot> sliceSnaps = new LinkedHashMap<>();
+                    String sliceText = promptAssembler.renderHistoryChunk(
+                            slice,
+                            sliceSnaps,
+                            null,
+                            zoneId,
+                            true,
+                            contact.mediaArtifacts(),
+                            Set.of(),
+                            effectiveStickerVisuals,
+                            formatOptions);
+                    if (TokenEstimator.estimateTokens(sliceText) <= budget) {
+                        bestIdx = mid;
+                        bestText = sliceText;
+                        bestSnapshots = sliceSnaps;
+                        high = mid - 1;
+                    } else {
+                        low = mid + 1;
+                    }
+                }
+                keptMessages = candidateInitial.subList(bestIdx, candidateInitial.size());
+                if (bestText == null) {
+                    bestSnapshots = new LinkedHashMap<>();
+                    bestText = promptAssembler.renderHistoryChunk(
+                            keptMessages,
+                            bestSnapshots,
+                            null,
+                            zoneId,
+                            true,
+                            contact.mediaArtifacts(),
+                            Set.of(),
+                            effectiveStickerVisuals,
+                            formatOptions);
+                }
+                initialHistoryText = bestText;
+                snapshots = bestSnapshots;
+            }
+
+            initialHistory = new ArrayList<>();
+            if (!initialHistoryText.isEmpty()) {
+                initialHistory.add(LlmMessage.userText(initialHistoryText));
+            }
+            initialBlock3Tokens = TokenEstimator.estimateTokens(initialHistoryText);
         }
 
         long initialLastMsgId = firstTurnMaxPeerMsg.msgId();
@@ -366,7 +447,6 @@ public final class HistoricalReplayEvaluator {
 
         int block1Tokens = TokenEstimator.estimateTokens(block1);
         int block2Tokens = TokenEstimator.estimateTokens(block2);
-        int initialBlock3Tokens = TokenEstimator.estimateTokens(initialHistoryText);
 
         long firstTurnPeerStartId = firstPeerMsg.msgId();
         List<MessageRecord> priorOnly = keptMessages.stream()
@@ -432,7 +512,10 @@ public final class HistoricalReplayEvaluator {
                         turn,
                         currentMaxPeerMsgId,
                         maxRounds,
-                        estimatedPromptTokens);
+                        estimatedPromptTokens,
+                        variant,
+                        zoneId,
+                        effectiveStickerVisuals);
             }
             turnResults.add(result);
 
@@ -444,7 +527,8 @@ public final class HistoricalReplayEvaluator {
                         turns.get(turnIdx + 1),
                         turnIdx,
                         zoneId,
-                        effectiveStickerVisuals);
+                        effectiveStickerVisuals,
+                        variant);
             }
         }
 
@@ -492,7 +576,10 @@ public final class HistoricalReplayEvaluator {
             PairedTurn turn,
             long currentMaxPeerMsgId,
             int maxRounds,
-            int estimatedPromptTokens)
+            int estimatedPromptTokens,
+            PromptFormatVariant variant,
+            ZoneId zoneId,
+            Map<String, String> stickerVisualSummaries)
             throws InterruptedException {
         List<LlmMessage> workingHistory = new ArrayList<>(initialBlock3);
         LlmUsage totalUsage = LlmUsage.ZERO;
@@ -546,7 +633,13 @@ public final class HistoricalReplayEvaluator {
 
             for (LlmToolCall call : response.toolCalls()) {
                 ToolEvalOutcome outcome = executeInMemoryTool(
-                        call, contact, currentMaxPeerMsgId, session.groundedStickerIds());
+                        call,
+                        contact,
+                        currentMaxPeerMsgId,
+                        session.groundedStickerIds(),
+                        variant,
+                        zoneId,
+                        stickerVisualSummaries);
                 if (outcome.invalidStickerId()) {
                     invalidStickerIdCount++;
                 }
@@ -605,7 +698,8 @@ public final class HistoricalReplayEvaluator {
             PairedTurn nextTurn,
             int turnIndex,
             ZoneId zoneId,
-            Map<String, String> stickerVisualSummaries) {
+            Map<String, String> stickerVisualSummaries,
+            PromptFormatVariant variant) {
         List<MessageRecord> textOwnerMessages = new ArrayList<>();
         Set<Long> daemonSentIds = new LinkedHashSet<>();
         for (MessageRecord ownerMsg : completedTurn.ownerMessages()) {
@@ -701,6 +795,17 @@ public final class HistoricalReplayEvaluator {
             nextMessages = nextTurn.peerBurst();
         }
 
+        Set<Long> compactIds = variant.usesBlock3CompactEcho() ? daemonSentIds : Set.of();
+        PromptAssembler.EvalFormatOptions chunkOptions = variant.isCleanHygiene()
+                ? new PromptAssembler.EvalFormatOptions(
+                        true,
+                        true,
+                        true,
+                        variant.usesBlock2ToolExcerpts(),
+                        Map.of(),
+                        compactIds)
+                : PromptAssembler.EvalFormatOptions.PRODUCTION;
+
         String nextChunk = promptAssembler.renderHistoryChunk(
                 nextMessages,
                 session.seenSnapshots(),
@@ -709,7 +814,8 @@ public final class HistoricalReplayEvaluator {
                 false,
                 contact.mediaArtifacts(),
                 Set.of(),
-                stickerVisualSummaries);
+                stickerVisualSummaries,
+                chunkOptions);
         if (!nextChunk.isEmpty()) {
             session.appendHistoryMessage(LlmMessage.userText(nextChunk));
         }
@@ -742,6 +848,24 @@ public final class HistoricalReplayEvaluator {
             ContactHistory contact,
             long maxAllowedMsgId,
             Set<String> groundedStickerIds) {
+        return executeInMemoryTool(
+                call,
+                contact,
+                maxAllowedMsgId,
+                groundedStickerIds,
+                PromptFormatVariant.BASELINE,
+                ZoneId.of("+03:00"),
+                Map.of());
+    }
+
+    ToolEvalOutcome executeInMemoryTool(
+            LlmToolCall call,
+            ContactHistory contact,
+            long maxAllowedMsgId,
+            Set<String> groundedStickerIds,
+            PromptFormatVariant variant,
+            ZoneId zoneId,
+            Map<String, String> stickerVisualSummaries) {
         Map<String, Object> args = call.arguments();
         return switch (call.name()) {
             case "read_chat" -> {
@@ -752,7 +876,12 @@ public final class HistoricalReplayEvaluator {
                         asLong(args.get("before_msg_id")),
                         asLong(args.get("around_msg_id")),
                         asLong(args.get("after_msg_id")));
-                yield ToolEvalOutcome.nonTerminal(toJson(resp));
+                // ADR 0014 §3 (v1_clean+): render mid-turn read_chat in compact enriched Block 3 lines.
+                String payload = (variant != null && variant.isCleanHygiene())
+                        ? promptAssembler.renderReadChatCompact(
+                                resp, zoneId, contact.mediaArtifacts(), stickerVisualSummaries, true)
+                        : toJson(resp);
+                yield ToolEvalOutcome.nonTerminal(payload);
             }
             case "search_chat_history" -> {
                 String query = asString(args.get("query"));
@@ -1224,6 +1353,243 @@ public final class HistoricalReplayEvaluator {
                 estimatedPromptTokens);
     }
 
+    /**
+     * ADR 0014 §3 ({@code v4_b3_multiturn_tools}): splits cold-start {@code <conversation_history>} into
+     * alternating {@code USER} chunks (peer turns, time gaps, and prior {@code origin="daemon"} lines) and
+     * synthetic {@code ASSISTANT (send_message / send_sticker)} + {@code TOOL_RESULT} turns
+     * ({@code synthetic = true}) for authentic {@code owner (human)} turns.
+     */
+    private List<LlmMessage> buildV4InitialHistory(
+            List<MessageRecord> rawMessages,
+            Map<Long, CacheSession.MessageSnapshot> snapshots,
+            ZoneId zoneId,
+            Map<Long, com.impatient0.envoy.state.MediaArtifact> mediaArtifacts,
+            Map<String, String> stickerVisuals,
+            Set<String> groundedStickerIds) {
+        if (rawMessages == null || rawMessages.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, com.impatient0.envoy.state.MediaArtifact> artifacts =
+                mediaArtifacts == null ? Map.of() : mediaArtifacts;
+        Map<String, String> visuals = stickerVisuals == null ? Map.of() : stickerVisuals;
+        List<MessageRecord> sorted = rawMessages.stream()
+                .filter(Objects::nonNull)
+                .filter(m -> m.deletedAt() == null)
+                .sorted(Comparator.comparingLong(MessageRecord::msgId))
+                .toList();
+
+        List<LlmMessage> messages = new ArrayList<>();
+        List<String> userLines = new ArrayList<>();
+        Long lastTs = null;
+        boolean firstUserChunk = true;
+        int synthTurnIdx = 0;
+
+        int i = 0;
+        while (i < sorted.size()) {
+            MessageRecord msg = sorted.get(i);
+            if (!ReplayMessagesDbReader.isAuthenticOwnerReply(msg)) {
+                snapshots.put(msg.msgId(), CacheSession.MessageSnapshot.from(msg));
+                if (lastTs != null && msg.timestamp() > lastTs) {
+                    long gapSec = msg.timestamp() - lastTs;
+                    if (gapSec >= 300L) {
+                        userLines.add(PromptAssembler.formatTimeGapAnnotation(gapSec));
+                    }
+                }
+                userLines.add(promptAssembler.formatHistoryMessageLine(
+                        msg,
+                        zoneId,
+                        true,
+                        artifacts.get(msg.msgId()),
+                        true,
+                        resolveStickerVisualForMsg(msg, visuals),
+                        true));
+                lastTs = msg.timestamp();
+                i++;
+                continue;
+            }
+
+            List<MessageRecord> ownerGroup = new ArrayList<>();
+            while (i < sorted.size() && ReplayMessagesDbReader.isAuthenticOwnerReply(sorted.get(i))) {
+                MessageRecord om = sorted.get(i);
+                snapshots.put(om.msgId(), CacheSession.MessageSnapshot.from(om));
+                ownerGroup.add(om);
+                i++;
+            }
+
+            List<MessageRecord> textOwnerMessages = new ArrayList<>();
+            List<MessageRecord> nonTextOwnerMessages = new ArrayList<>();
+            for (MessageRecord om : ownerGroup) {
+                if (om.text() != null && !om.text().isBlank()) {
+                    textOwnerMessages.add(om);
+                } else {
+                    nonTextOwnerMessages.add(om);
+                }
+            }
+            MessageRecord groundedStickerMsg = textOwnerMessages.isEmpty()
+                    ? findFirstGroundedSticker(ownerGroup, groundedStickerIds)
+                    : null;
+
+            if (textOwnerMessages.isEmpty() && groundedStickerMsg == null) {
+                for (MessageRecord om : ownerGroup) {
+                    if (lastTs != null && om.timestamp() > lastTs) {
+                        long gapSec = om.timestamp() - lastTs;
+                        if (gapSec >= 300L) {
+                            userLines.add(PromptAssembler.formatTimeGapAnnotation(gapSec));
+                        }
+                    }
+                    userLines.add(promptAssembler.formatHistoryMessageLine(
+                            om,
+                            zoneId,
+                            true,
+                            artifacts.get(om.msgId()),
+                            true,
+                            resolveStickerVisualForMsg(om, visuals),
+                            true));
+                    lastTs = om.timestamp();
+                }
+                continue;
+            }
+
+            if (lastTs != null && ownerGroup.getFirst().timestamp() > lastTs) {
+                long gapSec = ownerGroup.getFirst().timestamp() - lastTs;
+                if (gapSec >= 300L) {
+                    userLines.add(PromptAssembler.formatTimeGapAnnotation(gapSec));
+                }
+            }
+            if (!userLines.isEmpty()) {
+                messages.add(wrapV4UserChunk(userLines, firstUserChunk));
+                userLines.clear();
+                firstUserChunk = false;
+            } else if (messages.isEmpty()) {
+                // Ensure the conversation always starts with a USER turn across Anthropic/Gemini/OpenAI.
+                messages.add(LlmMessage.userText("<conversation_history>\n[session start]\n</conversation_history>"));
+                firstUserChunk = false;
+            }
+
+            String toolCallId = "hist_init_" + synthTurnIdx++ + "_" + ownerGroup.getFirst().msgId();
+            if (!textOwnerMessages.isEmpty()) {
+                List<Map<String, Object>> bubbles = new ArrayList<>(textOwnerMessages.size());
+                List<Long> sentIds = new ArrayList<>(textOwnerMessages.size());
+                for (MessageRecord om : textOwnerMessages) {
+                    Map<String, Object> b = new LinkedHashMap<>();
+                    b.put("text", om.text());
+                    if (om.replyToMsgId() != null) {
+                        b.put("reply_to_msg_id", om.replyToMsgId());
+                    }
+                    bubbles.add(b);
+                    sentIds.add(om.msgId());
+                }
+                Map<String, Object> args = new LinkedHashMap<>();
+                args.put("bubbles", bubbles);
+                messages.add(new LlmMessage(
+                        LlmMessage.Role.ASSISTANT,
+                        List.of(new LlmContentPart.ToolUsePart(toolCallId, "send_message", args, null, true)),
+                        false,
+                        null));
+                messages.add(new LlmMessage(
+                        LlmMessage.Role.TOOL_RESULT,
+                        List.of(new LlmContentPart.ToolResultPart(
+                                toolCallId,
+                                "send_message",
+                                toJson(Map.of("status", "queued", "msg_ids", sentIds)),
+                                false)),
+                        false,
+                        null));
+                for (MessageRecord extra : nonTextOwnerMessages) {
+                    userLines.add(promptAssembler.formatHistoryMessageLine(
+                            extra,
+                            zoneId,
+                            true,
+                            artifacts.get(extra.msgId()),
+                            true,
+                            resolveStickerVisualForMsg(extra, visuals),
+                            true));
+                }
+            } else {
+                String stickerId = groundedStickerMsg.mediaMeta().stickerId().strip();
+                Map<String, Object> args = new LinkedHashMap<>();
+                args.put("sticker_id", stickerId);
+                if (groundedStickerMsg.replyToMsgId() != null) {
+                    args.put("reply_to_msg_id", groundedStickerMsg.replyToMsgId());
+                }
+                messages.add(new LlmMessage(
+                        LlmMessage.Role.ASSISTANT,
+                        List.of(new LlmContentPart.ToolUsePart(toolCallId, "send_sticker", args, null, true)),
+                        false,
+                        null));
+                messages.add(new LlmMessage(
+                        LlmMessage.Role.TOOL_RESULT,
+                        List.of(new LlmContentPart.ToolResultPart(
+                                toolCallId,
+                                "send_sticker",
+                                toJson(Map.of("status", "queued", "msg_ids", List.of(groundedStickerMsg.msgId()))),
+                                false)),
+                        false,
+                        null));
+                for (MessageRecord extra : nonTextOwnerMessages) {
+                    if (extra.msgId() != groundedStickerMsg.msgId()) {
+                        userLines.add(promptAssembler.formatHistoryMessageLine(
+                                extra,
+                                zoneId,
+                                true,
+                                artifacts.get(extra.msgId()),
+                                true,
+                                resolveStickerVisualForMsg(extra, visuals),
+                                true));
+                    }
+                }
+            }
+            lastTs = ownerGroup.getLast().timestamp();
+        }
+
+        if (!userLines.isEmpty()) {
+            messages.add(wrapV4UserChunk(userLines, firstUserChunk));
+        }
+        return messages;
+    }
+
+    private static LlmMessage wrapV4UserChunk(List<String> lines, boolean initial) {
+        String tag = initial ? "conversation_history" : "new_messages";
+        return LlmMessage.userText("<" + tag + ">\n" + String.join("\n", lines) + "\n</" + tag + ">");
+    }
+
+    private static String resolveStickerVisualForMsg(MessageRecord msg, Map<String, String> stickerVisuals) {
+        if (msg == null || stickerVisuals == null || stickerVisuals.isEmpty() || msg.mediaMeta() == null) {
+            return null;
+        }
+        String id = msg.mediaMeta().stickerId();
+        if (id == null || id.isBlank()) {
+            return null;
+        }
+        String summary = stickerVisuals.get(id.strip());
+        return (summary == null || summary.isBlank()) ? null : summary.strip();
+    }
+
+    private static Map<String, String> buildActiveGroundedStickerVisuals(
+            ResolvedPragmaticsProfile pragmatics,
+            Set<String> groundedStickerIds,
+            Map<String, String> stickerVisualSummaries) {
+        if (pragmatics == null || groundedStickerIds == null || groundedStickerIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> map = new LinkedHashMap<>();
+        for (ResolvedPragmaticsProfile.ResolvedSticker sticker : pragmatics.stickers()) {
+            if (sticker == null || sticker.stickerId() == null) {
+                continue;
+            }
+            String id = sticker.stickerId().strip();
+            if (!groundedStickerIds.contains(id)) {
+                continue;
+            }
+            String visual = sticker.visualSummary();
+            if (visual == null || visual.isBlank()) {
+                visual = stickerVisualSummaries.get(id);
+            }
+            map.put(id, visual == null ? "" : visual.strip());
+        }
+        return Map.copyOf(map);
+    }
+
     private static boolean hasCuratorModelConfigured(
             PolicyCatalog.Defaults.StyleCurator config, ResolvedPolicy policy) {
         if (config == null || config.model() == null || config.model().isBlank()) {
@@ -1423,7 +1789,8 @@ public final class HistoricalReplayEvaluator {
             String dbPathLabel,
             String envoyDbPathLabel,
             String styleProfilePathLabel,
-            String policiesPathLabel) {
+            String policiesPathLabel,
+            PromptFormatVariant promptVariant) {
 
         public EvalConfig {
             Objects.requireNonNull(timezone, "timezone must not be null");
@@ -1437,6 +1804,56 @@ public final class HistoricalReplayEvaluator {
                 throw new IllegalArgumentException("sessionGapMin must be positive");
             }
             styleProfileSource = styleProfileSource == null ? StyleProfileSource.empty() : styleProfileSource;
+            promptVariant = promptVariant == null ? PromptFormatVariant.BASELINE : promptVariant;
+        }
+
+        public EvalConfig(
+                ZoneId timezone,
+                int windows,
+                int turnsPerWindow,
+                int sessionGapMin,
+                long seed,
+                String modelOverride,
+                ReasoningEffort reasoningEffortOverride,
+                boolean dryRunPrompts,
+                StyleProfileSource styleProfileSource,
+                String dbPathLabel,
+                String envoyDbPathLabel,
+                String styleProfilePathLabel,
+                String policiesPathLabel) {
+            this(
+                    timezone,
+                    windows,
+                    turnsPerWindow,
+                    sessionGapMin,
+                    seed,
+                    modelOverride,
+                    reasoningEffortOverride,
+                    dryRunPrompts,
+                    styleProfileSource,
+                    dbPathLabel,
+                    envoyDbPathLabel,
+                    styleProfilePathLabel,
+                    policiesPathLabel,
+                    PromptFormatVariant.BASELINE);
+        }
+
+        public EvalConfig withPromptVariant(PromptFormatVariant variant) {
+            return new EvalConfig(
+                    timezone,
+                    windows,
+                    turnsPerWindow,
+                    sessionGapMin,
+                    seed,
+                    modelOverride,
+                    reasoningEffortOverride,
+                    dryRunPrompts,
+                    styleProfileSource,
+                    dbPathLabel,
+                    envoyDbPathLabel,
+                    styleProfilePathLabel,
+                    policiesPathLabel,
+                    variant);
         }
     }
 

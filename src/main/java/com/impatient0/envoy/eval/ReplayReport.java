@@ -18,6 +18,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Deterministic evaluation report and Markdown/JSON formatter for {@link HistoricalReplayEvaluator} (ADR 0003 §2).
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ReplayReport(
         @JsonProperty("db_path") String dbPath,
@@ -27,6 +28,7 @@ public record ReplayReport(
         @JsonProperty("timezone") String timezone,
         @JsonProperty("seed") long seed,
         @JsonProperty("dry_run") boolean dryRun,
+        @JsonProperty("prompt_variant") String promptVariant,
         @JsonProperty("model_override") String modelOverride,
         @JsonProperty("reasoning_effort_override") String reasoningEffortOverride,
         @JsonProperty("session_gap_min") int sessionGapMin,
@@ -50,8 +52,58 @@ public record ReplayReport(
     public static final int MAX_PRIOR_CONTEXT_MESSAGES = 20;
 
     public ReplayReport {
+        promptVariant = (promptVariant == null || promptVariant.isBlank())
+                ? PromptFormatVariant.BASELINE.id()
+                : promptVariant.strip();
         windows = windows == null ? List.of() : List.copyOf(windows);
         turns = turns == null ? List.of() : List.copyOf(turns);
+    }
+
+    public ReplayReport(
+            String dbPath,
+            String envoyDbPath,
+            String styleProfilePath,
+            String policiesPath,
+            String timezone,
+            long seed,
+            boolean dryRun,
+            String modelOverride,
+            String reasoningEffortOverride,
+            int sessionGapMin,
+            int windowsRequested,
+            int turnsPerWindow,
+            int contactsLoaded,
+            int contactsEvaluated,
+            int windowsSampled,
+            int totalTurns,
+            TokenSummary tokens,
+            LatencyQuantiles latencyMs,
+            StyleTellAnalyzer.StyleComparison styleTells,
+            List<WindowSummary> windows,
+            List<TurnResult> turns) {
+        this(
+                dbPath,
+                envoyDbPath,
+                styleProfilePath,
+                policiesPath,
+                timezone,
+                seed,
+                dryRun,
+                PromptFormatVariant.BASELINE.id(),
+                modelOverride,
+                reasoningEffortOverride,
+                sessionGapMin,
+                windowsRequested,
+                turnsPerWindow,
+                contactsLoaded,
+                contactsEvaluated,
+                windowsSampled,
+                totalTurns,
+                tokens,
+                latencyMs,
+                styleTells,
+                windows,
+                turns);
     }
 
     public String formatJson(JsonMapper mapper) {
@@ -73,10 +125,11 @@ public record ReplayReport(
         sb.append("- **Policies:** `").append(nullToDash(policiesPath)).append("`\n");
         sb.append(String.format(
                 Locale.ROOT,
-                "- **Timezone:** `%s` | **Seed:** `%d` | **Session Gap:** `%d min` | **Dry Run:** `%s`%n",
+                "- **Timezone:** `%s` | **Seed:** `%d` | **Session Gap:** `%d min` | **Prompt Variant:** `%s` | **Dry Run:** `%s`%n",
                 nullToDash(timezone),
                 seed,
                 sessionGapMin,
+                nullToDash(promptVariant),
                 dryRun));
         if (modelOverride != null || reasoningEffortOverride != null) {
             sb.append(String.format(
@@ -306,6 +359,7 @@ public record ReplayReport(
         return (value == null || value.isBlank()) ? "-" : value;
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record TokenSummary(
             @JsonProperty("total_input_tokens") long totalInputTokens,
             @JsonProperty("total_output_tokens") long totalOutputTokens,
@@ -349,6 +403,7 @@ public record ReplayReport(
         }
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record LatencyQuantiles(
             @JsonProperty("count") int count,
             @JsonProperty("p50_ms") Double p50Ms,
@@ -391,6 +446,7 @@ public record ReplayReport(
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record PriorMessageSummary(
             @JsonProperty("msg_id") long msgId,
             @JsonProperty("timestamp") long timestamp,
@@ -401,6 +457,7 @@ public record ReplayReport(
             @JsonProperty("reply_to_msg_id") Long replyToMsgId) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record BubbleSummary(
             @JsonProperty("text") String text,
             @JsonProperty("reply_to_msg_id") Long replyToMsgId) {}
@@ -553,6 +610,7 @@ public record ReplayReport(
         }
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record PeerMessageSummary(
             @JsonProperty("msg_id") long msgId,
             @JsonProperty("timestamp") long timestamp,
