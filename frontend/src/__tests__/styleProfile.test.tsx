@@ -105,6 +105,7 @@ const EMPTY_PRAGMATICS: ContactPragmaticsResponse = {
   status: 'none',
   stickers: [],
   emojis: [],
+  reactions: [],
   source_sample_msgs: 0,
   pinned: false,
 };
@@ -124,6 +125,18 @@ const SAMPLE_PRAGMATICS: ContactPragmaticsResponse = {
       emoji: '✨',
       owner_send_count: 11,
       meaning_and_register: 'dry ironic emphasis rather than sincere sparkle',
+    },
+  ],
+  reactions: [
+    {
+      emoji: '🔥',
+      owner_reaction_count: 12,
+      when_to_use: 'genuine hype on food spots or weekend plans',
+    },
+    {
+      emoji: '👍',
+      owner_reaction_count: 8,
+      when_to_use: 'brisk logistics acknowledgment when no reply bubble is needed',
     },
   ],
   stickers: [
@@ -173,7 +186,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     vi.restoreAllMocks();
   });
 
-  it('groups style_curator.* (including v1.8 pragmatics knobs) into its dedicated Defaults section', () => {
+  it('groups style_curator.* (including v1.8/v1.9 pragmatics knobs) into its dedicated Defaults section', () => {
     const sections = buildSectionsForScope('defaults', [
       'semantic_classifier.model',
       'style_curator.model',
@@ -185,22 +198,25 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
       'style_curator.pragmatics_enabled',
       'style_curator.max_stickers_per_chat',
       'style_curator.max_emojis_per_chat',
+      'style_curator.max_reactions_per_chat',
     ]);
     const styleSec = sections.find((s) => s.id === 'style_curator');
     expect(styleSec).toBeDefined();
     expect(styleSec?.label).toBe('Style Curator');
+    expect(styleSec?.description).toContain('sticker, emoji & reaction pragmatics');
     expect(styleSec?.match('style_curator.model')).toBe(true);
     expect(styleSec?.match('style_curator.instructions')).toBe(true);
     expect(styleSec?.match('style_curator.max_exchange_turns')).toBe(true);
     expect(styleSec?.match('style_curator.pragmatics_enabled')).toBe(true);
     expect(styleSec?.match('style_curator.max_stickers_per_chat')).toBe(true);
     expect(styleSec?.match('style_curator.max_emojis_per_chat')).toBe(true);
+    expect(styleSec?.match('style_curator.max_reactions_per_chat')).toBe(true);
     expect(sections.some((s) => s.id === 'other')).toBe(false);
     expect(MULTILINE_STRING_FIELDS.has('style_curator.instructions')).toBe(true);
     expect(LONG_DURATION_FIELDS.has('style_curator.refresh_interval')).toBe(true);
   });
 
-  it('surfaces the 4 new defaults.style_curator knobs in Global Defaults (DefaultsPage)', async () => {
+  it('surfaces the defaults.style_curator knobs (including max_reactions_per_chat) in Global Defaults (DefaultsPage)', async () => {
     const user = userEvent.setup();
     const policies: PoliciesOverviewResponse = {
       defaults: {
@@ -239,6 +255,14 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
             overridden: false,
             quarantined: false,
           },
+          {
+            field_path: 'style_curator.max_reactions_per_chat',
+            effective_value: 8,
+            baseline_value: 8,
+            source_tier: 'default',
+            overridden: false,
+            quarantined: false,
+          },
         ],
       },
       primary_profiles: {},
@@ -256,7 +280,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
           {
             field_path: 'style_curator.pragmatics_enabled',
             type: 'boolean',
-            description: 'Enable async per-chat sticker and emoji pragmatics curation.',
+            description: 'Enable async per-chat sticker, emoji, and reaction pragmatics curation.',
             mcp_writable: false,
           },
           {
@@ -269,6 +293,12 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
             field_path: 'style_curator.max_emojis_per_chat',
             type: 'integer',
             description: 'Maximum curated emoji pragmatics notes rendered inline in Block 2 per chat (1..20).',
+            mcp_writable: false,
+          },
+          {
+            field_path: 'style_curator.max_reactions_per_chat',
+            type: 'integer',
+            description: 'Maximum curated reaction pragmatics entries rendered inline in Block 2 per chat (1..20).',
             mcp_writable: false,
           },
         ],
@@ -295,6 +325,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     );
     expect(screen.getByLabelText('style_curator.max_stickers_per_chat')).toHaveValue(12);
     expect(screen.getByLabelText('style_curator.max_emojis_per_chat')).toHaveValue(8);
+    expect(screen.getByLabelText('style_curator.max_reactions_per_chat')).toHaveValue(8);
   });
 
   it('renders lengthy h/d/w unit pills on DurationInput when scale is long', async () => {
@@ -361,6 +392,70 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
         excerpts: [
           { snippet_id: 's1', msg_ids: [490, 491, 492] },
           { snippet_id: 's2', msg_ids: [495] },
+        ],
+      });
+    });
+  });
+
+  it('renders reaction slot badge and protects last owner-chosen reaction bubble on pure reaction-only excerpts', async () => {
+    const user = userEvent.setup();
+    const profileWithReactionSlot: ContactStyleProfileResponse = {
+      ...SAMPLE_PROFILE,
+      curated: {
+        ...SAMPLE_PROFILE.curated!,
+        excerpts: [
+          ...SAMPLE_PROFILE.curated!.excerpts,
+          {
+            snippet_id: 's3',
+            slot: 'reaction',
+            why: 'Pure reaction-only acknowledgment without a follow-up text bubble',
+            messages: [
+              {
+                msg_id: 601,
+                role: 'peer',
+                timestamp: 1765282000,
+                text: 'Just sent over the updated schedule',
+                reactions: [],
+              },
+              {
+                msg_id: 602,
+                role: 'peer',
+                timestamp: 1765282030,
+                text: 'Let me know if Thursday works',
+                reactions: [{ emoji: '👍', count: 1, chosen: true }],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    vi.spyOn(adminApi, 'getContactStyleProfile').mockResolvedValue(profileWithReactionSlot);
+    const updateSpy = vi
+      .spyOn(adminApi, 'updateContactStyleProfile')
+      .mockResolvedValue({ ...profileWithReactionSlot, pinned: true });
+
+    renderTab();
+    const s3Card = await screen.findByTestId('style-excerpt-s3');
+    const slotBadge = within(s3Card).getByText('reaction');
+    expect(slotBadge).toBeInTheDocument();
+    expect(slotBadge.className).toContain('bg-[var(--accent-soft)]');
+
+    // Msg #602 carries the only chosen reaction (no owner messages) -> its trim button is disabled,
+    // while context msg #601 can be trimmed.
+    expect(within(s3Card).getByLabelText('Trim bubble #602')).toBeDisabled();
+    expect(within(s3Card).getByLabelText('Trim bubble #601')).toBeEnabled();
+
+    await user.click(within(s3Card).getByLabelText('Trim bubble #601'));
+    expect(within(s3Card).queryByTestId('style-bubble-601')).not.toBeInTheDocument();
+    expect(within(s3Card).getByLabelText('Trim bubble #602')).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(100042, {
+        excerpts: [
+          { snippet_id: 's1', msg_ids: [490, 491, 492] },
+          { snippet_id: 's2', msg_ids: [494, 495] },
+          { snippet_id: 's3', msg_ids: [602] },
         ],
       });
     });
@@ -446,7 +541,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     expect(await screen.findByText('No curated style profile yet')).toBeInTheDocument();
   });
 
-  it('renders Sticker & Emoji Pragmatics and supports sticker toggle, pin, refresh, and reset', async () => {
+  it('renders Sticker, Emoji & Reaction Pragmatics and supports reaction/emoji/sticker edits, validation, sticker toggle, pin, refresh, and reset', async () => {
     const user = userEvent.setup();
     vi.spyOn(adminApi, 'getContactStyleProfile').mockResolvedValue(SAMPLE_PROFILE);
     vi.spyOn(adminApi, 'getContactPragmatics').mockResolvedValue(SAMPLE_PRAGMATICS);
@@ -474,9 +569,19 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     renderTab();
 
     const section = await screen.findByTestId('pragmatics-section');
-    expect(await within(section).findByText('Sticker & Emoji Pragmatics')).toBeInTheDocument();
+    expect(
+      await within(section).findByText('Sticker, Emoji & Reaction Pragmatics'),
+    ).toBeInTheDocument();
+    expect(within(section).getByText('Sampled msgs:')).toBeInTheDocument();
+    expect(within(section).getByText('18')).toBeInTheDocument();
     expect(within(section).getByLabelText('Emoji ✨ usage hint')).toHaveValue(
       'dry ironic emphasis rather than sincere sparkle',
+    );
+    expect(within(section).getByText('Reaction Pragmatics')).toBeInTheDocument();
+    const fireReactionRow = within(section).getByTestId('pragmatics-reaction-🔥');
+    expect(within(fireReactionRow).getByText('×12')).toBeInTheDocument();
+    expect(within(section).getByLabelText('Reaction 🔥 usage hint')).toHaveValue(
+      'genuine hype on food spots or weekend plans',
     );
     expect(
       within(section).getByText('Smiling shiba giving an enthusiastic thumbs up'),
@@ -487,7 +592,19 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     expect(within(section).getByLabelText('Sticker stk-shiba-1 tone')).toHaveValue('playful');
     expect(within(section).getByText('1 / 2 enabled')).toBeInTheDocument();
 
-    // 0. Edit emoji hint and sticker usage hint + tone, then Save Hints
+    // 0a. Blank reaction usage hint fails client-side validation without calling PUT.
+    const reactionFireInput = within(section).getByLabelText('Reaction 🔥 usage hint');
+    await user.clear(reactionFireInput);
+    await user.type(reactionFireInput, '   ');
+    await user.click(within(section).getByRole('button', { name: 'Save Hints' }));
+    expect(
+      within(section).getByText('Usage hint for reaction 🔥 cannot be empty.'),
+    ).toBeInTheDocument();
+    expect(updatePragmaticsSpy).not.toHaveBeenCalled();
+
+    // 0b. Edit reaction, emoji, and sticker hints, then Save Hints -> PUT includes reactions.
+    await user.clear(reactionFireInput);
+    await user.type(reactionFireInput, 'sincere excitement on food spots');
     const emojiInput = within(section).getByLabelText('Emoji ✨ usage hint');
     await user.clear(emojiInput);
     await user.type(emojiInput, 'deadpan sarcasm only');
@@ -512,6 +629,12 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
           {
             emoji: '✨',
             meaning_and_register: 'deadpan sarcasm only',
+          },
+        ],
+        reactions: [
+          {
+            emoji: '🔥',
+            when_to_use: 'sincere excitement on food spots',
           },
         ],
       });
@@ -543,7 +666,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
 
     // 4. Reset -> confirms and calls DELETE
     await user.click(within(section).getByLabelText('Reset pragmatics'));
-    expect(screen.getByText('Reset sticker & emoji pragmatics?')).toBeInTheDocument();
+    expect(screen.getByText('Reset sticker, emoji & reaction pragmatics?')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Reset Pragmatics' }));
     await waitFor(() => {
       expect(deletePragmaticsSpy).toHaveBeenCalledWith(100042);
@@ -700,7 +823,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
 
     const section = screen.getByTestId('pragmatics-section');
     expect(
-      within(section).getByText(/Sticker & emoji pragmatics curation is running in the background\. This section polls automatically/i),
+      within(section).getByText(/Sticker, emoji & reaction pragmatics curation is running in the background\. This section polls automatically/i),
     ).toBeInTheDocument();
     expect(getPragSpy).toHaveBeenCalledTimes(1);
 
@@ -729,7 +852,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     });
     expect(getPragSpy).toHaveBeenCalledTimes(4);
     expect(
-      within(section).queryByText(/Sticker & emoji pragmatics curation is running in the background/i),
+      within(section).queryByText(/Sticker, emoji & reaction pragmatics curation is running in the background/i),
     ).not.toBeInTheDocument();
     expect(within(section).getByLabelText('Emoji ✨ usage hint')).toHaveValue('edited hint draft');
 
@@ -832,7 +955,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     expect(getPragSpy).toHaveBeenCalledTimes(91);
     expect(within(section).queryByText(/polls automatically/i)).not.toBeInTheDocument();
     expect(
-      within(section).getByText(/Sticker & emoji pragmatics curation is still running in the background\. Auto-polling stopped after 180s — click Refresh or reload later to check status\./i),
+      within(section).getByText(/Sticker, emoji & reaction pragmatics curation is still running in the background\. Auto-polling stopped after 180s — click Refresh or reload later to check status\./i),
     ).toBeInTheDocument();
 
     await act(async () => {

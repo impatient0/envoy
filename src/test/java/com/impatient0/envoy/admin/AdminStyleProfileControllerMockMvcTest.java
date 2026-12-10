@@ -27,6 +27,7 @@ import com.impatient0.envoy.runner.LastPromptSnapshotStore;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService.EmojiHintUpdate;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService.PragmaticsCurationResult;
+import com.impatient0.envoy.runner.StickerEmojiPragmaticsService.ReactionHintUpdate;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService.StickerHintUpdate;
 import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationOutcome;
@@ -39,6 +40,7 @@ import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.CuratedEmojiEntry;
+import com.impatient0.envoy.state.CuratedReactionEntry;
 import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.CuratedStyleExcerpt;
 import com.impatient0.envoy.state.CuratedStyleProfile;
@@ -337,17 +339,21 @@ class AdminStyleProfileControllerMockMvcTest {
                 .andExpect(jsonPath("$.available").value(false))
                 .andExpect(jsonPath("$.status").value("none"))
                 .andExpect(jsonPath("$.stickers").isEmpty())
-                .andExpect(jsonPath("$.emojis").isEmpty());
+                .andExpect(jsonPath("$.emojis").isEmpty())
+                .andExpect(jsonPath("$.reactions").isEmpty());
 
         List<CuratedStickerEntry> stickers = List.of(
                 new CuratedStickerEntry("stk-1", "ShibaPack", "🐶", false, 7, "when agreeing enthusiastically", "playful", false),
                 new CuratedStickerEntry("stk-2", "CatPack", "😼", true, 3, "teasing after a dry joke", "ironic", true));
         List<CuratedEmojiEntry> emojis = List.of(
                 new CuratedEmojiEntry("✨", 14, "dry ironic emphasis rather than sincere sparkle"));
+        List<CuratedReactionEntry> reactions = List.of(
+                new CuratedReactionEntry("🔥", 11, "genuine hype on food spots or weekend plans"));
         ChatPragmaticsProfile readyRow = new ChatPragmaticsProfile(
                 101L,
                 JSON_MAPPER.writeValueAsString(stickers),
                 JSON_MAPPER.writeValueAsString(emojis),
+                JSON_MAPPER.writeValueAsString(reactions),
                 "ready",
                 22,
                 509L,
@@ -377,7 +383,11 @@ class AdminStyleProfileControllerMockMvcTest {
                 .andExpect(jsonPath("$.stickers[1].disabled").value(true))
                 .andExpect(jsonPath("$.emojis[0].emoji").value("✨"))
                 .andExpect(jsonPath("$.emojis[0].meaning_and_register")
-                        .value("dry ironic emphasis rather than sincere sparkle"));
+                        .value("dry ironic emphasis rather than sincere sparkle"))
+                .andExpect(jsonPath("$.reactions[0].emoji").value("🔥"))
+                .andExpect(jsonPath("$.reactions[0].owner_reaction_count").value(11))
+                .andExpect(jsonPath("$.reactions[0].when_to_use")
+                        .value("genuine hype on food spots or weekend plans"));
 
         // Manual refresh returns 202 Accepted and delegates to StickerEmojiPragmaticsService.
         when(contactSettingsService.getOrDefault(101L))
@@ -421,6 +431,7 @@ class AdminStyleProfileControllerMockMvcTest {
                 101L,
                 readyRow.stickersJson(),
                 readyRow.emojisJson(),
+                readyRow.reactionsJson(),
                 "ready",
                 22,
                 509L,
@@ -432,6 +443,7 @@ class AdminStyleProfileControllerMockMvcTest {
                         eq(101L),
                         eq(List.of(new StickerHintUpdate("stk-1", "confirming dinner plans", "warm"))),
                         eq(List.of(new EmojiHintUpdate("✨", "deadpan sarcasm"))),
+                        eq(null),
                         eq(true)))
                 .thenReturn(pinnedRow);
         mockMvc.perform(put("/admin/api/contacts/101/pragmatics")
@@ -496,5 +508,110 @@ class AdminStyleProfileControllerMockMvcTest {
                 .andExpect(jsonPath("$.status").value("none"))
                 .andExpect(jsonPath("$.pinned").value(false));
         verify(pragmaticsService).deletePersistedProfile(101L);
+    }
+
+    @Test
+    void servesAndUpdatesReactionOnlyPragmaticsAndPropagatesValidationFailures() throws Exception {
+        List<CuratedReactionEntry> reactionsOnly = List.of(
+                new CuratedReactionEntry("👍", 9, "brisk logistics acknowledgment with no reply needed"));
+        ChatPragmaticsProfile reactionOnlyRow = new ChatPragmaticsProfile(
+                202L,
+                "[]",
+                "[]",
+                JSON_MAPPER.writeValueAsString(reactionsOnly),
+                "ready",
+                9,
+                701L,
+                "anthropic/claude-sonnet-5.5",
+                NOW.minusSeconds(60),
+                false,
+                NOW.minusSeconds(60));
+        when(pragmaticsProfileRepository.findByChatId(202L)).thenReturn(Optional.of(reactionOnlyRow));
+
+        mockMvc.perform(get("/admin/api/contacts/202/pragmatics")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.chat_id").value(202))
+                .andExpect(jsonPath("$.available").value(true))
+                .andExpect(jsonPath("$.stickers").isEmpty())
+                .andExpect(jsonPath("$.emojis").isEmpty())
+                .andExpect(jsonPath("$.reactions[0].emoji").value("👍"))
+                .andExpect(jsonPath("$.reactions[0].owner_reaction_count").value(9))
+                .andExpect(jsonPath("$.reactions[0].when_to_use")
+                        .value("brisk logistics acknowledgment with no reply needed"));
+
+        List<CuratedReactionEntry> updatedReactions = List.of(
+                new CuratedReactionEntry("👍", 9, "confirming schedule updates silently"));
+        ChatPragmaticsProfile updatedRow = new ChatPragmaticsProfile(
+                202L,
+                "[]",
+                "[]",
+                JSON_MAPPER.writeValueAsString(updatedReactions),
+                "ready",
+                9,
+                701L,
+                "anthropic/claude-sonnet-5.5",
+                NOW.minusSeconds(60),
+                true,
+                NOW);
+        when(pragmaticsService.updatePersistedProfile(
+                        eq(202L),
+                        eq(null),
+                        eq(null),
+                        eq(List.of(new ReactionHintUpdate("👍", "confirming schedule updates silently"))),
+                        eq(null)))
+                .thenReturn(updatedRow);
+
+        mockMvc.perform(put("/admin/api/contacts/202/pragmatics")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "reactions": [{"emoji": "👍", "when_to_use": "confirming schedule updates silently"}]
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.available").value(true))
+                .andExpect(jsonPath("$.pinned").value(true))
+                .andExpect(jsonPath("$.reactions[0].emoji").value("👍"))
+                .andExpect(jsonPath("$.reactions[0].when_to_use")
+                        .value("confirming schedule updates silently"));
+
+        // Fail-closed rejection of unknown reaction emoji or blank when_to_use propagates as 400.
+        when(pragmaticsService.updatePersistedProfile(
+                        eq(202L),
+                        eq(null),
+                        eq(null),
+                        eq(List.of(new ReactionHintUpdate("🥳", "unknown"))),
+                        eq(null)))
+                .thenThrow(new IllegalArgumentException("Unknown reaction emoji '🥳' for chat_id=202"));
+
+        mockMvc.perform(put("/admin/api/contacts/202/pragmatics")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "reactions": [{"emoji": "🥳", "when_to_use": "unknown"}]
+                                }
+                                """))
+                .andExpect(status().isBadRequest());
+
+        when(pragmaticsService.updatePersistedProfile(
+                        eq(202L),
+                        eq(null),
+                        eq(null),
+                        eq(List.of(new ReactionHintUpdate("👍", "   "))),
+                        eq(null)))
+                .thenThrow(new IllegalArgumentException("when_to_use must not be blank for reaction emoji '👍'"));
+
+        mockMvc.perform(put("/admin/api/contacts/202/pragmatics")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "reactions": [{"emoji": "👍", "when_to_use": "   "}]
+                                }
+                                """))
+                .andExpect(status().isBadRequest());
     }
 }

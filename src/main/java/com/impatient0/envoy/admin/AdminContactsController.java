@@ -22,6 +22,7 @@ import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.CuratedEmojiEntry;
+import com.impatient0.envoy.state.CuratedReactionEntry;
 import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.CuratedStyleProfile;
 import java.time.Clock;
@@ -61,6 +62,7 @@ public class AdminContactsController {
     private static final int CONTACTS_VOLUME_WINDOW_DAYS = 7;
     private static final TypeReference<List<CuratedStickerEntry>> STICKER_LIST_TYPE = new TypeReference<>() {};
     private static final TypeReference<List<CuratedEmojiEntry>> EMOJI_LIST_TYPE = new TypeReference<>() {};
+    private static final TypeReference<List<CuratedReactionEntry>> REACTION_LIST_TYPE = new TypeReference<>() {};
 
     private final ContactControlService contactControlService;
     private final ContactSettingsService contactSettingsService;
@@ -351,9 +353,9 @@ public class AdminContactsController {
     }
 
     /**
-     * Read-only inspection of persisted per-chat sticker &amp; emoji pragmatics enriched with
-     * cached global {@code visual_summary} descriptions for {@code chatId} (ADR 0013 §3.4).
-     * Never triggers MCP reads or LLM calls.
+     * Read-only inspection of persisted per-chat sticker, emoji, and reaction pragmatics enriched
+     * with cached global {@code visual_summary} descriptions for {@code chatId} (ADR 0013 §3.4;
+     * ADR 0015 §3.4). Never triggers MCP reads or LLM calls.
      */
     @GetMapping("/{chatId}/pragmatics")
     public ContactPragmaticsResponse getContactPragmatics(@PathVariable("chatId") long chatId) {
@@ -364,8 +366,9 @@ public class AdminContactsController {
     }
 
     /**
-     * Triggers an async manual sticker &amp; emoji pragmatics refresh for {@code chatId}, evicting
-     * any active {@code CacheSession} immediately upon completion (ADR 0013 §2, §3.4).
+     * Triggers an async manual sticker, emoji, and reaction pragmatics refresh for {@code chatId},
+     * evicting any active {@code CacheSession} immediately upon completion (ADR 0013 §2, §3.4;
+     * ADR 0015 §3.4).
      */
     @PostMapping("/{chatId}/pragmatics/refresh")
     public ResponseEntity<ContactPragmaticsResponse> refreshContactPragmatics(
@@ -385,8 +388,9 @@ public class AdminContactsController {
     }
 
     /**
-     * Updates sticker usage hints, emoji register notes, and/or {@code pinned} state on a
-     * persisted per-chat pragmatics profile (ADR 0013 §3.4).
+     * Updates sticker usage hints, emoji register notes, reaction usage triggers, and/or
+     * {@code pinned} state on a persisted per-chat pragmatics profile (ADR 0013 §3.4;
+     * ADR 0015 §3.4).
      */
     @PutMapping("/{chatId}/pragmatics")
     public ContactPragmaticsResponse updateContactPragmatics(
@@ -400,12 +404,17 @@ public class AdminContactsController {
         }
         if (request == null || (request.stickers() == null
                 && request.emojis() == null
+                && request.reactions() == null
                 && request.pinned() == null)) {
             throw new IllegalArgumentException(
-                    "At least one of stickers, emojis, or pinned must be provided");
+                    "At least one of stickers, emojis, reactions, or pinned must be provided");
         }
         ChatPragmaticsProfile updated = pragmaticsService.updatePersistedProfile(
-                chatId, request.stickers(), request.emojis(), request.pinned());
+                chatId,
+                request.stickers(),
+                request.emojis(),
+                request.reactions(),
+                request.pinned());
         return updated == null
                 ? buildPragmaticsResponse(chatId)
                 : toPragmaticsResponse(chatId, updated);
@@ -470,6 +479,7 @@ public class AdminContactsController {
         }
         List<CuratedStickerEntry> rawStickers = parseJsonListSafely(row.stickersJson(), STICKER_LIST_TYPE);
         List<CuratedEmojiEntry> emojis = parseJsonListSafely(row.emojisJson(), EMOJI_LIST_TYPE);
+        List<CuratedReactionEntry> reactions = parseJsonListSafely(row.reactionsJson(), REACTION_LIST_TYPE);
         Map<String, String> visualSummaries = (pragmaticsService == null || rawStickers.isEmpty())
                 ? Map.of()
                 : Optional.ofNullable(pragmaticsService.findVisualSummaries(
@@ -492,13 +502,14 @@ public class AdminContactsController {
                         s.tone(),
                         s.disabled()))
                 .toList();
-        boolean available = !stickers.isEmpty() || !emojis.isEmpty();
+        boolean available = !stickers.isEmpty() || !emojis.isEmpty() || !reactions.isEmpty();
         return new ContactPragmaticsResponse(
                 chatId,
                 available,
                 row.status(),
                 stickers,
                 emojis,
+                reactions,
                 row.sourceSampleMsgs(),
                 row.sourceLatestMsgId(),
                 row.curatedModel(),
@@ -509,7 +520,7 @@ public class AdminContactsController {
 
     private static ContactPragmaticsResponse emptyPragmaticsResponse(long chatId) {
         return new ContactPragmaticsResponse(
-                chatId, false, "none", List.of(), List.of(), 0, null, null, null, false, null);
+                chatId, false, "none", List.of(), List.of(), List.of(), 0, null, null, null, false, null);
     }
 
     private <T> List<T> parseJsonListSafely(String raw, TypeReference<List<T>> typeRef) {
@@ -691,6 +702,7 @@ public class AdminContactsController {
     public record PragmaticsUpdateRequest(
             @JsonProperty("stickers") List<StickerEmojiPragmaticsService.StickerHintUpdate> stickers,
             @JsonProperty("emojis") List<StickerEmojiPragmaticsService.EmojiHintUpdate> emojis,
+            @JsonProperty("reactions") List<StickerEmojiPragmaticsService.ReactionHintUpdate> reactions,
             @JsonProperty("pinned") Boolean pinned) {}
 
     public record StickerDisabledRequest(@JsonProperty("disabled") Boolean disabled) {}
@@ -714,6 +726,7 @@ public class AdminContactsController {
             @JsonProperty("status") String status,
             @JsonProperty("stickers") List<PragmaticsStickerView> stickers,
             @JsonProperty("emojis") List<CuratedEmojiEntry> emojis,
+            @JsonProperty("reactions") List<CuratedReactionEntry> reactions,
             @JsonProperty("source_sample_msgs") int sourceSampleMsgs,
             @JsonProperty("source_latest_msg_id") Long sourceLatestMsgId,
             @JsonProperty("curated_model") String curatedModel,
