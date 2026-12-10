@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 class ReplayDiffHtmlRendererTest {
@@ -141,6 +142,16 @@ class ReplayDiffHtmlRendererTest {
                 .contains("invalid_sticker_ids")
                 .contains("stk_cat_1");
 
+        // Verify Arm 1+ renders its real turn data on 1-window multi-arm reports (regression for armIndex >= windowCount)
+        JsonNode win0Data = extractEmbeddedDataJson(win0Html);
+        assertThat(win0Data.path("arms")).hasSize(2);
+        assertThat(win0Data.path("arms").get(0).path("turns")).hasSize(4);
+        assertThat(win0Data.path("arms").get(1).path("turns")).hasSize(4);
+        assertThat(win0Data.path("arms").get(1).path("turns").get(0).path("bubbles").get(0).path("text").asString())
+                .isEqualTo("да ок");
+        assertThat(win0Data.path("arms").get(1).path("turns").get(1).path("action").asString())
+                .isEqualTo("noop");
+
         // Single-report mode works cleanly too
         Path singleDir = tempDir.resolve("html-single");
         ReplayDiffHtmlRenderer.renderDirectory(singleDir, List.of(r0), List.of("baseline"), JSON_MAPPER);
@@ -149,6 +160,91 @@ class ReplayDiffHtmlRendererTest {
         assertThat(Files.readString(singleDir.resolve("index.html"), StandardCharsets.UTF_8))
                 .contains("Envoy Replay Eval — baseline")
                 .contains("window-0.html");
+    }
+
+    @Test
+    void handlesMismatchedWindowCountsAcrossArmsWithoutIndexOutOfBounds() throws Exception {
+        WindowSummary win0 = window(101L, "Alice", 0);
+        WindowSummary win1 = window(102L, "Bob", 1);
+
+        TurnResult w0Turn = new TurnResult(
+                101L, 0, 0,
+                List.of(new PeerMessageSummary(1L, 1_764_310_000L, "hi", null)),
+                List.of("yo"), List.of(new BubbleSummary("yo", null)), null, null,
+                "send_message", List.of("привет"), List.of(new BubbleSummary("привет", null)),
+                null, null, null, 0, 1, 100, 10, 0, 0, 50, 0.001, null, 150L, 95);
+        TurnResult w1Turn = new TurnResult(
+                102L, 1, 0,
+                List.of(new PeerMessageSummary(2L, 1_764_320_000L, "ping", null)),
+                List.of("ok"), List.of(new BubbleSummary("ok", null)), null, null,
+                "send_message", List.of("ага"), List.of(new BubbleSummary("ага", null)),
+                null, null, null, 0, 1, 120, 12, 0, 0, 60, 0.001, null, 160L, 110);
+
+        ReplayReport twoWindowArm0 = new ReplayReport(
+                "messages.db", "envoy.db", null, "config/policies.yaml", "+03:00", 42L, false,
+                "baseline", "google:gemini-4-hydrogen", "low", 60, 2, 1, 2, 2, 2, 2,
+                TokenSummary.fromTurns(List.of(w0Turn, w1Turn)),
+                LatencyQuantiles.fromTurns(List.of(w0Turn, w1Turn), false),
+                StyleTellAnalyzer.analyze(List.of(w0Turn, w1Turn)),
+                List.of(win0, win1),
+                List.of(w0Turn, w1Turn));
+
+        // Arm 1 has only window 0 (shorter than primary)
+        ReplayReport oneWindowArm1 = report("v1_clean", win0, List.of(w0Turn));
+        // Arm 2 has window 1 first, window 0 second (out-of-order / mismatched)
+        ReplayReport reorderedArm2 = new ReplayReport(
+                "messages.db", "envoy.db", null, "config/policies.yaml", "+03:00", 42L, false,
+                "v2_b2_tool_excerpts", "google:gemini-4-hydrogen", "low", 60, 2, 1, 2, 2, 2, 2,
+                TokenSummary.fromTurns(List.of(w1Turn, w0Turn)),
+                LatencyQuantiles.fromTurns(List.of(w1Turn, w0Turn), false),
+                StyleTellAnalyzer.analyze(List.of(w1Turn, w0Turn)),
+                List.of(win1, win0),
+                List.of(w1Turn, w0Turn));
+
+        Path outDir = tempDir.resolve("html-mismatched");
+        ReplayDiffHtmlRenderer.renderDirectory(
+                outDir,
+                List.of(twoWindowArm0, oneWindowArm1, reorderedArm2),
+                List.of("baseline", "v1_clean", "v2_b2_tool_excerpts"),
+                JSON_MAPPER);
+
+        assertThat(outDir.resolve("index.html")).exists();
+        assertThat(outDir.resolve("window-0.html")).exists();
+        assertThat(outDir.resolve("window-1.html")).exists();
+
+        JsonNode w0Data = extractEmbeddedDataJson(Files.readString(outDir.resolve("window-0.html"), StandardCharsets.UTF_8));
+        assertThat(w0Data.path("arms").get(0).path("turns")).hasSize(1);
+        assertThat(w0Data.path("arms").get(1).path("turns")).hasSize(1);
+        assertThat(w0Data.path("arms").get(2).path("turns")).hasSize(1);
+
+        JsonNode w1Data = extractEmbeddedDataJson(Files.readString(outDir.resolve("window-1.html"), StandardCharsets.UTF_8));
+        assertThat(w1Data.path("arms").get(0).path("turns")).hasSize(1);
+        assertThat(w1Data.path("arms").get(1).path("turns")).isEmpty();
+        assertThat(w1Data.path("arms").get(2).path("turns")).hasSize(1);
+        assertThat(w1Data.path("arms").get(2).path("turns").get(0).path("bubbles").get(0).path("text").asString())
+                .isEqualTo("ага");
+    }
+
+    private static JsonNode extractEmbeddedDataJson(String html) throws Exception {
+        String marker = "const DATA = ";
+        int start = html.indexOf(marker);
+        assertThat(start).isGreaterThanOrEqualTo(0);
+        int jsonStart = start + marker.length();
+        int jsonEnd = html.indexOf(";\n", jsonStart);
+        assertThat(jsonEnd).isGreaterThan(jsonStart);
+        String json = html.substring(jsonStart, jsonEnd)
+                .replace("\\u003c", "<")
+                .replace("\\u003e", ">")
+                .replace("\\u0026", "&");
+        return JSON_MAPPER.readTree(json);
+    }
+
+    private static WindowSummary window(long chatId, String name, int windowIdx) {
+        return new WindowSummary(
+                chatId, name, windowIdx, "friend", "google:gemini-4-hydrogen", "low",
+                true, ReplayReport.STYLE_SOURCE_CURATED, ReplayReport.PRAGMATICS_SOURCE_CURATED, 1,
+                List.of("send_message"), 100, 200, 300, 2, List.of(),
+                1_764_310_000L, 1_764_310_100L);
     }
 
     private static ReplayReport report(String variant, WindowSummary win, List<TurnResult> turns) {

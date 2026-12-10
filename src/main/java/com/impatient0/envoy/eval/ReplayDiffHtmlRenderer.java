@@ -336,7 +336,7 @@ public final class ReplayDiffHtmlRenderer {
         for (int i = 0; i < reports.size(); i++) {
             ReplayReport r = reports.get(i);
             ArmSummary armSummary = diff.arms().get(i);
-            WindowSummary armWin = i < r.windows().size() ? r.windows().get(i < r.windows().size() ? windowIdx : 0) : null;
+            WindowSummary armWin = findMatchingWindow(r, baseWin.chatId(), baseWin.windowIndex());
             List<TurnResult> armTurns = armWin == null
                     ? List.of()
                     : turnsForWindow(r, armWin.chatId(), armWin.windowIndex());
@@ -477,6 +477,15 @@ public final class ReplayDiffHtmlRenderer {
             return null;
         }
         return previews.get(msgId);
+    }
+
+    private static WindowSummary findMatchingWindow(ReplayReport report, long chatId, int windowIndex) {
+        for (WindowSummary win : report.windows()) {
+            if (win != null && win.chatId() == chatId && win.windowIndex() == windowIndex) {
+                return win;
+            }
+        }
+        return null;
     }
 
     private static List<TurnResult> turnsForWindow(ReplayReport report, long chatId, int windowIndex) {
