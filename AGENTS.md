@@ -174,6 +174,8 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
   [`docs/adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md`](docs/adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md).
 - M5 Epic 2 dialog representation audit, `ReplayEvalCli` `v1.8+` parity & Gemini-scoped synthetic `ToolUsePart` `thoughtSignature` handling, 5-arm isolated prompt-format A/B matrix, deterministic diff & interactive HTML comparison artifacts, and 3-model empirical promotion protocol:
   [`docs/adr/0014-dialog-representation-eval-and-ab-framework.md`](docs/adr/0014-dialog-representation-eval-and-ab-framework.md).
+- Cadence Protocol `v1.9` (owner-chosen `reactions` context on `get_sticker_emoji_context`, `kind: "reaction"` pure reaction-only candidates on `get_style_profile`, `outbound_jobs` daemon-reaction exclusion), Flyway `V10__reaction_pragmatics.sql` (`reactions_json`), Run 2 reaction pragmatics curation + soft-grounded Block 2 `Reaction pragmatics:` retiring bare `Top reactions:`, Run 1 `reaction` slot support, and `StyleProfileTab` Reaction Pragmatics editing:
+  [`docs/adr/0015-per-chat-reaction-pragmatics.md`](docs/adr/0015-per-chat-reaction-pragmatics.md).
 
 ## Domain & Java 25 Engineering Invariants
 
