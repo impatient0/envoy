@@ -10,21 +10,28 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **M5 Epic 2 — Slice `E2a`: `ReplayEvalCli` `v1.8+` & Block 3 Parity + Gemini-Scoped Synthetic `thoughtSignature` (Wave 1, Gear 2)** ([ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0013](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), [ADR 0015](adr/0015-per-chat-reaction-pragmatics.md), [`docs/replay-eval.md`](replay-eval.md)):
+- **M5 Epic 2 — Slice `E2c`: Controlled 3-Model Historical A/B Sweep & Voice-Fidelity Evaluation (Wave 3, Gear 1 Interactive)** ([ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [`docs/replay-eval.md`](replay-eval.md)):
+  - **Prerequisites:**
+    Fresh read-only post-Reaction-Pragmatics `messages.db` and `envoy.db` snapshots plus live provider API keys (`OPENROUTER_API_KEY`, `GEMINI_API_KEY`, and/or `ANTHROPIC_API_KEY`);
+    also run the deferred `E2a` main-session live wire-contract gate (`./mvnw test -Dtest=LlmLiveProviderContractTest -Dgroups=live -DexcludedGroups=none`) once credentials are loaded.
   - **Core files:**
-    [`src/main/java/com/impatient0/envoy/eval/ReplayMessagesDbReader.java`](../src/main/java/com/impatient0/envoy/eval/ReplayMessagesDbReader.java), [`src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java`](../src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java), [`src/main/java/com/impatient0/envoy/eval/ReplayReport.java`](../src/main/java/com/impatient0/envoy/eval/ReplayReport.java), [`src/main/java/com/impatient0/envoy/eval/StyleTellAnalyzer.java`](../src/main/java/com/impatient0/envoy/eval/StyleTellAnalyzer.java), [`src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java`](../src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java), [`src/main/java/com/impatient0/envoy/llm/LlmContentPart.java`](../src/main/java/com/impatient0/envoy/llm/LlmContentPart.java), [`src/main/java/com/impatient0/envoy/llm/GoogleGeminiLlmClient.java`](../src/main/java/com/impatient0/envoy/llm/GoogleGeminiLlmClient.java), [`src/main/java/com/impatient0/envoy/llm/OpenAiCompletionsLlmClient.java`](../src/main/java/com/impatient0/envoy/llm/OpenAiCompletionsLlmClient.java).
+    Operational evaluation run via [`src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java`](../src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java) writing gitignored Markdown/JSON/HTML artifacts under `data/eval/` (zero production code edits).
   - **Acceptance criteria:**
-    Implement [ADR 0014 §2](adr/0014-dialog-representation-eval-and-ab-framework.md):
-    load `chat_pragmatics_profiles` (emojis, stickers, and `V10` `reactions_json`) and `sticker_visual_cache` from `--envoy-db`, wire `ResolvedPragmaticsProfile`, `pragmaticsCurationActive`, `hasGroundedStickerCatalog`, `stickerVisualSummariesByStickerId`, fail-closed `send_sticker` catalog validation, teacher-forced `send_sticker` for grounded historical owner sticker turns, and production-faithful warm-session `<new_messages>` reconciliation into `HistoricalReplayEvaluator`;
-    add `boolean synthetic` (default `false`) to `LlmContentPart.ToolUsePart` emitting `"skip_thought_signature_validator"` strictly on Gemini routes when `synthetic == true && thoughtSignature == null` without leaking `extra_content.google` onto non-Gemini providers;
-    extend `ReplayReport` (`WindowSummary` with `pragmatics_source`, `grounded_sticker_count`, bounded `prior_context`; `TurnResult` with per-bubble `reply_to_msg_id` and sticker tracking) and `StyleTellAnalyzer` (per-bubble quote-replies, sticker & invalid-ID counts, emoji rate, lowercase rate, short-backchannel rate);
-    add full offline unit and WireMock coverage.
+    Execute [ADR 0014 §5](adr/0014-dialog-representation-eval-and-ab-framework.md):
+    run fixed-seed 5-arm sweeps (`5–8` windows × `6` turns across `2–3` active chats) on MiniMax M4 (OpenRouter), Claude 5.5 Sonnet (`anthropic/claude-sonnet-5.5`), and Gemini 4 Hydrogen (`google:gemini-4-hydrogen`), generate interactive HTML comparison artifacts (`index.html` + `window-N.html`), review deterministic A/B diffs and side-by-side transcripts with the owner, lock the empirically winning representation (and rejected variants) against the promotion bar, and record whether the deferred 3-tier `engagement` posture trigger fired.
   - **Verification:**
-    `./mvnw test && rig check-docs && rig reflow-docs --check` (plus mandatory main-session `architect` live gate `./mvnw test -Dtest=LlmLiveProviderContractTest -Dgroups=live -DexcludedGroups=none` before `/wrap-up` since `src/main/java/com/impatient0/envoy/llm/` is modified).
+    Interactive owner review of generated `data/eval/` HTML/Markdown A/B diff artifacts and locked `E2d` promotion decision.
 
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
+- **Harden async polling flakes in `DialogTurnRunnerStyleCurationTest` & `ScheduledWakeServiceIntegrationTest`:**
+  - **Core files:**
+    [`src/test/java/com/impatient0/envoy/runner/DialogTurnRunnerStyleCurationTest.java`](../src/test/java/com/impatient0/envoy/runner/DialogTurnRunnerStyleCurationTest.java), [`src/test/java/com/impatient0/envoy/scheduler/ScheduledWakeServiceIntegrationTest.java`](../src/test/java/com/impatient0/envoy/scheduler/ScheduledWakeServiceIntegrationTest.java).
+  - **Acceptance criteria:**
+    Replace or harden tight wall-clock polling loops (`DialogTurnRunnerStyleCurationTest` line 285–296 and `ScheduledWakeServiceIntegrationTest` line 334–344) that occasionally flake under full-suite CPU contention with deterministic latches/futures or generous completion synchronization so full `./mvnw test` runs pass reliably without timing sensitivity.
+  - **Verification:**
+    `./mvnw test`.
 - **Audit Admin Dashboard frontend for instant non-animated layout shifts** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
   - **Core files:**
     [`frontend/src/ui/primitives/Banner.tsx`](../frontend/src/ui/primitives/Banner.tsx), [`frontend/src/features/contacts/LiveMonitorTab.tsx`](../frontend/src/features/contacts/LiveMonitorTab.tsx), [`frontend/src/features/contacts/StyleProfileTab.tsx`](../frontend/src/features/contacts/StyleProfileTab.tsx), [`frontend/src/features/contacts/ContactDetailPage.tsx`](../frontend/src/features/contacts/ContactDetailPage.tsx), [`frontend/src/features/contacts/ContactsPage.tsx`](../frontend/src/features/contacts/ContactsPage.tsx), [`frontend/src/features/pacing/PacingWorkbench.tsx`](../frontend/src/features/pacing/PacingWorkbench.tsx), [`frontend/src/features/policies/TierPages.tsx`](../frontend/src/features/policies/TierPages.tsx), [`frontend/src/features/shell/DashboardShell.tsx`](../frontend/src/features/shell/DashboardShell.tsx).
@@ -36,29 +43,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
 
-- **M5 Epic 2 — Slice `E2b`: Pluggable 5-Arm Prompt-Format Variants, Deterministic A/B Diff Engine, & Interactive HTML Artifacts (Wave 2, Gear 2)** ([ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [`docs/replay-eval.md`](replay-eval.md)):
-  - **Unblocking condition:**
-    Blocked on Slice `E2a` merging to `main`.
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java`](../src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java), [`src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java`](../src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java), [`src/main/java/com/impatient0/envoy/eval/ReplayReport.java`](../src/main/java/com/impatient0/envoy/eval/ReplayReport.java), [`src/main/java/com/impatient0/envoy/eval/StyleTellAnalyzer.java`](../src/main/java/com/impatient0/envoy/eval/StyleTellAnalyzer.java), [`src/main/java/com/impatient0/envoy/runner/PromptAssembler.java`](../src/main/java/com/impatient0/envoy/runner/PromptAssembler.java) (read-only reuse or strictly opt-in eval hooks; zero change to production defaults), [`docs/replay-eval.md`](replay-eval.md).
-  - **Acceptance criteria:**
-    Implement [ADR 0014 §3–§4](adr/0014-dialog-representation-eval-and-ab-framework.md):
-    add eval-only `PromptFormatVariant` strategy (`--prompt-variant` supporting `baseline`, `v1_clean`, `v2_b2_tool_excerpts`, `v3_b3_compact_echo`, `v4_b3_multiturn_tools`) without altering production `DialogTurnRunner` or `PromptAssembler` defaults;
-    add multi-variant comparison (`--compare` / `--diff`) producing deterministic Markdown/JSON A/B delta tables (`Variant - Baseline` and distance-to-owner-baseline across style tells, backchannel rate, sticker/reaction/quote counts, cache-hit ratio, tokens, USD cost, and latency);
-    add `--format html --out <dir>` rendering an aggregate `index.html` A/B summary matrix linking to per-window interactive `window-N.html` viewers matching the approved `data/eval/html-v2` UX (`1..N` keyboard tabs, `c` compare toggle, AI-tell highlight toggle, collapsible prior context, output-vs-reasoning token bars, per-bubble quote previews, and `send_sticker`/`send_reaction` badges);
-    update [`docs/replay-eval.md`](replay-eval.md) and add unit + WireMock tests.
-  - **Verification:**
-    `./mvnw test && rig check-docs && rig reflow-docs --check`.
-- **M5 Epic 2 — Slice `E2c`: Controlled 3-Model Historical A/B Sweep & Voice-Fidelity Evaluation (Wave 3, Gear 1 Interactive)** ([ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [`docs/replay-eval.md`](replay-eval.md)):
-  - **Unblocking condition:**
-    Blocked on Slice `E2b` merging to `main` plus fresh read-only post-Reaction-Pragmatics `messages.db` and `envoy.db` snapshots and live provider API keys.
-  - **Core files:**
-    Operational evaluation run via `ReplayEvalCli` writing gitignored Markdown/JSON/HTML artifacts under `data/eval/` (zero production code edits).
-  - **Acceptance criteria:**
-    Execute [ADR 0014 §5](adr/0014-dialog-representation-eval-and-ab-framework.md):
-    run fixed-seed 5-arm sweeps (`5–8` windows × `6` turns across `2–3` active chats) on MiniMax M4 (OpenRouter), Claude 5.5 Sonnet (`anthropic/claude-sonnet-5.5`), and Gemini 4 Hydrogen (`google:gemini-4-hydrogen`), generate interactive HTML comparison artifacts (`index.html` + `window-N.html`), review deterministic A/B diffs and side-by-side transcripts with the owner, lock the empirically winning representation (and rejected variants) against the promotion bar, and record whether the deferred 3-tier `engagement` posture trigger fired.
-  - **Verification:**
-    Interactive owner review of generated `data/eval/` HTML/Markdown A/B diff artifacts and locked `E2d` promotion decision.
 - **M5 Epic 2 — Slice `E2d`: Winning Format Promotion, Settled ADR Addendum, & M5 Closure (Wave 4, Gear 2 or Gear 1)** ([ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [`docs/roadmap.md`](roadmap.md#post-mvp-validation--quality-m5)):
   - **Unblocking condition:**
     Blocked on Slice `E2c` locking the empirically winning representation verdict.
