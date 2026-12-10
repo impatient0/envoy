@@ -87,7 +87,7 @@ Envoy updates the canonical specification in [`docs/cadence-protocol.md`](../cad
 - **Creating a separate `chat_reaction_pragmatics` SQLite table in Flyway `V10`:**
   Rejected because splitting reactions out of `chat_pragmatics_profiles` would fragment Run 2's `status`, `pinned`, `curated_at`, Admin API, and Dashboard refresh lifecycle across two tables for no operational gain.
 - **Adding per-reaction `disabled` toggles and `PATCH /admin/api/contacts/{chatId}/pragmatics/reactions/{emoji}` in `v1`:**
-  Deferred to [`docs/backlog.md`](../backlog.md#needs-a-decision) alongside per-emoji disabling so `CuratedReactionEntry` stays symmetric with `CuratedEmojiEntry` and avoids premature URL-encoded emoji route surface.
+  Deferred alongside per-emoji disabling so `CuratedReactionEntry` stays symmetric with `CuratedEmojiEntry` and avoids premature URL-encoded emoji route surface.
 - **Auto-triggering one-time cold-wake Run 2 refreshes for all existing `V9` rows (`reactions_json IS NULL`) on upgrade:**
   Rejected to avoid a surprise burst of curator LLM calls across active chats upon upgrade and to stay rolling-deploy safe if Envoy upgrades before `tg-cadence` `v1.9` (which would otherwise persist `"[]"` and silently drop bare `Top reactions:`).
 - **Prompt-only Run 1 instructions without `tg-cadence` `kind: "reaction"` candidates:**

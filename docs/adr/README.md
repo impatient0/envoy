@@ -1,6 +1,6 @@
 ---
 collection: true
-description: Architecture Decision Records governing Envoy's Java 25 runtime stack, three-tier memory and prompt caching, Honcho isolation, policy engine, media pipeline, probabilistic focus pacing, Envoy-owned contact settings, sparse SQLite policy overrides, 3-tier admin dashboard, pacing workbench, live contact monitor, behavioral takeover blackouts, LLM-curated style profiles, sticker and emoji pragmatics, dialog representation A/B evaluation, and bidirectional Hermes orchestration.
+description: Architecture Decision Records governing Envoy's Java 25 runtime stack, three-tier memory and prompt caching, Honcho isolation, policy engine, media pipeline, probabilistic focus pacing, Envoy-owned contact settings, sparse SQLite policy overrides, 3-tier admin dashboard, pacing workbench, live contact monitor, behavioral takeover blackouts, LLM-curated style profiles, sticker, emoji, and reaction pragmatics, dialog representation A/B evaluation, and bidirectional Hermes orchestration.
 ---
 
 # Architecture Decision Records (`docs/adr/`)

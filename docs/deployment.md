@@ -129,7 +129,7 @@ generate each value once, keep it in your secret store, and render both sides fr
 
 ## 5. Cadence Connector Wiring
 
-Steps for the reference `tg-cadence` connector (other Cadence Protocol `v1.8` connectors expose equivalent settings):
+Steps for the reference `tg-cadence` connector (other Cadence Protocol `v1.9` connectors expose equivalent settings):
 1. **Inbound webhooks & optional static safety fuses:**
    Set `WEBHOOK_URL=http://envoy:8770/webhooks/tg-cadence` and `WEBHOOK_SECRET` equal to Envoy's `TG_CADENCE_WEBHOOK_SECRET`.
    Optionally set `DENYLISTED_CHAT_IDS` (non-ingested privacy blocklist), `ALLOWED_CHAT_IDS` (strict visibility whitelist), or `READ_ONLY_MODE=true` (global write kill switch) in the connector's environment.

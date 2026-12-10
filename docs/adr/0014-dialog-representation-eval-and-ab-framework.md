@@ -90,7 +90,7 @@ sequencing the cross-repo **Per-Chat Reaction Pragmatics** item ahead of M5 Epic
 - **Empirical promotion bar (`E2d`):**
   Promote a variant into production ONLY if it (a) improves or matches qualitative voice fidelity (verified via HTML/Markdown side-by-side transcript review) and deterministic distance-to-owner-baseline across the tested models, (b) introduces zero AI-tell regressions and zero schema/tool-call errors, and (c) preserves warm-turn prefix-cache hit ratios without disproportionate input-token inflation (`<= +15%` unless voice fidelity gain is decisive).
 - **Deferred 3-tier `engagement` posture trigger:**
-  Promote the deferred `engagement` enum (`minimal` / `conversational` / `engaged`) out of `Waiting on an external trigger` in [`docs/backlog.md`](../backlog.md) ONLY if the winning representation still exhibits systematic per-contact verbosity or reciprocity mismatch across distinct chats sharing the same primary profile that Block 2 curated excerpts cannot resolve.
+  Promote the deferred 3-tier `engagement` enum (`minimal` / `conversational` / `engaged`) into an active slice ONLY if the winning representation still exhibits systematic per-contact verbosity or reciprocity mismatch across distinct chats sharing the same primary profile that Block 2 curated excerpts cannot resolve.
 
 ## Rejected Alternatives
 
