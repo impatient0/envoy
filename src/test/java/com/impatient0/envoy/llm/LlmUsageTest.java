@@ -50,5 +50,10 @@ class LlmUsageTest {
         assertThat(ac.costRub()).isNull();
         assertThat(ac.costUsd()).isCloseTo(0.0015, within(1e-9));
         assertThat(ac.reasoningTokens()).isEqualTo(12);
+
+        assertThat(LlmUsage.ZERO.totalInputTokens()).isZero();
+        assertThat(a.totalInputTokens()).isEqualTo(200);
+        assertThat(ab.totalInputTokens()).isEqualTo(370);
+        assertThat(LlmUsage.totalInputTokens(150L, 20L, 200L)).isEqualTo(370L);
     }
 }

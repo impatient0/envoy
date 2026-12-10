@@ -111,7 +111,7 @@ public final class AnthropicMessagesLlmClient implements LlmClient {
                 Map<String, Object> t = new LinkedHashMap<>();
                 t.put("name", tool.name());
                 t.put("description", tool.description());
-                t.put("input_schema", tool.inputSchema());
+                t.put("input_schema", LlmSchemaWireFormats.toJsonSchema(tool.parameters()));
                 wireTools.add(t);
             }
             body.put("tools", wireTools);
@@ -305,7 +305,7 @@ public final class AnthropicMessagesLlmClient implements LlmClient {
             return "";
         }
         String compact = body.replace('\n', ' ').trim();
-        return compact.length() <= 300 ? compact : compact.substring(0, 300) + "...";
+        return compact.length() <= 1200 ? compact : compact.substring(0, 1200) + "...";
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

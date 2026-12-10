@@ -301,7 +301,8 @@ class HistoricalReplayEvaluatorWireMockTest {
         assertThat(report.turns().get(1).envoyBubbles()).containsExactly("да, всё в силе");
         assertThat(report.turns().get(1).envoyReplyToMsgId()).isEqualTo(6L);
 
-        assertThat(report.tokens().totalInputTokens()).isEqualTo(1400L);
+        // Canonical uncached inputTokens: Turn0R1=1000-900=100, Turn0R2=max(0,200-1000)=0, Turn1R1=max(0,200-1250)=0.
+        assertThat(report.tokens().totalInputTokens()).isEqualTo(100L);
         assertThat(report.tokens().totalOutputTokens()).isEqualTo(58L);
         assertThat(report.tokens().totalReasoningTokens()).isEqualTo(16L);
         assertThat(report.tokens().totalCacheCreationInputTokens()).isEqualTo(1150L);

@@ -22,6 +22,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.impatient0.envoy.llm.LlmContentPart;
 import com.impatient0.envoy.llm.LlmMessage;
+import com.impatient0.envoy.llm.LlmParameterSchema;
 import com.impatient0.envoy.llm.LlmToolDefinition;
 import com.impatient0.envoy.llm.LlmUsage;
 import com.impatient0.envoy.mission.ContactControlService;
@@ -490,7 +491,7 @@ class AdminRestApiMockMvcTest {
                 START,
                 "sess-1001",
                 policy,
-                List.of(new LlmToolDefinition("send_message", "Send", Map.of())),
+                List.of(new LlmToolDefinition("send_message", "Send", LlmParameterSchema.ObjectSchema.EMPTY)),
                 "Block 1 rules",
                 "Block 2 profile",
                 List.of(new LlmMessage(
