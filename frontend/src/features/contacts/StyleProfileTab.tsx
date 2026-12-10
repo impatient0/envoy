@@ -231,7 +231,6 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
     if (!profile || !isDirty) return;
     setSaving(true);
     setSaveError(null);
-    setFeedback(null);
     try {
       const cleanedNotes = draftNotes.map((n) => n.trim()).filter((n) => n.length > 0);
       const payload = {
@@ -264,7 +263,6 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
   const handleTogglePin = async () => {
     if (!profile || !profile.available) return;
     setPinBusy(true);
-    setFeedback(null);
     try {
       const nextPinned = !profile.pinned;
       const updated = await adminApi.updateContactStyleProfile(chatId, { pinned: nextPinned });
@@ -295,7 +293,6 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
   const executeRefresh = async () => {
     setConfirmPinnedRefresh(false);
     setRefreshBusy(true);
-    setFeedback(null);
     triggerSpin();
     try {
       pollAttemptsRef.current = 0;
@@ -326,7 +323,6 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
 
   const handleReset = async () => {
     setResetBusy(true);
-    setFeedback(null);
     try {
       const empty = await adminApi.deleteContactStyleProfile(chatId);
       setConfirmReset(false);
@@ -1209,7 +1205,6 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
     }
     setSavingHints(true);
     setSaveHintsError(null);
-    setFeedback(null);
     try {
       const updated = await adminApi.updateContactPragmatics(chatId, {
         ...(dirtyStickerUpdates.length > 0 ? { stickers: dirtyStickerUpdates } : {}),
@@ -1235,7 +1230,6 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
   const handleTogglePin = async () => {
     if (!pragmatics) return;
     setPinBusy(true);
-    setFeedback(null);
     try {
       const nextPinned = !pragmatics.pinned;
       const updated = await adminApi.updateContactPragmatics(chatId, { pinned: nextPinned });
@@ -1259,7 +1253,6 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
   const executeRefresh = async () => {
     setConfirmPinnedRefresh(false);
     setRefreshBusy(true);
-    setFeedback(null);
     triggerSpin();
     try {
       pollAttemptsRef.current = 0;
@@ -1291,7 +1284,6 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
 
   const handleToggleSticker = async (stickerId: string, nextDisabled: boolean) => {
     setBusyStickerId(stickerId);
-    setFeedback(null);
     try {
       const updated = await adminApi.setContactPragmaticsStickerDisabled(
         chatId,
@@ -1317,7 +1309,6 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
 
   const handleReset = async () => {
     setResetBusy(true);
-    setFeedback(null);
     try {
       const empty = await adminApi.deleteContactPragmatics(chatId);
       setConfirmReset(false);
@@ -1828,7 +1819,7 @@ function StickerThumbnail({
             setLoaded(false);
             setFailed(true);
           }}
-          className={`absolute inset-0 w-full h-full object-contain p-1 transition-opacity duration-200 ${
+          className={`absolute inset-0 w-full h-full object-contain transition-opacity duration-200 ${
             loaded ? 'opacity-100' : 'opacity-0'
           }`}
         />
