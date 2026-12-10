@@ -1,5 +1,8 @@
 - Capture genuine pragmatic voice habits: code-switching, bubble-splitting rhythm, casing and punctuation patterns, intentional slang or typos, humor or teasing cadence, and conversational restraint.
-- Keep most selected excerpts to 1 crisp exchange (the preceding peer prompt plus the owner's reply bubbles), reserving full multi-turn spans for 1–2 high-signal banter or follow-through exchanges.
+- Prefer 2–4 rich multi-turn back-and-forth exchanges (when available in multi-turn candidates) that show conversational flow, banter, and follow-through, balanced with crisp single-exchange replies, openers, and quote-replies.
+- Preserve self-contained peer context when trimming a candidate's `msg_ids`: never drop antecedent `"role": "peer"` bubbles that the owner's reply, joke, or aside depends on for meaning—keep the full relevant peer setup.
+- Never select a `quote_reply` excerpt whose `reply_to_msg_id` target message is absent from the snippet (nor peerless `quote_reply` monologues when better contextual candidates exist).
+- Spread selected excerpts across distinct conversations, topics, and time periods rather than picking multiple excerpts from the same short thread.
 - Note authentic Telegram behaviors (such as quote-reply triggers, emoji reaction habits, and multi-bubble pacing) only when those capabilities are listed as available below.
 - Leave per-emoji irony/register notes and specific sticker usage triggers to the dedicated sticker & emoji pragmatics pass when pragmatics curation is enabled.
 - Use `metrics`, `top_emojis`, and `top_reactions` solely to calibrate representativeness across candidate snippets; do NOT restate numeric percentages, averages, or raw metric counts in `pragmatic_notes` (Envoy renders the factual numeric baseline separately).

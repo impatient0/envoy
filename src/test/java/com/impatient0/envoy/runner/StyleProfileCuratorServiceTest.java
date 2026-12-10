@@ -41,6 +41,7 @@ import com.impatient0.envoy.state.CuratedStyleProfile;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.http.HttpClient;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -421,12 +422,21 @@ class StyleProfileCuratorServiceTest {
         ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(7003L, List.of("friend"));
         ResolvedPolicy colleaguePolicy = new PolicyResolver(catalogProvider).resolve(7004L, List.of("colleague"));
 
-        // Seeded config/policies.yaml instructions appear in assembled system prompt alongside contract + toolpack capabilities.
+        // Seeded config/policies.yaml instructions stay in sync with prompts/style-curator-instructions.md
+        // and appear in assembled system prompt alongside contract + toolpack capabilities.
+        String resourceInstructions = Files.readString(
+                Path.of("src/main/resources/prompts/style-curator-instructions.md")).trim();
+        assertThat(catalogProvider.current().defaults().styleCurator().instructions().trim())
+                .isEqualTo(resourceInstructions);
+
         String seededPrompt = curator.buildSystemPrompt(catalogProvider.current().defaults().styleCurator(), friendPolicy);
         assertThat(seededPrompt)
                 .contains("# Envoy Style Curator Output Contract")
                 .contains("## Curation Instructions")
-                .contains("1 crisp exchange")
+                .contains("2–4 rich multi-turn back-and-forth exchanges")
+                .contains("self-contained peer context")
+                .contains("reply_to_msg_id")
+                .contains("distinct conversations, topics, and time periods")
                 .contains("dedicated sticker & emoji pragmatics pass")
                 .contains("do NOT restate numeric percentages")
                 .contains("Toolpack: `personal`")
@@ -453,6 +463,9 @@ class StyleProfileCuratorServiceTest {
         assertThat(fallbackPrompt)
                 .contains("# Envoy Style Curator Output Contract")
                 .contains("## Curation Instructions")
+                .contains("2–4 rich multi-turn back-and-forth exchanges")
+                .contains("self-contained peer context")
+                .contains("distinct conversations, topics, and time periods")
                 .contains("do NOT restate numeric percentages");
 
         // Custom instructions override + custom toolpack with send_sticker and without send_reaction.
@@ -954,6 +967,149 @@ class StyleProfileCuratorServiceTest {
 
         wireMock.verify(1 + (iterations * 2), postRequestedFor(urlEqualTo("/v1/chat/completions")));
         assertThat(roCalls.get()).isEqualTo(1 + (iterations * 2));
+    }
+
+    @Test
+    void validateAndReconstructDropsDanglingQuoteRepliesWhenValidExcerptsExistAndPreservesValidQuoteReplies() {
+        StyleProfile raw = new StyleProfile(
+                35,
+                505L,
+                List.of("😂"),
+                List.of("🔥"),
+                new StyleMetrics(2.1, 14, 0.85, 0.05, 0.1, 0.0, 0.2),
+                List.of(
+                        new StyleCandidateSnippet(
+                                "s_peerless_quote",
+                                "quote_reply",
+                                List.of(
+                                        new StyleCandidateMessage(101L, "owner", 1_764_320_000L, "still thinking about that", 99L, null, null, List.of()))),
+                        new StyleCandidateSnippet(
+                                "s_out_of_excerpt_quote",
+                                "quote_reply",
+                                List.of(
+                                        new StyleCandidateMessage(201L, "peer", 1_764_320_100L, "wait what time?", null, null, null, List.of()),
+                                        new StyleCandidateMessage(202L, "owner", 1_764_320_110L, "oh that part lol", 150L, null, null, List.of()),
+                                        new StyleCandidateMessage(203L, "owner", 1_764_320_112L, "prob 8ish", null, null, null, List.of()))),
+                        new StyleCandidateSnippet(
+                                "s_valid_quote",
+                                "quote_reply",
+                                List.of(
+                                        new StyleCandidateMessage(301L, "peer", 1_764_320_200L, "bring snacks", null, null, null, List.of()),
+                                        new StyleCandidateMessage(302L, "owner", 1_764_320_210L, "already packed", 301L, null, null, List.of()))),
+                        new StyleCandidateSnippet(
+                                "s_multi_turn",
+                                "reply",
+                                List.of(
+                                        new StyleCandidateMessage(401L, "peer", 1_764_320_300L, "did it deploy?", null, null, null, List.of()),
+                                        new StyleCandidateMessage(402L, "owner", 1_764_320_310L, "yeah clean", null, null, null, List.of())))));
+
+        // Also verifies dangling quote_reply does not consume target_excerpts cap when cap == 2.
+        String llmJson = """
+                {
+                  "pragmatic_notes": ["uses quote replies for callbacks"],
+                  "excerpts": [
+                    { "snippet_id": "s_peerless_quote", "msg_ids": [101], "slot": "quote_reply", "why": "peerless", "preview": "x" },
+                    { "snippet_id": "s_out_of_excerpt_quote", "msg_ids": [201, 202, 203], "slot": "quote_reply", "why": "missing target", "preview": "x" },
+                    { "snippet_id": "s_valid_quote", "msg_ids": [301, 302], "slot": "quote_reply", "why": "valid quote", "preview": "x" },
+                    { "snippet_id": "s_multi_turn", "msg_ids": [401, 402], "slot": "multi_bubble_reply", "why": "reply", "preview": "x" }
+                  ]
+                }
+                """;
+
+        CuratedStyleProfile curated = StyleProfileCuratorService
+                .validateAndReconstruct(llmJson, raw, 2, Set.of("read_chat", "send_message"), JSON_MAPPER)
+                .orElseThrow();
+
+        assertThat(curated.excerpts())
+                .extracting(CuratedStyleExcerpt::snippetId)
+                .containsExactly("s_valid_quote", "s_multi_turn");
+        assertThat(curated.excerpts().getFirst().messages())
+                .extracting(StyleCandidateMessage::msgId)
+                .containsExactly(301L, 302L);
+    }
+
+    @Test
+    void validateAndReconstructFallsBackFailOpenWhenOnlyDanglingQuoteRepliesExist() {
+        StyleProfile raw = new StyleProfile(
+                15,
+                202L,
+                List.of(),
+                List.of(),
+                new StyleMetrics(1.4, 12, 0.5, 0.0, 0.2, 0.0, 0.1),
+                List.of(
+                        new StyleCandidateSnippet(
+                                "s_peerless_quote",
+                                "quote_reply",
+                                List.of(
+                                        new StyleCandidateMessage(101L, "owner", 1_764_320_000L, "btw forgot to mention", 88L, null, null, List.of()))),
+                        new StyleCandidateSnippet(
+                                "s_missing_target_quote",
+                                "quote_reply",
+                                List.of(
+                                        new StyleCandidateMessage(201L, "peer", 1_764_320_100L, "sounds good", null, null, null, List.of()),
+                                        new StyleCandidateMessage(202L, "owner", 1_764_320_110L, "yeah for sure", 150L, null, null, List.of())))));
+
+        String llmJson = """
+                {
+                  "pragmatic_notes": ["references earlier thread messages"],
+                  "excerpts": [
+                    { "snippet_id": "s_peerless_quote", "msg_ids": [101], "slot": "quote_reply", "why": "only available", "preview": "x" },
+                    { "snippet_id": "s_missing_target_quote", "msg_ids": [201, 202], "slot": "quote_reply", "why": "missing target", "preview": "x" }
+                  ]
+                }
+                """;
+
+        CuratedStyleProfile curated = StyleProfileCuratorService
+                .validateAndReconstruct(llmJson, raw, 8, Set.of("read_chat", "send_message"), JSON_MAPPER)
+                .orElseThrow();
+
+        assertThat(curated.excerpts())
+                .extracting(CuratedStyleExcerpt::snippetId)
+                .containsExactly("s_peerless_quote", "s_missing_target_quote");
+    }
+
+    @Test
+    void validateAndReconstructDoesNotLetDroppedDanglingQuoteReplyBlockSharedOwnerMsgId() {
+        StyleProfile raw = new StyleProfile(
+                20,
+                102L,
+                List.of(),
+                List.of(),
+                new StyleMetrics(1.8, 12, 0.7, 0.0, 0.1, 0.0, 0.1),
+                List.of(
+                        new StyleCandidateSnippet(
+                                "s_dangling",
+                                "quote_reply",
+                                List.of(
+                                        new StyleCandidateMessage(101L, "peer", 1_764_320_000L, "lol", null, null, null, List.of()),
+                                        new StyleCandidateMessage(102L, "owner", 1_764_320_010L, "fr", 99L, null, null, List.of()))),
+                        new StyleCandidateSnippet(
+                                "s_clean",
+                                "reply",
+                                List.of(
+                                        new StyleCandidateMessage(101L, "peer", 1_764_320_000L, "lol", null, null, null, List.of()),
+                                        new StyleCandidateMessage(102L, "owner", 1_764_320_010L, "fr", 99L, null, null, List.of())))));
+
+        String llmJson = """
+                {
+                  "pragmatic_notes": ["short agreements"],
+                  "excerpts": [
+                    { "snippet_id": "s_dangling", "msg_ids": [101, 102], "slot": "quote_reply", "why": "dangling", "preview": "x" },
+                    { "snippet_id": "s_clean", "msg_ids": [101, 102], "slot": "concise_or_reaction", "why": "clean", "preview": "x" }
+                  ]
+                }
+                """;
+
+        CuratedStyleProfile curated = StyleProfileCuratorService
+                .validateAndReconstruct(llmJson, raw, 8, Set.of("read_chat", "send_message"), JSON_MAPPER)
+                .orElseThrow();
+
+        assertThat(curated.excerpts())
+                .extracting(CuratedStyleExcerpt::snippetId)
+                .containsExactly("s_clean");
+        assertThat(curated.excerpts().getFirst().messages())
+                .extracting(StyleCandidateMessage::msgId)
+                .containsExactly(101L, 102L);
     }
 
     private static StyleProfile sampleRawProfile(int sampleTurns, long latestOwnerMsgId) {
