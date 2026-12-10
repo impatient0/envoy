@@ -46,7 +46,7 @@ export const DEFAULTS_SECTIONS: readonly SectionDef[] = [
     id: 'style_curator',
     label: 'Style Curator',
     description:
-      'Async LLM style curator model, multi-turn candidate depth, sticker & emoji pragmatics bounds, refresh cadence, and editable curation instructions.',
+      'Async LLM style curator model, multi-turn candidate depth, sticker, emoji & reaction pragmatics bounds, refresh cadence, and editable curation instructions.',
     match: (p) => p.startsWith('style_curator.'),
   },
   {

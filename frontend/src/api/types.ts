@@ -929,7 +929,7 @@ export interface StyleProfileUpdateRequest {
   pinned?: boolean;
 }
 
-/* ---------- Per-Chat Sticker & Emoji Pragmatics (ADR 0013 §3.4 / Slice E1d) ---------- */
+/* ---------- Per-Chat Sticker, Emoji & Reaction Pragmatics (ADR 0013 §3.4, ADR 0015 §3.4) ---------- */
 
 export interface PragmaticsStickerEntry {
   sticker_id: string;
@@ -949,12 +949,19 @@ export interface PragmaticsEmojiEntry {
   meaning_and_register: string;
 }
 
+export interface PragmaticsReactionEntry {
+  emoji: string;
+  owner_reaction_count: number;
+  when_to_use: string;
+}
+
 export interface ContactPragmaticsResponse {
   chat_id: number;
   available: boolean;
   status: StyleProfileStatus;
   stickers: PragmaticsStickerEntry[];
   emojis: PragmaticsEmojiEntry[];
+  reactions: PragmaticsReactionEntry[];
   source_sample_msgs: number;
   source_latest_msg_id?: number | null;
   curated_model?: string | null;
@@ -974,8 +981,14 @@ export interface PragmaticsEmojiHintUpdate {
   meaning_and_register: string;
 }
 
+export interface PragmaticsReactionHintUpdate {
+  emoji: string;
+  when_to_use: string;
+}
+
 export interface PragmaticsUpdateRequest {
   stickers?: PragmaticsStickerHintUpdate[];
   emojis?: PragmaticsEmojiHintUpdate[];
+  reactions?: PragmaticsReactionHintUpdate[];
   pinned?: boolean;
 }

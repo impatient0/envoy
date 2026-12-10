@@ -140,6 +140,8 @@ function slotBadgeTone(slot: string): BadgeTone {
       return 'ok';
     case 'owner_opener':
       return 'override';
+    case 'reaction':
+      return 'accent';
     default:
       return 'neutral';
   }
@@ -155,8 +157,15 @@ function formatBubbleTimestamp(epochSec: number | null | undefined): string {
   return formatShortTimestamp(new Date(epochSec * 1000).toISOString());
 }
 
-function countOwnerMessages(messages: readonly StyleCandidateMessage[]): number {
-  return messages.filter((m) => m.role.toLowerCase() === 'owner').length;
+function hasOwnerChosenReaction(msg: StyleCandidateMessage): boolean {
+  return (msg.reactions ?? []).some((r) => Boolean(r.chosen));
+}
+
+// Matches StyleProfileCuratorService.validateAndReconstructManualExcerpts (ADR 0015 §3.2).
+function hasValidExcerptAnchor(messages: readonly StyleCandidateMessage[]): boolean {
+  return messages.some(
+    (m) => m.role.toLowerCase() === 'owner' || hasOwnerChosenReaction(m),
+  );
 }
 
 function notesEqual(a: readonly string[], b: readonly string[]): boolean {
@@ -474,7 +483,7 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
       prev.map((ex, i) => {
         if (i !== excerptIndex) return ex;
         const remaining = ex.messages.filter((m) => m.msg_id !== msgId);
-        if (countOwnerMessages(remaining) < 1) {
+        if (!hasValidExcerptAnchor(remaining)) {
           return ex;
         }
         return { ...ex, messages: remaining };
@@ -872,11 +881,10 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
                 </Badge>
               </span>
             }
-            description="Individual bubble text stays 100% verbatim from tg-cadence. You can reorder excerpts, remove whole excerpts, or trim noisy bubbles (≥ 1 owner bubble per excerpt; ≥ 1 excerpt overall)."
+            description="Individual bubble text stays 100% verbatim from tg-cadence. You can reorder excerpts, remove whole excerpts, or trim noisy bubbles (≥ 1 owner bubble or chosen reaction per excerpt; ≥ 1 excerpt overall)."
           />
           <CardBody className="space-y-3">
             {draftExcerpts.map((excerpt, exIdx) => {
-              const ownerCount = countOwnerMessages(excerpt.messages);
               const origExcerpt = origExcerptById.get(excerpt.snippet_id);
               const trimmedCount = origExcerpt
                 ? Math.max(0, origExcerpt.messages.length - excerpt.messages.length)
@@ -969,7 +977,9 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
                   <div className="p-3 space-y-2">
                     {excerpt.messages.map((msg) => {
                       const isOwner = msg.role.toLowerCase() === 'owner';
-                      const cannotTrim = isOwner && ownerCount <= 1;
+                      const cannotTrim = !hasValidExcerptAnchor(
+                        excerpt.messages.filter((m) => m.msg_id !== msg.msg_id),
+                      );
                       const ts = formatBubbleTimestamp(msg.timestamp);
                       const reactions = msg.reactions ?? [];
 
@@ -1055,7 +1065,7 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
                             aria-label={`Trim bubble #${msg.msg_id}`}
                             title={
                               cannotTrim
-                                ? 'Each excerpt must retain at least 1 owner bubble'
+                                ? 'Each excerpt must retain at least 1 owner bubble or chosen reaction'
                                 : 'Trim this bubble from the excerpt'
                             }
                             onClick={() => trimBubble(exIdx, msg.msg_id)}
@@ -1074,7 +1084,7 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
         </Card>
       ) : null}
 
-      {/* Decoupled Per-Chat Sticker & Emoji Pragmatics (ADR 0013 §3.4 / Slice E1d) */}
+      {/* Decoupled Per-Chat Sticker, Emoji & Reaction Pragmatics (ADR 0013 §3.4; ADR 0015 §3.4) */}
       <PragmaticsSection chatId={chatId} />
 
       <StickySaveBar
@@ -1157,6 +1167,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'danger'; message: string } | null>(null);
   const [emojiDrafts, setEmojiDrafts] = useState<Record<string, string>>({});
+  const [reactionDrafts, setReactionDrafts] = useState<Record<string, string>>({});
   const [stickerWhenDrafts, setStickerWhenDrafts] = useState<Record<string, string>>({});
   const [stickerToneDrafts, setStickerToneDrafts] = useState<Record<string, string>>({});
   const [savingHints, setSavingHints] = useState(false);
@@ -1173,6 +1184,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
 
   const clearHintDrafts = useCallback(() => {
     setEmojiDrafts({});
+    setReactionDrafts({});
     setStickerWhenDrafts({});
     setStickerToneDrafts({});
     setSaveHintsError(null);
@@ -1197,7 +1209,9 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
         return resp;
       } catch (err) {
         setError(
-          err instanceof AdminApiError ? err.message : 'Failed to load sticker & emoji pragmatics',
+          err instanceof AdminApiError
+            ? err.message
+            : 'Failed to load sticker, emoji & reaction pragmatics',
         );
         return null;
       } finally {
@@ -1234,6 +1248,20 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
     return updates;
   }, [pragmatics, emojiDrafts]);
 
+  const dirtyReactionUpdates = useMemo(() => {
+    if (!pragmatics) return [];
+    const updates: { emoji: string; when_to_use: string }[] = [];
+    for (const entry of pragmatics.reactions ?? []) {
+      if (entry.emoji in reactionDrafts) {
+        const next = reactionDrafts[entry.emoji];
+        if (next.trim() !== entry.when_to_use.trim()) {
+          updates.push({ emoji: entry.emoji, when_to_use: next });
+        }
+      }
+    }
+    return updates;
+  }, [pragmatics, reactionDrafts]);
+
   const dirtyStickerUpdates = useMemo(() => {
     if (!pragmatics) return [];
     const updates: { sticker_id: string; when_to_use?: string; tone?: string }[] = [];
@@ -1256,7 +1284,8 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
     return updates;
   }, [pragmatics, stickerWhenDrafts, stickerToneDrafts]);
 
-  const dirtyHintCount = dirtyEmojiUpdates.length + dirtyStickerUpdates.length;
+  const dirtyHintCount =
+    dirtyEmojiUpdates.length + dirtyReactionUpdates.length + dirtyStickerUpdates.length;
   hasDirtyHintsRef.current = dirtyHintCount > 0;
 
   const { timedOut: pollTimedOut, reset: resetPolling } = useRefreshPolling({
@@ -1280,6 +1309,12 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
         return;
       }
     }
+    for (const upd of dirtyReactionUpdates) {
+      if (!upd.when_to_use.trim()) {
+        setSaveHintsError(`Usage hint for reaction ${upd.emoji} cannot be empty.`);
+        return;
+      }
+    }
     for (const upd of dirtyStickerUpdates) {
       if (upd.when_to_use !== undefined && !upd.when_to_use.trim()) {
         setSaveHintsError(`Usage hint for sticker ${upd.sticker_id} cannot be empty.`);
@@ -1292,6 +1327,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
       const updated = await adminApi.updateContactPragmatics(chatId, {
         ...(dirtyStickerUpdates.length > 0 ? { stickers: dirtyStickerUpdates } : {}),
         ...(dirtyEmojiUpdates.length > 0 ? { emojis: dirtyEmojiUpdates } : {}),
+        ...(dirtyReactionUpdates.length > 0 ? { reactions: dirtyReactionUpdates } : {}),
       });
       setPragmatics(updated);
       clearHintDrafts();
@@ -1320,8 +1356,8 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
       setFeedback({
         tone: 'ok',
         message: nextPinned
-          ? 'Pinned sticker & emoji pragmatics — automatic background refreshes are suppressed.'
-          : 'Unpinned sticker & emoji pragmatics — automatic background refreshes re-enabled.',
+          ? 'Pinned sticker, emoji & reaction pragmatics — automatic background refreshes are suppressed.'
+          : 'Unpinned sticker, emoji & reaction pragmatics — automatic background refreshes re-enabled.',
       });
     } catch (err) {
       setFeedback({
@@ -1345,7 +1381,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
       setFeedback({
         tone: 'ok',
         message:
-          'Queued manual sticker & emoji pragmatics refresh — status will update automatically when complete.',
+          'Queued manual sticker, emoji & reaction pragmatics refresh — status will update automatically when complete.',
       });
     } catch (err) {
       setFeedback({
@@ -1399,7 +1435,8 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
       clearHintDrafts();
       setFeedback({
         tone: 'ok',
-        message: 'Reset sticker & emoji pragmatics, cleared pin, and evicted active session cache.',
+        message:
+          'Reset sticker, emoji & reaction pragmatics, cleared pin, and evicted active session cache.',
       });
     } catch (err) {
       setConfirmReset(false);
@@ -1415,15 +1452,19 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
   const isRefreshing = pragmatics?.status === 'refreshing';
   const stickers = pragmatics?.stickers ?? [];
   const emojis = pragmatics?.emojis ?? [];
+  const reactions = pragmatics?.reactions ?? [];
   const enabledStickerCount = stickers.filter((s) => !s.disabled).length;
 
   return (
-    <section data-testid="pragmatics-section" aria-label="Sticker and Emoji Pragmatics">
+    <section
+      data-testid="pragmatics-section"
+      aria-label="Sticker, Emoji and Reaction Pragmatics"
+    >
       <Card>
         <CardHeader
           title={
             <span className="flex flex-wrap items-center gap-2">
-              <span>Sticker &amp; Emoji Pragmatics</span>
+              <span>Sticker, Emoji &amp; Reaction Pragmatics</span>
               {pragmatics ? (
                 <Badge tone={statusBadgeTone(pragmatics.status)} mono>
                   {pragmatics.status}
@@ -1439,7 +1480,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
               ) : null}
             </span>
           }
-          description="Decoupled per-chat sticker library and emoji register notes rendered in Block 2. Sticker toggles take effect immediately and evict active session cache."
+          description="Decoupled per-chat sticker library, inline emoji register notes, and owner reaction triggers rendered in Block 2. Sticker toggles take effect immediately and evict active session cache."
           actions={
             pragmatics ? (
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1503,7 +1544,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
         <CardBody>
           {loading ? (
             <div className="py-4 text-center text-xs text-[var(--ink-muted)]">
-              Loading sticker &amp; emoji pragmatics…
+              Loading sticker, emoji &amp; reaction pragmatics…
             </div>
           ) : error || !pragmatics ? (
             <Banner
@@ -1514,7 +1555,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                 </Button>
               }
             >
-              {error ?? 'Failed to load sticker & emoji pragmatics.'}
+              {error ?? 'Failed to load sticker, emoji & reaction pragmatics.'}
             </Banner>
           ) : (
             <div>
@@ -1528,8 +1569,8 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
               {isRefreshing ? (
                 <Banner tone="info">
                   {pollTimedOut
-                    ? 'Sticker & emoji pragmatics curation is still running in the background. Auto-polling stopped after 180s — click Refresh or reload later to check status.'
-                    : 'Sticker & emoji pragmatics curation is running in the background. This section polls automatically and updates when complete.'}
+                    ? 'Sticker, emoji & reaction pragmatics curation is still running in the background. Auto-polling stopped after 180s — click Refresh or reload later to check status.'
+                    : 'Sticker, emoji & reaction pragmatics curation is running in the background. This section polls automatically and updates when complete.'}
                 </Banner>
               ) : null}
 
@@ -1550,7 +1591,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                   </span>
                 </div>
                 <div>
-                  <span className="text-[var(--ink-muted)]">Sampled sticker msgs: </span>
+                  <span className="text-[var(--ink-muted)]">Sampled msgs: </span>
                   <span className="font-mono font-semibold text-[var(--ink-primary)]">
                     {pragmatics.source_sample_msgs}
                   </span>
@@ -1584,8 +1625,8 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
               {!pragmatics.available && !isRefreshing ? (
                 <div className="rounded-[var(--radius-ctrl)] border border-dashed border-[var(--border-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
                   {pragmatics.status === 'ready'
-                    ? 'No recurring owner stickers or emojis were found for this contact in the lookback window.'
-                    : 'No sticker or emoji pragmatics curated yet. Click Refresh to curate now (requires defaults.style_curator.pragmatics_enabled and a configured curator model).'}
+                    ? 'No recurring owner stickers, emojis, or reactions were found for this contact in the lookback window.'
+                    : 'No sticker, emoji, or reaction pragmatics curated yet. Click Refresh to curate now (requires defaults.style_curator.pragmatics_enabled and a configured curator model).'}
                 </div>
               ) : null}
 
@@ -1622,6 +1663,53 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                               aria-label={`Emoji ${entry.emoji} usage hint`}
                               onChange={(e) => {
                                 setEmojiDrafts((prev) => ({
+                                  ...prev,
+                                  [entry.emoji]: e.target.value,
+                                }));
+                                setSaveHintsError(null);
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              {reactions.length > 0 ? (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-xs font-semibold text-[var(--ink-primary)]">
+                      Reaction Pragmatics
+                    </h4>
+                    <Badge tone="neutral" mono>
+                      {reactions.length}
+                    </Badge>
+                  </div>
+                  <div className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-ctrl)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)]">
+                    {reactions.map((entry) => {
+                      const draftValue =
+                        entry.emoji in reactionDrafts
+                          ? reactionDrafts[entry.emoji]
+                          : entry.when_to_use;
+                      return (
+                        <div
+                          key={entry.emoji}
+                          data-testid={`pragmatics-reaction-${entry.emoji}`}
+                          className="flex items-center gap-2.5 px-3 py-2 text-xs"
+                        >
+                          <span className="text-base leading-none shrink-0">{entry.emoji}</span>
+                          <Badge tone="neutral" mono>
+                            ×{entry.owner_reaction_count}
+                          </Badge>
+                          <div className="flex-1 min-w-0">
+                            <TextInput
+                              value={draftValue}
+                              disabled={savingHints || refreshBusy || resetBusy}
+                              aria-label={`Reaction ${entry.emoji} usage hint`}
+                              onChange={(e) => {
+                                setReactionDrafts((prev) => ({
                                   ...prev,
                                   [entry.emoji]: e.target.value,
                                 }));
@@ -1835,7 +1923,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
       <ConfirmDialog
         open={confirmPinnedRefresh}
         title="Overwrite pinned pragmatics profile?"
-        description="This contact's sticker & emoji pragmatics profile is currently pinned. Running a manual refresh will replace the curated entries (preserving per-sticker disabled flags and keeping pinned set) and evict any active session cache."
+        description="This contact's sticker, emoji & reaction pragmatics profile is currently pinned. Running a manual refresh will replace the curated entries (preserving per-sticker disabled flags and keeping pinned set) and evict any active session cache."
         confirmLabel="Refresh & Overwrite"
         loading={refreshBusy}
         onCancel={() => setConfirmPinnedRefresh(false)}
@@ -1844,8 +1932,8 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
 
       <ConfirmDialog
         open={confirmReset}
-        title="Reset sticker & emoji pragmatics?"
-        description="Deletes the persisted sticker & emoji pragmatics profile and clears its pin for this contact, evicting any active session cache so the next cold wake can re-curate fresh."
+        title="Reset sticker, emoji & reaction pragmatics?"
+        description="Deletes the persisted sticker, emoji & reaction pragmatics profile and clears its pin for this contact, evicting any active session cache so the next cold wake can re-curate fresh."
         confirmLabel="Reset Pragmatics"
         loading={resetBusy}
         onCancel={() => setConfirmReset(false)}

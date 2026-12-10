@@ -530,8 +530,8 @@ cur.executemany(
 )
 cur.execute(
     """INSERT OR REPLACE INTO chat_pragmatics_profiles
-       (chat_id, stickers_json, emojis_json, status, source_sample_msgs, source_latest_msg_id, curated_model, curated_at, pinned, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+       (chat_id, stickers_json, emojis_json, reactions_json, status, source_sample_msgs, source_latest_msg_id, curated_model, curated_at, pinned, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
     (
         100042,
         json.dumps([
@@ -576,6 +576,18 @@ cur.execute(
                 "emoji": "🔥",
                 "owner_send_count": 9,
                 "meaning_and_register": "genuine hype for food spots, playlists, or weekend plans",
+            },
+        ]),
+        json.dumps([
+            {
+                "emoji": "🔥",
+                "owner_reaction_count": 12,
+                "when_to_use": "genuine hype on food spots, playlists, or weekend plans",
+            },
+            {
+                "emoji": "👍",
+                "owner_reaction_count": 8,
+                "when_to_use": "brisk logistics acknowledgment when no reply bubble is needed",
             },
         ]),
         "ready",
