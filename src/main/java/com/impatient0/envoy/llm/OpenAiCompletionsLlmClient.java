@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import tools.jackson.core.JacksonException;
@@ -27,6 +28,7 @@ import tools.jackson.databind.json.JsonMapper;
 public final class OpenAiCompletionsLlmClient implements LlmClient {
 
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+    static final String SYNTHETIC_THOUGHT_SIGNATURE_SENTINEL = "skip_thought_signature_validator";
 
     private final HttpClient httpClient;
     private final JsonMapper jsonMapper;
@@ -185,8 +187,9 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
             }
         }
 
+        boolean geminiTargetModel = isGeminiTargetModel(route.targetModel());
         for (LlmMessage msg : request.messages()) {
-            appendWireMessages(wireMessages, msg, useCacheControl, cacheControl, preset);
+            appendWireMessages(wireMessages, msg, useCacheControl, cacheControl, preset, geminiTargetModel);
         }
         body.put("messages", wireMessages);
         return body;
@@ -197,7 +200,8 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
             LlmMessage msg,
             boolean useCacheControl,
             Map<String, Object> cacheControl,
-            LlmPreset preset) {
+            LlmPreset preset,
+            boolean geminiTargetModel) {
         switch (msg.role()) {
             case USER -> {
                 Map<String, Object> userMsg = new LinkedHashMap<>();
@@ -265,9 +269,14 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
                         tc.put("id", tu.id());
                         tc.put("type", "function");
                         tc.put("function", fn);
-                        if (tu.thoughtSignature() != null && !tu.thoughtSignature().isBlank()) {
+                        // ADR 0014 §2: scope Gemini's validator bypass strictly to synthetic null-signature calls on Gemini routes.
+                        String effectiveThoughtSignature = tu.thoughtSignature();
+                        if (effectiveThoughtSignature == null && tu.synthetic() && geminiTargetModel) {
+                            effectiveThoughtSignature = SYNTHETIC_THOUGHT_SIGNATURE_SENTINEL;
+                        }
+                        if (effectiveThoughtSignature != null) {
                             Map<String, Object> googleExtra = new LinkedHashMap<>();
-                            googleExtra.put("thought_signature", tu.thoughtSignature());
+                            googleExtra.put("thought_signature", effectiveThoughtSignature);
                             Map<String, Object> extraContent = new LinkedHashMap<>();
                             extraContent.put("google", googleExtra);
                             tc.put("extra_content", extraContent);
@@ -432,6 +441,14 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
                 usage.costRub(),
                 usage.cost(),
                 reasoningTokens);
+    }
+
+    static boolean isGeminiTargetModel(String targetModel) {
+        if (targetModel == null) {
+            return false;
+        }
+        String normalized = targetModel.trim().toLowerCase(Locale.ROOT);
+        return normalized.startsWith("gemini-") || normalized.startsWith("google/gemini-");
     }
 
     private static Map<String, Object> cacheControlObject(CacheTtl ttl) {

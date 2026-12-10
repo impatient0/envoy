@@ -1345,6 +1345,113 @@ class LlmWireAdaptersWireMockTest {
                 });
     }
 
+    @Test
+    void openAiClientEmitsSyntheticThoughtSignatureOnlyOnGeminiRoutesAndNeverLeaksToOtherProviders()
+            throws Exception {
+        String okBody = """
+                {
+                  "id": "gen-ok",
+                  "model": "test",
+                  "choices": [{
+                    "message": { "role": "assistant", "content": "ok" },
+                    "finish_reason": "stop"
+                  }],
+                  "usage": { "prompt_tokens": 50, "completion_tokens": 5 }
+                }
+                """;
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json").withBody(okBody)));
+        wireMock.stubFor(post(urlEqualTo("/moonshot/v1/chat/completions"))
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json").withBody(okBody)));
+
+        List<LlmMessage> historyWithSyntheticAndRealCalls = List.of(
+                LlmMessage.userText("Turn 0"),
+                new LlmMessage(
+                        LlmMessage.Role.ASSISTANT,
+                        List.of(
+                                new LlmContentPart.ToolUsePart(
+                                        "c_synth", "send_message", Map.of("text", List.of("hi")), null, true),
+                                new LlmContentPart.ToolUsePart(
+                                        "c_prod_nosig", "noop", Map.of(), null, false),
+                                new LlmContentPart.ToolUsePart(
+                                        "c_real_sig", "noop", Map.of(), "sig_real_abc", false)),
+                        false,
+                        null),
+                new LlmMessage(
+                        LlmMessage.Role.TOOL_RESULT,
+                        List.of(
+                                new LlmContentPart.ToolResultPart("c_synth", "send_message", "{\"status\":\"queued\"}", false),
+                                new LlmContentPart.ToolResultPart("c_prod_nosig", "noop", "{\"status\":\"ok\"}", false),
+                                new LlmContentPart.ToolResultPart("c_real_sig", "noop", "{\"status\":\"ok\"}", false)),
+                        false,
+                        null),
+                LlmMessage.userText("Turn 1"));
+
+        // 1. OpenRouter Google/Gemini-* (case-insensitive) -> emits sentinel ONLY for synthetic && null signature
+        router.complete(new LlmRequest(
+                42L, "tg-chat-42", "openrouter:Google/Gemini-4-Hydrogen",
+                CacheTtl.FIVE_MINUTES, ReasoningEffort.LOW, sampleTools(),
+                List.of(new PromptBlock("Rules", true)), historyWithSyntheticAndRealCalls, 256));
+
+        // 2. OpenRouter bare gemini-* target model -> emits sentinel ONLY for synthetic && null signature
+        router.complete(new LlmRequest(
+                42L, "tg-chat-42", "openrouter:gemini-3-flash",
+                CacheTtl.FIVE_MINUTES, ReasoningEffort.LOW, sampleTools(),
+                List.of(new PromptBlock("Rules", true)), historyWithSyntheticAndRealCalls, 256));
+
+        // 3. OpenRouter non-Gemini routes (MiniMax M4, Claude 5.5, Moonshot) -> NEVER emit extra_content.google on synthetic calls
+        for (String nonGeminiModel : List.of(
+                "openrouter:minimax/minimax-m4",
+                "openrouter:anthropic/claude-sonnet-5.5",
+                "moonshotai/kimi-k3.1-pro",
+                "moonshot:kimi-k3.1-pro")) {
+            router.complete(new LlmRequest(
+                    42L, "tg-chat-42", nonGeminiModel,
+                    CacheTtl.FIVE_MINUTES, ReasoningEffort.LOW, sampleTools(),
+                    List.of(new PromptBlock("Rules", true)),
+                    List.of(
+                            LlmMessage.userText("Turn 0"),
+                            new LlmMessage(
+                                    LlmMessage.Role.ASSISTANT,
+                                    List.of(new LlmContentPart.ToolUsePart(
+                                            "c_synth", "send_message", Map.of("text", List.of("hi")), null, true)),
+                                    false,
+                                    null),
+                            new LlmMessage(
+                                    LlmMessage.Role.TOOL_RESULT,
+                                    List.of(new LlmContentPart.ToolResultPart(
+                                            "c_synth", "send_message", "{\"status\":\"queued\"}", false)),
+                                    false,
+                                    null),
+                            LlmMessage.userText("Turn 1")),
+                    256));
+        }
+
+        var events = wireMock.getAllServeEvents();
+        assertThat(events).hasSize(6);
+
+        // ServeEvents are returned newest-first by WireMock
+        JsonNode geminiSlashReq = JSON_MAPPER.readTree(events.get(5).getRequest().getBodyAsString());
+        JsonNode geminiSlashCalls = geminiSlashReq.path("messages").get(2).path("tool_calls");
+        assertThat(geminiSlashCalls.get(0).path("extra_content").path("google").path("thought_signature").asString())
+                .isEqualTo("skip_thought_signature_validator");
+        assertThat(geminiSlashCalls.get(1).has("extra_content")).isFalse();
+        assertThat(geminiSlashCalls.get(2).path("extra_content").path("google").path("thought_signature").asString())
+                .isEqualTo("sig_real_abc");
+
+        JsonNode geminiBareReq = JSON_MAPPER.readTree(events.get(4).getRequest().getBodyAsString());
+        JsonNode geminiBareCalls = geminiBareReq.path("messages").get(2).path("tool_calls");
+        assertThat(geminiBareCalls.get(0).path("extra_content").path("google").path("thought_signature").asString())
+                .isEqualTo("skip_thought_signature_validator");
+        assertThat(geminiBareCalls.get(1).has("extra_content")).isFalse();
+
+        for (int i = 0; i <= 3; i++) {
+            String nonGeminiRaw = events.get(i).getRequest().getBodyAsString();
+            assertThat(nonGeminiRaw).doesNotContain("extra_content");
+            assertThat(nonGeminiRaw).doesNotContain("thought_signature");
+        }
+    }
+
     private static LlmRequest withRequestTimeout(LlmRequest base, Duration timeout) {
         return new LlmRequest(
                 base.chatId(),

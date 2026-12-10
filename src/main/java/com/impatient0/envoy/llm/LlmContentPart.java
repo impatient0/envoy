@@ -46,7 +46,12 @@ public sealed interface LlmContentPart
         }
     }
 
-    record ToolUsePart(String id, String name, Map<String, Object> input, String thoughtSignature)
+    record ToolUsePart(
+            String id,
+            String name,
+            Map<String, Object> input,
+            String thoughtSignature,
+            boolean synthetic)
             implements LlmContentPart {
         public ToolUsePart {
             Objects.requireNonNull(id, "id must not be null");
@@ -56,7 +61,11 @@ public sealed interface LlmContentPart
         }
 
         public ToolUsePart(String id, String name, Map<String, Object> input) {
-            this(id, name, input, null);
+            this(id, name, input, null, false);
+        }
+
+        public ToolUsePart(String id, String name, Map<String, Object> input, String thoughtSignature) {
+            this(id, name, input, thoughtSignature, false);
         }
     }
 
