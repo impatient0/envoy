@@ -128,6 +128,50 @@ public final class LastPromptSnapshotStore {
             String terminalAction,
             LlmUsage usage,
             JsonMapper jsonMapper) {
+        return capture(
+                chatId,
+                assembledAt,
+                sessionKey,
+                policy,
+                toolDefs,
+                block1Text,
+                block1Spans,
+                block2Text,
+                block2Spans,
+                block3History,
+                block4Suffix,
+                originSources,
+                fieldOrigins,
+                toolRounds,
+                terminalAction,
+                null,
+                usage,
+                jsonMapper);
+    }
+
+    /**
+     * Captures a sanitized final-round snapshot with parallel turn-time origin-trace metadata and
+     * ordered executed actions (ADR 0007 §7, ADR 0016 §4).
+     */
+    public static LastPromptSnapshot capture(
+            long chatId,
+            Instant assembledAt,
+            String sessionKey,
+            ResolvedPolicy policy,
+            List<LlmToolDefinition> toolDefs,
+            String block1Text,
+            List<TextSpan> block1Spans,
+            String block2Text,
+            List<TextSpan> block2Spans,
+            List<LlmMessage> block3History,
+            String block4Suffix,
+            List<OriginSource> originSources,
+            Map<String, String> fieldOrigins,
+            int toolRounds,
+            String terminalAction,
+            List<String> executedActions,
+            LlmUsage usage,
+            JsonMapper jsonMapper) {
         Objects.requireNonNull(assembledAt, "assembledAt must not be null");
         Objects.requireNonNull(policy, "policy must not be null");
 
@@ -210,6 +254,11 @@ public final class LastPromptSnapshotStore {
         List<OriginSource> safeSources = (originSources == null || originSources.isEmpty()) ? null : List.copyOf(originSources);
         Map<String, String> safeFieldOrigins = (fieldOrigins == null || fieldOrigins.isEmpty()) ? null : Map.copyOf(fieldOrigins);
 
+        String safeTerminalAction = (terminalAction == null || terminalAction.isBlank()) ? "noop" : terminalAction;
+        List<String> safeExecutedActions = (executedActions == null || executedActions.isEmpty())
+                ? List.of(safeTerminalAction)
+                : List.copyOf(executedActions);
+
         return new LastPromptSnapshot(
                 chatId,
                 assembledAt,
@@ -221,7 +270,8 @@ public final class LastPromptSnapshotStore {
                 policy.reasoningEffort().yamlValue(),
                 toolNames,
                 Math.max(1, toolRounds),
-                terminalAction == null ? "noop" : terminalAction,
+                safeTerminalAction,
+                safeExecutedActions,
                 usageSummary,
                 new TextBlock(safeBlock1, block1Tokens, true, safeBlock1Spans),
                 new TextBlock(safeBlock2, block2Tokens, true, safeBlock2Spans),
@@ -278,6 +328,7 @@ public final class LastPromptSnapshotStore {
             @JsonProperty("tool_names") List<String> toolNames,
             @JsonProperty("tool_rounds") int toolRounds,
             @JsonProperty("terminal_action") String terminalAction,
+            @JsonProperty("executed_actions") List<String> executedActions,
             @JsonProperty("usage") UsageSummary usage,
             @JsonProperty("block1") TextBlock block1,
             @JsonProperty("block2") TextBlock block2,
@@ -288,7 +339,12 @@ public final class LastPromptSnapshotStore {
             @JsonProperty("field_origins") Map<String, String> fieldOrigins) {
 
         public LastPromptSnapshot {
+            String safeTerminal = (terminalAction == null || terminalAction.isBlank()) ? "noop" : terminalAction;
             toolNames = toolNames == null ? List.of() : List.copyOf(toolNames);
+            // ADR 0016 §4: Preserve ordered executed_actions with legacy [terminal_action] fallback.
+            executedActions = (executedActions == null || executedActions.isEmpty())
+                    ? List.of(safeTerminal)
+                    : List.copyOf(executedActions);
             sources = sources == null ? null : List.copyOf(sources);
             fieldOrigins = fieldOrigins == null ? null : Map.copyOf(fieldOrigins);
         }

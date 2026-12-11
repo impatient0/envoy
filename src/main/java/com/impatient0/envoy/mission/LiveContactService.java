@@ -478,7 +478,7 @@ public class LiveContactService {
         List<TurnDecisionSummary> recentDecisions = turnTelemetryRepository
                 .findRecentByChatId(chatId, RECENT_DECISIONS_LIMIT)
                 .stream()
-                .map(LiveContactService::toTurnDecisionSummary)
+                .map(this::toTurnDecisionSummary)
                 .toList();
 
         FocusPacingEngine.FocusSnapshot focus = connector.reachable()
@@ -1226,7 +1226,8 @@ public class LiveContactService {
                 d.createdAt());
     }
 
-    private static TurnDecisionSummary toTurnDecisionSummary(TurnTelemetry t) {
+    private TurnDecisionSummary toTurnDecisionSummary(TurnTelemetry t) {
+        List<String> executedActions = parseExecutedActions(t.executedActionsJson(), t.terminalAction());
         return new TurnDecisionSummary(
                 t.id(),
                 t.sessionKey(),
@@ -1234,6 +1235,7 @@ public class LiveContactService {
                 t.model(),
                 t.cacheTtl(),
                 t.terminalAction(),
+                executedActions,
                 t.inputTokens(),
                 t.outputTokens(),
                 t.cacheCreationInputTokens(),
@@ -1249,6 +1251,27 @@ public class LiveContactService {
                 t.pacingPatience(),
                 t.pacingLlmClassified(),
                 t.createdAt());
+    }
+
+    private List<String> parseExecutedActions(String executedActionsJson, String terminalAction) {
+        // ADR 0016 §4: Legacy V1-V10 rows (null executed_actions_json) fall back to [terminal_action].
+        if (executedActionsJson != null && !executedActionsJson.isBlank()) {
+            try {
+                List<String> parsed = jsonMapper.readValue(executedActionsJson, STRING_LIST_TYPE);
+                if (parsed != null && !parsed.isEmpty()) {
+                    List<String> nonBlank = parsed.stream()
+                            .filter(s -> s != null && !s.isBlank())
+                            .map(String::strip)
+                            .toList();
+                    if (!nonBlank.isEmpty()) {
+                        return nonBlank;
+                    }
+                }
+            } catch (JacksonException ex) {
+                log.debug("Malformed executed_actions_json on turn_telemetry, falling back to terminal_action", ex);
+            }
+        }
+        return (terminalAction == null || terminalAction.isBlank()) ? List.of() : List.of(terminalAction);
     }
 
     private static LiveChatMessage toLiveChatMessage(MessageRecord msg, MediaArtifact artifact) {
@@ -2148,6 +2171,7 @@ public class LiveContactService {
             @JsonProperty("model") String model,
             @JsonProperty("cache_ttl") String cacheTtl,
             @JsonProperty("terminal_action") String terminalAction,
+            @JsonProperty("executed_actions") List<String> executedActions,
             @JsonProperty("input_tokens") int inputTokens,
             @JsonProperty("output_tokens") int outputTokens,
             @JsonProperty("cache_creation_input_tokens") int cacheCreationInputTokens,
@@ -2162,7 +2186,61 @@ public class LiveContactService {
             @JsonProperty("pacing_dwell") String pacingDwell,
             @JsonProperty("pacing_patience") Double pacingPatience,
             @JsonProperty("pacing_llm_classified") Boolean pacingLlmClassified,
-            @JsonProperty("created_at") Instant createdAt) {}
+            @JsonProperty("created_at") Instant createdAt) {
+
+        public TurnDecisionSummary {
+            executedActions = (executedActions == null || executedActions.isEmpty())
+                    ? (terminalAction == null || terminalAction.isBlank() ? List.of() : List.of(terminalAction))
+                    : List.copyOf(executedActions);
+        }
+
+        public TurnDecisionSummary(
+                Long id,
+                String sessionKey,
+                String policyProfile,
+                String model,
+                String cacheTtl,
+                String terminalAction,
+                int inputTokens,
+                int outputTokens,
+                int cacheCreationInputTokens,
+                int cacheReadInputTokens,
+                int reasoningTokens,
+                int toolRounds,
+                Double costUsd,
+                Double costRub,
+                long latencyMs,
+                Double focusAfter,
+                Double holdInChatSec,
+                String pacingDwell,
+                Double pacingPatience,
+                Boolean pacingLlmClassified,
+                Instant createdAt) {
+            this(
+                    id,
+                    sessionKey,
+                    policyProfile,
+                    model,
+                    cacheTtl,
+                    terminalAction,
+                    null,
+                    inputTokens,
+                    outputTokens,
+                    cacheCreationInputTokens,
+                    cacheReadInputTokens,
+                    reasoningTokens,
+                    toolRounds,
+                    costUsd,
+                    costRub,
+                    latencyMs,
+                    focusAfter,
+                    holdInChatSec,
+                    pacingDwell,
+                    pacingPatience,
+                    pacingLlmClassified,
+                    createdAt);
+        }
+    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ContactMessagesPage(

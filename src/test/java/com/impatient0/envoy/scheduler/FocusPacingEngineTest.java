@@ -345,4 +345,29 @@ class FocusPacingEngineTest {
         // Internal state must remain unmutated at 0.05
         assertThat(engine.currentFocus(friend, 10L, t1)).isCloseTo(0.05, within(1e-9));
     }
+
+    @Test
+    void recordsCumulativeSaturatingBatchBoostsAcrossSendMessageStickerAndAck() {
+        FocusPacingEngine engine = new FocusPacingEngine(catalog, () -> 0.5);
+        Instant t0 = Instant.parse("2026-12-01T12:00:00Z");
+        PolicyCatalog.Defaults.Focus cfg = catalog.defaults().focus();
+
+        double expectedStickerBoost = Math.min(1.0, Math.max(0.0, cfg.ackBoost() * 1.5));
+        assertThat(FocusPacingEngine.stickerBoost(cfg)).isCloseTo(expectedStickerBoost, within(1e-12));
+
+        // Seed initial focus = 0.20 via send_message(dwellBoost=0.20)
+        engine.recordOutboundSend(55L, 0.20, t0);
+        // Batch: 1 send_message (dwell=0.30) + 1 send_sticker + 2 acks (send_reaction + mark_as_read)
+        double afterBatch = engine.recordOutboundBatch(55L, true, 0.30, 1, 2, t0);
+        double expected = 1.0 - (1.0 - 0.20)
+                * (1.0 - 0.30)
+                * (1.0 - expectedStickerBoost)
+                * Math.pow(1.0 - cfg.ackBoost(), 2);
+        assertThat(afterBatch).isCloseTo(expected, within(1e-9));
+
+        // Batch without send_message (1 sticker + 1 reaction) ignores dwellBoost
+        double afterStickerReaction = engine.recordOutboundBatch(56L, false, 0.90, 1, 1, t0);
+        double expectedNoSend = 1.0 - (1.0 - expectedStickerBoost) * (1.0 - cfg.ackBoost());
+        assertThat(afterStickerReaction).isCloseTo(expectedNoSend, within(1e-9));
+    }
 }

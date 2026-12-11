@@ -274,6 +274,7 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.connector.active_outbound_job.job_id").value("job-9"))
                 .andExpect(jsonPath("$.connector.last_aborted_draft.job_id").value("job-8"))
                 .andExpect(jsonPath("$.recent_decisions[0].terminal_action").value("send_message"))
+                .andExpect(jsonPath("$.recent_decisions[0].executed_actions[0]").value("send_message"))
                 .andExpect(jsonPath("$.last_interruption").value("Preempted by newer peer message"))
                 .andExpect(jsonPath("$.recent_events[0].kind").value("interruption"))
                 .andExpect(jsonPath("$.recent_events[0].code").value("peer_preempted"));

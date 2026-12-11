@@ -208,6 +208,79 @@ public class FocusPacingEngine {
     }
 
     /**
+     * Applies cumulative saturating outbound boosts once per write batch using
+     * {@code f' = 1 - (1 - f) * prod(1 - b_i)} across at most one classifier {@code dwellBoost}
+     * (when {@code hasSendMessage == true}), {@code sticker_boost} per {@code send_sticker}, and
+     * {@code ack_boost} per {@code send_reaction} / {@code mark_as_read} (ADR 0016 §3).
+     */
+    public double recordOutboundBatch(
+            long chatId,
+            boolean hasSendMessage,
+            double dwellBoost,
+            int stickerCount,
+            int ackCount,
+            Instant now) {
+        return recordOutboundBatch(focusConfig(), chatId, hasSendMessage, dwellBoost, stickerCount, ackCount, now);
+    }
+
+    public double recordOutboundBatch(
+            ResolvedPolicy policy,
+            long chatId,
+            boolean hasSendMessage,
+            double dwellBoost,
+            int stickerCount,
+            int ackCount,
+            Instant now) {
+        Objects.requireNonNull(policy, "policy must not be null");
+        return recordOutboundBatch(policy.focus(), chatId, hasSendMessage, dwellBoost, stickerCount, ackCount, now);
+    }
+
+    public double recordOutboundBatch(
+            PolicyCatalog.Defaults.Focus focus,
+            long chatId,
+            boolean hasSendMessage,
+            double dwellBoost,
+            int stickerCount,
+            int ackCount,
+            Instant now) {
+        Objects.requireNonNull(focus, "focus must not be null");
+        Objects.requireNonNull(now, "now must not be null");
+        double safeDwell = hasSendMessage && Double.isFinite(dwellBoost) && dwellBoost > 0.0
+                ? Math.min(1.0, dwellBoost)
+                : 0.0;
+        double stickerBoost = stickerBoost(focus);
+        double ackBoost = clampUnit(focus.ackBoost());
+        int safeStickers = Math.max(0, stickerCount);
+        int safeAcks = Math.max(0, ackCount);
+        FocusState updated = states.compute(chatId, (id, prev) -> {
+            double base = prev == null ? 0.0 : decay(prev.focus(), prev.updatedAt(), now, focus);
+            // ADR 0016 §3: Single turn-level cumulative saturating composition across the batch.
+            double retention = 1.0;
+            if (hasSendMessage) {
+                retention *= (1.0 - safeDwell);
+            }
+            if (safeStickers > 0) {
+                retention *= Math.pow(1.0 - stickerBoost, safeStickers);
+            }
+            if (safeAcks > 0) {
+                retention *= Math.pow(1.0 - ackBoost, safeAcks);
+            }
+            double boosted = 1.0 - (1.0 - base) * retention;
+            return new FocusState(clampUnit(boosted), now);
+        });
+        return updated.focus();
+    }
+
+    /**
+     * Derives the constant {@code send_sticker} focus boost from {@code ack_boost}, bounded to {@code [0, 1]}
+     * (ADR 0016 §3).
+     */
+    public static double stickerBoost(PolicyCatalog.Defaults.Focus focus) {
+        Objects.requireNonNull(focus, "focus must not be null");
+        return clampUnit(focus.ackBoost() * 1.5);
+    }
+
+    /**
      * Immediately zeroes {@code focus} for {@code chatId} on {@code human_takeover} (ADR 0005 §2).
      */
     public void resetOnTakeover(long chatId) {
