@@ -9,14 +9,6 @@ description: Directional post-MVP roadmap and multi-slice epics for Envoy.
 This document tracks directional post-MVP initiatives and multi-slice epics for Envoy;
 concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative contracts live in [`docs/adr/README.md`](adr/README.md).
 
-## Post-MVP Validation & Quality (M5)
-
-M5 is sequenced into two consecutive epics sized for individual `/ground` → `/dispatch` sessions (Epic 1 completed; Epic 2 next):
-
-- **Epic 2 — LLM Dialog Representation Consistency Audit, A/B Evaluation, & Winning Format Rollout** ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [`docs/replay-eval.md`](replay-eval.md)):
-  Envoy-only research and validation epic grounded into Slices `E2a`–`E2d` in [`docs/backlog.md`](backlog.md) and sequenced immediately after completed **Per-Chat Reaction Pragmatics** so the audit covers the finalized Block 2 + outbound tool surface (`send_message`, `send_reaction`, `send_sticker`, multi-turn excerpts, and emoji/sticker/reaction pragmatics).
-  Closes eval-vs-production Block 2/3 replay parity gaps (including Gemini-scoped synthetic `thoughtSignature` handling), extends `ReplayEvalCli` with a 5-arm isolated prompt-format variant matrix plus deterministic A/B diff metrics and interactive HTML comparison artifacts, runs controlled 3-model historical sweeps (MiniMax M4, Claude 5.5 Sonnet, Gemini 4 Hydrogen), promotes only empirically winning changes (documenting rejected variants and evaluating whether the deferred 3-tier `engagement` posture is warranted), and closes M5.
-
 ## Multi-Messenger Transport Decoupling (Cadence Protocol v2)
 
 - **Multi-connector Envoy runtime (one Envoy instance serving multiple Cadence-compatible messengers)** ([`docs/cadence-protocol.md`](cadence-protocol.md), [ADR 0002](adr/0002-java25-stack-and-system-topology.md), [ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0004](adr/0004-policy-engine-media-pacing-and-missions.md)):
@@ -61,6 +53,10 @@ M5 is sequenced into two consecutive epics sized for individual `/ground` → `/
   Both backend validation and the Dashboard UI must strictly prevent adding `ToolpackShaper.FORBIDDEN_LLM_TOOLS` (`get_job_status`, `get_message_media`, `leave_chat`, `cancel_outbound_jobs`) to any toolpack and keep toolpacks unreachable from `/mcp` (optional advisory UI warnings for empty or unusual toolpacks may be considered during grounding).
 
 ## Completed Milestones
+
+- **M5 Epic 2 — LLM Dialog Representation Consistency Audit, A/B Evaluation, & Winning Format Rollout (Waves 1–4, `E2a`–`E2d`)** ([ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [`docs/replay-eval.md`](replay-eval.md)):
+  Completed across four waves, closing Post-MVP Validation & Quality (M5):
+  `ReplayEvalCli` `v1.8+` Block 2/3 parity and Gemini-scoped synthetic `ToolUsePart` `thoughtSignature` handling (`E2a`), 5-arm isolated prompt-format A/B matrix with deterministic diff reports and self-contained interactive HTML comparison artifacts (`E2b`), controlled 3-model empirical sweep (MiniMax M4, Claude 5.5 Sonnet, Gemini 4 Hydrogen) settling the winning bundle while rejecting unbounded 250-message `v4`, keeping 3-tier `engagement` deferred to real field trials, and queuing **Ordered Multi-Tool Write Batching** (`E2c`), and production promotion of `v1_clean` hygiene (em-dash stripping, `MessageReaction.chosen` attribution, grounded excerpt sticker enrichment, compact mid-turn `read_chat`), `v2_b2_tool_excerpts` (structured tool-call Block 2 excerpts gated on active grounded catalog IDs), `v3_b3_compact_echo` (`[delivered #id]` warm-turn daemon compaction), bounded-tail `v4` cold-start Block 3 with pure reaction-only peer bursts controlled by Global Defaults `defaults.cold_start_multiturn_owner_turns` (default `12`, range `0..50`), and `ReplayEvalCli` `baseline` + `flat_cold_start` alignment (`E2d`).
 
 - **Per-Chat Reaction Pragmatics & Cadence Protocol `v1.9` (Waves 1–2, `R1`–`R2`)** ([ADR 0015](adr/0015-per-chat-reaction-pragmatics.md), [ADR 0013](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
   Completed across two Gear 2 waves in Envoy alongside the canonical Cadence Protocol `v1.9` wire spec (`get_sticker_emoji_context` `max_reactions` / `sample_size_reaction_msgs` / `reactions[]`, `get_style_profile` `kind: "reaction"` pure reaction-only candidates, and `outbound_jobs` daemon-reaction exclusion):
