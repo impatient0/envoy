@@ -642,11 +642,14 @@ public final class PromptAssembler {
 
     /**
      * Renders cold-start Tier 1 history into Block 3 {@link LlmMessage} entries using bounded-tail multi-turn
-     * tool-call synthesis (ADR 0014 §6): older messages remain in a flat {@code USER}
-     * {@code <conversation_history>} chunk, while the most recent {@code maxMultiturnOwnerTurns} authentic
-     * {@code owner (human)} turns (and pure reaction-only peer bursts inside that tail when {@code send_reaction}
-     * is active) are split into synthetic {@code ASSISTANT} ({@code synthetic = true}) + {@code TOOL_RESULT}
-     * turns. Prior {@code origin = "daemon"} messages always stay in {@code USER} chunks.
+     * tool-call synthesis (ADR 0014 §6, ADR 0016 §5.1): older messages remain in a flat {@code USER}
+     * {@code <conversation_history>} chunk, while the most recent {@code maxMultiturnOwnerTurns} convertible
+     * tail turns (authentic {@code owner (human)} bursts split on {@code >= 300s} gaps and pure reaction-only
+     * peer bursts when {@code send_reaction} is active) are split into synthetic {@code ASSISTANT}
+     * ({@code synthetic = true}) + {@code TOOL_RESULT} turns. Each owner turn emits an ordered multi-tool
+     * batch combining prepended {@code send_reaction} calls from the preceding peer burst with chronological
+     * {@code send_message} and grounded {@code send_sticker} calls. Prior {@code origin = "daemon"} messages
+     * always stay in {@code USER} chunks.
      */
     public List<LlmMessage> renderColdStartHistory(
             List<MessageRecord> rawMessages,
@@ -686,9 +689,10 @@ public final class PromptAssembler {
         Set<String> effectiveGroundedStickers =
                 (hasStickerTool && groundedStickerIds != null) ? groundedStickerIds : Set.of();
 
-        // Pass 1: identify all convertible tail turns (authentic owner text/grounded-sticker turns
+        // Pass 1: identify all convertible tail turns (authentic owner bursts split on >= 300s time gaps
         // plus pure reaction-only peer bursts when send_reaction is active).
         List<ColdStartTailTurn> convertibleTurns = new ArrayList<>();
+        List<ChosenReactionRef> pendingPeerChosenReactions = List.of();
         int scan = 0;
         while (scan < sorted.size()) {
             MessageRecord m = sorted.get(scan);
@@ -697,7 +701,12 @@ public final class PromptAssembler {
                 int groupStart = scan;
                 boolean hasText = false;
                 boolean hasGroundedSticker = false;
-                while (scan < sorted.size() && "human".equals(resolveOrigin(sorted.get(scan)))) {
+                // ADR 0016 §5.1: break authentic owner runs on >= 300s gaps so distinct bursts never merge.
+                while (scan < sorted.size()
+                        && "human".equals(resolveOrigin(sorted.get(scan)))
+                        && (scan == groupStart
+                                || (sorted.get(scan).timestamp() - sorted.get(scan - 1).timestamp())
+                                        < GAP_ANNOTATION_THRESHOLD_SEC)) {
                     MessageRecord om = sorted.get(scan);
                     if (om.text() != null && !om.text().isBlank()) {
                         hasText = true;
@@ -708,8 +717,9 @@ public final class PromptAssembler {
                 }
                 if (hasText || hasGroundedSticker) {
                     convertibleTurns.add(new ColdStartTailTurn(
-                            groupStart, scan, ColdStartTailTurnKind.OWNER_MESSAGE_OR_STICKER));
+                            groupStart, scan, ColdStartTailTurnKind.OWNER_MESSAGE_OR_STICKER, pendingPeerChosenReactions));
                 }
+                pendingPeerChosenReactions = List.of();
             } else if ("peer".equals(origin)) {
                 int peerStart = scan;
                 scan++;
@@ -719,20 +729,25 @@ public final class PromptAssembler {
                                 < GAP_ANNOTATION_THRESHOLD_SEC) {
                     scan++;
                 }
-                // Pure reaction-only peer burst: not immediately followed by an authentic owner message
-                // (mixed reaction+reply turns remain single-tool until Ordered Multi-Tool Write Batching lands).
-                boolean followedByAuthenticOwner =
-                        scan < sorted.size() && "human".equals(resolveOrigin(sorted.get(scan)));
-                if (hasReactionTool && !followedByAuthenticOwner) {
-                    for (int p = peerStart; p < scan; p++) {
-                        if (findFirstChosenReaction(sorted.get(p)) != null) {
-                            convertibleTurns.add(new ColdStartTailTurn(
-                                    p, p + 1, ColdStartTailTurnKind.PURE_REACTION));
+                boolean followedByConvertibleOwner =
+                        isConvertibleHumanBurstAt(sorted, scan, effectiveGroundedStickers);
+                if (hasReactionTool && followedByConvertibleOwner) {
+                    pendingPeerChosenReactions = collectChosenReactions(sorted, peerStart, scan);
+                } else {
+                    pendingPeerChosenReactions = List.of();
+                    if (hasReactionTool) {
+                        for (int p = peerStart; p < scan; p++) {
+                            List<ChosenReactionRef> chosenRefs = collectChosenReactions(sorted, p, p + 1);
+                            if (!chosenRefs.isEmpty()) {
+                                convertibleTurns.add(new ColdStartTailTurn(
+                                        p, p + 1, ColdStartTailTurnKind.PURE_REACTION, chosenRefs));
+                            }
                         }
                     }
                 }
             } else {
                 // origin == "daemon": always kept in USER chunks to avoid self-conditioning.
+                pendingPeerChosenReactions = List.of();
                 scan++;
             }
         }
@@ -746,8 +761,14 @@ public final class PromptAssembler {
         int tailStartTurnIdx = Math.max(0, convertibleTurns.size() - maxMultiturnOwnerTurns);
         List<ColdStartTailTurn> selectedTurns = convertibleTurns.subList(tailStartTurnIdx, convertibleTurns.size());
         Map<Integer, ColdStartTailTurn> selectedByStartIdx = new LinkedHashMap<>();
+        Set<Long> stripChosenOnPeerMsgIds = new LinkedHashSet<>();
         for (ColdStartTailTurn t : selectedTurns) {
             selectedByStartIdx.put(t.startIdx(), t);
+            if (t.kind() == ColdStartTailTurnKind.OWNER_MESSAGE_OR_STICKER) {
+                for (ChosenReactionRef ref : t.chosenReactions()) {
+                    stripChosenOnPeerMsgIds.add(ref.msgId());
+                }
+            }
         }
 
         // Pass 2: render prefix flat in the initial <conversation_history> USER chunk and synthesize
@@ -765,6 +786,9 @@ public final class PromptAssembler {
                 MessageRecord msg = sorted.get(i);
                 snapshotIndex.put(msg.msgId(), CacheSession.MessageSnapshot.from(msg));
                 appendTimeGapIfNeeded(userLines, lastTs, msg.timestamp());
+                List<MessageReaction> reactionsToRender = stripChosenOnPeerMsgIds.contains(msg.msgId())
+                        ? stripAllChosenReactions(msg.reactions())
+                        : msg.reactions();
                 userLines.add(formatMessageLine(
                         msg,
                         zoneId,
@@ -772,7 +796,7 @@ public final class PromptAssembler {
                         artifacts.get(msg.msgId()),
                         !activeVisuals.contains(msg.msgId()),
                         resolveStickerVisualSummary(msg, stickerVisuals),
-                        msg.reactions()));
+                        reactionsToRender));
                 lastTs = msg.timestamp();
                 i++;
                 continue;
@@ -781,8 +805,7 @@ public final class PromptAssembler {
             if (selected.kind() == ColdStartTailTurnKind.PURE_REACTION) {
                 MessageRecord peerMsg = sorted.get(i);
                 snapshotIndex.put(peerMsg.msgId(), CacheSession.MessageSnapshot.from(peerMsg));
-                MessageReaction chosenReaction = findFirstChosenReaction(peerMsg);
-                List<MessageReaction> strippedReactions = stripChosenReaction(peerMsg.reactions(), chosenReaction);
+                List<MessageReaction> strippedReactions = stripAllChosenReactions(peerMsg.reactions());
                 appendTimeGapIfNeeded(userLines, lastTs, peerMsg.timestamp());
                 userLines.add(formatMessageLine(
                         peerMsg,
@@ -796,37 +819,31 @@ public final class PromptAssembler {
                 userLines.clear();
                 firstUserChunk = false;
 
-                String toolCallId = "hist_init_" + synthTurnIdx++ + "_" + peerMsg.msgId();
-                Map<String, Object> reactArgs = new LinkedHashMap<>();
-                reactArgs.put("msg_id", peerMsg.msgId());
-                reactArgs.put("emoji", chosenReaction.emoji());
-                messages.add(new LlmMessage(
-                        LlmMessage.Role.ASSISTANT,
-                        List.of(new LlmContentPart.ToolUsePart(toolCallId, "send_reaction", reactArgs, null, true)),
-                        false,
-                        null));
-                messages.add(new LlmMessage(
-                        LlmMessage.Role.TOOL_RESULT,
-                        List.of(new LlmContentPart.ToolResultPart(
-                                toolCallId, "send_reaction", "{\"status\":\"queued\"}", false)),
-                        false,
-                        null));
+                int turnIdx = synthTurnIdx++;
+                int callIdx = 0;
+                List<LlmContentPart> assistantParts = new ArrayList<>(selected.chosenReactions().size());
+                List<LlmContentPart> toolResultParts = new ArrayList<>(selected.chosenReactions().size());
+                for (ChosenReactionRef ref : selected.chosenReactions()) {
+                    String toolCallId = "hist_init_" + turnIdx + "_" + (callIdx++) + "_" + ref.msgId();
+                    Map<String, Object> reactArgs = new LinkedHashMap<>();
+                    reactArgs.put("msg_id", ref.msgId());
+                    reactArgs.put("emoji", ref.emoji());
+                    assistantParts.add(
+                            new LlmContentPart.ToolUsePart(toolCallId, "send_reaction", reactArgs, null, true));
+                    toolResultParts.add(new LlmContentPart.ToolResultPart(
+                            toolCallId, "send_reaction", "{\"status\":\"queued\"}", false));
+                }
+                messages.add(new LlmMessage(LlmMessage.Role.ASSISTANT, assistantParts, false, null));
+                messages.add(new LlmMessage(LlmMessage.Role.TOOL_RESULT, toolResultParts, false, null));
                 lastTs = peerMsg.timestamp();
                 i++;
                 continue;
             }
 
-            // ColdStartTailTurnKind.OWNER_MESSAGE_OR_STICKER
+            // ColdStartTailTurnKind.OWNER_MESSAGE_OR_STICKER (ADR 0016 §5.1 ordered multi-tool batch)
             List<MessageRecord> ownerGroup = sorted.subList(selected.startIdx(), selected.endIdxExclusive());
-            List<MessageRecord> textOwnerMessages = new ArrayList<>();
-            List<MessageRecord> nonTextOwnerMessages = new ArrayList<>();
             for (MessageRecord om : ownerGroup) {
                 snapshotIndex.put(om.msgId(), CacheSession.MessageSnapshot.from(om));
-                if (om.text() != null && !om.text().isBlank()) {
-                    textOwnerMessages.add(om);
-                } else {
-                    nonTextOwnerMessages.add(om);
-                }
             }
 
             appendTimeGapIfNeeded(userLines, lastTs, ownerGroup.getFirst().timestamp());
@@ -840,79 +857,65 @@ public final class PromptAssembler {
                 firstUserChunk = false;
             }
 
-            String toolCallId = "hist_init_" + synthTurnIdx++ + "_" + ownerGroup.getFirst().msgId();
-            if (!textOwnerMessages.isEmpty()) {
-                List<Map<String, Object>> bubbles = new ArrayList<>(textOwnerMessages.size());
-                List<Long> sentIds = new ArrayList<>(textOwnerMessages.size());
-                for (MessageRecord om : textOwnerMessages) {
-                    Map<String, Object> b = new LinkedHashMap<>();
-                    b.put("text", om.text());
+            int turnIdx = synthTurnIdx++;
+            int callIdx = 0;
+            List<LlmContentPart> assistantParts = new ArrayList<>();
+            List<LlmContentPart> toolResultParts = new ArrayList<>();
+            for (ChosenReactionRef ref : selected.chosenReactions()) {
+                String callId = "hist_init_" + turnIdx + "_" + (callIdx++) + "_" + ref.msgId();
+                Map<String, Object> reactArgs = new LinkedHashMap<>();
+                reactArgs.put("msg_id", ref.msgId());
+                reactArgs.put("emoji", ref.emoji());
+                assistantParts.add(new LlmContentPart.ToolUsePart(callId, "send_reaction", reactArgs, null, true));
+                toolResultParts.add(new LlmContentPart.ToolResultPart(
+                        callId, "send_reaction", "{\"status\":\"queued\"}", false));
+            }
+
+            List<MessageRecord> pendingTextRun = new ArrayList<>();
+            List<MessageRecord> nonGroundedOwnerMedia = new ArrayList<>();
+            for (MessageRecord om : ownerGroup) {
+                if (om.text() != null && !om.text().isBlank()) {
+                    pendingTextRun.add(om);
+                } else if (isGroundedStickerMessage(om, effectiveGroundedStickers)) {
+                    if (!pendingTextRun.isEmpty()) {
+                        flushOwnerTextRun(turnIdx, callIdx++, pendingTextRun, assistantParts, toolResultParts);
+                        pendingTextRun.clear();
+                    }
+                    String callId = "hist_init_" + turnIdx + "_" + (callIdx++) + "_" + om.msgId();
+                    String stickerId = om.mediaMeta().stickerId().strip();
+                    Map<String, Object> args = new LinkedHashMap<>();
+                    args.put("sticker_id", stickerId);
                     if (om.replyToMsgId() != null) {
-                        b.put("reply_to_msg_id", om.replyToMsgId());
+                        args.put("reply_to_msg_id", om.replyToMsgId());
                     }
-                    bubbles.add(b);
-                    sentIds.add(om.msgId());
+                    assistantParts.add(new LlmContentPart.ToolUsePart(callId, "send_sticker", args, null, true));
+                    toolResultParts.add(new LlmContentPart.ToolResultPart(
+                            callId,
+                            "send_sticker",
+                            formatQueuedMsgIdsJson(List.of(om.msgId())),
+                            false));
+                } else {
+                    nonGroundedOwnerMedia.add(om);
                 }
-                Map<String, Object> args = new LinkedHashMap<>();
-                args.put("bubbles", bubbles);
-                messages.add(new LlmMessage(
-                        LlmMessage.Role.ASSISTANT,
-                        List.of(new LlmContentPart.ToolUsePart(toolCallId, "send_message", args, null, true)),
-                        false,
-                        null));
-                messages.add(new LlmMessage(
-                        LlmMessage.Role.TOOL_RESULT,
-                        List.of(new LlmContentPart.ToolResultPart(
-                                toolCallId,
-                                "send_message",
-                                formatQueuedMsgIdsJson(sentIds),
-                                false)),
-                        false,
-                        null));
-                for (MessageRecord extra : nonTextOwnerMessages) {
-                    userLines.add(formatMessageLine(
-                            extra,
-                            zoneId,
-                            true,
-                            artifacts.get(extra.msgId()),
-                            !activeVisuals.contains(extra.msgId()),
-                            resolveStickerVisualSummary(extra, stickerVisuals),
-                            extra.reactions()));
-                }
-            } else {
-                MessageRecord groundedStickerMsg = findFirstGroundedStickerMessage(ownerGroup, effectiveGroundedStickers);
-                String stickerId = groundedStickerMsg.mediaMeta().stickerId().strip();
-                Map<String, Object> args = new LinkedHashMap<>();
-                args.put("sticker_id", stickerId);
-                if (groundedStickerMsg.replyToMsgId() != null) {
-                    args.put("reply_to_msg_id", groundedStickerMsg.replyToMsgId());
-                }
-                messages.add(new LlmMessage(
-                        LlmMessage.Role.ASSISTANT,
-                        List.of(new LlmContentPart.ToolUsePart(toolCallId, "send_sticker", args, null, true)),
-                        false,
-                        null));
-                messages.add(new LlmMessage(
-                        LlmMessage.Role.TOOL_RESULT,
-                        List.of(new LlmContentPart.ToolResultPart(
-                                toolCallId,
-                                "send_sticker",
-                                formatQueuedMsgIdsJson(List.of(groundedStickerMsg.msgId())),
-                                false)),
-                        false,
-                        null));
-                for (MessageRecord extra : nonTextOwnerMessages) {
-                    if (extra.msgId() != groundedStickerMsg.msgId()) {
-                        userLines.add(formatMessageLine(
-                                extra,
-                                zoneId,
-                                true,
-                                artifacts.get(extra.msgId()),
-                                !activeVisuals.contains(extra.msgId()),
-                                resolveStickerVisualSummary(extra, stickerVisuals),
-                                extra.reactions()));
-                    }
-                }
+            }
+            if (!pendingTextRun.isEmpty()) {
+                flushOwnerTextRun(turnIdx, callIdx++, pendingTextRun, assistantParts, toolResultParts);
+                pendingTextRun.clear();
+            }
+
+            if (!assistantParts.isEmpty()) {
+                messages.add(new LlmMessage(LlmMessage.Role.ASSISTANT, assistantParts, false, null));
+                messages.add(new LlmMessage(LlmMessage.Role.TOOL_RESULT, toolResultParts, false, null));
+            }
+            for (MessageRecord extra : nonGroundedOwnerMedia) {
+                userLines.add(formatMessageLine(
+                        extra,
+                        zoneId,
+                        true,
+                        artifacts.get(extra.msgId()),
+                        !activeVisuals.contains(extra.msgId()),
+                        resolveStickerVisualSummary(extra, stickerVisuals),
+                        extra.reactions()));
             }
             lastTs = ownerGroup.getLast().timestamp();
             i = selected.endIdxExclusive();
@@ -929,7 +932,76 @@ public final class PromptAssembler {
         PURE_REACTION
     }
 
-    private record ColdStartTailTurn(int startIdx, int endIdxExclusive, ColdStartTailTurnKind kind) {}
+    private record ChosenReactionRef(long msgId, String emoji) {}
+
+    private record ColdStartTailTurn(
+            int startIdx,
+            int endIdxExclusive,
+            ColdStartTailTurnKind kind,
+            List<ChosenReactionRef> chosenReactions) {}
+
+    private static boolean isConvertibleHumanBurstAt(
+            List<MessageRecord> sorted, int startIdx, Set<String> effectiveGroundedStickers) {
+        if (startIdx >= sorted.size() || !"human".equals(resolveOrigin(sorted.get(startIdx)))) {
+            return false;
+        }
+        for (int idx = startIdx; idx < sorted.size(); idx++) {
+            MessageRecord m = sorted.get(idx);
+            if (!"human".equals(resolveOrigin(m))) {
+                break;
+            }
+            if (idx > startIdx && (m.timestamp() - sorted.get(idx - 1).timestamp()) >= GAP_ANNOTATION_THRESHOLD_SEC) {
+                break;
+            }
+            if ((m.text() != null && !m.text().isBlank())
+                    || isGroundedStickerMessage(m, effectiveGroundedStickers)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<ChosenReactionRef> collectChosenReactions(
+            List<MessageRecord> sorted, int startIdx, int endIdxExclusive) {
+        List<ChosenReactionRef> refs = new ArrayList<>();
+        for (int idx = startIdx; idx < endIdxExclusive; idx++) {
+            MessageRecord peerMsg = sorted.get(idx);
+            for (MessageReaction r : peerMsg.reactions()) {
+                if (r != null && r.chosen() && r.emoji() != null && !r.emoji().isBlank()) {
+                    refs.add(new ChosenReactionRef(peerMsg.msgId(), r.emoji()));
+                }
+            }
+        }
+        return refs.isEmpty() ? List.of() : List.copyOf(refs);
+    }
+
+    private static void flushOwnerTextRun(
+            int turnIdx,
+            int callIdx,
+            List<MessageRecord> textRun,
+            List<LlmContentPart> assistantParts,
+            List<LlmContentPart> toolResultParts) {
+        if (textRun.isEmpty()) {
+            return;
+        }
+        List<Map<String, Object>> bubbles = new ArrayList<>(textRun.size());
+        List<Long> sentIds = new ArrayList<>(textRun.size());
+        for (MessageRecord om : textRun) {
+            Map<String, Object> b = new LinkedHashMap<>();
+            b.put("text", om.text());
+            if (om.replyToMsgId() != null) {
+                b.put("reply_to_msg_id", om.replyToMsgId());
+            }
+            bubbles.add(b);
+            sentIds.add(om.msgId());
+        }
+        String callId = "hist_init_" + turnIdx + "_" + callIdx + "_" + textRun.getFirst().msgId();
+        Map<String, Object> args = new LinkedHashMap<>();
+        args.put("bubbles", bubbles);
+        assistantParts.add(new LlmContentPart.ToolUsePart(callId, "send_message", args, null, true));
+        toolResultParts.add(new LlmContentPart.ToolResultPart(
+                callId, "send_message", formatQueuedMsgIdsJson(sentIds), false));
+    }
 
     private static void appendTimeGapIfNeeded(List<String> lines, Long lastTs, long currentTs) {
         if (lastTs != null && currentTs > lastTs) {
@@ -968,41 +1040,16 @@ public final class PromptAssembler {
         return stickerId != null && !stickerId.isBlank() && groundedStickerIds.contains(stickerId.strip());
     }
 
-    private static MessageRecord findFirstGroundedStickerMessage(
-            List<MessageRecord> messages, Set<String> groundedStickerIds) {
-        for (MessageRecord m : messages) {
-            if (isGroundedStickerMessage(m, groundedStickerIds)) {
-                return m;
-            }
-        }
-        return null;
-    }
-
-    private static MessageReaction findFirstChosenReaction(MessageRecord msg) {
-        if (msg == null || msg.reactions().isEmpty()) {
-            return null;
-        }
-        for (MessageReaction r : msg.reactions()) {
-            if (r != null && r.chosen() && r.emoji() != null && !r.emoji().isBlank()) {
-                return r;
-            }
-        }
-        return null;
-    }
-
-    private static List<MessageReaction> stripChosenReaction(
-            List<MessageReaction> reactions, MessageReaction chosenToStrip) {
-        if (reactions == null || reactions.isEmpty() || chosenToStrip == null) {
-            return reactions == null ? List.of() : reactions;
+    private static List<MessageReaction> stripAllChosenReactions(List<MessageReaction> reactions) {
+        if (reactions == null || reactions.isEmpty()) {
+            return List.of();
         }
         List<MessageReaction> result = new ArrayList<>(reactions.size());
-        boolean stripped = false;
         for (MessageReaction r : reactions) {
             if (r == null) {
                 continue;
             }
-            if (!stripped && r.chosen() && Objects.equals(r.emoji(), chosenToStrip.emoji())) {
-                stripped = true;
+            if (r.chosen()) {
                 if (r.count() >= 2) {
                     result.add(new MessageReaction(r.emoji(), r.count() - 1, false));
                 }
@@ -1193,10 +1240,46 @@ public final class PromptAssembler {
             List<String> mediaGateNotices,
             boolean recentlyInChat,
             OutboundJobRecord activeOutboundJob) {
+        return buildBlock4VolatileSuffix(
+                now,
+                zoneId,
+                unreadCount,
+                newlySurfacedAbort,
+                currentBurstMessages,
+                wakeReason,
+                proactivePayloadJson,
+                mediaGateNotices,
+                recentlyInChat,
+                activeOutboundJob,
+                null);
+    }
+
+    /**
+     * Block 4 — Always-uncached volatile per-turn suffix with optional proactive wake metadata,
+     * deterministic media-gate notices, volatile {@code recently_in_chat} state, mid-delivery
+     * {@code active_outbound_job} context, and optional idle silence duration
+     * (ADR 0003 §1, ADR 0004 §2, §3, §4, ADR 0005 §3, ADR 0016 §5.3).
+     */
+    public String buildBlock4VolatileSuffix(
+            Instant now,
+            ZoneId zoneId,
+            int unreadCount,
+            AbortedDraftSummary newlySurfacedAbort,
+            List<WebhookBurstMessage> currentBurstMessages,
+            String wakeReason,
+            String proactivePayloadJson,
+            List<String> mediaGateNotices,
+            boolean recentlyInChat,
+            OutboundJobRecord activeOutboundJob,
+            Long timeSinceLastMessageSec) {
         StringBuilder sb = new StringBuilder();
         sb.append("<turn_state>\n");
         ZonedDateTime localNow = now.atZone(zoneId);
         sb.append("current_local_time: ").append(LOCAL_CLOCK_FORMAT.format(localNow)).append('\n');
+        // ADR 0016 §5.3: signal idle silence in uncached Block 4 rather than mutating cached Block 3.
+        if (timeSinceLastMessageSec != null && timeSinceLastMessageSec >= GAP_ANNOTATION_THRESHOLD_SEC) {
+            sb.append("time_since_last_message: ").append(formatGap(timeSinceLastMessageSec)).append('\n');
+        }
         sb.append("unread_count: ").append(unreadCount).append('\n');
         if (recentlyInChat) {
             // ADR 0003 §1, ADR 0004 §4: surface volatile mid-chat state only when active so cold-start Block 4 stays lean.
@@ -1756,44 +1839,19 @@ public final class PromptAssembler {
                 i++;
             }
 
-            List<StyleCandidateMessage> textBubbles = new ArrayList<>();
-            List<StyleCandidateMessage> nonTextMessages = new ArrayList<>();
+            // ADR 0016 §5.2: preserve exact chronological order across contiguous text runs and grounded stickers.
+            List<StyleCandidateMessage> pendingTextBubbles = new ArrayList<>();
             for (StyleCandidateMessage om : ownerGroup) {
                 if (om.text() != null && !om.text().isBlank()) {
-                    textBubbles.add(om);
-                } else {
-                    nonTextMessages.add(om);
+                    pendingTextBubbles.add(om);
+                    continue;
                 }
-            }
-
-            if (!textBubbles.isEmpty()) {
-                styleSb.append("  send_message(bubbles=[");
-                List<MessageReaction> groupReactions = new ArrayList<>();
-                for (int b = 0; b < textBubbles.size(); b++) {
-                    if (b > 0) {
-                        styleSb.append(',');
-                    }
-                    StyleCandidateMessage bubble = textBubbles.get(b);
-                    styleSb.append("{\"text\":\"").append(escapeJsonString(bubble.text())).append('"');
-                    if (bubble.replyToMsgId() != null) {
-                        styleSb.append(",\"reply_to_msg_id\":").append(bubble.replyToMsgId());
-                    }
-                    styleSb.append('}');
-                    groupReactions.addAll(bubble.reactions());
-                }
-                styleSb.append("])");
-                if (!groupReactions.isEmpty()) {
-                    styleSb.append(" [reactions: ").append(formatReactionsWithAttribution(groupReactions)).append(']');
-                }
-                styleSb.append('\n');
-            }
-
-            for (StyleCandidateMessage mediaMsg : nonTextMessages) {
-                String stickerId = mediaMsg.stickerId() == null ? null : mediaMsg.stickerId().strip();
+                flushExcerptTextBubbles(styleSb, pendingTextBubbles);
+                String stickerId = om.stickerId() == null ? null : om.stickerId().strip();
                 // ADR 0014 §6: gate send_sticker excerpt rendering on active grounded catalog membership,
                 // not sticker_visual_cache presence.
                 boolean isGroundedSticker = hasStickerTool
-                        && "sticker".equalsIgnoreCase(mediaMsg.mediaType())
+                        && "sticker".equalsIgnoreCase(om.mediaType())
                         && stickerId != null
                         && !stickerId.isEmpty()
                         && activeGroundedStickerIds.contains(stickerId);
@@ -1801,26 +1859,54 @@ public final class PromptAssembler {
                     styleSb.append("  send_sticker(sticker_id=\"")
                             .append(escapeJsonString(stickerId))
                             .append('"');
-                    if (mediaMsg.replyToMsgId() != null) {
-                        styleSb.append(", reply_to_msg_id=").append(mediaMsg.replyToMsgId());
+                    if (om.replyToMsgId() != null) {
+                        styleSb.append(", reply_to_msg_id=").append(om.replyToMsgId());
                     }
                     styleSb.append(')');
-                    if (!mediaMsg.reactions().isEmpty()) {
+                    if (!om.reactions().isEmpty()) {
                         styleSb.append(" [reactions: ")
-                                .append(formatReactionsWithAttribution(mediaMsg.reactions()))
+                                .append(formatReactionsWithAttribution(om.reactions()))
                                 .append(']');
                     }
                     styleSb.append('\n');
                 } else {
                     renderExcerptMessageLine(
                             styleSb,
-                            mediaMsg,
+                            om,
                             activeGroundedStickerIds,
                             activeGroundedStickerVisuals,
-                            mediaMsg.reactions());
+                            om.reactions());
                 }
             }
+            flushExcerptTextBubbles(styleSb, pendingTextBubbles);
         }
+    }
+
+    private static void flushExcerptTextBubbles(
+            StringBuilder styleSb, List<StyleCandidateMessage> textBubbles) {
+        if (textBubbles.isEmpty()) {
+            return;
+        }
+        styleSb.append("  send_message(bubbles=[");
+        List<MessageReaction> groupReactions = new ArrayList<>();
+        for (int b = 0; b < textBubbles.size(); b++) {
+            if (b > 0) {
+                styleSb.append(',');
+            }
+            StyleCandidateMessage bubble = textBubbles.get(b);
+            styleSb.append("{\"text\":\"").append(escapeJsonString(bubble.text())).append('"');
+            if (bubble.replyToMsgId() != null) {
+                styleSb.append(",\"reply_to_msg_id\":").append(bubble.replyToMsgId());
+            }
+            styleSb.append('}');
+            groupReactions.addAll(bubble.reactions());
+        }
+        styleSb.append("])");
+        if (!groupReactions.isEmpty()) {
+            styleSb.append(" [reactions: ").append(formatReactionsWithAttribution(groupReactions)).append(']');
+        }
+        styleSb.append('\n');
+        textBubbles.clear();
     }
 
     private static String escapeJsonString(String raw) {
