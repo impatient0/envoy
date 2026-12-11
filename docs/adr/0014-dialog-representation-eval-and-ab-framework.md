@@ -6,7 +6,7 @@ description: Defines Envoy's M5 Epic 2 dialog representation audit, ReplayEvalCl
 
 ## Status
 
-Accepted (extends [ADR 0003](0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0012](0012-prompt-overhaul-and-llm-curated-style-profiles.md), and [ADR 0013](0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md); production rollout of any winning format change under Slice `E2d` is gated on empirical `E2c` sweep results and will amend this ADR with the promoted winner and rejected variants).
+Accepted (extends [ADR 0003](0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0012](0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0013](0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), and [ADR 0015](0015-per-chat-reaction-pragmatics.md); amended with empirical `E2c` 3-model sweep results, locked `E2d` promotion bundle, rejected full-unbounded `v4`, and deferred `engagement` field-trial trigger).
 
 ## Context
 
@@ -92,7 +92,53 @@ sequencing the cross-repo **Per-Chat Reaction Pragmatics** item ahead of M5 Epic
 - **Deferred 3-tier `engagement` posture trigger:**
   Promote the deferred 3-tier `engagement` enum (`minimal` / `conversational` / `engaged`) into an active slice ONLY if the winning representation still exhibits systematic per-contact verbosity or reciprocity mismatch across distinct chats sharing the same primary profile that Block 2 curated excerpts cannot resolve.
 
+### 6. Empirical `E2c` Sweep Results & Locked `E2d` Promotion Verdict
+
+The controlled 5-arm × 3-model `E2c` sweep ran on fresh post-V10 Reaction Pragmatics read-only snapshots (`--seed 50`, `8` windows × `6` turns = `48` turns per arm across three active `friend` chats spanning sticker-heavy, reaction-heavy, and mixed sticker+reaction usage, all with curated Run 1 style profiles and Run 2 pragmatics; `--reasoning-effort low`; `720` live turns total with `0` errors, `0` invalid sticker IDs, `0` guillemets, and `0` markdown tells):
+
+| Variant | 3-Model Avg Rate Error (`M / C / G`) | Short-BC `%` (`M / C / G`; owner `20.0%`) | Quotes (`M / C / G`; owner `15`) | Total Input Δ (`M / C / G`) | Warm `T1–T5` Cache Hit (`M / C / G`) |
+| --- | --- | --- | --- | --- | --- |
+| `baseline` | `4.19pp` (`4.97 / 3.56 / 4.03`) | `0.0 / 4.7 / 4.6%` | `2 / 0 / 1` | `0% / 0% / 0%` | `97.8 / 97.1 / 68.8%` |
+| `v1_clean` | `4.33pp` (`4.29 / 4.11 / 4.58`) | `2.4 / 4.7 / 2.3%` | `2 / 0 / 0` | `+7.1 / +0.4 / +0.2%` | `97.9 / 97.2 / 68.8%` |
+| `v2_b2_tool_excerpts` | `3.22pp` (`3.32 / 4.22 / 2.12`) | `4.6 / 4.8 / 11.4%` | `1 / 0 / 0` | `-0.5 / +0.4 / -1.2%` | `97.8 / 97.2 / 68.7%` |
+| `v3_b3_compact_echo` | `3.61pp` (`4.21 / 3.71 / 2.91`) | `0.0 / 4.8 / 8.9%` | `1 / 0 / 1` | `-0.7 / -0.5 / -0.7%` | `98.3 / 97.5 / 68.9%` |
+| `v4_b3_multiturn_tools` | `2.69pp` (`4.04 / 2.31 / 1.71`) | `2.3 / 15.6 / 15.6%` | `3 / 0 / 3` | `+33.9 / +77.9 / +6.8%` | `98.3 / 98.4 / 86.3%` |
+
+Key empirical findings from deterministic metrics and side-by-side HTML transcript review:
+
+- **Methodological cache-accounting findings:**
+  In `v3_b3_compact_echo`, raw aggregate cache-hit jumps (`+10pp`) were confounded by 5-minute TTL bleed on Turn 0 from `v1_clean` (identical cold-start prefix);
+  isolating warm turns (`T1–T5`) confirmed genuine `-0.5%` to `-0.7%` total input savings and `-14.0%` smaller warm cache writes on Claude (`19.5k -> 16.8k`).
+  Conversely, on Gemini 4 Hydrogen, `baseline`–`v3` suffered a `0%` Turn-1 cache miss on all `8/8` windows because `GoogleGeminiLlmClient` merges consecutive `USER` messages (`[USER(block3_history), USER(block4_T0)]`) into a single `contents[0]` turn that mutates on Turn 1;
+  `v4_b3_multiturn_tools` eliminated that Turn-1 cold-cache penalty completely (`0% -> 77%–87%` on Turn 1 across all `8/8` windows, lifting warm `T1–T5` cache hit `+17.5pp` at only `+6.8%` total input).
+- **Voice fidelity vs. token cost trade-off:**
+  Qualitative voice differences across arms were modest in human HTML review, while quantitatively `v4_b3_multiturn_tools` was the #1 performer overall (`2.69pp` avg error, unlocking owner-like short-backchannel cadence on Claude and Gemini and lifting quote-replies on MiniMax and Gemini) and `v2_b2_tool_excerpts` was the #1 zero-overhead performer (`3.22pp` avg error, `-0.5%` to `+0.4%` input tokens).
+  However, splitting all 250 cold-start messages under unbounded `v4` breached §5's `<= +15%` input-token bar on Claude (`+77.9%` input / `+74%` cost) and MiniMax (`+33.9%` input / `+16.4%` cost).
+- **Locked `E2d` production promotion bundle:**
+  1. **`v1_clean` hygiene:**
+     strip em-dashes from `src/main/resources/prompts/dm-runtime-rules.md` and Block 2 `Sticker library:`, surface `MessageReaction.chosen` attribution (`owner` / `peer` / `owner+peer`) in Block 2 and Block 3, enrich Block 2 grounded sticker lines with `sticker_id` + cached `visual_summary`, and render mid-turn `read_chat` tool responses in Block 3's compact enriched line format.
+  2. **`v2_b2_tool_excerpts`:**
+     render owner turns in Block 2 `Verbatim style excerpts:` in structured tool-call shape (`send_message`, `send_sticker`, `send_reaction`) so stratified sticker, quote-reply, and reaction examples consistently teach exact tool syntax inside cached Block 2 without polluting Block 3's chronological timeline (gating `send_sticker` excerpt formatting on active grounded catalog membership rather than `sticker_visual_cache` presence).
+  3. **`v3_b3_compact_echo`:**
+     collapse Turn `k`'s re-echoed `envoy (proxy):` body inside warm-turn `<new_messages>` into compact `[delivered #id]` ID-binding markers.
+  4. **Bounded-tail `v4` cold-start Block 3 with pure reaction-only synthesis & single Global Defaults knob:**
+     keep older cold-start history in the flat `USER` `<conversation_history>` blob and split only the most recent `N` authentic `owner (human)` turns (plus pure reaction-only peer bursts inside that tail, stripping `chosen` from the peer line and emitting standalone synthetic `ASSISTANT(send_reaction)` + `TOOL_RESULT` when `send_reaction` is active) into synthetic `ASSISTANT` / `TOOL_RESULT` turns (`synthetic = true`), leaving prior `origin = "daemon"` turns in `USER` chunks.
+     Expose `N` as a single global knob `defaults.cold_start_multiturn_owner_turns` (default `12`, range `0..50`, `0` = disabled) in `config/policies.yaml`, `PolicyOverrideSchema` (`DEFAULTS_FIELDS`), and **Admin Dashboard → Global Defaults** (no 3-tier profile/chat overrides).
+     Mixed reaction+reply and mixed text+sticker turns remain single-tool in `E2d` until the queued follow-up **Ordered Multi-Tool Write Batching** slice enables multi-write `ASSISTANT` batches in `DialogTurnRunner`.
+- **Teacher-forcing eval limitation & deferred `engagement` verdict:**
+  Cross-chat verbosity and over-questioning divergences appeared across the three `friend` chats, but teacher-forced `ReplayEvalCli` re-injects canonical owner replies on every turn and prevents real multi-turn drift;
+  therefore, the deferred 3-tier `engagement` posture remains in `Waiting on an external trigger` gated on **real production field trials** rather than offline replay sweeps.
+- **Root cause of sticker/reaction under-use & queued follow-up:**
+  `E2c` showed that `88%` (`30/34`) of prior grounded stickers and `100%` (`4/4`) of evaluated sticker turns were mixed text+sticker bursts, whereas `send_message`, `send_sticker`, and `send_reaction` are currently mutually exclusive terminal tools. **Ordered Multi-Tool Write Batching** (keeping narrow flat-schema tools while allowing ≥ 1 write tools in a single `ASSISTANT` response to execute sequentially under one turn commit and one trailing pacing hold) is queued as a post-`E2d` follow-up slice in [`docs/backlog.md`](../backlog.md).
+
 ## Rejected Alternatives
+
+- **Full unbounded 250-message `v4` cold-start splitting in production:**
+  Rejected after `E2c` measured `+77.9%` input tokens (`+74%` cost) on Claude 5.5 Sonnet and `+33.9%` input tokens (`+16.4%` cost) on MiniMax M4;
+  replaced in `E2d` by bounded-tail `v4` (`defaults.cold_start_multiturn_owner_turns`, default `12`) to preserve Gemini's Turn-1 cache win and recency-driven tool/voice imitation within the token budget.
+- **Injecting Block 2 curated excerpts as synthetic `ASSISTANT`/`TOOL_RESULT` turns inside Block 3 `messages[]`:**
+  Rejected because provider APIs do not permit assistant tool-use roles inside `system`, and prepending out-of-date excerpts into chronological `messages[]` risks factual context bleed and violates [ADR 0003](0003-memory-prompt-caching-and-honcho-isolation.md)'s 3-layer separation;
+  `v2_b2_tool_excerpts` teaches exact tool-call syntax directly inside cached Block 2 instead.
 
 - **Running M5 Epic 2 before shipping Per-Chat Reaction Pragmatics:**
   Rejected because Block 2 would still contain bare ungrounded `Top reactions:` beside grounded `Emoji pragmatics:` and `Sticker library:`, risking a second A/B sweep immediately after Reaction Pragmatics lands.
@@ -109,6 +155,5 @@ sequencing the cross-repo **Per-Chat Reaction Pragmatics** item ahead of M5 Epic
 
 ## Consequences
 
-- `ReplayEvalCli` achieves full `v1.8+` parity (curated style, emoji/sticker/reaction pragmatics, sticker visual cache, fail-closed `send_sticker`, per-bubble quote-replies, warm-session Block 3 echo fidelity, and Gemini 3/4 multi-turn compatibility) before any A/B data is collected.
-- Controlled 5-arm sweeps across MiniMax M4, Claude 5.5 Sonnet, and Gemini 4 Hydrogen produce both deterministic A/B delta tables and self-contained interactive HTML comparison artifacts (`index.html` + `window-N.html`) for rapid human voice-fidelity review.
-- Production `PromptAssembler`, `dm-runtime-rules.md`, and `DialogTurnRunner` remain completely untouched until `E2c` produces empirical evidence justifying `E2d` promotion.
+- `ReplayEvalCli` achieves full `v1.8+` parity (curated style, emoji/sticker/reaction pragmatics, sticker visual cache, fail-closed `send_sticker`, per-bubble quote-replies, warm-session Block 3 echo fidelity, and Gemini 3/4 multi-turn compatibility) and now underpins reproducible multi-model representation benchmarks.
+- `E2c`'s 5-arm × 3-model sweep settled `E2d`'s production rollout (`v1_clean` + `v2_b2_tool_excerpts` + `v3_b3_compact_echo` + bounded-tail `v4` controlled by `defaults.cold_start_multiturn_owner_turns`), rejected unbounded 250-message `v4`, kept 3-tier `engagement` deferred to real field trials, and surfaced **Ordered Multi-Tool Write Batching** as a grounded post-M5 follow-up.
