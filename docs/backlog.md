@@ -10,7 +10,21 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-*(None currently.)*
+- **`LiveContactService` Slice A: remove in-repo compatibility shims and test-shaped production code** ([ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0010](adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md), [ADR 0011](adr/0011-cadence-v1-6-behavioral-takeover-blackouts-and-per-bubble-replies.md), [`.rig/rules/contract-change-gate.md`](../.rig/rules/contract-change-gate.md)):
+  - **Core files:**
+    [`src/main/java/com/impatient0/envoy/mission/LiveContactService.java`](../src/main/java/com/impatient0/envoy/mission/LiveContactService.java), [`src/main/java/com/impatient0/envoy/mission/EnvoyMcpServerConfiguration.java`](../src/main/java/com/impatient0/envoy/mission/EnvoyMcpServerConfiguration.java), [`src/main/java/com/impatient0/envoy/admin/AdminLiveMonitorController.java`](../src/main/java/com/impatient0/envoy/admin/AdminLiveMonitorController.java), [`src/main/java/com/impatient0/envoy/admin/LiveMonitorSseHub.java`](../src/main/java/com/impatient0/envoy/admin/LiveMonitorSseHub.java), [`src/test/java/com/impatient0/envoy/mission/LiveContactServiceTest.java`](../src/test/java/com/impatient0/envoy/mission/LiveContactServiceTest.java), [`src/test/java/com/impatient0/envoy/admin/AdminLiveMonitorControllerMockMvcTest.java`](../src/test/java/com/impatient0/envoy/admin/AdminLiveMonitorControllerMockMvcTest.java).
+  - **Acceptance criteria:**
+    - Before any refactoring, characterization tests pin the current JSON shapes of every `LiveContactService`-backed response (all `AdminLiveMonitorController` routes, SSE snapshot payloads, and the takeover-blackout clear endpoint) so the locked Dashboard contract stays byte-identical.
+    - `LiveContactService` and every nested record keep only their canonical constructor;
+      all collaborators that production always registers are required (`Objects.requireNonNull`) and injected directly instead of through `ObjectProvider.getIfAvailable()`.
+    - Test-only fallback branches are deleted (the `wakeService`-absent `forceWake` path, the `MacroAvailabilityPlanner`-absent clamp classification, the `wakeService`-absent `sendHumanMessage` / `cancelTurn` paths, and all `null` guards on always-registered collaborators).
+    - `AdminLiveMonitorController` and `LiveMonitorSseHub` declare exactly one constructor each;
+      keep an `ObjectProvider` only where it lazily breaks a verified bean cycle, with an inline comment citing the cycle.
+    - Test convenience moves into `src/test` fixtures/builders, and service tests run against the production collaborator set (real in-memory registries or explicit test doubles, never `null`).
+    - A reflection-based JUnit ratchet test fails when any `src/main` record declares a non-canonical constructor or any Spring-managed class declares more than one constructor, with an explicit test-side allowlist of pre-existing violators (about 68 records and 49 classes at authoring time) that may only shrink.
+    - [`AGENTS.md`](../AGENTS.md) Project Context points to the ratchet test and the fixtures location.
+  - **Verification:**
+    `./mvnw test && npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
 
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
@@ -34,10 +48,40 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
 
-*(None currently.)*
+- **`LiveContactService` Slice B: split by responsibility and extract wire DTOs** ([ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0011](adr/0011-cadence-v1-6-behavioral-takeover-blackouts-and-per-bubble-replies.md)):
+  - **Unblocking condition:**
+    Slice A is merged to `main`.
+  - **Core files:**
+    [`src/main/java/com/impatient0/envoy/mission/LiveContactService.java`](../src/main/java/com/impatient0/envoy/mission/LiveContactService.java), [`src/main/java/com/impatient0/envoy/admin/AdminExceptionHandler.java`](../src/main/java/com/impatient0/envoy/admin/AdminExceptionHandler.java), [`src/main/java/com/impatient0/envoy/admin/AdminLiveMonitorController.java`](../src/main/java/com/impatient0/envoy/admin/AdminLiveMonitorController.java), [`src/main/java/com/impatient0/envoy/admin/LiveMonitorSseHub.java`](../src/main/java/com/impatient0/envoy/admin/LiveMonitorSseHub.java).
+  - **Acceptance criteria:**
+    - Split into a read-model query service (summary, snapshots, `deriveState`, DTO mapping), a message-history service (`read_chat` proxy and media enrichment), and a control service (force wake, cancel turn, compose hold, send human message, clear blackout, evict session), living in the admin live-monitor area rather than `mission`.
+    - Wire DTOs become top-level records in their own package with JSON output byte-identical to the Slice A characterization tests.
+    - `LiveControlConflictException` is replaced by the existing `AdminConflictException`, keeping the `409` envelope and machine-readable `code` values unchanged.
+    - Closed string sets (`state`, force-wake `source`, clamp reasons) become enums serialized to the identical wire values.
+    - Ratchet allowlist entries for the touched classes are removed.
+  - **Verification:**
+    `./mvnw test && npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
+
+- **Codebase audit for in-repo compatibility shims, test-shaped production code, and cross-slice duplication** ([`.rig/rules/contract-change-gate.md`](../.rig/rules/contract-change-gate.md), [`AGENTS.md`](../AGENTS.md#governed-contract-boundaries)):
+  - **Unblocking condition:**
+    `LiveContactService` Slice A is merged to `main`, so the ratchet allowlist exists as the audit's seed inventory and the slice serves as the reference fix.
+  - **Core files:**
+    [`src/main/java/com/impatient0/envoy/mission/EnvoyMcpServerConfiguration.java`](../src/main/java/com/impatient0/envoy/mission/EnvoyMcpServerConfiguration.java), [`src/main/java/com/impatient0/envoy/admin/AdminConfiguration.java`](../src/main/java/com/impatient0/envoy/admin/AdminConfiguration.java).
+  - **Acceptance criteria:**
+    - A cold, read-only `architect` session inventories new-rule violations across `src/main`:
+      in-repo compatibility overloads and telescoping constructors, `ObjectProvider.getIfAvailable()` on unconditionally registered beans (89 call sites against 8 `@ConditionalOnProperty` registrations at authoring time), `null` fallbacks re-implementing collaborator logic, logic-bearing convenience constructors, tests running against impossible `null` configurations, duplicated types or derivations across slices, and fallback code contradicting ADR single-source-of-truth invariants.
+    - Findings cite `<file>:<line>` evidence and are grouped into dispatchable cleanup slices (Core files, acceptance criteria, verification command) inserted into this backlog, with generic style observations excluded.
+    - No source code is modified during the audit.
+  - **Verification:**
+    `rig check-docs && rig reflow-docs --check`.
 
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
+
+- **Live Monitor summary-row `focus` ignores cached viewport state** ([ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0010](adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md), [`src/main/java/com/impatient0/envoy/mission/LiveContactService.java`](../src/main/java/com/impatient0/envoy/mission/LiveContactService.java)):
+  - **Open decision:**
+    `buildActiveChatSummary` computes `focus` via `FocusPacingEngine.snapshot(policy, chatId, now)` without the viewport floor, while the per-contact snapshot applies `daemonInChat` / `lastDaemonInChatAt`, so the Contacts list and the contact detail can disagree;
+    decide whether the zero-RPC summary should apply the viewport floor from cached `ConnectorActivityCache` state (aligning both views) or keep the unfloored value intentionally and document why.
 
 - **Per-Reaction & Per-Emoji Disable Toggles in `StyleProfileTab`** ([ADR 0015](adr/0015-per-chat-reaction-pragmatics.md), [ADR 0013](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), [`src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java`](../src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java), [`src/main/java/com/impatient0/envoy/admin/AdminContactsController.java`](../src/main/java/com/impatient0/envoy/admin/AdminContactsController.java), [`frontend/src/features/contacts/StyleProfileTab.tsx`](../frontend/src/features/contacts/StyleProfileTab.tsx)):
   - **Open decision:**

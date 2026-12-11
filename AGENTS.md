@@ -196,6 +196,10 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
 - **Java 25 runtime baseline:**
   Target Java 25 LTS (`<maven.compiler.release>25</maven.compiler.release>`), Spring Boot `4.0.x` (Jackson 3 `tools.jackson.*`), and Jdbi 3 over SQLite WAL (`spring.threads.virtual.enabled=true` relying on JEP 491 non-pinning `synchronized` monitors), `-XX:+UseCompactObjectHeaders` (JEP 519), and Leyden AOT caches (`-XX:AOTCacheOutput` / `-XX:AOTCache`) in container builds ([ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md)).
   Keep policy/toolpack defaults strictly in YAML (`config/policies.yaml`), never hardcoded in Java loaders.
+- **Spring wiring & record shape discipline:**
+  Records in `src/main` declare only their canonical constructor (compact constructors for normalization are fine), and Spring-managed classes declare exactly one constructor.
+  Inject `ObjectProvider` / `getIfAvailable()` only for beans registered conditionally (`@ConditionalOnProperty`, profiles);
+  `@ConditionalOnMissingBean` always yields a bean and does not make a collaborator optional.
 - **No Spring AI `ChatClient` / `ChatMemory` magic on the DM prompt path:**
   Never route per-dialog persona completions through high-level Spring AI `ChatClient` advisors or `ChatMemory` wrappers;
   use the explicit JDK 25 `HttpClient` + Jackson 3 wire adapters (`OpenAiCompletionsLlmClient`, `AnthropicMessagesLlmClient`, and `GoogleGeminiLlmClient` behind `LlmRouter`) with provider logistics kept strictly in `src/main/resources/application.yaml` rather than `config/policies.yaml` ([ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md), [ADR 0003](docs/adr/0003-memory-prompt-caching-and-honcho-isolation.md)).
@@ -215,6 +219,17 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
 - **Deployment-target neutrality:**
   Keep this repository's docs and code free of host-, VPS-, or pipeline-specific details (hostnames, host paths of other services, provisioning-repo variable names);
   generic deployment contracts live in [`docs/deployment.md`](docs/deployment.md), and consumer-specific wiring belongs in the consuming deployment repository.
+
+## Governed Contract Boundaries
+
+Beyond the default categories in [`.rig/rules/contract-change-gate.md`](.rig/rules/contract-change-gate.md) (Flyway migrations, dependency manifests, deployment descriptors), Envoy locks these observable shapes:
+- Cadence Protocol and Owner Control Protocol wire payloads ([`docs/cadence-protocol.md`](docs/cadence-protocol.md), [`docs/owner-control-protocol.md`](docs/owner-control-protocol.md), [`skills/envoy/SKILL.md`](skills/envoy/SKILL.md)).
+- `/admin/api/**` JSON shapes (field names, presence, and semantics) consumed by the Dashboard.
+- `config/policies.yaml` leaf paths, which `policy_overrides` persists as keys ([ADR 0007](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md)).
+
+Java signatures between Envoy packages are not governed, including the Java constructors of DTOs serialized onto the shapes above:
+a DTO's JSON field set is the contract;
+its constructor arity and parameter order are not.
 
 ## Test & Verification Gate
 
