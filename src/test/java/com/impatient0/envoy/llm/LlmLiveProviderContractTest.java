@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.zip.CRC32;
 import java.util.zip.DeflaterOutputStream;
@@ -127,6 +128,82 @@ class LlmLiveProviderContractTest {
         assertThat(resp3.usage().totalInputTokens()).isPositive();
         assertThat(resp3.toolCalls()).isNotEmpty();
         assertThat(resp3.toolCalls()).extracting(LlmToolCall::name).contains("noop");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(LlmPreset.class)
+    void contract4SyntheticMultiToolWriteBatch(LlmPreset preset) throws Exception {
+        PresetEnv env = loadPresetEnvOrAssume(preset);
+        LlmRouter router = buildRouterForPreset(preset, env);
+        DialogToolCatalog catalog = new DialogToolCatalog();
+        List<LlmToolDefinition> allTools = catalog.resolve(List.copyOf(catalog.toolNames()));
+        assertThat(allTools).hasSize(EXPECTED_TOOL_COUNT);
+
+        long chatId = 999005L;
+        String stickySessionId = "live-contract-multitool-" + preset.configValue() + "-" + UUID.randomUUID();
+        List<PromptBlock> systemBlocks = List.of(
+                new PromptBlock(
+                        "You are running an Envoy dialog wire-contract verification. "
+                                + "Always obey the tool instruction in the latest <turn_state> block strictly.",
+                        true),
+                new PromptBlock("Contact profile: live contract test peer (Telegram ID 999005).", true));
+
+        // ADR 0016 §5.1: verify synthetic multi-tool ASSISTANT batch ([send_reaction, send_message])
+        // + matching TOOL_RESULT turn across all 5 provider wire adapters.
+        LlmMessage priorPeer = LlmMessage.userText(
+                "<conversation_history>\n[#101 11-30 12:00] peer: Check out this cafe I found!\n</conversation_history>");
+        LlmMessage syntheticMultiToolAssistant = new LlmMessage(
+                LlmMessage.Role.ASSISTANT,
+                List.of(
+                        new LlmContentPart.ToolUsePart(
+                                "hist_init_0_0_101",
+                                "send_reaction",
+                                Map.of("msg_id", 101L, "emoji", "👍"),
+                                null,
+                                true),
+                        new LlmContentPart.ToolUsePart(
+                                "hist_init_0_1_102",
+                                "send_message",
+                                Map.of("bubbles", List.of(Map.of("text", "looks super cozy!"))),
+                                null,
+                                true)),
+                false,
+                null);
+        LlmMessage syntheticMultiToolResult = new LlmMessage(
+                LlmMessage.Role.TOOL_RESULT,
+                List.of(
+                        new LlmContentPart.ToolResultPart(
+                                "hist_init_0_0_101", "send_reaction", "{\"status\":\"queued\"}", false),
+                        new LlmContentPart.ToolResultPart(
+                                "hist_init_0_1_102",
+                                "send_message",
+                                "{\"status\":\"queued\",\"msg_ids\":[102]}",
+                                false)),
+                false,
+                null);
+        LlmMessage followUpPeer = LlmMessage.userText(
+                "<new_messages>\n[#103 11-30 12:01] peer: Want to go at 5?\n</new_messages>");
+
+        String block4 = "<turn_state>\nturn=1, round=1\n</turn_state>\n"
+                + "Call the noop tool right now with reason 'synthetic_multitool_ok'. Do not call any other tool.";
+        LlmRequest request = new LlmRequest(
+                chatId,
+                stickySessionId,
+                env.model(),
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.LOW,
+                allTools,
+                systemBlocks,
+                assembleMessages(
+                        List.of(priorPeer, syntheticMultiToolAssistant, syntheticMultiToolResult, followUpPeer),
+                        block4),
+                512);
+        LlmResponse resp = router.complete(request);
+        logSummary("contract4-synthetic-multitool", preset, env.model(), resp);
+
+        assertThat(resp.usage().totalInputTokens()).isPositive();
+        assertThat(resp.toolCalls()).isNotEmpty();
+        assertThat(resp.toolCalls()).extracting(LlmToolCall::name).contains("noop");
     }
 
     @ParameterizedTest(name = "{0}")
