@@ -129,7 +129,8 @@ Key empirical findings from deterministic metrics and side-by-side HTML transcri
   Cross-chat verbosity and over-questioning divergences appeared across the three `friend` chats, but teacher-forced `ReplayEvalCli` re-injects canonical owner replies on every turn and prevents real multi-turn drift;
   therefore, the deferred 3-tier `engagement` posture remains in `Waiting on an external trigger` gated on **real production field trials** rather than offline replay sweeps.
 - **Root cause of sticker/reaction under-use & queued follow-up:**
-  `E2c` showed that `88%` (`30/34`) of prior grounded stickers and `100%` (`4/4`) of evaluated sticker turns were mixed text+sticker bursts, whereas `send_message`, `send_sticker`, and `send_reaction` are currently mutually exclusive terminal tools. **Ordered Multi-Tool Write Batching** (keeping narrow flat-schema tools while allowing ≥ 1 write tools in a single `ASSISTANT` response to execute sequentially under one turn commit and one trailing pacing hold) is queued as a post-`E2d` follow-up slice in [`docs/backlog.md`](../backlog.md).
+  `E2c` showed that `88%` (`30/34`) of prior grounded stickers and `100%` (`4/4`) of evaluated sticker turns were mixed text+sticker bursts, whereas `send_message`, `send_sticker`, and `send_reaction` were mutually exclusive single-call terminal tools during `E2c`;
+  **Ordered Multi-Tool Write Batching** (keeping narrow flat-schema tools while allowing ordered multi-write batches in a single `ASSISTANT` response under one turn commit and one trailing pacing hold) is specified in [ADR 0016](0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md).
 
 ## Rejected Alternatives
 

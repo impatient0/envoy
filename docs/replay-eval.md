@@ -4,7 +4,7 @@ description: Guide for running Envoy's standalone offline historical replay eval
 
 # Offline Historical Replay Evaluation Guide
 
-[`ReplayEvalCli`](../src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java) is a standalone CLI (excluded from normal Spring Boot boot) that replays contiguous multi-turn conversation windows from a read-only `tg-cadence` `messages.db` snapshot through Envoy's production `PolicyResolver`, `ToolpackShaper`, `PromptAssembler`, and `LlmRouter` with zero live MTProto writes and zero future message leakage ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0006](adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0013](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), [ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [ADR 0015](adr/0015-per-chat-reaction-pragmatics.md)).
+[`ReplayEvalCli`](../src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java) is a standalone CLI (excluded from normal Spring Boot boot) that replays contiguous multi-turn conversation windows from a read-only `tg-cadence` `messages.db` snapshot through Envoy's production `PolicyResolver`, `ToolpackShaper`, `PromptAssembler`, and `LlmRouter` with zero live MTProto writes and zero future message leakage ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0006](adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0013](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), [ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [ADR 0015](adr/0015-per-chat-reaction-pragmatics.md), [ADR 0016](adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md)).
 
 ---
 
@@ -30,9 +30,9 @@ description: Guide for running Envoy's standalone offline historical replay eval
    Because `tg-cadence` runs SQLite in WAL mode, create a consistent single-file snapshot (for example via SQLite's online `.backup()` API) rather than copying only the base `.db` file without its `-wal` journal.
 2. **Active policy resolution (`--envoy-db <path>` or `--tag <profile>`):**
    `HistoricalReplayEvaluator` skips contacts whose resolved policy mode is not `autonomous` or `shadow_draft`, and `untagged` defaults to `mode: ignore` in `config/policies.yaml`.
-   Pass either `--envoy-db <path>` (a read-only snapshot of Envoy's `envoy.db` supplying `chat_settings` tags, sparse `policy_overrides` composed via `CompositePolicyCatalogProvider.composeOffline`, cached `media_artifacts`, and curated `chat_style_profiles`) or omit `--envoy-db` and pass `--tag friend` (or `colleague` / `client`) to apply that profile explicitly during evaluation.
-3. **Optional Cadence `v1.7`–`v1.9` `StyleProfile` export (`--style-profile-json <path>`):**
-   Accepts either a single `v1.7`–`v1.9` `StyleProfile` JSON object (or `{ "style_profile": { ... } }`) or a per-chat map `{ "<chat_id>": { ... } }` exported from `tg-cadence`'s `get_style_profile` for mechanical fallback benchmarking when no curated `chat_style_profiles` row is present in `--envoy-db`.
+   Pass either `--envoy-db <path>` (a read-only snapshot of Envoy's `envoy.db` supplying `chat_settings` tags, sparse `policy_overrides` composed via `CompositePolicyCatalogProvider.composeOffline`, cached `media_artifacts`, curated `chat_style_profiles`, per-chat `chat_pragmatics_profiles`, and global `sticker_visual_cache`) or omit `--envoy-db` and pass `--tag friend` (or `colleague` / `client`) to apply that profile explicitly during evaluation.
+3. **Optional Cadence `v1.7`–`v1.10` `StyleProfile` export (`--style-profile-json <path>`):**
+   Accepts either a single `v1.7`–`v1.10` `StyleProfile` JSON object (or `{ "style_profile": { ... } }`) or a per-chat map `{ "<chat_id>": { ... } }` exported from `tg-cadence`'s `get_style_profile` for mechanical fallback benchmarking when no curated `chat_style_profiles` row is present in `--envoy-db`.
    When neither a curated profile nor `--style-profile-json` is available for a chat, Block 2 falls back to `cold_start_voice_notes` from `config/policies.yaml`.
 4. **Optional Owner Identity Card (`config/owner-profile.md`):**
    Populate gitignored `config/owner-profile.md` (templated in `config/owner-profile.example.md`) or set `ENVOY_OWNER_PROFILE_PATH=/path/to/owner-profile.md` so Block 1 matches your production persona.
@@ -96,7 +96,7 @@ java --enable-native-access=ALL-UNNAMED \
   -Dloader.main=com.impatient0.envoy.eval.ReplayEvalCli \
   org.springframework.boot.loader.launch.PropertiesLauncher \
   --diff data/eval/baseline.json \
-  --diff data/eval/v1_clean.json \
+  --diff data/eval/flat_cold_start.json \
   --format html \
   --out data/eval/html-diff
 ```
@@ -119,8 +119,8 @@ Following [ADR 0014 §6](adr/0014-dialog-representation-eval-and-ab-framework.md
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--db <path>` | *(required unless `--diff`)* | Read-only `tg-cadence` `messages.db` snapshot. |
-| `--envoy-db <path>` | *(none)* | Optional read-only Envoy `envoy.db` (`chat_settings` + `policy_overrides` + `media_artifacts` + `chat_style_profiles`). |
-| `--style-profile-json <path>` | *(none)* | Optional exported Cadence `v1.7`–`v1.9` `StyleProfile` JSON (single object or `{ "<chat_id>": ... }` map). |
+| `--envoy-db <path>` | *(none)* | Optional read-only Envoy `envoy.db` (`chat_settings` + `policy_overrides` + `media_artifacts` + `chat_style_profiles` + `chat_pragmatics_profiles` + `sticker_visual_cache`). |
+| `--style-profile-json <path>` | *(none)* | Optional exported Cadence `v1.7`–`v1.10` `StyleProfile` JSON (single object or `{ "<chat_id>": ... }` map). |
 | `--policies <path>` | `config/policies.yaml` | Policy YAML file to evaluate. |
 | `--app-config <path>` | classpath `application.yaml` | Optional override for LLM provider and runner configuration. |
 | `--timezone <zone>` | `+03:00` | IANA zone or UTC offset for prompt timestamps. |
@@ -152,4 +152,4 @@ Following [ADR 0014 §6](adr/0014-dialog-representation-eval-and-ab-framework.md
 - **Provider caveats:**
   Some endpoints require reasoning and reject `--reasoning-effort none` with HTTP `400`, and rate-limited accounts may hit HTTP `429` on large `--windows` sweeps unless paced.
 - **Interpreting reports:**
-  Each report compares Envoy's output against the historical owner baseline across token/cache/cost/latency quantiles (`p50`/`p90`/`max`), typography/style tells (em-dashes, guillemets, markdown, trailing periods/questions, bubble length, `noop` rate, and `reply_to_msg_id` counts), and turn-by-turn transcript entries.
+  Each report compares Envoy's output against the historical owner baseline across token/cache/cost/latency quantiles (`p50`/`p90`/`max`), typography/style tells (em-dashes, guillemets, markdown, trailing periods/questions, bubble length, `noop` rate, `reply_to_msg_id` counts, `send_reaction` / `send_sticker` usage, and ordered multi-tool write batches), and turn-by-turn transcript entries.
