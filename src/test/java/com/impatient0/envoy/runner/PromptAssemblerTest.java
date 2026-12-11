@@ -2,6 +2,8 @@ package com.impatient0.envoy.runner;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.impatient0.envoy.llm.LlmContentPart;
+import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.OutboundBubble;
@@ -27,6 +29,7 @@ import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class PromptAssemblerTest {
@@ -248,10 +251,10 @@ class PromptAssemblerTest {
                 .doesNotContain("stickers")
                 .contains("[multi_bubble_reply]")
                 .contains("[#100] peer: yo free tonight?")
-                .contains("[#102] owner (human): around 8? [reactions: 🔥]")
-                .contains("[owner_opener]\n- [Owner initiated]\n  [#201] owner (human): btw check this out")
+                .contains("send_message(bubbles=[{\"text\":\"yeah\"},{\"text\":\"around 8?\"}]) [reactions: 🔥 (peer)]")
+                .contains("[owner_opener]\n- [Owner initiated]\n  send_message(bubbles=[{\"text\":\"btw check this out\"}])")
                 .contains("[quote_reply]")
-                .contains("[#303] owner (human): (reply to #301) 100%")
+                .contains("send_message(bubbles=[{\"text\":\"100%\",\"reply_to_msg_id\":301}])")
                 .doesNotContain("- Peer: \"\"");
 
         String withStickerTool = assembler.buildBlock2(
@@ -312,7 +315,8 @@ class PromptAssemblerTest {
                 .contains("<new_messages>")
                 .contains("[owner phone reply] owner (human): actually 8pm")
                 .contains("peer: sounds good")
-                .contains("envoy (proxy): bet")
+                .contains("[delivered #6]")
+                .doesNotContain("envoy (proxy): bet")
                 .doesNotContain("[manual owner phone reply]")
                 .doesNotContain("envoy (you):");
     }
@@ -366,8 +370,8 @@ class PromptAssemblerTest {
                 .doesNotContain("direct reply")
                 .doesNotContain("casual opener")
                 .contains("Voice & pragmatic notes:\n- The owner: Switches into casual English slang mid-sentence")
-                .contains("[owner_opener]\n- [Owner initiated]\n  [#105] owner (human): yo\n  [#106] owner (human): coffee?")
-                .contains("[quote_reply]\n- Exchange:\n  [#201] peer: you free?\n  [#202] owner (human): (reply to #201) Impossiburu [reactions: 👍]");
+                .contains("[owner_opener]\n- [Owner initiated]\n  send_message(bubbles=[{\"text\":\"yo\"},{\"text\":\"coffee?\"}])")
+                .contains("[quote_reply]\n- Exchange:\n  [#201] peer: you free?\n  send_message(bubbles=[{\"text\":\"Impossiburu\",\"reply_to_msg_id\":201}]) [reactions: 👍 (peer)]");
 
         String withReactionOnly = assembler.buildBlock2Resolved(
                 101L, "Alice", "alice", policy, resolved, null, List.of(), List.of("read_chat", "send_message", "send_reaction"));
@@ -502,7 +506,7 @@ class PromptAssemblerTest {
                 .doesNotContain("Top emojis:")
                 .contains("Emoji pragmatics:\n- ✨: Ironic deadpan sarcasm on bad news")
                 .contains("Sticker library:\n"
-                        + "- AgAD_cat_1 (💀, pack: cat_memes): Wide-eyed gray cat staring blankly — use when: Reacting to cursed deploy news\n"
+                        + "- AgAD_cat_1 (💀, pack: cat_memes): Wide-eyed gray cat staring blankly - use when: Reacting to cursed deploy news\n"
                         + "- AgAD_nod_2 (👍): use when: Quick chill confirmation\n"
                         + "- AgAD_set_3 (pack: office_pack): Coffee mug steaming");
         assertThat(withStickerTool.sources())
@@ -737,7 +741,7 @@ class PromptAssemblerTest {
         assertThat(rendered.text())
                 .doesNotContain("Top reactions:")
                 .contains("Reaction pragmatics:\n- 🔥: Genuine hype on good news or plans")
-                .contains("- Exchange:\n  [#102] peer: booked the ramen place [reactions: 🔥]");
+                .contains("- Exchange:\n  [#102] peer: booked the ramen place\n  send_reaction(msg_id=102, emoji=\"🔥\")");
         int quoteIdx = rendered.text().indexOf("[quote_reply]");
         int reactionIdx = rendered.text().indexOf("[reaction]");
         int conciseIdx = rendered.text().indexOf("[concise_or_reaction]");
@@ -829,5 +833,159 @@ class PromptAssemblerTest {
         assertThat(mechanicalWithReactions)
                 .doesNotContain("Top reactions:")
                 .contains("Reaction pragmatics:\n- 🔥: Genuine hype on good news or plans");
+    }
+
+    @Test
+    void block2ExcerptGatesSendStickerOnGroundedCatalogMembershipEvenWithoutVisualSummary() {
+        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+                .resolve(101L, List.of("friend"));
+        CuratedStyleProfile curatedStyle = new CuratedStyleProfile(
+                List.of("Uses stickers occasionally"),
+                List.of(new CuratedStyleExcerpt(
+                        "s_stk",
+                        "reply",
+                        "sticker reply",
+                        List.of(
+                                new StyleCandidateMessage(10L, "peer", 1_764_320_000L, "oh no", null, null, null, List.of()),
+                                new StyleCandidateMessage(11L, "owner", 1_764_320_010L, null, 10L, "sticker", "😅", "stk_no_vision", "pack_a", false, List.of()),
+                                new StyleCandidateMessage(12L, "owner", 1_764_320_012L, null, null, "sticker", "🙈", "stk_ungrounded", "pack_b", false, List.of())))),
+                List.of(),
+                List.of());
+        ResolvedStyleProfile resolvedStyle = ResolvedStyleProfile.fromCurated(
+                20, new StyleMetrics(1.5, 18, 0.5, 0.1, 0.1, 0.1, 0.1), curatedStyle);
+        // stk_no_vision is in the chat's active grounded catalog, but has null visualSummary.
+        ResolvedPragmaticsProfile pragmatics = new ResolvedPragmaticsProfile(
+                List.of(new ResolvedPragmaticsProfile.ResolvedSticker(
+                        "stk_no_vision", "pack_a", "😅", false, 3, null, "Awkward smile", null)),
+                List.of(),
+                List.of(),
+                true);
+
+        String block2 = assembler.buildBlock2Resolved(
+                101L,
+                "Alice",
+                "alice",
+                policy,
+                resolvedStyle,
+                pragmatics,
+                true,
+                null,
+                List.of(),
+                List.of("read_chat", "send_message", "send_sticker"));
+
+        assertThat(block2)
+                .contains("send_sticker(sticker_id=\"stk_no_vision\", reply_to_msg_id=10)")
+                .doesNotContain("send_sticker(sticker_id=\"stk_ungrounded\"")
+                .contains("[#12] owner (human): [media: sticker 🙈]");
+    }
+
+    @Test
+    void renderColdStartHistorySplitsBoundedTailWithPureReactionBurstsAndKeepsDaemonInUser() {
+        long t0 = 1_764_320_000L;
+        List<MessageRecord> history = List.of(
+                // Older turn 1 (should stay flat in prefix when N = 2)
+                msg(1L, false, "peer", "old question", t0),
+                msg(2L, true, "human", "old answer", t0 + 10L),
+                // Prior daemon message (must always stay in USER role, never ASSISTANT)
+                msg(3L, true, "daemon", "daemon note", t0 + 20L),
+                // Tail convertible turn #1: pure reaction-only peer burst (followed 1h later by another peer burst)
+                new MessageRecord(
+                        101L, 4L, 2L, false, "peer", "booked it!", null, null, null, t0 + 30L,
+                        null, null, List.of(new MessageReaction("🔥", 2, true)), t0 + 30L),
+                // Tail convertible turn #2: mixed reaction + reply (peer has chosen=true, immediately followed by owner reply)
+                new MessageRecord(
+                        101L, 5L, 2L, false, "peer", "you ready?", null, null, null, t0 + 3600L,
+                        null, null, List.of(new MessageReaction("👍", 1, true)), t0 + 3600L),
+                msg(6L, true, "human", "omw now", t0 + 3610L),
+                // Trailing peer message awaiting current turn
+                msg(7L, false, "peer", "cool see u", t0 + 3620L));
+
+        // 1. N = 0 disables splitting completely -> single flat USER <conversation_history>
+        Map<Long, CacheSession.MessageSnapshot> flatSnaps = new LinkedHashMap<>();
+        List<LlmMessage> flat = assembler.renderColdStartHistory(
+                history, flatSnaps, ZoneOffset.UTC, Map.of(), Set.of(), Map.of(),
+                List.of("send_message", "send_reaction"), Set.of(), 0);
+        assertThat(flat).hasSize(1);
+        assertThat(flat.getFirst().role()).isEqualTo(LlmMessage.Role.USER);
+        String flatText = ((LlmContentPart.TextPart) flat.getFirst().parts().getFirst()).text();
+        assertThat(flatText)
+                .startsWith("<conversation_history>")
+                .contains("owner (human): old answer")
+                .contains("envoy (proxy): daemon note")
+                .contains("owner (human): omw now")
+                .contains("[reactions: 🔥x2 (owner+peer)]");
+
+        // 2. N = 2 keeps older turn #1 flat in <conversation_history>, splits pure reaction #4 and owner reply #6
+        Map<Long, CacheSession.MessageSnapshot> tailSnaps = new LinkedHashMap<>();
+        List<LlmMessage> bounded = assembler.renderColdStartHistory(
+                history, tailSnaps, ZoneOffset.UTC, Map.of(), Set.of(), Map.of(),
+                List.of("send_message", "send_reaction"), Set.of(), 2);
+
+        // Expected: USER(<conversation_history> #1,#2,#3,#4[🔥 (peer)]), ASSISTANT(send_reaction #4), TOOL_RESULT,
+        //           USER(<new_messages> #5[👍 (owner)]), ASSISTANT(send_message #6), TOOL_RESULT,
+        //           USER(<new_messages> #7)
+        assertThat(bounded).hasSize(7);
+        assertThat(bounded.get(0).role()).isEqualTo(LlmMessage.Role.USER);
+        String prefixText = ((LlmContentPart.TextPart) bounded.get(0).parts().getFirst()).text();
+        assertThat(prefixText)
+                .startsWith("<conversation_history>")
+                .contains("owner (human): old answer")
+                .contains("envoy (proxy): daemon note")
+                .contains("peer: booked it! [reactions: 🔥 (peer)]")
+                .doesNotContain("🔥x2");
+
+        assertThat(bounded.get(1).role()).isEqualTo(LlmMessage.Role.ASSISTANT);
+        LlmContentPart.ToolUsePart reactCall = (LlmContentPart.ToolUsePart) bounded.get(1).parts().getFirst();
+        assertThat(reactCall.name()).isEqualTo("send_reaction");
+        assertThat(reactCall.synthetic()).isTrue();
+        assertThat(reactCall.input()).containsEntry("msg_id", 4L).containsEntry("emoji", "🔥");
+
+        assertThat(bounded.get(2).role()).isEqualTo(LlmMessage.Role.TOOL_RESULT);
+
+        // Mixed reaction+reply #5 keeps chosen attribution on peer line and stays single-tool (only send_message)
+        assertThat(bounded.get(3).role()).isEqualTo(LlmMessage.Role.USER);
+        String mixedPeerText = ((LlmContentPart.TextPart) bounded.get(3).parts().getFirst()).text();
+        assertThat(mixedPeerText)
+                .startsWith("<new_messages>")
+                .contains("peer: you ready? [reactions: 👍 (owner)]");
+
+        assertThat(bounded.get(4).role()).isEqualTo(LlmMessage.Role.ASSISTANT);
+        LlmContentPart.ToolUsePart sendCall = (LlmContentPart.ToolUsePart) bounded.get(4).parts().getFirst();
+        assertThat(sendCall.name()).isEqualTo("send_message");
+        assertThat(sendCall.synthetic()).isTrue();
+        assertThat(sendCall.input().toString()).contains("omw now");
+
+        assertThat(bounded.get(5).role()).isEqualTo(LlmMessage.Role.TOOL_RESULT);
+
+        assertThat(bounded.get(6).role()).isEqualTo(LlmMessage.Role.USER);
+        String trailingPeer = ((LlmContentPart.TextPart) bounded.get(6).parts().getFirst()).text();
+        assertThat(trailingPeer).contains("peer: cool see u");
+
+        // Snapshot index retains the full original reaction signature for #4 so future deltas stay accurate.
+        assertThat(tailSnaps.get(4L).reactionsSignature()).isEqualTo("🔥x2 (owner+peer)");
+    }
+
+    @Test
+    void renderHistoryChunkWarmTurnCompactsDaemonMessagesAndPreservesReactions() {
+        Map<Long, CacheSession.MessageSnapshot> snapshots = new LinkedHashMap<>();
+        long t0 = 1_764_320_000L;
+        List<MessageRecord> warmMessages = List.of(
+                msg(10L, true, "daemon", "first bubble", t0),
+                msg(11L, true, "daemon", "second bubble", t0 + 1L),
+                new MessageRecord(
+                        101L, 12L, 1L, true, "daemon", "reacted bubble", null, null, null, t0 + 2L,
+                        null, null, List.of(new MessageReaction("❤️", 1, false)), t0 + 2L),
+                msg(13L, false, "peer", "got it", t0 + 10L));
+
+        String chunk = assembler.renderHistoryChunk(
+                warmMessages, snapshots, t0 - 5L, ZoneOffset.UTC, false);
+
+        assertThat(chunk)
+                .contains("[delivered #10, #11]")
+                .contains("[delivered #12] [reactions: ❤️ (peer)]")
+                .contains("peer: got it")
+                .doesNotContain("first bubble")
+                .doesNotContain("second bubble")
+                .doesNotContain("reacted bubble");
     }
 }

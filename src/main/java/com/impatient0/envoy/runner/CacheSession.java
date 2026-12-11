@@ -278,10 +278,15 @@ public final class CacheSession {
         return TokenEstimator.estimateTokens(text);
     }
 
-    private static int estimateMessages(List<LlmMessage> messages) {
+    public static int estimateMessages(List<LlmMessage> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return 0;
+        }
         int sum = 0;
         for (LlmMessage msg : messages) {
-            sum += estimateMessage(msg);
+            if (msg != null) {
+                sum += estimateMessage(msg);
+            }
         }
         return sum;
     }
@@ -344,7 +349,7 @@ public final class CacheSession {
             return new MessageSnapshot(
                     record.text(),
                     record.editedAt(),
-                    PromptAssembler.formatReactions(record.reactions()),
+                    PromptAssembler.formatReactionsWithAttribution(record.reactions()),
                     resolvedOrigin,
                     record.timestamp());
         }

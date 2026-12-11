@@ -399,7 +399,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         assertThat(turn2Block2)
                 .doesNotContain("Top emojis:")
                 .contains("Emoji pragmatics:\n- ✨: Ironic sarcasm on disasters")
-                .contains("Sticker library:\n- AgAD_cat_1 (💀, pack: cat_memes): Wide-eyed gray cat staring blankly — use when: Reacting to cursed prod news");
+                .contains("Sticker library:\n- AgAD_cat_1 (💀, pack: cat_memes): Wide-eyed gray cat staring blankly - use when: Reacting to cursed prod news");
         String turn2Block3 = turn2Req.get("messages").get(1).get("content").get(0).get("text").asString();
         assertThat(turn2Block3)
                 .contains("[media: sticker 💀] [visual_summary: Wide-eyed gray cat staring blankly]");

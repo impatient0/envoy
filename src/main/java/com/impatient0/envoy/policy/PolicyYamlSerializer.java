@@ -136,7 +136,8 @@ public final class PolicyYamlSerializer {
                 d.sttExtractTone(),
                 d.visionSummaryModel(),
                 d.initialHistoryBudgetTokens(),
-                d.dynamicContextBudgetTokens());
+                d.dynamicContextBudgetTokens(),
+                d.coldStartMultiturnOwnerTurns());
     }
 
     private static PoliciesConfigYaml.PrimaryProfileYaml toPrimaryProfileYaml(PolicyCatalog.PrimaryProfile p) {

@@ -234,6 +234,9 @@ public final class PolicyLoader {
         int dynamicContextBudgetTokens = (raw != null && raw.dynamicContextBudgetTokens() != null)
                 ? raw.dynamicContextBudgetTokens()
                 : PolicyCatalog.Defaults.DEFAULT_DYNAMIC_CONTEXT_BUDGET_TOKENS;
+        int coldStartMultiturnOwnerTurns = (raw != null && raw.coldStartMultiturnOwnerTurns() != null)
+                ? raw.coldStartMultiturnOwnerTurns()
+                : PolicyCatalog.Defaults.DEFAULT_COLD_START_MULTITURN_OWNER_TURNS;
         boolean allowUntaggedActiveMode = (raw != null && raw.allowUntaggedActiveMode() != null)
                 ? raw.allowUntaggedActiveMode()
                 : PolicyCatalog.Defaults.DEFAULT_ALLOW_UNTAGGED_ACTIVE_MODE;
@@ -262,7 +265,8 @@ public final class PolicyLoader {
                 allowUntaggedActiveMode,
                 typingPatience,
                 takeoverCooldown,
-                styleCurator);
+                styleCurator,
+                coldStartMultiturnOwnerTurns);
     }
 
     private static TakeoverCooldown buildTakeoverCooldown(PoliciesConfigYaml.TakeoverCooldownYaml raw) {

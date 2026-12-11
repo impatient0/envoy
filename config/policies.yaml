@@ -88,6 +88,7 @@ defaults:
   vision_summary_model: same
   initial_history_budget_tokens: 20000
   dynamic_context_budget_tokens: 35000
+  cold_start_multiturn_owner_turns: 12
 
 toolpacks:
   none:

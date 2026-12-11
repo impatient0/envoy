@@ -247,7 +247,7 @@ class ReplayEvalCliTest {
         Path envoyDbPath = tempDir.resolve("envoy-compare.db");
         createSampleDb(dbPath, envoyDbPath);
 
-        // 1. --compare all 5 variants in dry-run JSON
+        // 1. --compare both variants in dry-run JSON
         ByteArrayOutputStream cmpJsonOut = new ByteArrayOutputStream();
         ByteArrayOutputStream cmpJsonErr = new ByteArrayOutputStream();
         int cmpCode = ReplayEvalCli.run(
@@ -257,7 +257,7 @@ class ReplayEvalCliTest {
                     "--chat-id", "101",
                     "--windows", "1",
                     "--turns-per-window", "2",
-                    "--compare", "baseline,v1_clean,v2_b2_tool_excerpts,v3_b3_compact_echo,v4_b3_multiturn_tools",
+                    "--compare", "baseline,flat_cold_start",
                     "--format", "json",
                     "--dry-run-prompts"
                 },
@@ -267,8 +267,8 @@ class ReplayEvalCliTest {
         assertThat(cmpJsonErr.toString(StandardCharsets.UTF_8)).isEmpty();
         JsonNode cmpNode = JSON_MAPPER.readTree(cmpJsonOut.toString(StandardCharsets.UTF_8));
         assertThat(cmpNode.path("baseline_arm_id").asString()).isEqualTo("baseline");
-        assertThat(cmpNode.path("arms")).hasSize(5);
-        assertThat(cmpNode.path("arms").get(4).path("prompt_variant").asString()).isEqualTo("v4_b3_multiturn_tools");
+        assertThat(cmpNode.path("arms")).hasSize(2);
+        assertThat(cmpNode.path("arms").get(1).path("prompt_variant").asString()).isEqualTo("flat_cold_start");
 
         // 2. Save 2 separate reports via --prompt-variant, then --diff them offline into HTML dir
         Path r1Path = tempDir.resolve("reports/r1.json");
@@ -294,7 +294,7 @@ class ReplayEvalCliTest {
                     "--chat-id", "101",
                     "--windows", "1",
                     "--turns-per-window", "2",
-                    "--prompt-variant", "v1_clean",
+                    "--prompt-variant", "flat_cold_start",
                     "--format", "json",
                     "--dry-run-prompts",
                     "--out", r2Path.toString()
@@ -319,7 +319,7 @@ class ReplayEvalCliTest {
         assertThat(htmlOutDir.resolve("window-0.html")).exists();
         assertThat(Files.readString(htmlOutDir.resolve("index.html"), StandardCharsets.UTF_8))
                 .contains("baseline")
-                .contains("v1_clean")
+                .contains("flat_cold_start")
                 .contains("window-0.html");
 
         // 3. Comma-separated --diff in markdown mode
@@ -334,7 +334,7 @@ class ReplayEvalCliTest {
         assertThat(diffMdCode).isZero();
         assertThat(diffMdOut.toString(StandardCharsets.UTF_8))
                 .contains("# Envoy Offline Replay A/B Comparison")
-                .contains("v1_clean");
+                .contains("flat_cold_start");
 
         // 4. Single-report --format html --out <dir>
         Path singleHtmlDir = tempDir.resolve("html-single");
@@ -364,7 +364,7 @@ class ReplayEvalCliTest {
         assertThat(ReplayEvalCli.run(
                 new String[] {"--db", dbPath.toString(), "--prompt-variant", "bogus"}, sink, sink)).isEqualTo(2);
         assertThat(ReplayEvalCli.run(
-                new String[] {"--db", dbPath.toString(), "--prompt-variant", "v1_clean", "--compare", "baseline,v1_clean"},
+                new String[] {"--db", dbPath.toString(), "--prompt-variant", "flat_cold_start", "--compare", "baseline,flat_cold_start"},
                 sink, sink)).isEqualTo(2);
         assertThat(ReplayEvalCli.run(
                 new String[] {"--diff", r1Path.toString(), "--diff", r2Path.toString(), "--db", dbPath.toString()},

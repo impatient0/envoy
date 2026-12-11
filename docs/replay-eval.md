@@ -105,18 +105,12 @@ java --enable-native-access=ALL-UNNAMED \
 
 ## Prompt-Format Variants (`--prompt-variant`)
 
-All non-baseline prompt variants stay isolated inside [`ReplayEvalCli`](../src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java) without changing production [`PromptAssembler`](../src/main/java/com/impatient0/envoy/runner/PromptAssembler.java) defaults ([ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md)):
+Following [ADR 0014 §6](adr/0014-dialog-representation-eval-and-ab-framework.md#6-empirical-e2c-sweep-results--locked-e2d-promotion-verdict), the winning `E2c` representation (`v1_clean` hygiene, `v2_b2_tool_excerpts`, `v3_b3_compact_echo`, and bounded-tail multi-turn cold-start Block 3 controlled by `defaults.cold_start_multiturn_owner_turns`) is promoted directly into production [`PromptAssembler`](../src/main/java/com/impatient0/envoy/runner/PromptAssembler.java):
 
 - `baseline`:
-  Exact production Block 1–4 assembly.
-- `v1_clean`:
-  Strips em-dashes (`—`) from eval-assembled Block 1 runtime rules and Block 2 `Sticker library:` lines, surfaces `MessageReaction.chosen` attribution (`owner` / `peer` / `owner+peer`) in Block 2 excerpts and Block 3 history, enriches grounded Block 2 excerpt stickers with `sticker_id` and cached `visual_summary`, and renders mid-turn `read_chat` responses in Block 3's compact enriched line format.
-- `v2_b2_tool_excerpts`:
-  Applies `v1_clean` and renders owner turns inside Block 2 `Verbatim style excerpts:` in structured tool-call shapes (`send_message`, `send_sticker`, `send_reaction`) while keeping peer lines in Block 3's `[#id] peer:` format.
-- `v3_b3_compact_echo`:
-  Applies `v1_clean` and collapses Turn `k`'s re-echoed `envoy (proxy):` body inside Turn `k+1`'s `<new_messages>` into compact `[delivered #id]` ID-binding markers.
-- `v4_b3_multiturn_tools`:
-  Applies `v1_clean` and splits cold-start `<conversation_history>` into alternating `USER` chunks (peer turns, time gaps, and `origin = "daemon"` lines) and synthetic `ASSISTANT` (`send_message` / `send_sticker`, `synthetic = true`) plus `TOOL_RESULT` turns for authentic owner turns.
+  Exact production Block 1–4 assembly using the policy's `defaults.cold_start_multiturn_owner_turns` (default `12`).
+- `flat_cold_start`:
+  Production Block 1–4 assembly with cold-start multi-turn splitting disabled (`cold_start_multiturn_owner_turns = 0`) for A/B benchmarking against flat `<conversation_history>` cold starts on future models.
 
 ---
 
@@ -138,7 +132,7 @@ All non-baseline prompt variants stay isolated inside [`ReplayEvalCli`](../src/m
 | `--turns-per-window <int>` | `6` | Paired human turns per sampled window. |
 | `--session-gap-min <int>` | `60` | Minimum silence gap in minutes that starts a new session. |
 | `--seed <long>` | `42` | Deterministic RNG seed for reproducible window sampling. |
-| `--prompt-variant <id>` | `baseline` | Isolated prompt-format variant (`baseline`, `v1_clean`, `v2_b2_tool_excerpts`, `v3_b3_compact_echo`, or `v4_b3_multiturn_tools`). |
+| `--prompt-variant <id>` | `baseline` | Prompt-format arm (`baseline` or `flat_cold_start`). |
 | `--compare <v1,v2,...>` | *(none)* | Comma-separated list of 2+ prompt variants to run on identical sampled windows and diff deterministically. |
 | `--diff <report.json>` | *(none)* | Compare 2+ previously saved `ReplayReport` JSON files offline without LLM calls (repeatable or comma-separated). |
 | `--format <markdown\|json\|html>` | `markdown` | Output format (`markdown`/`md`, `json`, or `html`; `html` writes `index.html` and `window-N.html` into `--out <dir>`). |
