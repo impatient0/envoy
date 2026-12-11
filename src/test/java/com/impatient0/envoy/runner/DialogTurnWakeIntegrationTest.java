@@ -8,6 +8,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
+import com.impatient0.envoy.llm.LlmContentPart;
+import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
@@ -644,6 +646,133 @@ class DialogTurnWakeIntegrationTest {
         assertThat(ctxOutbound.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
         assertThat(wireMock.getAllServeEvents()).isEmpty();
         assertThat(telemetryRepo.findRecentByChatId(outboundChatId, 5)).isEmpty();
+    }
+
+    @Test
+    void block4TimeSinceLastMessageEmitsForIdleAndTrailingSyntheticTurnsAndOmitsForRecentOrIncomingBursts()
+            throws Exception {
+        // 1. Cold proactive wake into idle chat ending on trailing v4 synthetic ASSISTANT + TOOL_RESULT (>= 300s)
+        long idleSyntheticChat = 4501L;
+        contactSettingsService.updateSettings(idleSyntheticChat, List.of("friend"), null, false, null, false);
+        long oldPeerTs = NOW.minusSeconds(1200).getEpochSecond();
+        long oldOwnerTs = NOW.minusSeconds(900).getEpochSecond();
+        fakeDialog.nextReadChat = new ReadChatResponse(
+                idleSyntheticChat, "Ivy", "ivy", "offline", null, false, 0, false,
+                null, null, List.of(
+                        msg(idleSyntheticChat, 1L, false, "peer", "let me know later", oldPeerTs),
+                        msg(idleSyntheticChat, 2L, true, "human", "sounds good, will check", oldOwnerTs)),
+                false, null, null);
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(toolCallResponse("noop", "{\"reason\":\"already replied\"}")));
+
+        var proactiveTrigger = new DialogTurnTrigger.ProactiveWakeTrigger(
+                40L, idleSyntheticChat, "mission_followup", "{\"mission_id\":\"m1\"}", null, null, null);
+        DialogTurnContext idleCtx = new DialogTurnContext(proactiveTrigger, List.of(), () -> false);
+        runner.handle(idleCtx);
+        assertThat(idleCtx.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+
+        JsonNode req0 = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getLast().getRequest().getBodyAsString());
+        JsonNode req0Msgs = req0.get("messages");
+        // Block 3 ends on synthetic v4 TOOL_RESULT turn, and Block 4 surfaces time_since_last_message: 15m
+        assertThat(req0Msgs.get(req0Msgs.size() - 2).get("role").asString()).isEqualTo("tool");
+        String block4Idle = req0Msgs.get(req0Msgs.size() - 1).get("content").get(0).get("text").asString();
+        assertThat(block4Idle).contains("time_since_last_message: 15m");
+
+        // 2. Warm proactive wake into same idle chat with empty read_chat delta -> still surfaces 15m
+        fakeDialog.nextReadChat = new ReadChatResponse(
+                idleSyntheticChat, "Ivy", "ivy", "offline", null, false, 0, false,
+                null, null, List.of(), false, null, null);
+        DialogTurnContext warmIdleCtx = new DialogTurnContext(
+                new DialogTurnTrigger.ProactiveWakeTrigger(
+                        41L, idleSyntheticChat, "mission_followup", "{\"mission_id\":\"m1\"}", null, null, null),
+                List.of(),
+                () -> false);
+        runner.handle(warmIdleCtx);
+        assertThat(warmIdleCtx.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+
+        JsonNode reqWarm = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        JsonNode reqWarmMsgs = reqWarm.get("messages");
+        String block4Warm = reqWarmMsgs.get(reqWarmMsgs.size() - 1).get("content").get(0).get("text").asString();
+        assertThat(block4Warm).contains("time_since_last_message: 15m");
+
+        // 3. Idle proactive wake when last message is < 300s ago -> time_since_last_message omitted
+        long recentChat = 4502L;
+        contactSettingsService.updateSettings(recentChat, List.of("friend"), null, false, null, false);
+        long recentTs = NOW.minusSeconds(120).getEpochSecond();
+        fakeDialog.nextReadChat = new ReadChatResponse(
+                recentChat, "Jay", "jay", "offline", null, false, 0, false,
+                null, null, List.of(msg(recentChat, 10L, false, "peer", "ping", recentTs)),
+                false, null, null);
+        DialogTurnContext recentCtx = new DialogTurnContext(
+                new DialogTurnTrigger.ProactiveWakeTrigger(
+                        42L, recentChat, "mission_followup", "{\"mission_id\":\"m1\"}", null, null, null),
+                List.of(),
+                () -> false);
+        runner.handle(recentCtx);
+        assertThat(recentCtx.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+
+        JsonNode reqRecent = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        JsonNode reqRecentMsgs = reqRecent.get("messages");
+        String block4Recent = reqRecentMsgs.get(reqRecentMsgs.size() - 1).get("content").get(0).get("text").asString();
+        assertThat(block4Recent).doesNotContain("time_since_last_message:");
+
+        // 4. Normal incoming peer burst (even delayed >= 300s) -> time_since_last_message omitted
+        long burstChat = 4503L;
+        contactSettingsService.updateSettings(burstChat, List.of("friend"), null, false, null, false);
+        long delayedBurstTs = NOW.minusSeconds(600).getEpochSecond();
+        fakeDialog.nextReadChat = new ReadChatResponse(
+                burstChat, "Kim", "kim", "offline", null, false, 1, false,
+                null, null, List.of(msg(burstChat, 20L, false, "peer", "are you around?", delayedBurstTs)),
+                false, null, null);
+        DialogTurnContext burstCtx = new DialogTurnContext(
+                new DialogTurnTrigger.DelayedBurstTrigger(
+                        43L,
+                        burstChat,
+                        "http://tg-cadence:8765/mcp/dialog",
+                        "cached-valid-token",
+                        NOW.plusSeconds(300),
+                        List.of(new WebhookBurstMessage(
+                                20L, "are you around?", null, null, null,
+                                NOW.minusSeconds(600).toString(), false, null)),
+                        null),
+                List.of(),
+                () -> false);
+        runner.handle(burstCtx);
+        assertThat(burstCtx.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+
+        JsonNode reqBurst = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        JsonNode reqBurstMsgs = reqBurst.get("messages");
+        String block4Burst = reqBurstMsgs.get(reqBurstMsgs.size() - 1).get("content").get(0).get("text").asString();
+        assertThat(block4Burst).doesNotContain("time_since_last_message:");
+
+        // 5. Direct unit checks on resolveBlock4TimeSinceLastMessageSec edge cases
+        CacheSession.SessionFingerprint fp = new CacheSession.SessionFingerprint(
+                "friend", "autonomous", "test", "full", "5m", List.of(), List.of());
+        CacheSession syntheticTailSession = new CacheSession(
+                99L, "s-syn", "s-syn", fp, null, "b1", "b2", 1L, 2L, NOW.minusSeconds(400).getEpochSecond(),
+                Map.of(),
+                List.of(
+                        LlmMessage.userText("hi"),
+                        new LlmMessage(LlmMessage.Role.ASSISTANT,
+                                List.of(new LlmContentPart.ToolUsePart("c1", "send_message", Map.of(), null, true)),
+                                false, null),
+                        new LlmMessage(LlmMessage.Role.TOOL_RESULT,
+                                List.of(new LlmContentPart.ToolResultPart("c1", "send_message", "{\"status\":\"queued\"}", false)),
+                                false, null)),
+                NOW.minusSeconds(400));
+        assertThat(DialogTurnRunner.resolveBlock4TimeSinceLastMessageSec(
+                syntheticTailSession, NOW, List.of(), List.of())).isEqualTo(400L);
+        assertThat(DialogTurnRunner.resolveBlock4TimeSinceLastMessageSec(
+                syntheticTailSession, NOW.minusSeconds(200), List.of(), List.of())).isNull();
+
+        CacheSession userTailSession = new CacheSession(
+                99L, "s-usr", "s-usr", fp, null, "b1", "b2", 1L, 1L, NOW.minusSeconds(400).getEpochSecond(),
+                Map.of(), List.of(LlmMessage.userText("hi")), NOW.minusSeconds(400));
+        assertThat(DialogTurnRunner.resolveBlock4TimeSinceLastMessageSec(
+                userTailSession,
+                NOW,
+                List.of(new WebhookBurstMessage(1L, "hi", null, null, null, null, false, null)),
+                List.of(msg(99L, 1L, false, "peer", "hi", NOW.minusSeconds(400).getEpochSecond())))).isNull();
     }
 
     private static MessageRecord msg(

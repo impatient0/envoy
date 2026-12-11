@@ -21,6 +21,7 @@ import {
   SegmentedTabs,
   SubtlePanel,
 } from '../../ui/primitives';
+import { resolveActionBadgeTone, resolveExecutedActions } from '../live/liveFormatters';
 
 const ORIGIN_COLOR_VARS = [
   'var(--origin-c0)',
@@ -480,9 +481,11 @@ export function PromptInspectorTab({ chatId }: { chatId: number }) {
                   </button>
                 );
               })}
-              <Badge tone="ok" mono>
-                {snap.terminal_action}
-              </Badge>
+              {resolveExecutedActions(snap).map((action, idx) => (
+                <Badge key={`${action}-${idx}`} tone={resolveActionBadgeTone(action)} mono>
+                  {action}
+                </Badge>
+              ))}
               <Badge tone="neutral" mono>
                 {snap.tool_rounds} round{snap.tool_rounds === 1 ? '' : 's'}
               </Badge>

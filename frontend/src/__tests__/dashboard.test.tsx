@@ -1327,9 +1327,10 @@ describe('ContactDetailPage Prompt Inspector', () => {
             model: 'moonshotai/kimi-k3.1-pro',
             cache_ttl: '5m',
             reasoning_effort: 'medium',
-            tool_names: ['read_chat', 'send_message'],
+            tool_names: ['read_chat', 'send_message', 'send_sticker', 'send_reaction'],
             tool_rounds: 1,
-            terminal_action: 'send_message',
+            terminal_action: 'write_batch',
+            executed_actions: ['send_reaction', 'send_message', 'send_sticker'],
             usage: {
               input_tokens: 100,
               output_tokens: 20,
@@ -1402,6 +1403,15 @@ describe('ContactDetailPage Prompt Inspector', () => {
     await user.click(screen.getByRole('tab', { name: 'Prompt Inspector' }));
 
     expect(await screen.findByText('- Keep replies casual.')).toBeInTheDocument();
+    const promptReactionBadge = screen.getAllByText('send_reaction')[0];
+    const promptMessageBadge = screen.getAllByText('send_message')[0];
+    const promptStickerBadge = screen.getAllByText('send_sticker')[0];
+    expect(promptReactionBadge.className).toContain('bg-[var(--ok-bg)]');
+    expect(promptMessageBadge.className).toContain('bg-[var(--ok-bg)]');
+    expect(promptStickerBadge.className).toContain('bg-[var(--ok-bg)]');
+    expect(promptReactionBadge.parentElement?.textContent).toContain(
+      'send_reactionsend_messagesend_sticker',
+    );
 
     // Default display mode is Hover origins (data-origin-show-all="false")
     const rootWrapper = container.querySelector('[data-origin-show-all]');

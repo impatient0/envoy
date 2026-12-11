@@ -1078,4 +1078,98 @@ describe('ContactsPage & OverviewPage live integration', () => {
     const unclampedBadge = screen.getByText('urgent');
     expect(unclampedBadge.className).toContain('bg-[var(--accent-soft)]');
   });
+
+  it('renders ordered multi-action badges from executed_actions with fixed tone mapping and legacy fallback', async () => {
+    const decisions = [
+      {
+        id: 101,
+        terminal_action: 'write_batch',
+        executed_actions: ['send_reaction', 'send_message', 'send_sticker'],
+        input_tokens: 1500,
+        output_tokens: 120,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 3500,
+        reasoning_tokens: 0,
+        tool_rounds: 1,
+        latency_ms: 820,
+        created_at: '2026-12-07T00:05:00Z',
+      },
+      {
+        id: 102,
+        terminal_action: 'save_shadow_draft',
+        executed_actions: null,
+        input_tokens: 1200,
+        output_tokens: 90,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 2400,
+        reasoning_tokens: 0,
+        tool_rounds: 1,
+        latency_ms: 710,
+        created_at: '2026-12-07T00:04:00Z',
+      },
+      {
+        id: 103,
+        terminal_action: 'escalate_to_owner',
+        executed_actions: ['send_message', 'escalate_to_owner'],
+        input_tokens: 1100,
+        output_tokens: 80,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 2000,
+        reasoning_tokens: 0,
+        tool_rounds: 2,
+        latency_ms: 950,
+        created_at: '2026-12-07T00:03:00Z',
+      },
+      {
+        id: 104,
+        terminal_action: 'noop',
+        input_tokens: 900,
+        output_tokens: 30,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 1800,
+        reasoning_tokens: 0,
+        tool_rounds: 1,
+        latency_ms: 410,
+        created_at: '2026-12-07T00:02:00Z',
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/admin/api/contacts/100042/live') {
+        return jsonResponse({
+          ...SAMPLE_LIVE,
+          recent_decisions: decisions,
+        });
+      }
+      if (url.startsWith('/admin/api/contacts/100042/messages')) {
+        return jsonResponse(SAMPLE_MESSAGES);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />);
+
+    const reactionBadge = await screen.findByText('send_reaction');
+    const stickerBadge = screen.getByText('send_sticker');
+    const sendMessageBadges = screen.getAllByText('send_message');
+    expect(sendMessageBadges.length).toBe(2);
+    expect(reactionBadge.className).toContain('bg-[var(--ok-bg)]');
+    expect(stickerBadge.className).toContain('bg-[var(--ok-bg)]');
+    expect(sendMessageBadges[0].className).toContain('bg-[var(--ok-bg)]');
+
+    // Legacy fallback & non-write tones
+    const draftBadge = screen.getByText('save_shadow_draft');
+    expect(draftBadge.className).toContain('bg-[var(--override-bg)]');
+
+    const escalateBadge = screen.getByText('escalate_to_owner');
+    expect(escalateBadge.className).toContain('bg-[var(--warn-bg)]');
+
+    const noopBadge = screen.getByText('noop');
+    expect(noopBadge.className).toContain('bg-[var(--surface-subtle)]');
+
+    // Ordered inline placement inside the write_batch row
+    const batchRow = reactionBadge.closest('div');
+    expect(batchRow?.textContent).toContain('send_reactionsend_messagesend_sticker');
+  });
 });

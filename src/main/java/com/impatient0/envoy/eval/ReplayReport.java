@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -237,9 +238,9 @@ public record ReplayReport(
                 sb.append("- **Historical owner:** ")
                         .append(formatHistoricalOwnerDetail(turn))
                         .append('\n');
-                sb.append("- **Envoy (`")
-                        .append(turn.envoyTerminalAction())
-                        .append("`):** ")
+                sb.append("- **Envoy (")
+                        .append(formatEnvoyActionHeader(turn))
+                        .append("):** ")
                         .append(formatEnvoyActionDetail(turn))
                         .append('\n');
                 sb.append(String.format(
@@ -336,23 +337,68 @@ public record ReplayReport(
         return base;
     }
 
+    private static String formatEnvoyActionHeader(TurnResult turn) {
+        if ("write_batch".equals(turn.envoyTerminalAction()) || turn.envoyExecutedActions().size() >= 2) {
+            String steps = turn.envoyExecutedActions().stream()
+                    .map(a -> "`" + a + "`")
+                    .collect(Collectors.joining(", "));
+            return "`write_batch`: " + steps;
+        }
+        return "`" + turn.envoyTerminalAction() + "`";
+    }
+
     private static String formatEnvoyActionDetail(TurnResult turn) {
-        if ("send_reaction".equals(turn.envoyTerminalAction())) {
-            return turn.envoyReactionEmoji() == null ? "(empty reaction)" : turn.envoyReactionEmoji();
+        if (!"write_batch".equals(turn.envoyTerminalAction()) && turn.envoyExecutedActions().size() <= 1) {
+            if ("send_reaction".equals(turn.envoyTerminalAction())) {
+                return turn.envoyReactionEmoji() == null ? "(empty reaction)" : turn.envoyReactionEmoji();
+            }
+            if ("send_sticker".equals(turn.envoyTerminalAction())) {
+                String sticker = turn.envoyStickerId() == null ? "(empty sticker)" : "`" + turn.envoyStickerId() + "`";
+                return turn.envoyReplyToMsgId() != null
+                        ? sticker + " `(reply_to=#" + turn.envoyReplyToMsgId() + ")`"
+                        : sticker;
+            }
+            if ("noop".equals(turn.envoyTerminalAction()) || "dry_run".equals(turn.envoyTerminalAction())) {
+                return "(" + turn.envoyTerminalAction() + ")";
+            }
+            return formatStructuredBubbles(
+                    turn.envoyBubblesStructured(),
+                    turn.envoyBubbles(),
+                    turn.envoyReplyToMsgId());
         }
-        if ("send_sticker".equals(turn.envoyTerminalAction())) {
-            String sticker = turn.envoyStickerId() == null ? "(empty sticker)" : "`" + turn.envoyStickerId() + "`";
-            return turn.envoyReplyToMsgId() != null
-                    ? sticker + " `(reply_to=#" + turn.envoyReplyToMsgId() + ")`"
-                    : sticker;
+
+        // ADR 0016 §5.4: render all modalities present in a multi-action write_batch turn.
+        List<String> parts = new ArrayList<>();
+        if (!turn.envoyReactions().isEmpty()) {
+            for (String emoji : turn.envoyReactions()) {
+                parts.add("`[reaction: " + emoji + "]`");
+            }
+        } else if (turn.envoyExecutedActions().contains("send_reaction")) {
+            parts.add("`[reaction: (empty)]`");
         }
-        if ("noop".equals(turn.envoyTerminalAction()) || "dry_run".equals(turn.envoyTerminalAction())) {
-            return "(" + turn.envoyTerminalAction() + ")";
+
+        boolean hasBubbles = !turn.envoyBubblesStructured().isEmpty() || !turn.envoyBubbles().isEmpty();
+        if (hasBubbles) {
+            parts.add(formatStructuredBubbles(
+                    turn.envoyBubblesStructured(),
+                    turn.envoyBubbles(),
+                    turn.envoyReplyToMsgId()));
         }
-        return formatStructuredBubbles(
-                turn.envoyBubblesStructured(),
-                turn.envoyBubbles(),
-                turn.envoyReplyToMsgId());
+
+        if (!turn.envoyStickerIds().isEmpty()) {
+            for (int i = 0; i < turn.envoyStickerIds().size(); i++) {
+                String sticker = "`[sticker: " + turn.envoyStickerIds().get(i) + "]`";
+                if (i == 0 && !hasBubbles && turn.envoyReplyToMsgId() != null) {
+                    sticker += " `(reply_to=#" + turn.envoyReplyToMsgId() + ")`";
+                }
+                parts.add(sticker);
+            }
+        }
+
+        if (turn.envoyExecutedActions().contains("escalate_to_owner")) {
+            parts.add("`(escalate_to_owner)`");
+        }
+        return parts.isEmpty() ? "(" + turn.envoyTerminalAction() + ")" : String.join(" + ", parts);
     }
 
     private static String nullToDash(String value) {
@@ -634,6 +680,9 @@ public record ReplayReport(
             @JsonProperty("envoy_reply_to_msg_id") Long envoyReplyToMsgId,
             @JsonProperty("envoy_reaction_emoji") String envoyReactionEmoji,
             @JsonProperty("envoy_sticker_id") String envoyStickerId,
+            @JsonProperty("envoy_executed_actions") List<String> envoyExecutedActions,
+            @JsonProperty("envoy_reactions") List<String> envoyReactions,
+            @JsonProperty("envoy_sticker_ids") List<String> envoyStickerIds,
             @JsonProperty("invalid_sticker_id_count") int invalidStickerIdCount,
             @JsonProperty("tool_rounds") int toolRounds,
             @JsonProperty("input_tokens") int inputTokens,
@@ -656,6 +705,22 @@ public record ReplayReport(
             envoyBubblesStructured = envoyBubblesStructured == null
                     ? synthesizeStructured(envoyBubbles, envoyReplyToMsgId)
                     : List.copyOf(envoyBubblesStructured);
+            // ADR 0016 §5.4: preserve backward-compatible fallback when reading legacy E2c JSON reports.
+            envoyExecutedActions = (envoyExecutedActions == null || envoyExecutedActions.isEmpty())
+                    ? ((envoyTerminalAction != null && !envoyTerminalAction.isBlank())
+                            ? List.of(envoyTerminalAction)
+                            : List.of())
+                    : List.copyOf(envoyExecutedActions);
+            envoyReactions = (envoyReactions == null || envoyReactions.isEmpty())
+                    ? ((envoyReactionEmoji != null && !envoyReactionEmoji.isBlank())
+                            ? List.of(envoyReactionEmoji)
+                            : List.of())
+                    : List.copyOf(envoyReactions);
+            envoyStickerIds = (envoyStickerIds == null || envoyStickerIds.isEmpty())
+                    ? ((envoyStickerId != null && !envoyStickerId.isBlank())
+                            ? List.of(envoyStickerId)
+                            : List.of())
+                    : List.copyOf(envoyStickerIds);
         }
 
         @JsonCreator
@@ -674,6 +739,9 @@ public record ReplayReport(
                 @JsonProperty("envoy_reply_to_msg_id") Long envoyReplyToMsgId,
                 @JsonProperty("envoy_reaction_emoji") String envoyReactionEmoji,
                 @JsonProperty("envoy_sticker_id") String envoyStickerId,
+                @JsonProperty("envoy_executed_actions") List<String> envoyExecutedActions,
+                @JsonProperty("envoy_reactions") List<String> envoyReactions,
+                @JsonProperty("envoy_sticker_ids") List<String> envoyStickerIds,
                 @JsonProperty("invalid_sticker_id_count") Integer invalidStickerIdCount,
                 @JsonProperty("tool_rounds") int toolRounds,
                 @JsonProperty("input_tokens") int inputTokens,
@@ -700,7 +768,67 @@ public record ReplayReport(
                     envoyReplyToMsgId,
                     envoyReactionEmoji,
                     envoyStickerId,
+                    envoyExecutedActions,
+                    envoyReactions,
+                    envoyStickerIds,
                     invalidStickerIdCount == null ? 0 : invalidStickerIdCount,
+                    toolRounds,
+                    inputTokens,
+                    outputTokens,
+                    reasoningTokens,
+                    cacheCreationInputTokens,
+                    cacheReadInputTokens,
+                    costUsd,
+                    costRub,
+                    latencyMs,
+                    estimatedPromptTokens);
+        }
+
+        public TurnResult(
+                long chatId,
+                int windowIndex,
+                int turnIndex,
+                List<PeerMessageSummary> peerBurst,
+                List<String> historicalOwnerBubbles,
+                List<BubbleSummary> historicalOwnerBubblesStructured,
+                Long historicalReplyToMsgId,
+                String historicalOwnerStickerId,
+                String envoyTerminalAction,
+                List<String> envoyBubbles,
+                List<BubbleSummary> envoyBubblesStructured,
+                Long envoyReplyToMsgId,
+                String envoyReactionEmoji,
+                String envoyStickerId,
+                int invalidStickerIdCount,
+                int toolRounds,
+                int inputTokens,
+                int outputTokens,
+                int reasoningTokens,
+                int cacheCreationInputTokens,
+                int cacheReadInputTokens,
+                Double costUsd,
+                Double costRub,
+                long latencyMs,
+                int estimatedPromptTokens) {
+            this(
+                    chatId,
+                    windowIndex,
+                    turnIndex,
+                    peerBurst,
+                    historicalOwnerBubbles,
+                    historicalOwnerBubblesStructured,
+                    historicalReplyToMsgId,
+                    historicalOwnerStickerId,
+                    envoyTerminalAction,
+                    envoyBubbles,
+                    envoyBubblesStructured,
+                    envoyReplyToMsgId,
+                    envoyReactionEmoji,
+                    envoyStickerId,
+                    null,
+                    null,
+                    null,
+                    invalidStickerIdCount,
                     toolRounds,
                     inputTokens,
                     outputTokens,
@@ -748,6 +876,9 @@ public record ReplayReport(
                     null,
                     envoyReplyToMsgId,
                     envoyReactionEmoji,
+                    null,
+                    null,
+                    null,
                     null,
                     0,
                     toolRounds,

@@ -374,11 +374,14 @@ public final class ReplayDiffHtmlRenderer {
             for (TurnResult mt : armTurns) {
                 Map<String, Object> mtMap = new LinkedHashMap<>();
                 mtMap.put("action", mt.envoyTerminalAction());
+                mtMap.put("executed_actions", mt.envoyExecutedActions());
                 mtMap.put("bubbles", toBubbleMaps(mt.envoyBubblesStructured(), mt.envoyBubbles(), mt.envoyReplyToMsgId(), msgPreviewById));
                 mtMap.put("reply_to_msg_id", mt.envoyReplyToMsgId());
                 mtMap.put("reply_to_preview", previewFor(mt.envoyReplyToMsgId(), msgPreviewById));
                 mtMap.put("reaction", mt.envoyReactionEmoji());
+                mtMap.put("reactions", mt.envoyReactions());
                 mtMap.put("sticker_id", mt.envoyStickerId());
+                mtMap.put("sticker_ids", mt.envoyStickerIds());
                 mtMap.put("invalid_sticker_id_count", mt.invalidStickerIdCount());
                 mtMap.put("latency_ms", mt.latencyMs());
                 mtMap.put("tool_rounds", mt.toolRounds());
@@ -982,6 +985,7 @@ public final class ReplayDiffHtmlRenderer {
               .lane.model-lane { border-color: color-mix(in srgb, var(--lane-accent, var(--accent)) 45%, var(--border)); }
               .lane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; font-weight: 600; }
               .lane-title { display: inline-flex; align-items: center; gap: 6px; }
+              .action-pills { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
               .action-pill { font-family: var(--mono); font-size: 10.5px; padding: 2px 7px; border-radius: 999px; font-weight: 600; }
               .action-send { background: rgba(52, 211, 153, 0.14); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.3); }
               .action-sticker { background: rgba(167, 139, 250, 0.16); color: #c4b5fd; border: 1px solid rgba(167, 139, 250, 0.35); }
@@ -1122,11 +1126,20 @@ public final class ReplayDiffHtmlRenderer {
             }
 
             function actionBadge(act) {
-              if (act === "send_message") return '<span class="action-pill action-send">send_message</span>';
+              if (act === "send_message" || act === "edit_message" || act === "delete_message" || act === "mark_as_read" || act === "write_batch") {
+                return `<span class="action-pill action-send">${esc(act)}</span>`;
+              }
               if (act === "send_sticker") return '<span class="action-pill action-sticker">send_sticker</span>';
               if (act === "escalate_to_owner") return '<span class="action-pill action-escalate">escalate_to_owner</span>';
               if (act === "send_reaction") return '<span class="action-pill action-react">send_reaction</span>';
               return `<span class="action-pill action-noop">${esc(act)}</span>`;
+            }
+
+            function renderActionBadges(mt) {
+              const actions = (Array.isArray(mt.executed_actions) && mt.executed_actions.length > 0)
+                ? mt.executed_actions
+                : [mt.action];
+              return `<div class="action-pills">${actions.map(actionBadge).join("")}</div>`;
             }
 
             function renderTokBar(outTok, reasonTok, barClass = "mini-tok-bar") {
@@ -1221,23 +1234,39 @@ public final class ReplayDiffHtmlRenderer {
               if (!mt) {
                 return `<div class="lane model-lane" style="--lane-accent:${arm.accent}"><div class="empty-state">(no turn data)</div></div>`;
               }
+              const executedActions = (Array.isArray(mt.executed_actions) && mt.executed_actions.length > 0)
+                ? mt.executed_actions
+                : [mt.action];
+              const reactions = (Array.isArray(mt.reactions) && mt.reactions.length > 0)
+                ? mt.reactions
+                : (mt.reaction ? [mt.reaction] : []);
+              const stickerIds = (Array.isArray(mt.sticker_ids) && mt.sticker_ids.length > 0)
+                ? mt.sticker_ids
+                : (mt.sticker_id ? [mt.sticker_id] : []);
+
               let bodyHtml = "";
-              if (mt.action === "send_message" && mt.bubbles.length > 0) {
+              for (const r of reactions) {
+                bodyHtml += `<div class="reaction-badge">Reacted with <span>${esc(r)}</span></div>`;
+              }
+              if (reactions.length === 0 && executedActions.includes("send_reaction")) {
+                bodyHtml += `<div class="reaction-badge">Reacted with <span>?</span></div>`;
+              }
+              if (mt.action === "escalate_to_owner" || executedActions.includes("escalate_to_owner")) {
+                bodyHtml += `<div class="empty-state">Escalated to owner</div>`;
+              }
+              if (Array.isArray(mt.bubbles) && mt.bubbles.length > 0) {
                 bodyHtml += renderBubblesWithQuotes(mt.bubbles, "model", arm.accent);
-              } else if (mt.action === "send_sticker") {
-                if (mt.reply_to_msg_id) {
+              }
+              if (stickerIds.length > 0) {
+                if ((!mt.bubbles || mt.bubbles.length === 0) && mt.reply_to_msg_id) {
                   bodyHtml += `<div class="reply-quote" style="--lane-accent:${arm.accent}">↩ #${mt.reply_to_msg_id}${mt.reply_to_preview ? ": " + esc(mt.reply_to_preview) : ""}</div>`;
                 }
-                bodyHtml += `<div class="sticker-badge">Sticker <code>${esc(mt.sticker_id || "?")}</code></div>`;
-              } else if (mt.action === "send_reaction") {
-                bodyHtml += `<div class="reaction-badge">Reacted with <span>${esc(mt.reaction || "?")}</span></div>`;
-              } else if (mt.action === "escalate_to_owner") {
-                bodyHtml += `<div class="empty-state">Escalated to owner</div>`;
-                if (mt.bubbles.length > 0) {
-                  bodyHtml += renderBubblesWithQuotes(mt.bubbles, "model", arm.accent);
+                for (const sid of stickerIds) {
+                  bodyHtml += `<div class="sticker-badge">Sticker <code>${esc(sid)}</code></div>`;
                 }
-              } else {
-                bodyHtml += `<div class="empty-state">No reply (${esc(mt.action)})</div>`;
+              }
+              if (!bodyHtml) {
+                bodyHtml = `<div class="empty-state">No reply (${esc(mt.action)})</div>`;
               }
 
               const invalidStickerHtml = mt.invalid_sticker_id_count > 0
@@ -1251,7 +1280,7 @@ public final class ReplayDiffHtmlRenderer {
                       <span class="tab-dot" style="background:${arm.accent}"></span>
                       ${esc(arm.label)} <span class="tab-sub">(${esc(arm.sub)})</span>
                     </span>
-                    ${actionBadge(mt.action)}
+                    ${renderActionBadges(mt)}
                   </div>
                   ${bodyHtml}
                   <div class="telemetry">

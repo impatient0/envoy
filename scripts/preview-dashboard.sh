@@ -390,13 +390,14 @@ cur.executemany(
 )
 cur.executemany(
     """INSERT INTO turn_telemetry
-       (chat_id, session_key, policy_profile, model, cache_ttl, terminal_action, input_tokens, output_tokens,
+       (chat_id, session_key, policy_profile, model, cache_ttl, terminal_action, executed_actions_json, input_tokens, output_tokens,
         cache_creation_input_tokens, cache_read_input_tokens, cost_rub, cost_usd, reasoning_tokens, tool_rounds, latency_ms, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
     [
-        (100042, "s1", "friend", "moonshotai/kimi-k3.1-pro", "5m", "sent", 4200, 680, 12000, 38000, 0.0, 0.082, 320, 1, 1450, t1),
-        (100108, "s2", "colleague", "anthropic/claude-sonnet-5.5", "1h", "sent", 5100, 940, 18000, 62000, 0.0, 0.194, 480, 2, 2100, t1),
-        (100255, "s3", "client", "anthropic/claude-sonnet-5.5", "1h", "shadow_draft", 3800, 720, 9000, 44000, 0.0, 0.141, 610, 1, 1890, t0),
+        (100042, "s1", "friend", "moonshotai/kimi-k3.1-pro", "5m", "write_batch", json.dumps(["send_reaction", "send_message", "send_sticker"]), 4350, 740, 0, 41000, 0.0, 0.089, 340, 1, 1520, t0),
+        (100042, "s1", "friend", "moonshotai/kimi-k3.1-pro", "5m", "send_message", json.dumps(["send_message"]), 4200, 680, 12000, 38000, 0.0, 0.082, 320, 1, 1450, t1),
+        (100108, "s2", "colleague", "anthropic/claude-sonnet-5.5", "1h", "send_message", json.dumps(["send_message"]), 5100, 940, 18000, 62000, 0.0, 0.194, 480, 2, 2100, t1),
+        (100255, "s3", "client", "anthropic/claude-sonnet-5.5", "1h", "save_shadow_draft", json.dumps(["save_shadow_draft"]), 3800, 720, 9000, 44000, 0.0, 0.141, 610, 1, 1890, t0),
     ],
 )
 wake_at = iso(now + datetime.timedelta(minutes=8))
