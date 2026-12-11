@@ -11,6 +11,8 @@ import com.github.tomakehurst.wiremock.stubbing.ServeEvent;
 import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
+import com.impatient0.envoy.llm.LlmRequest;
+import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
@@ -42,6 +44,7 @@ import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ReasoningEffort;
+import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
@@ -60,7 +63,12 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.flywaydb.core.Flyway;
 import org.jdbi.v3.core.Jdbi;
 import org.junit.jupiter.api.AfterEach;
@@ -136,10 +144,19 @@ class DialogTurnRunnerStyleCurationTest {
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
         HttpClient httpClient = HttpClient.newHttpClient();
+        CountDownLatch releaseCuratorLlm = new CountDownLatch(1);
         LlmRouter llmRouter = new LlmRouter(
                 llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(20)),
+                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(20))) {
+            @Override
+            public LlmResponse complete(LlmRequest request) throws InterruptedException {
+                if ("curator-model".equals(request.model())) {
+                    assertThat(releaseCuratorLlm.await(15, TimeUnit.SECONDS)).isTrue();
+                }
+                return super.complete(request);
+            }
+        };
 
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         PolicyResolver policyResolver = new PolicyResolver(catalog);
@@ -183,8 +200,21 @@ class DialogTurnRunnerStyleCurationTest {
 
         CacheSessionStore sessionStore = new CacheSessionStore();
         PolicyCatalogProvider catalogProvider = PolicyCatalogProvider.staticCatalog(catalog);
+        AtomicReference<CompletableFuture<StyleProfileCuratorService.CurationResult>> curationFutureRef =
+                new AtomicReference<>();
+        AtomicBoolean sessionPresentWhenCurationTriggered = new AtomicBoolean(false);
         StyleProfileCuratorService curatorService = new StyleProfileCuratorService(
-                styleRepo, roOps, llmRouter, catalogProvider, sessionStore, JSON_MAPPER, clock);
+                styleRepo, roOps, llmRouter, catalogProvider, sessionStore, JSON_MAPPER, clock) {
+            @Override
+            public Optional<CompletableFuture<CurationResult>> maybeTriggerBackgroundCurationOnColdWake(
+                    long id, ResolvedPolicy policy, StyleProfile initialProfileOrNull) {
+                sessionPresentWhenCurationTriggered.set(sessionStore.peek(id).isPresent());
+                Optional<CompletableFuture<CurationResult>> triggered =
+                        super.maybeTriggerBackgroundCurationOnColdWake(id, policy, initialProfileOrNull);
+                triggered.ifPresent(curationFutureRef::set);
+                return triggered;
+            }
+        };
 
         FakeDialogClient dialogClient = new FakeDialogClient(chatId);
         RunnerProperties runnerProps = new RunnerProperties();
@@ -228,11 +258,10 @@ class DialogTurnRunnerStyleCurationTest {
                 JSON_MAPPER,
                 clock);
 
-        // Dialog LLM stub returns noop; curator LLM stub returns curated JSON (with a slight delay).
+        // Dialog LLM stub returns noop; curator LLM stub returns curated JSON (gated on releaseCuratorLlm).
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.containing("still down for ramen?"))
                 .willReturn(aResponse()
-                        .withFixedDelay(150)
                         .withStatus(200)
                         .withHeader("Content-Type", "application/json")
                         .withBody("""
@@ -272,7 +301,7 @@ class DialogTurnRunnerStyleCurationTest {
                                 }
                                 """)));
 
-        // Turn 1 cold wake: renders mechanical fallback immediately without waiting for slow curation.
+        // Turn 1 cold wake: renders mechanical fallback immediately without waiting for gated curation.
         dialogClient.nextMessages = List.of(new MessageRecord(
                 chatId, 300L, chatId, false, "peer", "yo", null, null, null, 1_764_330_000L, null, null, List.of(), 1_764_330_000L));
         IncomingBurstWebhookPayload burst1 = new IncomingBurstWebhookPayload(
@@ -281,15 +310,18 @@ class DialogTurnRunnerStyleCurationTest {
                 null, false, null);
         runner.handle(new DialogTurnContext(chatId, burst1, List.of(burst1), () -> false));
 
-        // Wait for background curation to save ready row and evict Turn 1's fallback CacheSession.
-        long deadline = System.currentTimeMillis() + 5000;
-        while (System.currentTimeMillis() < deadline) {
-            var row = styleRepo.findByChatId(chatId);
-            if (row.isPresent() && "ready".equals(row.get().status()) && sessionStore.peek(chatId).isEmpty()) {
-                break;
-            }
-            Thread.sleep(20);
-        }
+        // Background curation must have been triggered strictly after sessionStore.put(session),
+        // and Turn 1 completed without blocking while curator LLM remained gated.
+        assertThat(sessionPresentWhenCurationTriggered.get()).isTrue();
+        assertThat(sessionStore.peek(chatId)).isPresent();
+        CompletableFuture<StyleProfileCuratorService.CurationResult> curationFuture = curationFutureRef.get();
+        assertThat(curationFuture).isNotNull();
+
+        // Release gated curator LLM and deterministically await completion (saveReady + sessionStore.evict).
+        releaseCuratorLlm.countDown();
+        StyleProfileCuratorService.CurationResult curationResult = curationFuture.get(15, TimeUnit.SECONDS);
+        assertThat(curationResult.outcome()).isEqualTo(StyleProfileCuratorService.CurationOutcome.READY);
+        assertThat(curationResult.sessionEvicted()).isTrue();
         assertThat(styleRepo.findByChatId(chatId)).isPresent()
                 .get()
                 .extracting(com.impatient0.envoy.state.ChatStyleProfile::status)

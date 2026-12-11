@@ -22,6 +22,7 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ReasoningEffort;
+import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.CacheSession;
 import com.impatient0.envoy.runner.CacheSessionStore;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
@@ -29,6 +30,7 @@ import com.impatient0.envoy.runner.DialogTurnContext;
 import com.impatient0.envoy.runner.DialogTurnTrigger;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.ScheduledWake;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
@@ -93,6 +95,7 @@ class ScheduledWakeServiceIntegrationTest {
     private AtomicReference<PolicyCatalog> catalogRef;
     private PolicyCatalogProvider catalogProvider;
     private PolicyResolver policyResolver;
+    private LlmRouter llmRouter;
     private LlmUrgencyClassifier urgencyClassifier;
     private FocusPacingEngine focusPacingEngine;
     private ContactSettingsService contactSettingsService;
@@ -155,8 +158,8 @@ class ScheduledWakeServiceIntegrationTest {
 
         dispatchedTurns = new LinkedBlockingQueue<>();
         coordinator = new DialogActorCoordinator(ctx -> {
-            dispatchedTurns.add(ctx);
             ctx.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+            dispatchedTurns.add(ctx);
         });
 
         schedulerProps = new SchedulerProperties();
@@ -174,10 +177,10 @@ class ScheduledWakeServiceIntegrationTest {
         cfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", cfg);
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
+        llmRouter = new LlmRouter(
                 llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)));
+                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(20)),
+                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(20)));
         urgencyClassifier = new LlmUrgencyClassifier(llmRouter, catalogProvider);
         focusPacingEngine = new FocusPacingEngine(catalogProvider, () -> 1.0);
         contactSettingsService = new ContactSettingsService(
@@ -283,10 +286,10 @@ class ScheduledWakeServiceIntegrationTest {
                 prev.modifiers(),
                 prev.chatOverrides()));
 
-        // Delay WireMock LLM classifier by 400ms to prove webhook never blocks on classification.
+        // Gate classification on a latch released strictly after the webhook returns 202
+        // to deterministically prove non-blocking webhook handling without wall-clock thresholds.
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(aResponse()
-                        .withFixedDelay(400)
                         .withStatus(200)
                         .withHeader("Content-Type", "application/json")
                         .withBody("""
@@ -298,18 +301,61 @@ class ScheduledWakeServiceIntegrationTest {
                                 }
                                 """)));
 
+        CountDownLatch releaseClassifier = new CountDownLatch(1);
+        CountDownLatch classificationCompleted = new CountDownLatch(1);
+        LiveMonitorEventBus eventBus = new LiveMonitorEventBus();
+        LlmUrgencyClassifier gatedClassifier = new LlmUrgencyClassifier(llmRouter, catalogProvider) {
+            @Override
+            public WakeUrgency classify(long chatId, List<WebhookBurstMessage> burstMessages) {
+                try {
+                    assertThat(releaseClassifier.await(15, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Interrupted waiting to release classifier", ex);
+                }
+                return super.classify(chatId, burstMessages);
+            }
+        };
+
+        RunnerProperties localRunnerProps = new RunnerProperties();
+        localRunnerProps.setTimezone("+03:00");
         WebhookSignatureVerifier verifier = new WebhookSignatureVerifier(
                 new WebhookProperties(WEBHOOK_SECRET, Duration.ofSeconds(300)), clock);
         contactSettingsService.updateSettings(3003L, List.of("friend"), null, true, null, true);
-        try (IncomingBurstSettler settler = new IncomingBurstSettler(
-                wakeService,
-                () -> new WebhookProperties.BurstSettleConfig(
-                        Duration.ofMillis(10),
-                        Duration.ofMillis(10),
-                        Duration.ofMillis(20),
-                        Duration.ofMillis(50)),
-                clock,
-                contactSettingsService)) {
+        try (ScheduledWakeService localWakeService = new ScheduledWakeService(
+                     schedulerProps,
+                     policyResolver,
+                     sessionStore,
+                     wakeRepo,
+                     coordinator,
+                     focusPacingEngine,
+                     new MacroAvailabilityPlanner(catalogProvider, localRunnerProps, () -> 1.0),
+                     gatedClassifier,
+                     new TgCadenceMcpProperties("http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
+                     JSON_MAPPER,
+                     clock,
+                     contactSettingsService,
+                     com.impatient0.envoy.observability.EnvoyMetrics.noop(),
+                     eventBus) {
+                 @Override
+                 void classifyAndAccelerate(
+                         long wakeId, long chatId, ResolvedPolicy policy, List<WebhookBurstMessage> messages) {
+                     try {
+                         super.classifyAndAccelerate(wakeId, chatId, policy, messages);
+                     } finally {
+                         classificationCompleted.countDown();
+                     }
+                 }
+             };
+             IncomingBurstSettler settler = new IncomingBurstSettler(
+                     localWakeService,
+                     () -> new WebhookProperties.BurstSettleConfig(
+                             Duration.ZERO,
+                             Duration.ZERO,
+                             Duration.ofMillis(20),
+                             Duration.ofMillis(50)),
+                     clock,
+                     contactSettingsService)) {
             TgCadenceWebhookController controller = new TgCadenceWebhookController(verifier, JSON_MAPPER, settler);
             MockMvc mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
 
@@ -319,45 +365,48 @@ class ScheduledWakeServiceIntegrationTest {
             String ts = String.valueOf(clock.instant().getEpochSecond());
             String sig = WebhookSignatureVerifier.computeV2SignatureHex(WEBHOOK_SECRET, ts, body);
 
-            long startMs = System.currentTimeMillis();
+            // Webhook returns 202 while classifier is still blocked behind releaseClassifier.
             mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/webhooks/tg-cadence")
                             .contentType(MediaType.APPLICATION_JSON)
                             .header(WebhookSignatureVerifier.TIMESTAMP_HEADER, ts)
                             .header(WebhookSignatureVerifier.SIGNATURE_V2_HEADER, sig)
                             .content(body))
                     .andExpect(status().isAccepted());
-            long elapsedMs = System.currentTimeMillis() - startMs;
-            assertThat(elapsedMs).isLessThan(300L);
+            assertThat(classificationCompleted.getCount()).isEqualTo(1L);
 
-            // Wait up to 10s for the settler + background virtual thread to upgrade urgency and pull wake_at out of quiet hours
+            // Release gated classifier and deterministically await urgency upgrade + quiet-hours bypass
             // (friend has allow_emergency_quiet_hours_bypass: true -> now + emergency_max_delay 5s).
-            Instant deadline = Instant.now().plusSeconds(10);
-            ScheduledWake accelerated = null;
-            while (Instant.now().isBefore(deadline)) {
-                List<ScheduledWake> list = wakeRepo.findPendingByChatId(3003L);
-                if (!list.isEmpty() && "emergency".equals(list.getFirst().urgency())) {
-                    accelerated = list.getFirst();
-                    break;
-                }
-                Thread.sleep(20);
-            }
-            assertThat(accelerated).isNotNull();
+            releaseClassifier.countDown();
+            assertThat(classificationCompleted.await(15, TimeUnit.SECONDS)).isTrue();
+
+            List<ScheduledWake> pending = wakeRepo.findPendingByChatId(3003L);
+            assertThat(pending).hasSize(1);
+            ScheduledWake accelerated = pending.getFirst();
             assertThat(accelerated.urgency()).isEqualTo("emergency");
             assertThat(accelerated.wakeAt()).isEqualTo(clock.instant().plusSeconds(5));
 
-            // Advance clock past wake_at, poll due wakes, and verify execution + completed status.
+            // Advance clock past wake_at, poll due wakes, and deterministically await completion callback.
+            CountDownLatch wakeCompleted = new CountDownLatch(1);
+            long acceleratedId = accelerated.id();
+            eventBus.addListener(new LiveMonitorEventBus.Listener() {
+                @Override
+                public void onSnapshotChanged(long changedChatId) {
+                    if (changedChatId == 3003L
+                            && wakeRepo.findById(acceleratedId)
+                                    .map(w -> "completed".equals(w.status()))
+                                    .orElse(false)) {
+                        wakeCompleted.countDown();
+                    }
+                }
+            });
+
             clock.advance(Duration.ofSeconds(15));
-            assertThat(wakeService.pollDueWakes()).isEqualTo(1);
+            assertThat(localWakeService.pollDueWakes()).isEqualTo(1);
             DialogTurnContext turn = dispatchedTurns.poll(10, TimeUnit.SECONDS);
             assertThat(turn).isNotNull();
             assertThat(turn.trigger()).isInstanceOf(DialogTurnTrigger.DelayedBurstTrigger.class);
-
-            Instant statusDeadline = Instant.now().plusSeconds(10);
-            while (Instant.now().isBefore(statusDeadline)
-                    && !"completed".equals(wakeRepo.findById(accelerated.id()).orElseThrow().status())) {
-                Thread.sleep(10);
-            }
-            assertThat(wakeRepo.findById(accelerated.id()).orElseThrow().status()).isEqualTo("completed");
+            assertThat(wakeCompleted.await(15, TimeUnit.SECONDS)).isTrue();
+            assertThat(wakeRepo.findById(acceleratedId).orElseThrow().status()).isEqualTo("completed");
         }
     }
 

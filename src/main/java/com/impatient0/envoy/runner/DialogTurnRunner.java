@@ -1348,6 +1348,7 @@ public final class DialogTurnRunner implements TurnHandler {
                         stickerVisualSummaries,
                         activeImages);
                 sessionStore.put(session);
+                triggerColdWakeBackgroundCuration(chatId, policy, effectiveStyle);
             } else {
                 reconcileWarmSession(
                         session,
@@ -1706,6 +1707,7 @@ public final class DialogTurnRunner implements TurnHandler {
                         stickerVisualSummaries,
                         activeImages);
                 sessionStore.put(session);
+                triggerColdWakeBackgroundCuration(chatId, policy, effectiveStyle);
             } else {
                 reconcileWarmSession(
                         session,
@@ -1864,19 +1866,35 @@ public final class DialogTurnRunner implements TurnHandler {
         if (pragmaticsService == null) {
             return null;
         }
-        ResolvedPragmaticsProfile resolved = null;
         try {
-            resolved = pragmaticsService.resolvePragmaticsForBlock2(chatId).orElse(null);
+            return pragmaticsService.resolvePragmaticsForBlock2(chatId).orElse(null);
         } catch (RuntimeException ex) {
             log.warn("Failed to resolve pragmatics profile for chat_id={}: {}", chatId, ex.getMessage());
+            return null;
         }
-        try {
-            // ADR 0013 §2–§3: trigger async sticker/emoji pragmatics curation off the hot path on cold wake.
-            pragmaticsService.maybeTriggerBackgroundCurationOnColdWake(chatId, policy);
-        } catch (RuntimeException ex) {
-            log.debug("Failed to trigger background pragmatics curation for chat_id={}: {}", chatId, ex.getMessage());
+    }
+
+    private void triggerColdWakeBackgroundCuration(
+            long chatId, ResolvedPolicy policy, WakeStyleResolution effectiveStyle) {
+        // ADR 0012 §3.5 / ADR 0013 §3: trigger async style & pragmatics curation strictly after
+        // sessionStore.put(session) so fast completions cannot evict before the cold-wake session is stored.
+        if (effectiveStyle != null
+                && effectiveStyle.triggerBackgroundCuration()
+                && styleCuratorService != null) {
+            try {
+                styleCuratorService.maybeTriggerBackgroundCurationOnColdWake(
+                        chatId, policy, effectiveStyle.rawStyleProfile());
+            } catch (RuntimeException ex) {
+                log.debug("Failed to trigger background style curation for chat_id={}: {}", chatId, ex.getMessage());
+            }
         }
-        return resolved;
+        if (pragmaticsService != null) {
+            try {
+                pragmaticsService.maybeTriggerBackgroundCurationOnColdWake(chatId, policy);
+            } catch (RuntimeException ex) {
+                log.debug("Failed to trigger background pragmatics curation for chat_id={}: {}", chatId, ex.getMessage());
+            }
+        }
     }
 
     private boolean isPragmaticsCurationActive(ResolvedPolicy policy) {
@@ -1922,9 +1940,7 @@ public final class DialogTurnRunner implements TurnHandler {
         if (styleCuratorService != null && styleCuratorService.isEnabledFor(policy)) {
             Optional<ResolvedStyleProfile> curated = styleCuratorService.resolveCuratedForBlock2(chatId);
             if (curated.isPresent()) {
-                // ADR 0012 §3.5: cold wake never blocks on LLM curation; trigger staleness check async if due.
-                styleCuratorService.maybeTriggerBackgroundCurationOnColdWake(chatId, policy, null);
-                return new WakeStyleResolution(null, curated.get());
+                return new WakeStyleResolution(null, curated.get(), true);
             }
             int fallbackCap = policy.styleSampleTurns() != null
                     ? policy.styleSampleTurns()
@@ -1932,17 +1948,14 @@ public final class DialogTurnRunner implements TurnHandler {
             int fetchCandidates = Math.max(fallbackCap, curatorConfig.maxCandidateSnippets());
             StyleProfile raw = fetchStyleProfileSafely(
                     chatId, fetchCandidates, curatorConfig.maxPromptGapSec());
-            if (raw != null) {
-                styleCuratorService.maybeTriggerBackgroundCurationOnColdWake(chatId, policy, raw);
-            }
             return new WakeStyleResolution(
-                    raw, ResolvedStyleProfile.fromMechanical(raw, policy.styleSampleTurns()));
+                    raw, ResolvedStyleProfile.fromMechanical(raw, policy.styleSampleTurns()), raw != null);
         }
 
         StyleProfile raw = fetchStyleProfileSafely(
                 chatId, policy.styleSampleTurns(), curatorConfig.maxPromptGapSec());
         return new WakeStyleResolution(
-                raw, ResolvedStyleProfile.fromMechanical(raw, policy.styleSampleTurns()));
+                raw, ResolvedStyleProfile.fromMechanical(raw, policy.styleSampleTurns()), false);
     }
 
     private StyleProfile fetchStyleProfileSafely(long chatId, Integer maxCandidates, Integer maxPromptGapSec) {
@@ -1961,7 +1974,8 @@ public final class DialogTurnRunner implements TurnHandler {
 
     private record WakeStyleResolution(
             StyleProfile rawStyleProfile,
-            ResolvedStyleProfile resolvedStyleProfile) {}
+            ResolvedStyleProfile resolvedStyleProfile,
+            boolean triggerBackgroundCuration) {}
 
     private OutboundWaitResult awaitActiveOutboundSendAndRefreshRead(
             DialogTurnContext context,
