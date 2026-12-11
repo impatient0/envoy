@@ -260,12 +260,17 @@ class LiveContactServiceTest {
         activityTracker.recordNoop(201L, "nothing_to_add", T0.minusSeconds(20));
         activityTracker.recordInterruption(
                 201L, "peer_preempted", "Preempted by newer peer message", T0.minusSeconds(10));
-        for (int i = 0; i < 12; i++) {
+        for (int i = 0; i < 11; i++) {
             telemetryRepository.insert(new TurnTelemetry(
                     null, 201L, "s-201", "friend", "openai:gpt-4o", "1h", "send_message",
                     100, 20, 0, 50, 0.1, 300L, T0.minusSeconds(120 - i),
                     0.001, 0, 1, 0.25, 12.0, "medium", 0.5, true));
         }
+        telemetryRepository.insert(new TurnTelemetry(
+                null, 201L, "s-201", "friend", "openai:gpt-4o", "1h", "write_batch",
+                100, 20, 0, 50, 0.1, 300L, T0.minusSeconds(108),
+                0.001, 0, 1, 0.25, 12.0, "medium", 0.5, true,
+                "[\"send_reaction\",\"send_message\",\"send_sticker\"]"));
 
         OutboundJobRecord activeJob = new OutboundJobRecord(
                 "job-201", 201L, "send_message", List.of(new OutboundBubble("hi")), null, null, true, 0.5,
@@ -297,6 +302,11 @@ class LiveContactServiceTest {
             assertThat(live.connector().activeOutboundJob()).isEqualTo(activeJob);
             assertThat(live.state()).isEqualTo("sending_outbound");
             assertThat(live.recentDecisions()).hasSize(10);
+            assertThat(live.recentDecisions().getFirst().terminalAction()).isEqualTo("write_batch");
+            assertThat(live.recentDecisions().getFirst().executedActions())
+                    .containsExactly("send_reaction", "send_message", "send_sticker");
+            assertThat(live.recentDecisions().get(1).terminalAction()).isEqualTo("send_message");
+            assertThat(live.recentDecisions().get(1).executedActions()).containsExactly("send_message");
             assertThat(live.warmSession()).isNotNull();
             assertThat(live.warmSession().sessionKey()).isEqualTo("s-201");
             assertThat(live.lastNoopReason()).isEqualTo("nothing_to_add");

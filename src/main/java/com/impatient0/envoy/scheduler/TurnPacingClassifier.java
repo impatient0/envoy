@@ -237,6 +237,8 @@ public class TurnPacingClassifier {
      * Zero-latency deterministic fallback heuristic (ADR 0005 §4):
      * questions raise {@code dwell} to {@link Level#HIGH}, brief sign-offs/acks lower {@code dwell} to
      * {@link Level#LOW}, and {@code patience} stays {@link Level#NORMAL}.
+     * Lightweight batch markers ({@code [sticker: ...]} / {@code [reaction: ...]}) are ignored when
+     * evaluating text bubbles (ADR 0016 §3).
      */
     public static PacingDecision deterministicBaseline(List<String> outgoingBubbles) {
         if (outgoingBubbles == null || outgoingBubbles.isEmpty()) {
@@ -246,7 +248,11 @@ public class TurnPacingClassifier {
         int nonBlankCount = 0;
         for (String b : outgoingBubbles) {
             if (b != null && !b.isBlank()) {
-                lastNonBlank = b.strip();
+                String stripped = b.strip();
+                if (stripped.startsWith("[sticker:") || stripped.startsWith("[reaction:")) {
+                    continue;
+                }
+                lastNonBlank = stripped;
                 nonBlankCount++;
             }
         }

@@ -18,13 +18,13 @@ public interface TurnTelemetryRepository {
                 input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens,
                 cost_rub, latency_ms, created_at,
                 cost_usd, reasoning_tokens, tool_rounds, focus_after, hold_in_chat_sec,
-                pacing_dwell, pacing_patience, pacing_llm_classified
+                pacing_dwell, pacing_patience, pacing_llm_classified, executed_actions_json
             ) VALUES (
                 :chatId, :sessionKey, :policyProfile, :model, :cacheTtl, :terminalAction,
                 :inputTokens, :outputTokens, :cacheCreationInputTokens, :cacheReadInputTokens,
                 :costRub, :latencyMs, :createdAt,
                 :costUsd, :reasoningTokens, :toolRounds, :focusAfter, :holdInChatSec,
-                :pacingDwell, :pacingPatience, :pacingLlmClassified
+                :pacingDwell, :pacingPatience, :pacingLlmClassified, :executedActionsJson
             )
             RETURNING id
             """)
@@ -35,7 +35,7 @@ public interface TurnTelemetryRepository {
                    input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens,
                    cost_rub, latency_ms, created_at,
                    cost_usd, reasoning_tokens, tool_rounds, focus_after, hold_in_chat_sec,
-                   pacing_dwell, pacing_patience, pacing_llm_classified
+                   pacing_dwell, pacing_patience, pacing_llm_classified, executed_actions_json
             FROM turn_telemetry
             WHERE id = :id
             """)
@@ -46,7 +46,7 @@ public interface TurnTelemetryRepository {
                    input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens,
                    cost_rub, latency_ms, created_at,
                    cost_usd, reasoning_tokens, tool_rounds, focus_after, hold_in_chat_sec,
-                   pacing_dwell, pacing_patience, pacing_llm_classified
+                   pacing_dwell, pacing_patience, pacing_llm_classified, executed_actions_json
             FROM turn_telemetry
             WHERE chat_id = :chatId
             ORDER BY created_at DESC, id DESC

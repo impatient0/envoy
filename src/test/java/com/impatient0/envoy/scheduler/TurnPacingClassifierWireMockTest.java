@@ -72,6 +72,17 @@ class TurnPacingClassifierWireMockTest {
 
         var normal = TurnPacingClassifier.deterministicBaseline(List.of("I will check the contract tomorrow morning"));
         assertThat(normal.dwell()).isEqualTo(TurnPacingClassifier.Level.NORMAL);
+
+        var mixedQuestionAndSticker = TurnPacingClassifier.deterministicBaseline(
+                List.of("[reaction: 👍]", "are you free tonight?", "[sticker: grinning cat]"));
+        assertThat(mixedQuestionAndSticker.dwell()).isEqualTo(TurnPacingClassifier.Level.HIGH);
+
+        var mixedClosingAndSticker = TurnPacingClassifier.deterministicBaseline(
+                List.of("ok!", "[sticker: wave]"));
+        assertThat(mixedClosingAndSticker.dwell()).isEqualTo(TurnPacingClassifier.Level.LOW);
+
+        var markerOnly = TurnPacingClassifier.deterministicBaseline(List.of("[sticker: wave]"));
+        assertThat(markerOnly.dwell()).isEqualTo(TurnPacingClassifier.Level.NORMAL);
     }
 
     @Test

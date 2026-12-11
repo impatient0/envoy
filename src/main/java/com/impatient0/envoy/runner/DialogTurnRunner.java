@@ -60,6 +60,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -70,6 +71,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongPredicate;
@@ -85,9 +87,15 @@ import tools.jackson.databind.json.JsonMapper;
  */
 public final class DialogTurnRunner implements TurnHandler {
 
+    public static final int MAX_WRITES_PER_TURN = 10;
+    static final Double BRIDGE_HOLD_IN_CHAT_SEC = 5.0;
     private static final Logger log = LoggerFactory.getLogger(DialogTurnRunner.class);
     private static final Set<String> VALID_DIRECTIVE_STATUSES =
             Set.of("confirmed", "declined", "tentative", "needs_owner_input");
+    private static final Set<String> EXCLUSIVE_CONTROL_TERMINALS =
+            Set.of("escalate_to_owner", "noop", "save_shadow_draft");
+    private static final Set<String> ACTIVE_OUTBOUND_WRITE_JOB_TYPES =
+            Set.of("send_message", "send_sticker", "send_reaction", "edit_message", "delete_message");
     private static final String HUMAN_TAKEOVER_JOB_STATUS = "aborted_human_takeover";
     private static final Set<String> TERMINAL_OUTBOUND_JOB_STATUSES = Set.of(
             "sent",
@@ -1984,98 +1992,124 @@ public final class DialogTurnRunner implements TurnHandler {
             ReadChatResponse initialRead,
             CacheSession session)
             throws InterruptedException {
-        OutboundJobRecord activeJob = initialRead == null ? null : initialRead.activeOutboundJob();
+        ReadChatResponse currentRead = initialRead;
+        OutboundJobRecord activeJob = currentRead == null ? null : currentRead.activeOutboundJob();
         if (!isActiveOutboundSendJob(activeJob)) {
-            return OutboundWaitResult.noWait(initialRead);
+            return OutboundWaitResult.noWait(currentRead);
         }
 
         Duration pollInterval = runnerProperties.getOutboundSendWaitPollInterval();
         Duration timeout = runnerProperties.getOutboundSendWaitTimeout();
         Instant startClock = clock.instant();
         long startNanos = System.nanoTime();
-        String jobId = activeJob.jobId();
-        log.debug(
-                "Waiting for active outbound send_message job_id={} status={} for chat_id={}",
-                jobId,
-                activeJob.status(),
-                chatId);
+        boolean waited = false;
 
-        while (true) {
-            if (context.isCancelled() || hasPendingBurst(chatId)) {
-                return OutboundWaitResult.cancelled();
-            }
-            if (Thread.interrupted()) {
-                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                throw new InterruptedException("Interrupted while waiting for outbound send_message job " + jobId);
-            }
+        // ADR 0016 §3: Drain every queued/in-progress outbound write job in the batch under one shared timeout budget.
+        while (isActiveOutboundSendJob(activeJob)) {
+            waited = true;
+            String jobId = activeJob.jobId();
+            log.debug(
+                    "Waiting for active outbound {} job_id={} status={} for chat_id={}",
+                    activeJob.jobType(),
+                    jobId,
+                    activeJob.status(),
+                    chatId);
 
-            String status;
-            try {
-                OutboundJobRecord record = dialogClient.getJobStatus(jobId);
-                status = record == null ? null : normalizeJobStatus(record.status());
-            } catch (TgCadenceToolException ex) {
-                if (ex.isSilentAbort()) {
+            boolean deadlineReached = false;
+            while (true) {
+                if (context.isCancelled() || hasPendingBurst(chatId)) {
+                    return OutboundWaitResult.cancelled();
+                }
+                if (Thread.interrupted()) {
+                    context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                    throw new InterruptedException(
+                            "Interrupted while waiting for outbound " + activeJob.jobType() + " job " + jobId);
+                }
+
+                String status;
+                try {
+                    OutboundJobRecord record = dialogClient.getJobStatus(jobId);
+                    status = record == null ? null : normalizeJobStatus(record.status());
+                } catch (TgCadenceToolException ex) {
+                    if (ex.isSilentAbort()) {
+                        focusPacingEngine.resetOnTakeover(chatId);
+                        log.info(
+                                "Outbound wait aborted silently on [{}] while polling job_id={} chat_id={}",
+                                ex.reason().code(),
+                                jobId,
+                                chatId);
+                        return OutboundWaitResult.takeoverAbort();
+                    }
+                    log.warn(
+                            "get_job_status failed while waiting for job_id={} chat_id={}: {}",
+                            jobId,
+                            chatId,
+                            ex.getMessage());
+                    status = "failed";
+                } catch (RuntimeException ex) {
+                    log.warn("Unexpected error polling get_job_status for job_id={} chat_id={}", jobId, chatId, ex);
+                    status = "failed";
+                }
+
+                if (HUMAN_TAKEOVER_JOB_STATUS.equals(status)) {
                     focusPacingEngine.resetOnTakeover(chatId);
                     log.info(
-                            "Outbound wait aborted silently on [{}] while polling job_id={} chat_id={}",
-                            ex.reason().code(),
+                            "Outbound {} job_id={} ended in aborted_human_takeover for chat_id={}",
+                            activeJob.jobType(),
                             jobId,
                             chatId);
                     return OutboundWaitResult.takeoverAbort();
                 }
-                log.warn(
-                        "get_job_status failed while waiting for job_id={} chat_id={}: {}",
-                        jobId,
-                        chatId,
-                        ex.getMessage());
-                status = "failed";
-            } catch (RuntimeException ex) {
-                log.warn("Unexpected error polling get_job_status for job_id={} chat_id={}", jobId, chatId, ex);
-                status = "failed";
-            }
-
-            if (HUMAN_TAKEOVER_JOB_STATUS.equals(status)) {
-                focusPacingEngine.resetOnTakeover(chatId);
-                log.info(
-                        "Outbound send_message job_id={} ended in aborted_human_takeover for chat_id={}",
-                        jobId,
-                        chatId);
-                return OutboundWaitResult.takeoverAbort();
-            }
-            if (isTerminalOutboundJobStatus(status)) {
-                break;
-            }
-            if (isOutboundWaitDeadlineReached(startClock, startNanos, timeout)) {
-                log.warn(
-                        "Timed out after {}ms waiting for outbound send_message job_id={} chat_id={}",
-                        timeout.toMillis(),
-                        jobId,
-                        chatId);
-                break;
-            }
-            long sleepMs = pollInterval.toMillis();
-            if (sleepMs > 0L) {
-                try {
-                    Thread.sleep(sleepMs);
-                } catch (InterruptedException ex) {
-                    context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                    throw ex;
+                if (isTerminalOutboundJobStatus(status)) {
+                    break;
+                }
+                if (isOutboundWaitDeadlineReached(startClock, startNanos, timeout)) {
+                    log.warn(
+                            "Timed out after {}ms waiting for outbound {} job_id={} chat_id={}",
+                            timeout.toMillis(),
+                            activeJob.jobType(),
+                            jobId,
+                            chatId);
+                    deadlineReached = true;
+                    break;
+                }
+                long sleepMs = pollInterval.toMillis();
+                if (sleepMs > 0L) {
+                    try {
+                        Thread.sleep(sleepMs);
+                    } catch (InterruptedException ex) {
+                        context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                        throw ex;
+                    }
                 }
             }
-        }
 
-        if (context.isCancelled() || hasPendingBurst(chatId)) {
-            return OutboundWaitResult.cancelled();
+            if (context.isCancelled() || hasPendingBurst(chatId)) {
+                return OutboundWaitResult.cancelled();
+            }
+            startPhaseReadingChat(chatId);
+            ReadChatResponse refreshed = session == null
+                    ? dialogClient.readChat(runnerProperties.getMaxInitialHistoryMessages(), null, null, null)
+                    : dialogClient.readChat(null, null, null, session.lastReconciledMsgId());
+            if (context.isCancelled() || hasPendingBurst(chatId)) {
+                return OutboundWaitResult.cancelled();
+            }
+            reconcileHumanMessageSafely(chatId, refreshed.lastHumanMessageAt());
+            currentRead = refreshed;
+            activeJob = currentRead.activeOutboundJob();
+            if (deadlineReached || isOutboundWaitDeadlineReached(startClock, startNanos, timeout)) {
+                if (isActiveOutboundSendJob(activeJob)) {
+                    log.warn(
+                            "Outbound batch wait budget {}ms exhausted with active {} job_id={} remaining for chat_id={}",
+                            timeout.toMillis(),
+                            activeJob.jobType(),
+                            activeJob.jobId(),
+                            chatId);
+                }
+                break;
+            }
         }
-        startPhaseReadingChat(chatId);
-        ReadChatResponse refreshed = session == null
-                ? dialogClient.readChat(runnerProperties.getMaxInitialHistoryMessages(), null, null, null)
-                : dialogClient.readChat(null, null, null, session.lastReconciledMsgId());
-        if (context.isCancelled() || hasPendingBurst(chatId)) {
-            return OutboundWaitResult.cancelled();
-        }
-        reconcileHumanMessageSafely(chatId, refreshed.lastHumanMessageAt());
-        return OutboundWaitResult.waited(refreshed);
+        return waited ? OutboundWaitResult.waited(currentRead) : OutboundWaitResult.noWait(currentRead);
     }
 
     private static boolean isActiveOutboundSendJob(OutboundJobRecord job) {
@@ -2083,7 +2117,7 @@ public final class DialogTurnRunner implements TurnHandler {
             return false;
         }
         String jobType = job.jobType() == null ? "" : job.jobType().strip().toLowerCase(Locale.ROOT);
-        if (!"send_message".equals(jobType)) {
+        if (!ACTIVE_OUTBOUND_WRITE_JOB_TYPES.contains(jobType)) {
             return false;
         }
         String status = normalizeJobStatus(job.status());
@@ -2631,7 +2665,16 @@ public final class DialogTurnRunner implements TurnHandler {
                 0,
                 null,
                 0L,
-                now));
+                now,
+                null,
+                0,
+                0,
+                null,
+                null,
+                null,
+                null,
+                null,
+                toJson(List.of("escalate_to_owner"))));
         metrics.recordTurnCompleted(
                 policy.primaryTag(),
                 policy.model(),
@@ -2940,6 +2983,7 @@ public final class DialogTurnRunner implements TurnHandler {
 
         List<LlmMessage> workingHistory = new ArrayList<>(session.appendOnlyHistory());
         List<LlmMessage> committedDelta = new ArrayList<>();
+        List<CommittedWrite> committedWritesInTurn = new ArrayList<>();
         LlmUsage totalUsage = LlmUsage.ZERO;
         long totalLatencyMs = 0L;
         int toolRounds = 0;
@@ -2952,6 +2996,7 @@ public final class DialogTurnRunner implements TurnHandler {
         String pacingDwell = null;
         Double pacingPatience = null;
         Boolean pacingLlmClassified = null;
+        Double turnClassifiedPatience = null;
         int maxRounds = Math.max(1, runnerProperties.getMaxToolRounds());
 
         Instant remainingEarlyTypingStartedAt = earlyTypingStartedAt;
@@ -2990,80 +3035,390 @@ public final class DialogTurnRunner implements TurnHandler {
             }
 
             if (!response.hasToolCalls()) {
-                // Safe fail-closed default: plain assistant prose is never auto-sent to Telegram.
-                terminalAction = "noop";
-                noopReason = "no_tool_calls";
+                if (!committedWritesInTurn.isEmpty()) {
+                    // ADR 0016 §2: Never degrade already-committed writes to noop on a trailing text-only round.
+                    terminalAction = resolveCommittedTerminalAction(committedWritesInTurn);
+                } else {
+                    // Safe fail-closed default: plain assistant prose is never auto-sent to Telegram.
+                    terminalAction = "noop";
+                    noopReason = "no_tool_calls";
+                }
                 break;
             }
 
+            List<LlmToolCall> calls = response.toolCalls();
             List<LlmContentPart> assistantParts = new ArrayList<>();
             if (response.textContent() != null && !response.textContent().isBlank()) {
                 assistantParts.add(new LlmContentPart.TextPart(response.textContent()));
             }
-            for (LlmToolCall call : response.toolCalls()) {
+            for (LlmToolCall call : calls) {
                 assistantParts.add(new LlmContentPart.ToolUsePart(
                         call.id(), call.name(), call.arguments(), call.thoughtSignature()));
             }
             LlmMessage assistantMsg = new LlmMessage(
                     LlmMessage.Role.ASSISTANT, assistantParts, false, response.reasoningContent());
 
-            List<LlmContentPart> toolResults = new ArrayList<>();
+            LlmContentPart.ToolResultPart[] resultSlots = new LlmContentPart.ToolResultPart[calls.size()];
             boolean turnFinished = false;
 
-            for (LlmToolCall call : response.toolCalls()) {
-                startPhaseExecutingTool(context.chatId(), call.name());
-                ToolExecutionOutcome outcome = executeToolCall(
-                        context,
-                        call,
-                        session,
-                        policy,
-                        target,
-                        unreadCount,
-                        burstMessages,
-                        remainingEarlyTypingStartedAt,
-                        remainingEarlyTypingDelaySec,
-                        dialogClient);
-                if (outcome.abortedByPreemption()) {
-                    // ADR 0002 §3, ADR 0005 §1: Abort cleanly without appending assistant/tool deltas to
-                    // CacheSession and without calling leave_chat so the viewport stays open for the new burst.
+            int firstActionIdx = 0;
+            while (firstActionIdx < calls.size()) {
+                String name = calls.get(firstActionIdx).name();
+                if (isWriteTool(name) || isExclusiveControlTerminal(name)) {
+                    break;
+                }
+                firstActionIdx++;
+            }
+
+            // 1. Execute any leading non-terminal tool calls sequentially before write/terminal actions.
+            for (int i = 0; i < firstActionIdx; i++) {
+                if (context.isCancelled()) {
                     context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
                     recordContextCancellation(context, clock.instant(), "Turn cancelled");
                     return;
                 }
-                if ("send_message".equals(call.name())) {
-                    remainingEarlyTypingStartedAt = null;
-                    remainingEarlyTypingDelaySec = null;
-                }
-                if (outcome.pacing() != null) {
-                    holdInChatSec = outcome.pacing().holdInChatSec();
-                    pacingDwell = outcome.pacing().pacingDwell();
-                    pacingPatience = outcome.pacing().pacingPatience();
-                    pacingLlmClassified = outcome.pacing().pacingLlmClassified();
-                }
-                toolResults.add(new LlmContentPart.ToolResultPart(
-                        call.id(), call.name(), outcome.resultJson(), outcome.isError()));
-                if ("escalate_to_owner".equals(outcome.terminalAction())) {
-                    escalationCalled = true;
-                }
-                if (outcome.abortedByTakeover()) {
-                    terminalAction = outcome.terminalAction();
-                    abortedByTakeover = true;
-                    turnFinished = true;
-                    break;
-                }
-                if (outcome.terminal()) {
-                    terminalAction = outcome.terminalAction();
-                    if (outcome.noopReason() != null) {
-                        noopReason = outcome.noopReason();
+                LlmToolCall call = calls.get(i);
+                startPhaseExecutingTool(context.chatId(), call.name());
+                ToolExecutionOutcome outcome = executeNonTerminalToolCall(call, session, target, dialogClient);
+                resultSlots[i] = new LlmContentPart.ToolResultPart(
+                        call.id(), call.name(), outcome.resultJson(), outcome.isError());
+            }
+
+            if (firstActionIdx < calls.size()) {
+                LlmToolCall firstAction = calls.get(firstActionIdx);
+                int tailSize = calls.size() - firstActionIdx;
+
+                if (isExclusiveControlTerminal(firstAction.name())) {
+                    if (tailSize > 1) {
+                        // ADR 0016 §2: Exclusive control terminals cannot be mixed with other terminal/write tools.
+                        String mixError = buildExclusiveMixingError(
+                                firstAction.name(), !committedWritesInTurn.isEmpty());
+                        for (int i = firstActionIdx; i < calls.size(); i++) {
+                            LlmToolCall c = calls.get(i);
+                            resultSlots[i] = new LlmContentPart.ToolResultPart(c.id(), c.name(), mixError, true);
+                        }
+                    } else if ("noop".equals(firstAction.name()) && !committedWritesInTurn.isEmpty()) {
+                        // ADR 0016 §2: Retry round yielding noop after committed writes ends cleanly on those writes.
+                        String reason = Objects.requireNonNullElse(asString(firstAction.arguments().get("reason")), "");
+                        resultSlots[firstActionIdx] = new LlmContentPart.ToolResultPart(
+                                firstAction.id(),
+                                firstAction.name(),
+                                toJson(orderedMap("status", "noop", "reason", reason)),
+                                false);
+                        terminalAction = resolveCommittedTerminalAction(committedWritesInTurn);
+                        turnFinished = true;
+                    } else if ("save_shadow_draft".equals(firstAction.name()) && !committedWritesInTurn.isEmpty()) {
+                        resultSlots[firstActionIdx] = new LlmContentPart.ToolResultPart(
+                                firstAction.id(),
+                                firstAction.name(),
+                                buildEarlierQueuedError(
+                                        "save_shadow_draft cannot be called after write tools were already committed in this turn",
+                                        committedWritesInTurn.size()),
+                                true);
+                    } else {
+                        startPhaseExecutingTool(context.chatId(), firstAction.name());
+                        ToolExecutionOutcome outcome = executeExclusiveControlCall(
+                                context, firstAction, policy, target, unreadCount, burstMessages, dialogClient);
+                        if (outcome.abortedByPreemption()) {
+                            context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                            recordContextCancellation(context, clock.instant(), "Turn cancelled");
+                            return;
+                        }
+                        resultSlots[firstActionIdx] = new LlmContentPart.ToolResultPart(
+                                firstAction.id(), firstAction.name(), outcome.resultJson(), outcome.isError());
+                        if ("escalate_to_owner".equals(outcome.terminalAction())) {
+                            escalationCalled = true;
+                        }
+                        if (outcome.abortedByTakeover()) {
+                            terminalAction = outcome.terminalAction();
+                            abortedByTakeover = true;
+                            turnFinished = true;
+                        } else if (outcome.terminal()) {
+                            terminalAction = outcome.terminalAction();
+                            if (outcome.noopReason() != null) {
+                                noopReason = outcome.noopReason();
+                            }
+                            turnFinished = true;
+                        }
                     }
-                    turnFinished = true;
+                } else {
+                    // 2. Composable write batch (ADR 0016 §2–§3).
+                    String mixedExclusive = findMixedExclusiveTerminal(calls, firstActionIdx);
+                    if (mixedExclusive != null) {
+                        // Reject mixing writes with escalate_to_owner or save_shadow_draft before committing anything.
+                        String mixError = buildExclusiveMixingError(
+                                mixedExclusive, !committedWritesInTurn.isEmpty());
+                        for (int i = firstActionIdx; i < calls.size(); i++) {
+                            LlmToolCall c = calls.get(i);
+                            resultSlots[i] = new LlmContentPart.ToolResultPart(c.id(), c.name(), mixError, true);
+                        }
+                    } else {
+                        // Strip trailing noop calls cleanly without cancelling or blocking writes (ADR 0016 §2).
+                        int writeEndIdx = calls.size();
+                        while (writeEndIdx > firstActionIdx && "noop".equals(calls.get(writeEndIdx - 1).name())) {
+                            writeEndIdx--;
+                        }
+
+                        // Strict-prefix deduplication against committedWritesInTurn (ADR 0016 §2).
+                        int maxDedup = Math.min(writeEndIdx - firstActionIdx, committedWritesInTurn.size());
+                        int dedupCount = 0;
+                        while (dedupCount < maxDedup) {
+                            LlmToolCall dupCandidate = calls.get(firstActionIdx + dedupCount);
+                            WriteValidationResult validated = validateWriteCall(dupCandidate, session);
+                            CommittedWrite prior = committedWritesInTurn.get(dedupCount);
+                            if (validated.spec() == null
+                                    || !prior.toolName().equals(validated.spec().toolName())
+                                    || !prior.canonicalArgsKey().equals(validated.spec().canonicalArgsKey())) {
+                                break;
+                            }
+                            dedupCount++;
+                        }
+                        for (int d = 0; d < dedupCount; d++) {
+                            LlmToolCall dupCall = calls.get(firstActionIdx + d);
+                            CommittedWrite prior = committedWritesInTurn.get(d);
+                            resultSlots[firstActionIdx + d] = new LlmContentPart.ToolResultPart(
+                                    dupCall.id(),
+                                    dupCall.name(),
+                                    toJson(orderedMap(
+                                            "status", "already_queued",
+                                            "deduplicated", true,
+                                            "job_id", prior.jobId())),
+                                    false);
+                        }
+
+                        int netStartIdx = firstActionIdx + dedupCount;
+                        int netCount = writeEndIdx - netStartIdx;
+                        if (netCount == 0) {
+                            // All writes were deduplicated (plus optional trailing noop): end cleanly on committed writes.
+                            fillTrailingNoopResults(calls, writeEndIdx, resultSlots);
+                            terminalAction = resolveCommittedTerminalAction(committedWritesInTurn);
+                            turnFinished = true;
+                        } else {
+                            // Hybrid prefix pre-validation across 0..netCount-1 (ADR 0016 §2).
+                            List<ValidatedWriteSpec> validSpecs = new ArrayList<>(netCount);
+                            String firstValidationError = null;
+                            for (int j = 0; j < netCount; j++) {
+                                LlmToolCall writeCall = calls.get(netStartIdx + j);
+                                if (!isWriteTool(writeCall.name())) {
+                                    firstValidationError = "Tool '" + writeCall.name()
+                                            + "' cannot follow write tools in the same batch";
+                                    break;
+                                }
+                                if (committedWritesInTurn.size() + j >= MAX_WRITES_PER_TURN) {
+                                    firstValidationError = "Per-turn write limit (" + MAX_WRITES_PER_TURN
+                                            + ") reached; do not emit more than " + MAX_WRITES_PER_TURN
+                                            + " writes in a single turn";
+                                    break;
+                                }
+                                WriteValidationResult validated = validateWriteCall(writeCall, session);
+                                if (validated.errorMessage() != null) {
+                                    firstValidationError = validated.errorMessage();
+                                    break;
+                                }
+                                validSpecs.add(validated.spec());
+                            }
+
+                            int prefixCount = validSpecs.size();
+                            if (prefixCount == 0) {
+                                String errorJson = !committedWritesInTurn.isEmpty()
+                                        ? buildEarlierQueuedError(firstValidationError, committedWritesInTurn.size())
+                                        : toJson(Map.of("error", firstValidationError));
+                                LlmToolCall failedCall = calls.get(netStartIdx);
+                                resultSlots[netStartIdx] = new LlmContentPart.ToolResultPart(
+                                        failedCall.id(), failedCall.name(), errorJson, true);
+                                fillSkippedErrors(
+                                        calls,
+                                        netStartIdx + 1,
+                                        writeEndIdx,
+                                        !committedWritesInTurn.isEmpty(),
+                                        resultSlots);
+                                fillTrailingNoopResults(calls, writeEndIdx, resultSlots);
+                            } else {
+                                boolean completeBatch = (prefixCount == netCount);
+
+                                // Pre-commit freshness check only before first write commitment in the turn (ADR 0016 §2).
+                                if (!context.isCommitted()) {
+                                    if (context.isCancelled() || hasPendingBurst(target.chatId())) {
+                                        context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                                        recordContextCancellation(context, clock.instant(), "Turn cancelled");
+                                        return;
+                                    }
+                                } else if (context.isCancelled()) {
+                                    context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                                    recordContextCancellation(context, clock.instant(), "Turn cancelled");
+                                    return;
+                                }
+
+                                // Single turn-level cumulative pacing & TurnPacingClassifier (ADR 0016 §3).
+                                BatchPacingPlan pacingPlan = planBatchPacing(
+                                        validSpecs, session, policy, target, turnClassifiedPatience);
+                                if (pacingPlan.classifiedPatience() != null) {
+                                    turnClassifiedPatience = pacingPlan.classifiedPatience();
+                                }
+
+                                // Acquire commit lock once before the first write of the turn; never preempt on burst once committed.
+                                if (!context.isCommitted()) {
+                                    if (context.isCancelled()
+                                            || hasPendingBurst(target.chatId())
+                                            || !context.markCommitted()
+                                            || hasPendingBurst(target.chatId())) {
+                                        context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                                        recordContextCancellation(context, clock.instant(), "Turn cancelled");
+                                        return;
+                                    }
+                                } else if (context.isCancelled()) {
+                                    context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                                    recordContextCancellation(context, clock.instant(), "Turn cancelled");
+                                    return;
+                                }
+
+                                Double batchHoldInChatSec = null;
+                                Double batchOfflineDelaySec = null;
+                                if (pacingPlan.hasFocusUpdates()) {
+                                    double nextFocus = focusPacingEngine.recordOutboundBatch(
+                                            policy,
+                                            target.chatId(),
+                                            pacingPlan.hasSendMessage(),
+                                            pacingPlan.dwellBoost(),
+                                            pacingPlan.stickerCount(),
+                                            pacingPlan.ackCount(),
+                                            clock.instant());
+                                    batchHoldInChatSec = focusPacingEngine.sampleHoldInChatSec(policy, nextFocus);
+                                    batchOfflineDelaySec = focusPacingEngine.sampleOfflineDelaySec(policy, nextFocus);
+                                }
+
+                                boolean midBatchRpcError = false;
+                                for (int j = 0; j < prefixCount; j++) {
+                                    if (context.isCancelled()) {
+                                        context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                                        recordContextCancellation(context, clock.instant(), "Turn cancelled");
+                                        return;
+                                    }
+                                    LlmToolCall writeCall = calls.get(netStartIdx + j);
+                                    ValidatedWriteSpec spec = validSpecs.get(j);
+                                    startPhaseExecutingTool(context.chatId(), writeCall.name());
+
+                                    boolean isFirstWriteOfTurn = committedWritesInTurn.isEmpty();
+                                    boolean isFinalWriteOfCompleteBatch = completeBatch && (j == prefixCount - 1);
+                                    // ADR 0016 §3: 5.0s bridge hold on intermediate writes and retry-entering tail;
+                                    // survival-sampled hold & offline delay exclusively on the final write of a complete batch.
+                                    Double jobHoldSec = isFinalWriteOfCompleteBatch
+                                            ? batchHoldInChatSec
+                                            : BRIDGE_HOLD_IN_CHAT_SEC;
+                                    Double jobOfflineSec = isFinalWriteOfCompleteBatch ? batchOfflineDelaySec : null;
+                                    Double jobTypingCreditSec = (isFirstWriteOfTurn
+                                                    && spec instanceof ValidatedWriteSpec.SendMessage)
+                                            ? computeInChatTypingCreditSec(
+                                                    remainingEarlyTypingStartedAt,
+                                                    remainingEarlyTypingDelaySec,
+                                                    clock.instant())
+                                            : null;
+                                    // Cancel early-read typing credit as soon as the first write of the turn fires.
+                                    remainingEarlyTypingStartedAt = null;
+                                    remainingEarlyTypingDelaySec = null;
+
+                                    try {
+                                        OutboundJobQueuedResponse queued = executeValidatedWrite(
+                                                spec,
+                                                target.chatId(),
+                                                isFirstWriteOfTurn,
+                                                pacingPlan.effectivePatience(),
+                                                jobHoldSec,
+                                                jobOfflineSec,
+                                                jobTypingCreditSec,
+                                                dialogClient);
+                                        lastVisibleActionByChat.put(target.chatId(), clock.instant());
+                                        String jobId = (queued != null && queued.jobId() != null) ? queued.jobId() : "";
+                                        committedWritesInTurn.add(new CommittedWrite(
+                                                spec.toolName(), spec.canonicalArgsKey(), jobId));
+                                        resultSlots[netStartIdx + j] = new LlmContentPart.ToolResultPart(
+                                                writeCall.id(), writeCall.name(), toJson(queued), false);
+
+                                        if (supportsHoldParams(spec)) {
+                                            holdInChatSec = jobHoldSec;
+                                        }
+                                        if (pacingPlan.pacingDwell() != null) {
+                                            pacingDwell = pacingPlan.pacingDwell();
+                                        }
+                                        if (pacingPlan.effectivePatience() != null && supportsPatienceParam(spec)) {
+                                            pacingPatience = pacingPlan.effectivePatience();
+                                        }
+                                        if (pacingPlan.pacingLlmClassified() != null) {
+                                            pacingLlmClassified = pacingPlan.pacingLlmClassified();
+                                        }
+                                    } catch (TgCadenceToolException ex) {
+                                        if (ex.isSilentAbort()) {
+                                            focusPacingEngine.resetOnTakeover(target.chatId());
+                                            log.info(
+                                                    "Cleanly aborting turn for chat_id={} due to [{}]",
+                                                    target.chatId(),
+                                                    ex.reason().code());
+                                            terminalAction = "aborted_human_takeover";
+                                            abortedByTakeover = true;
+                                            turnFinished = true;
+                                            break;
+                                        }
+                                        if (ex.reason() != WritePolicyReason.UNKNOWN) {
+                                            String action = "aborted_" + ex.reason().code();
+                                            log.info(
+                                                    "Stopping turn for chat_id={} due to write policy reason={}",
+                                                    target.chatId(),
+                                                    ex.reason().code());
+                                            terminalAction = action;
+                                            abortedByTakeover = true;
+                                            turnFinished = true;
+                                            break;
+                                        }
+                                        String rpcErrorJson = !committedWritesInTurn.isEmpty()
+                                                ? buildEarlierQueuedError(ex.getMessage(), committedWritesInTurn.size())
+                                                : toJson(Map.of("error", Objects.requireNonNullElse(ex.getMessage(), "Tool execution failed")));
+                                        resultSlots[netStartIdx + j] = new LlmContentPart.ToolResultPart(
+                                                writeCall.id(), writeCall.name(), rpcErrorJson, true);
+                                        fillSkippedErrors(
+                                                calls,
+                                                netStartIdx + j + 1,
+                                                writeEndIdx,
+                                                !committedWritesInTurn.isEmpty(),
+                                                resultSlots);
+                                        fillTrailingNoopResults(calls, writeEndIdx, resultSlots);
+                                        midBatchRpcError = true;
+                                        break;
+                                    }
+                                }
+
+                                if (!abortedByTakeover && !midBatchRpcError) {
+                                    fillTrailingNoopResults(calls, writeEndIdx, resultSlots);
+                                    if (completeBatch) {
+                                        terminalAction = resolveCommittedTerminalAction(committedWritesInTurn);
+                                        turnFinished = true;
+                                    } else {
+                                        // 1 <= P < M: tell the model earlier writes are queued and allow round r+1 retry.
+                                        LlmToolCall failedCall = calls.get(netStartIdx + prefixCount);
+                                        resultSlots[netStartIdx + prefixCount] = new LlmContentPart.ToolResultPart(
+                                                failedCall.id(),
+                                                failedCall.name(),
+                                                buildEarlierQueuedError(
+                                                        firstValidationError, committedWritesInTurn.size()),
+                                                true);
+                                        fillSkippedErrors(
+                                                calls,
+                                                netStartIdx + prefixCount + 1,
+                                                writeEndIdx,
+                                                true,
+                                                resultSlots);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            LlmMessage toolResultMsg = new LlmMessage(LlmMessage.Role.TOOL_RESULT, toolResults, false, null);
-            workingHistory.add(assistantMsg);
-            workingHistory.add(toolResultMsg);
             if (!abortedByTakeover) {
+                LlmMessage toolResultMsg = new LlmMessage(
+                        LlmMessage.Role.TOOL_RESULT, List.copyOf(Arrays.asList(resultSlots)), false, null);
+                workingHistory.add(assistantMsg);
+                workingHistory.add(toolResultMsg);
                 committedDelta.add(assistantMsg);
                 committedDelta.add(toolResultMsg);
             }
@@ -3098,6 +3453,9 @@ public final class DialogTurnRunner implements TurnHandler {
             startPhaseEscalating(target.chatId());
             escalationHandler.handle(fallbackReq, dialogClient);
             terminalAction = "escalate_to_owner";
+        } else if (!abortedByTakeover && !escalationCalled && !committedWritesInTurn.isEmpty()) {
+            // ADR 0016 §2: Ensure exhausted retry rounds never downgrade committed writes to noop.
+            terminalAction = resolveCommittedTerminalAction(committedWritesInTurn);
         }
 
         if (!context.isCommitted()
@@ -3111,11 +3469,27 @@ public final class DialogTurnRunner implements TurnHandler {
         // ADR 0005 §1, §3: Trim pre-LLM mark_as_read headroom hold immediately if the turn resolved to noop.
         if (earlyReadSent
                 && "noop".equals(terminalAction)
+                && committedWritesInTurn.isEmpty()
                 && !abortedByTakeover
                 && !context.isCancelled()
                 && !hasPendingBurst(target.chatId())) {
             trimEarlyReadHoldSafely(policy, target.chatId(), earlyReadAlreadyReadInChat, dialogClient);
         }
+
+        List<String> executedActions;
+        if (!committedWritesInTurn.isEmpty()) {
+            List<String> list = new ArrayList<>(committedWritesInTurn.size() + 1);
+            for (CommittedWrite cw : committedWritesInTurn) {
+                list.add(cw.toolName());
+            }
+            if (escalationCalled || abortedByTakeover) {
+                list.add(terminalAction);
+            }
+            executedActions = List.copyOf(list);
+        } else {
+            executedActions = List.of(terminalAction);
+        }
+        String executedActionsJson = toJson(executedActions);
 
         // Persist strictly append-only Block 3 additions into CacheSession (Block 4 volatile suffix is never persisted).
         for (LlmMessage deltaMsg : committedDelta) {
@@ -3123,7 +3497,7 @@ public final class DialogTurnRunner implements TurnHandler {
         }
         Instant completedAt = clock.instant();
         if (promptSnapshotStore != null && lastRoundBlock3History != null && toolRounds > 0) {
-            // ADR 0007 §7: Record bounded in-memory final-round 4-block snapshot (base64 stripped) with frozen turn-time origins.
+            // ADR 0007 §7, ADR 0016 §4: Record bounded in-memory final-round 4-block snapshot with executed_actions.
             promptSnapshotStore.put(LastPromptSnapshotStore.capture(
                     context.chatId(),
                     completedAt,
@@ -3140,6 +3514,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     session.fieldOrigins(),
                     toolRounds,
                     terminalAction,
+                    executedActions,
                     totalUsage,
                     jsonMapper));
         }
@@ -3196,7 +3571,8 @@ public final class DialogTurnRunner implements TurnHandler {
                 holdInChatSec,
                 pacingDwell,
                 pacingPatience,
-                pacingLlmClassified));
+                pacingLlmClassified,
+                executedActionsJson));
 
         metrics.recordTurnCompleted(
                 policy.primaryTag(),
@@ -3246,19 +3622,12 @@ public final class DialogTurnRunner implements TurnHandler {
         return result;
     }
 
-    private ToolExecutionOutcome executeToolCall(
-            DialogTurnContext context,
+    private ToolExecutionOutcome executeNonTerminalToolCall(
             LlmToolCall call,
             CacheSession session,
-            ResolvedPolicy policy,
             TurnTarget target,
-            int unreadCount,
-            List<WebhookBurstMessage> burstMessages,
-            Instant earlyTypingStartedAt,
-            Double earlyTypingDelaySec,
-            DialogClient dialogClient)
-            throws InterruptedException {
-        Map<String, Object> args = call.arguments();
+            DialogClient dialogClient) {
+        Map<String, Object> args = call.arguments() == null ? Map.of() : call.arguments();
         try {
             return switch (call.name()) {
                 case "read_chat" -> {
@@ -3291,176 +3660,76 @@ public final class DialogTurnRunner implements TurnHandler {
                     if (!memoryProvider.isAvailable()) {
                         yield ToolExecutionOutcome.error(toJson(Map.of("error", "recall_memory is disabled or not configured")));
                     }
+                    ResolvedPolicy activePolicy = resolvePolicy(target.chatId(), resolveSettings(target.chatId()));
                     String answer = memoryProvider.recallMemory(
-                            target.chatId(), target.externalPeerId(), policy, question);
+                            target.chatId(), target.externalPeerId(), activePolicy, question);
                     yield ToolExecutionOutcome.nonTerminal(toJson(Map.of("answer", answer)));
                 }
                 case "record_directive_outcome" -> handleRecordDirectiveOutcome(args, session, target);
-                case "send_message" -> {
-                    // ADR 0011 §4: validate structured bubbles: [{text, reply_to_msg_id?}].
-                    List<OutboundBubble> bubbles;
+                case "list_jailed_docs" -> {
+                    if (!jailedDocumentStore.isAvailable()) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "Document jail is not configured or unavailable")));
+                    }
                     try {
-                        bubbles = parseSendMessageBubbles(args.get("bubbles"));
-                    } catch (IllegalArgumentException ex) {
+                        JailedDocumentStore.JailedDocListResult result = jailedDocumentStore.listDocs();
+                        yield ToolExecutionOutcome.nonTerminal(toJson(result));
+                    } catch (JailedDocumentException ex) {
                         yield ToolExecutionOutcome.error(toJson(Map.of("error", ex.getMessage())));
                     }
-                    Boolean markRead = asBoolean(args.get("mark_read"));
-                    // ADR 0002 §3, ADR 0005 §1: Pre-commit freshness guard before pacing classification & send_message.
-                    if (context.isCancelled() || hasPendingBurst(target.chatId())) {
-                        yield ToolExecutionOutcome.preemptedOutcome();
-                    }
-                    // ADR 0005 §2, §4: Classify post-send pacing outside the persona LLM and inject
-                    // survival-sampled viewport hold & offline linger durations into /mcp/dialog.
-                    List<String> bubbleTexts = bubbles.stream().map(OutboundBubble::text).toList();
-                    TurnPacingClassifier.PacingDecision pacing = turnPacingClassifier.classify(
-                            target.chatId(), recentContextLines(session), bubbleTexts);
-                    // Re-check freshness and atomically enter terminal write commitment right before committing send_message.
-                    if (context.isCancelled()
-                            || hasPendingBurst(target.chatId())
-                            || !context.markCommitted()
-                            || hasPendingBurst(target.chatId())) {
-                        yield ToolExecutionOutcome.preemptedOutcome();
-                    }
-                    double dwellBoost = turnPacingClassifier.resolveDwellBoost(pacing.dwell());
-                    double effectivePatience =
-                            turnPacingClassifier.resolvePatience(pacing.patience(), target.typingPatience());
-                    double nextFocus = focusPacingEngine.recordOutboundSend(
-                            policy, target.chatId(), dwellBoost, clock.instant());
-                    double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(policy, nextFocus);
-                    double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(policy, nextFocus);
-                    Double typingCreditSec = computeInChatTypingCreditSec(
-                            earlyTypingStartedAt, earlyTypingDelaySec, clock.instant());
-                    OutboundJobQueuedResponse queued = dialogClient.sendMessage(
-                            bubbles,
-                            markRead,
-                            effectivePatience,
-                            holdInChatSec,
-                            offlineDelaySec,
-                            typingCreditSec);
-                    lastVisibleActionByChat.put(target.chatId(), clock.instant());
-                    resolveActiveOneShotDirectives(target.chatId(), queued);
-                    yield ToolExecutionOutcome.terminal(
-                            "send_message",
-                            toJson(queued),
-                            new PacingTelemetry(
-                                    holdInChatSec,
-                                    pacing.dwell().name().toLowerCase(Locale.ROOT),
-                                    effectivePatience,
-                                    pacing.llmClassified()));
                 }
-                case "send_reaction" -> {
-                    Long msgId = asLong(args.get("msg_id"));
-                    if (msgId == null) {
-                        yield ToolExecutionOutcome.error("{\"error\":\"msg_id is required\"}");
+                case "read_jailed_doc" -> {
+                    String path = asString(args.get("path"));
+                    if (path == null || path.isBlank()) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "path is required")));
                     }
-                    String emoji = asString(args.get("emoji"));
-                    Boolean markRead = asBoolean(args.get("mark_read"));
-                    // ADR 0002 §3, ADR 0005 §1: Pre-commit freshness guard and terminal commit lock before send_reaction.
-                    if (context.isCancelled()
-                            || hasPendingBurst(target.chatId())
-                            || !context.markCommitted()
-                            || hasPendingBurst(target.chatId())) {
-                        yield ToolExecutionOutcome.preemptedOutcome();
+                    if (!jailedDocumentStore.isAvailable()) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "Document jail is not configured or unavailable")));
                     }
-                    double nextFocus = focusPacingEngine.recordOutboundAck(policy, target.chatId(), clock.instant());
-                    double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(policy, nextFocus);
-                    double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(policy, nextFocus);
-                    OutboundJobQueuedResponse queued = dialogClient.sendReaction(
-                            msgId, emoji, markRead, target.typingPatience(), holdInChatSec, offlineDelaySec);
-                    lastVisibleActionByChat.put(target.chatId(), clock.instant());
-                    yield ToolExecutionOutcome.terminal(
-                            "send_reaction",
-                            toJson(queued),
-                            new PacingTelemetry(holdInChatSec, null, target.typingPatience(), null));
+                    try {
+                        JailedDocumentStore.JailedDocReadResult result = jailedDocumentStore.readDoc(path);
+                        yield ToolExecutionOutcome.nonTerminal(toJson(result));
+                    } catch (JailedDocumentException ex) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", ex.getMessage())));
+                    }
                 }
-                case "send_sticker" -> {
-                    String rawStickerId = asString(args.get("sticker_id"));
-                    if (rawStickerId == null || rawStickerId.isBlank()) {
-                        yield ToolExecutionOutcome.error("{\"error\":\"sticker_id is required\"}");
+                case "web_search" -> {
+                    String query = asString(args.get("query"));
+                    if (query == null || query.isBlank()) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "query is required")));
                     }
-                    String stickerId = rawStickerId.strip();
-                    // ADR 0013 §3: Fail-closed anti-hallucination guard — never invoke /mcp/dialog send_sticker
-                    // for a sticker_id absent from the chat's active grounded Sticker library.
-                    if (!session.groundedStickerIds().contains(stickerId)) {
-                        yield ToolExecutionOutcome.error(toJson(Map.of(
-                                "error", "sticker_id is not in this chat's active grounded Sticker library")));
+                    if (!webSearchClient.isAvailable()) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "web_search is disabled or not configured")));
                     }
-                    Object rawReplyTo = args.get("reply_to_msg_id");
-                    Long replyToMsgId = asLong(rawReplyTo);
-                    if (rawReplyTo != null
-                            && (replyToMsgId == null
-                                    || replyToMsgId <= 0L
-                                    || (rawReplyTo instanceof Double d && (!Double.isFinite(d) || Math.rint(d) != d))
-                                    || (rawReplyTo instanceof Float f && (!Float.isFinite(f) || Math.rint(f) != f)))) {
-                        yield ToolExecutionOutcome.error(toJson(Map.of(
-                                "error", "reply_to_msg_id must be a positive integer message ID")));
+                    try {
+                        WebSearchClient.WebSearchResponse result = webSearchClient.search(query);
+                        yield ToolExecutionOutcome.nonTerminal(toJson(Map.of(
+                                "query", result.query(),
+                                "result_count", result.results().size(),
+                                "truncated", result.truncated(),
+                                "results", result.formattedOutput())));
+                    } catch (WebSearchException | IllegalArgumentException ex) {
+                        yield ToolExecutionOutcome.error(toJson(Map.of("error", ex.getMessage())));
                     }
-                    Boolean markRead = args.get("mark_read") == null
-                            ? Boolean.TRUE
-                            : asBoolean(args.get("mark_read"));
-                    // ADR 0002 §3, ADR 0005 §1: Pre-commit freshness guard and terminal commit lock before send_sticker.
-                    if (context.isCancelled()
-                            || hasPendingBurst(target.chatId())
-                            || !context.markCommitted()
-                            || hasPendingBurst(target.chatId())) {
-                        yield ToolExecutionOutcome.preemptedOutcome();
-                    }
-                    double effectivePatience = turnPacingClassifier.resolvePatience(
-                            TurnPacingClassifier.Level.NORMAL, target.typingPatience());
-                    double nextFocus = focusPacingEngine.recordOutboundAck(policy, target.chatId(), clock.instant());
-                    double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(policy, nextFocus);
-                    double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(policy, nextFocus);
-                    OutboundJobQueuedResponse queued = dialogClient.sendSticker(
-                            stickerId, replyToMsgId, markRead, effectivePatience, holdInChatSec, offlineDelaySec);
-                    lastVisibleActionByChat.put(target.chatId(), clock.instant());
-                    yield ToolExecutionOutcome.terminal(
-                            "send_sticker",
-                            toJson(queued),
-                            new PacingTelemetry(holdInChatSec, null, effectivePatience, null));
                 }
-                case "edit_message" -> {
-                    Long msgId = asLong(args.get("msg_id"));
-                    String text = asString(args.get("text"));
-                    if (msgId == null || text == null || text.isBlank()) {
-                        yield ToolExecutionOutcome.error("{\"error\":\"msg_id and text are required\"}");
-                    }
-                    if (context.isCancelled() || !context.markCommitted()) {
-                        yield ToolExecutionOutcome.preemptedOutcome();
-                    }
-                    OutboundJobQueuedResponse queued = dialogClient.editMessage(msgId, text);
-                    lastVisibleActionByChat.put(target.chatId(), clock.instant());
-                    yield ToolExecutionOutcome.terminal("edit_message", toJson(queued));
-                }
-                case "delete_message" -> {
-                    Long msgId = asLong(args.get("msg_id"));
-                    if (msgId == null) {
-                        yield ToolExecutionOutcome.error("{\"error\":\"msg_id is required\"}");
-                    }
-                    if (context.isCancelled() || !context.markCommitted()) {
-                        yield ToolExecutionOutcome.preemptedOutcome();
-                    }
-                    OutboundJobQueuedResponse queued = dialogClient.deleteMessage(msgId);
-                    lastVisibleActionByChat.put(target.chatId(), clock.instant());
-                    yield ToolExecutionOutcome.terminal("delete_message", toJson(queued));
-                }
-                case "mark_as_read" -> {
-                    Long upTo = asLong(args.get("up_to_msg_id"));
-                    if (upTo == null) {
-                        yield ToolExecutionOutcome.error("{\"error\":\"up_to_msg_id is required\"}");
-                    }
-                    if (context.isCancelled() || !context.markCommitted()) {
-                        yield ToolExecutionOutcome.preemptedOutcome();
-                    }
-                    double nextFocus = focusPacingEngine.recordOutboundAck(policy, target.chatId(), clock.instant());
-                    double holdInChatSec = focusPacingEngine.sampleHoldInChatSec(policy, nextFocus);
-                    double offlineDelaySec = focusPacingEngine.sampleOfflineDelaySec(policy, nextFocus);
-                    OutboundJobQueuedResponse queued = dialogClient.markAsRead(upTo, holdInChatSec, offlineDelaySec);
-                    lastVisibleActionByChat.put(target.chatId(), clock.instant());
-                    yield ToolExecutionOutcome.terminal(
-                            "mark_as_read",
-                            toJson(queued),
-                            new PacingTelemetry(holdInChatSec, null, null, null));
-                }
+                default -> ToolExecutionOutcome.error("{\"error\":\"Unknown tool: " + call.name() + "\"}");
+            };
+        } catch (TgCadenceToolException ex) {
+            return ToolExecutionOutcome.error(toJson(Map.of("error", ex.getMessage())));
+        }
+    }
+
+    private ToolExecutionOutcome executeExclusiveControlCall(
+            DialogTurnContext context,
+            LlmToolCall call,
+            ResolvedPolicy policy,
+            TurnTarget target,
+            int unreadCount,
+            List<WebhookBurstMessage> burstMessages,
+            DialogClient dialogClient)
+            throws InterruptedException {
+        Map<String, Object> args = call.arguments() == null ? Map.of() : call.arguments();
+        try {
+            return switch (call.name()) {
                 case "save_shadow_draft" -> {
                     List<String> bubbles = extractBubbles(args.get("bubbles"));
                     if (bubbles.isEmpty()) {
@@ -3522,51 +3791,6 @@ public final class DialogTurnRunner implements TurnHandler {
                             toJson(Map.of("status", "noop", "reason", reason)),
                             reason);
                 }
-                case "list_jailed_docs" -> {
-                    if (!jailedDocumentStore.isAvailable()) {
-                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "Document jail is not configured or unavailable")));
-                    }
-                    try {
-                        JailedDocumentStore.JailedDocListResult result = jailedDocumentStore.listDocs();
-                        yield ToolExecutionOutcome.nonTerminal(toJson(result));
-                    } catch (JailedDocumentException ex) {
-                        yield ToolExecutionOutcome.error(toJson(Map.of("error", ex.getMessage())));
-                    }
-                }
-                case "read_jailed_doc" -> {
-                    String path = asString(args.get("path"));
-                    if (path == null || path.isBlank()) {
-                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "path is required")));
-                    }
-                    if (!jailedDocumentStore.isAvailable()) {
-                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "Document jail is not configured or unavailable")));
-                    }
-                    try {
-                        JailedDocumentStore.JailedDocReadResult result = jailedDocumentStore.readDoc(path);
-                        yield ToolExecutionOutcome.nonTerminal(toJson(result));
-                    } catch (JailedDocumentException ex) {
-                        yield ToolExecutionOutcome.error(toJson(Map.of("error", ex.getMessage())));
-                    }
-                }
-                case "web_search" -> {
-                    String query = asString(args.get("query"));
-                    if (query == null || query.isBlank()) {
-                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "query is required")));
-                    }
-                    if (!webSearchClient.isAvailable()) {
-                        yield ToolExecutionOutcome.error(toJson(Map.of("error", "web_search is disabled or not configured")));
-                    }
-                    try {
-                        WebSearchClient.WebSearchResponse result = webSearchClient.search(query);
-                        yield ToolExecutionOutcome.nonTerminal(toJson(Map.of(
-                                "query", result.query(),
-                                "result_count", result.results().size(),
-                                "truncated", result.truncated(),
-                                "results", result.formattedOutput())));
-                    } catch (WebSearchException | IllegalArgumentException ex) {
-                        yield ToolExecutionOutcome.error(toJson(Map.of("error", ex.getMessage())));
-                    }
-                }
                 default -> ToolExecutionOutcome.error("{\"error\":\"Unknown tool: " + call.name() + "\"}");
             };
         } catch (TgCadenceToolException ex) {
@@ -3582,6 +3806,468 @@ public final class DialogTurnRunner implements TurnHandler {
                 return ToolExecutionOutcome.takeoverAbort(action, toJson(Map.of("aborted", ex.reason().code())));
             }
             return ToolExecutionOutcome.error(toJson(Map.of("error", ex.getMessage())));
+        }
+    }
+
+    private WriteValidationResult validateWriteCall(LlmToolCall call, CacheSession session) {
+        Map<String, Object> args = call.arguments() == null ? Map.of() : call.arguments();
+        return switch (call.name()) {
+            case "send_message" -> {
+                // ADR 0011 §4: validate structured bubbles: [{text, reply_to_msg_id?}].
+                List<OutboundBubble> bubbles;
+                try {
+                    bubbles = parseSendMessageBubbles(args.get("bubbles"));
+                } catch (IllegalArgumentException ex) {
+                    yield new WriteValidationResult(null, ex.getMessage());
+                }
+                Boolean markRead = asBoolean(args.get("mark_read"));
+                String canonicalKey = canonicalSendMessageKey(bubbles, markRead);
+                yield new WriteValidationResult(
+                        new ValidatedWriteSpec.SendMessage(canonicalKey, bubbles, markRead), null);
+            }
+            case "send_reaction" -> {
+                Long msgId = asLong(args.get("msg_id"));
+                if (msgId == null) {
+                    yield new WriteValidationResult(null, "msg_id is required");
+                }
+                String emoji = asString(args.get("emoji"));
+                Boolean markRead = asBoolean(args.get("mark_read"));
+                String canonicalKey = canonicalSendReactionKey(msgId, emoji, markRead);
+                yield new WriteValidationResult(
+                        new ValidatedWriteSpec.SendReaction(canonicalKey, msgId, emoji, markRead), null);
+            }
+            case "send_sticker" -> {
+                String rawStickerId = asString(args.get("sticker_id"));
+                if (rawStickerId == null || rawStickerId.isBlank()) {
+                    yield new WriteValidationResult(null, "sticker_id is required");
+                }
+                String stickerId = rawStickerId.strip();
+                // ADR 0013 §3: Fail-closed anti-hallucination guard — never invoke /mcp/dialog send_sticker
+                // for a sticker_id absent from the chat's active grounded Sticker library.
+                if (!session.groundedStickerIds().contains(stickerId)) {
+                    yield new WriteValidationResult(
+                            null, "sticker_id is not in this chat's active grounded Sticker library");
+                }
+                Object rawReplyTo = args.get("reply_to_msg_id");
+                Long replyToMsgId = asLong(rawReplyTo);
+                if (rawReplyTo != null
+                        && (replyToMsgId == null
+                                || replyToMsgId <= 0L
+                                || (rawReplyTo instanceof Double d && (!Double.isFinite(d) || Math.rint(d) != d))
+                                || (rawReplyTo instanceof Float f && (!Float.isFinite(f) || Math.rint(f) != f)))) {
+                    yield new WriteValidationResult(
+                            null, "reply_to_msg_id must be a positive integer message ID");
+                }
+                Boolean markRead = args.get("mark_read") == null
+                        ? Boolean.TRUE
+                        : asBoolean(args.get("mark_read"));
+                String canonicalKey = canonicalSendStickerKey(stickerId, replyToMsgId, markRead);
+                yield new WriteValidationResult(
+                        new ValidatedWriteSpec.SendSticker(canonicalKey, stickerId, replyToMsgId, markRead), null);
+            }
+            case "edit_message" -> {
+                Long msgId = asLong(args.get("msg_id"));
+                String text = asString(args.get("text"));
+                if (msgId == null || text == null || text.isBlank()) {
+                    yield new WriteValidationResult(null, "msg_id and text are required");
+                }
+                String canonicalKey = canonicalEditMessageKey(msgId, text);
+                yield new WriteValidationResult(
+                        new ValidatedWriteSpec.EditMessage(canonicalKey, msgId, text), null);
+            }
+            case "delete_message" -> {
+                Long msgId = asLong(args.get("msg_id"));
+                if (msgId == null) {
+                    yield new WriteValidationResult(null, "msg_id is required");
+                }
+                String canonicalKey = canonicalDeleteMessageKey(msgId);
+                yield new WriteValidationResult(
+                        new ValidatedWriteSpec.DeleteMessage(canonicalKey, msgId), null);
+            }
+            case "mark_as_read" -> {
+                Long upTo = asLong(args.get("up_to_msg_id"));
+                if (upTo == null) {
+                    yield new WriteValidationResult(null, "up_to_msg_id is required");
+                }
+                String canonicalKey = canonicalMarkAsReadKey(upTo);
+                yield new WriteValidationResult(
+                        new ValidatedWriteSpec.MarkAsRead(canonicalKey, upTo), null);
+            }
+            default -> new WriteValidationResult(null, "Unknown write tool: " + call.name());
+        };
+    }
+
+    private BatchPacingPlan planBatchPacing(
+            List<ValidatedWriteSpec> validSpecs,
+            CacheSession session,
+            ResolvedPolicy policy,
+            TurnTarget target,
+            Double turnClassifiedPatience) {
+        boolean hasSendMessage = false;
+        int stickerCount = 0;
+        int ackCount = 0;
+        Set<String> stickerIds = new LinkedHashSet<>();
+
+        for (ValidatedWriteSpec spec : validSpecs) {
+            switch (spec) {
+                case ValidatedWriteSpec.SendMessage ignored -> hasSendMessage = true;
+                case ValidatedWriteSpec.SendSticker st -> {
+                    stickerCount++;
+                    stickerIds.add(st.stickerId());
+                }
+                case ValidatedWriteSpec.SendReaction ignored -> ackCount++;
+                case ValidatedWriteSpec.MarkAsRead ignored -> ackCount++;
+                case ValidatedWriteSpec.EditMessage ignored -> {}
+                case ValidatedWriteSpec.DeleteMessage ignored -> {}
+            }
+        }
+
+        boolean hasFocusUpdates = hasSendMessage || stickerCount > 0 || ackCount > 0;
+        if (!hasSendMessage) {
+            double fallbackPatience = turnClassifiedPatience != null
+                    ? turnClassifiedPatience
+                    : turnPacingClassifier.resolvePatience(TurnPacingClassifier.Level.NORMAL, target.typingPatience());
+            return new BatchPacingPlan(
+                    false,
+                    0.0,
+                    stickerCount,
+                    ackCount,
+                    hasFocusUpdates,
+                    fallbackPatience,
+                    null,
+                    null,
+                    null);
+        }
+
+        // ADR 0016 §3: Classify once per write batch over outbound text bubbles plus lightweight
+        // markers for batched stickers and reactions.
+        Map<String, String> stickerSummaries = findVisualSummariesSafely(stickerIds);
+        List<String> classifierInputs = new ArrayList<>();
+        for (ValidatedWriteSpec spec : validSpecs) {
+            switch (spec) {
+                case ValidatedWriteSpec.SendMessage sm -> {
+                    for (OutboundBubble bubble : sm.bubbles()) {
+                        classifierInputs.add(bubble.text());
+                    }
+                }
+                case ValidatedWriteSpec.SendSticker st -> {
+                    String summary = stickerSummaries.get(st.stickerId());
+                    String label = (summary != null && !summary.isBlank()) ? summary : st.stickerId();
+                    classifierInputs.add("[sticker: " + label + "]");
+                }
+                case ValidatedWriteSpec.SendReaction sr -> {
+                    String label = (sr.emoji() == null || sr.emoji().isBlank()) ? "clear" : sr.emoji().strip();
+                    classifierInputs.add("[reaction: " + label + "]");
+                }
+                case ValidatedWriteSpec.MarkAsRead ignored -> {}
+                case ValidatedWriteSpec.EditMessage ignored -> {}
+                case ValidatedWriteSpec.DeleteMessage ignored -> {}
+            }
+        }
+
+        TurnPacingClassifier.PacingDecision pacing = turnPacingClassifier.classify(
+                target.chatId(), recentContextLines(session), classifierInputs);
+        double dwellBoost = turnPacingClassifier.resolveDwellBoost(pacing.dwell());
+        double effectivePatience = turnPacingClassifier.resolvePatience(pacing.patience(), target.typingPatience());
+        String pacingDwell = pacing.dwell().name().toLowerCase(Locale.ROOT);
+        return new BatchPacingPlan(
+                true,
+                dwellBoost,
+                stickerCount,
+                ackCount,
+                true,
+                effectivePatience,
+                effectivePatience,
+                pacingDwell,
+                pacing.llmClassified());
+    }
+
+    private OutboundJobQueuedResponse executeValidatedWrite(
+            ValidatedWriteSpec spec,
+            long chatId,
+            boolean isFirstWriteOfTurn,
+            Double effectivePatience,
+            Double holdInChatSec,
+            Double offlineDelaySec,
+            Double typingCreditSec,
+            DialogClient dialogClient) {
+        return switch (spec) {
+            case ValidatedWriteSpec.SendMessage sm -> {
+                Boolean markRead = isFirstWriteOfTurn ? sm.requestedMarkRead() : Boolean.FALSE;
+                OutboundJobQueuedResponse queued = dialogClient.sendMessage(
+                        sm.bubbles(),
+                        markRead,
+                        effectivePatience,
+                        holdInChatSec,
+                        offlineDelaySec,
+                        typingCreditSec);
+                resolveActiveOneShotDirectives(chatId, queued);
+                yield queued;
+            }
+            case ValidatedWriteSpec.SendReaction sr -> {
+                Boolean markRead = isFirstWriteOfTurn ? sr.requestedMarkRead() : Boolean.FALSE;
+                yield dialogClient.sendReaction(
+                        sr.msgId(),
+                        sr.emoji(),
+                        markRead,
+                        effectivePatience,
+                        holdInChatSec,
+                        offlineDelaySec);
+            }
+            case ValidatedWriteSpec.SendSticker st -> {
+                Boolean markRead = isFirstWriteOfTurn
+                        ? (st.requestedMarkRead() == null ? Boolean.TRUE : st.requestedMarkRead())
+                        : Boolean.FALSE;
+                yield dialogClient.sendSticker(
+                        st.stickerId(),
+                        st.replyToMsgId(),
+                        markRead,
+                        effectivePatience,
+                        holdInChatSec,
+                        offlineDelaySec);
+            }
+            case ValidatedWriteSpec.EditMessage em -> dialogClient.editMessage(em.msgId(), em.text());
+            case ValidatedWriteSpec.DeleteMessage dm -> dialogClient.deleteMessage(dm.msgId());
+            case ValidatedWriteSpec.MarkAsRead mr ->
+                    dialogClient.markAsRead(mr.upToMsgId(), holdInChatSec, offlineDelaySec);
+        };
+    }
+
+    private Map<String, String> findVisualSummariesSafely(Collection<String> stickerIds) {
+        if (pragmaticsService == null || stickerIds == null || stickerIds.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            return pragmaticsService.findVisualSummaries(stickerIds);
+        } catch (RuntimeException ex) {
+            log.debug("Failed to look up sticker visual summaries for pacing classifier: {}", ex.getMessage());
+            return Map.of();
+        }
+    }
+
+    private static boolean isWriteTool(String toolName) {
+        return toolName != null && ToolpackShaper.DIALOG_WRITE_TOOLS.contains(toolName);
+    }
+
+    private static boolean isExclusiveControlTerminal(String toolName) {
+        return toolName != null && EXCLUSIVE_CONTROL_TERMINALS.contains(toolName);
+    }
+
+    private static String findMixedExclusiveTerminal(List<LlmToolCall> calls, int startIdx) {
+        for (int i = startIdx; i < calls.size(); i++) {
+            String name = calls.get(i).name();
+            if ("escalate_to_owner".equals(name) || "save_shadow_draft".equals(name)) {
+                return name;
+            }
+        }
+        return null;
+    }
+
+    private static String resolveCommittedTerminalAction(List<CommittedWrite> committedWritesInTurn) {
+        if (committedWritesInTurn.size() >= 2) {
+            return "write_batch";
+        }
+        return committedWritesInTurn.getFirst().toolName();
+    }
+
+    private static boolean supportsHoldParams(ValidatedWriteSpec spec) {
+        return switch (spec) {
+            case ValidatedWriteSpec.SendMessage ignored -> true;
+            case ValidatedWriteSpec.SendReaction ignored -> true;
+            case ValidatedWriteSpec.SendSticker ignored -> true;
+            case ValidatedWriteSpec.MarkAsRead ignored -> true;
+            case ValidatedWriteSpec.EditMessage ignored -> false;
+            case ValidatedWriteSpec.DeleteMessage ignored -> false;
+        };
+    }
+
+    private static boolean supportsPatienceParam(ValidatedWriteSpec spec) {
+        return switch (spec) {
+            case ValidatedWriteSpec.SendMessage ignored -> true;
+            case ValidatedWriteSpec.SendReaction ignored -> true;
+            case ValidatedWriteSpec.SendSticker ignored -> true;
+            case ValidatedWriteSpec.MarkAsRead ignored -> false;
+            case ValidatedWriteSpec.EditMessage ignored -> false;
+            case ValidatedWriteSpec.DeleteMessage ignored -> false;
+        };
+    }
+
+    private void fillTrailingNoopResults(
+            List<LlmToolCall> calls, int writeEndIdx, LlmContentPart.ToolResultPart[] resultSlots) {
+        for (int i = writeEndIdx; i < calls.size(); i++) {
+            LlmToolCall noopCall = calls.get(i);
+            resultSlots[i] = new LlmContentPart.ToolResultPart(
+                    noopCall.id(),
+                    noopCall.name(),
+                    toJson(orderedMap("status", "ignored", "reason", "trailing_noop_after_writes")),
+                    false);
+        }
+    }
+
+    private void fillSkippedErrors(
+            List<LlmToolCall> calls,
+            int fromIdx,
+            int toIdxExclusive,
+            boolean earlierCallsAlreadyQueued,
+            LlmContentPart.ToolResultPart[] resultSlots) {
+        for (int i = fromIdx; i < toIdxExclusive; i++) {
+            LlmToolCall skippedCall = calls.get(i);
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("error", "Skipped because an earlier write call in this batch failed");
+            payload.put("skipped", true);
+            if (earlierCallsAlreadyQueued) {
+                payload.put("earlier_calls_already_queued", true);
+            }
+            resultSlots[i] = new LlmContentPart.ToolResultPart(
+                    skippedCall.id(), skippedCall.name(), toJson(payload), true);
+        }
+    }
+
+    private String buildEarlierQueuedError(String message, int alreadyQueuedCount) {
+        return toJson(orderedMap(
+                "error", Objects.requireNonNullElse(message, "Validation failed"),
+                "earlier_calls_already_queued", true,
+                "already_queued_count", alreadyQueuedCount,
+                "instruction", "Earlier write calls in this turn were already queued on Telegram. "
+                        + "Do NOT repeat already-queued writes; emit only the corrected follow-up write(s), "
+                        + "escalate_to_owner, or noop."));
+    }
+
+    private String buildExclusiveMixingError(String exclusiveTool, boolean earlierCallsAlreadyQueued) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("error", "Exclusive control tool '" + exclusiveTool
+                + "' cannot be mixed with write or other terminal tools in the same response. "
+                + "Either emit only write tools, or call '" + exclusiveTool + "' alone.");
+        if (earlierCallsAlreadyQueued) {
+            payload.put("earlier_calls_already_queued", true);
+        }
+        return toJson(payload);
+    }
+
+    private String canonicalSendMessageKey(List<OutboundBubble> bubbles, Boolean requestedMarkRead) {
+        List<Map<String, Object>> normalizedBubbles = new ArrayList<>(bubbles.size());
+        for (OutboundBubble bubble : bubbles) {
+            Map<String, Object> entry = new TreeMap<>();
+            if (bubble.replyToMsgId() != null) {
+                entry.put("reply_to_msg_id", bubble.replyToMsgId());
+            }
+            entry.put("text", bubble.text().strip());
+            normalizedBubbles.add(entry);
+        }
+        Map<String, Object> root = new TreeMap<>();
+        root.put("bubbles", normalizedBubbles);
+        root.put("mark_read", requestedMarkRead == null ? Boolean.TRUE : requestedMarkRead);
+        return toJson(root);
+    }
+
+    private String canonicalSendReactionKey(long msgId, String emoji, Boolean requestedMarkRead) {
+        Map<String, Object> root = new TreeMap<>();
+        root.put("emoji", emoji == null ? null : emoji.strip());
+        root.put("mark_read", requestedMarkRead == null ? Boolean.TRUE : requestedMarkRead);
+        root.put("msg_id", msgId);
+        return toJson(root);
+    }
+
+    private String canonicalSendStickerKey(String stickerId, Long replyToMsgId, Boolean requestedMarkRead) {
+        Map<String, Object> root = new TreeMap<>();
+        root.put("mark_read", requestedMarkRead == null ? Boolean.TRUE : requestedMarkRead);
+        if (replyToMsgId != null) {
+            root.put("reply_to_msg_id", replyToMsgId);
+        }
+        root.put("sticker_id", stickerId.strip());
+        return toJson(root);
+    }
+
+    private String canonicalEditMessageKey(long msgId, String text) {
+        Map<String, Object> root = new TreeMap<>();
+        root.put("msg_id", msgId);
+        root.put("text", text.strip());
+        return toJson(root);
+    }
+
+    private String canonicalDeleteMessageKey(long msgId) {
+        Map<String, Object> root = new TreeMap<>();
+        root.put("msg_id", msgId);
+        return toJson(root);
+    }
+
+    private String canonicalMarkAsReadKey(long upToMsgId) {
+        Map<String, Object> root = new TreeMap<>();
+        root.put("up_to_msg_id", upToMsgId);
+        return toJson(root);
+    }
+
+    private static Map<String, Object> orderedMap(Object... keysAndValues) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < keysAndValues.length; i += 2) {
+            map.put(String.valueOf(keysAndValues[i]), keysAndValues[i + 1]);
+        }
+        return map;
+    }
+
+    private record CommittedWrite(String toolName, String canonicalArgsKey, String jobId) {}
+
+    private record WriteValidationResult(ValidatedWriteSpec spec, String errorMessage) {}
+
+    private record BatchPacingPlan(
+            boolean hasSendMessage,
+            double dwellBoost,
+            int stickerCount,
+            int ackCount,
+            boolean hasFocusUpdates,
+            Double effectivePatience,
+            Double classifiedPatience,
+            String pacingDwell,
+            Boolean pacingLlmClassified) {}
+
+    private sealed interface ValidatedWriteSpec {
+        String toolName();
+
+        String canonicalArgsKey();
+
+        record SendMessage(String canonicalArgsKey, List<OutboundBubble> bubbles, Boolean requestedMarkRead)
+                implements ValidatedWriteSpec {
+            @Override
+            public String toolName() {
+                return "send_message";
+            }
+        }
+
+        record SendReaction(String canonicalArgsKey, long msgId, String emoji, Boolean requestedMarkRead)
+                implements ValidatedWriteSpec {
+            @Override
+            public String toolName() {
+                return "send_reaction";
+            }
+        }
+
+        record SendSticker(String canonicalArgsKey, String stickerId, Long replyToMsgId, Boolean requestedMarkRead)
+                implements ValidatedWriteSpec {
+            @Override
+            public String toolName() {
+                return "send_sticker";
+            }
+        }
+
+        record EditMessage(String canonicalArgsKey, long msgId, String text) implements ValidatedWriteSpec {
+            @Override
+            public String toolName() {
+                return "edit_message";
+            }
+        }
+
+        record DeleteMessage(String canonicalArgsKey, long msgId) implements ValidatedWriteSpec {
+            @Override
+            public String toolName() {
+                return "delete_message";
+            }
+        }
+
+        record MarkAsRead(String canonicalArgsKey, long upToMsgId) implements ValidatedWriteSpec {
+            @Override
+            public String toolName() {
+                return "mark_as_read";
+            }
         }
     }
 
@@ -3899,12 +4585,6 @@ public final class DialogTurnRunner implements TurnHandler {
         return false;
     }
 
-    private record PacingTelemetry(
-            Double holdInChatSec,
-            String pacingDwell,
-            Double pacingPatience,
-            Boolean pacingLlmClassified) {}
-
     private record ToolExecutionOutcome(
             boolean terminal,
             boolean abortedByTakeover,
@@ -3912,35 +4592,30 @@ public final class DialogTurnRunner implements TurnHandler {
             boolean isError,
             String terminalAction,
             String resultJson,
-            PacingTelemetry pacing,
             String noopReason) {
 
         static ToolExecutionOutcome nonTerminal(String json) {
-            return new ToolExecutionOutcome(false, false, false, false, null, json, null, null);
+            return new ToolExecutionOutcome(false, false, false, false, null, json, null);
         }
 
         static ToolExecutionOutcome terminal(String action, String json) {
-            return new ToolExecutionOutcome(true, false, false, false, action, json, null, null);
-        }
-
-        static ToolExecutionOutcome terminal(String action, String json, PacingTelemetry pacing) {
-            return new ToolExecutionOutcome(true, false, false, false, action, json, pacing, null);
+            return new ToolExecutionOutcome(true, false, false, false, action, json, null);
         }
 
         static ToolExecutionOutcome noop(String json, String noopReason) {
-            return new ToolExecutionOutcome(true, false, false, false, "noop", json, null, noopReason);
+            return new ToolExecutionOutcome(true, false, false, false, "noop", json, noopReason);
         }
 
         static ToolExecutionOutcome takeoverAbort(String action, String json) {
-            return new ToolExecutionOutcome(true, true, false, true, action, json, null, null);
+            return new ToolExecutionOutcome(true, true, false, true, action, json, null);
         }
 
         static ToolExecutionOutcome preemptedOutcome() {
-            return new ToolExecutionOutcome(true, false, true, false, "preempted", "{}", null, null);
+            return new ToolExecutionOutcome(true, false, true, false, "preempted", "{}", null);
         }
 
         static ToolExecutionOutcome error(String json) {
-            return new ToolExecutionOutcome(false, false, false, true, null, json, null, null);
+            return new ToolExecutionOutcome(false, false, false, true, null, json, null);
         }
     }
 }

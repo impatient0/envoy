@@ -120,6 +120,8 @@ class LastPromptSnapshotStoreTest {
         assertThat(snapshot.toolNames()).containsExactly("read_chat", "send_message");
         assertThat(snapshot.toolRounds()).isEqualTo(2);
         assertThat(snapshot.terminalAction()).isEqualTo("send_message");
+        assertThat(snapshot.executedActions()).containsExactly("send_message");
+        assertThat(serialized).contains("\"executed_actions\":[\"send_message\"]");
         assertThat(snapshot.block1().cached()).isTrue();
         assertThat(snapshot.block2().cached()).isTrue();
         assertThat(snapshot.block3().cached()).isTrue();
