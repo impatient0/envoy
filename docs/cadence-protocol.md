@@ -9,7 +9,7 @@ description: Canonical Cadence Protocol v1 wire specification between Envoy and 
 > messenger transport servers (with `tg-cadence` as the `v1` reference implementation) implement it.
 > Copies vendored into connector repositories should mirror Envoy's copy verbatim and track the source commit via the header comment below.
 
-<!-- cadence-protocol-version: 1.9 -->
+<!-- cadence-protocol-version: 1.10 -->
 <!-- canonical-source: envoy -->
 
 ## 1. Overview & Roles
@@ -166,7 +166,7 @@ Emission MUST be non-blocking and MUST NOT delay motor cadence;
 because delivery is best-effort, Envoy reconciles authoritative connector state from `ReadChatResponse` on initial Live Monitor load or SSE reconnect.
 
 - **Required fields:**
-  `event` (`"daemon_activity"`), `chat_id` (positive integer), `daemon_in_chat` (boolean), `daemon_typing` (boolean), `motor_phase` (string enum: `"idle"`, `"reading_pause"`, `"pre_typing_delay"`, `"typing"`, `"inter_bubble_pause"`, `"yielding_to_peer_typing"`, `"viewport_hold"`, `"offline_teardown"`), `timestamp` (Unix epoch seconds).
+  `event` (`"daemon_activity"`), `chat_id` (positive integer), `daemon_in_chat` (boolean), `daemon_typing` (boolean), `motor_phase` (string enum: `"idle"`, `"reading_pause"`, `"pre_typing_delay"`, `"typing"`, `"choosing_sticker"` (`v1.10`), `"inter_bubble_pause"`, `"yielding_to_peer_typing"`, `"viewport_hold"`, `"offline_teardown"`), `timestamp` (Unix epoch seconds).
 - **Optional / nullable fields:**
   `viewport_hold_remaining_sec` (non-negative finite float when `daemon_in_chat == true` under an active hold, else `null`), `last_daemon_in_chat_at` (Unix epoch seconds), `active_outbound_job` (`OutboundJobRecord | null`), `latest_msg_id` (positive integer when a message was just delivered/mirrored so Envoy can trigger incremental chat-stream fetches, else `null`).
 
@@ -767,8 +767,18 @@ When a write tool fails a mechanical or safety check, the connector MUST return 
     `OutboundJobRecord.bubbles` mirrors this structured list while `aborted_draft.sent_bubbles` and `aborted_draft.unsent_bubbles` remain plain `list[str]` text summaries.
   - **Mechanical write-collision fuse (`v1.6`):**
     the connector's `human_active_in_chat_recently` fuse defaults to `~5s` (`human_takeover_cooldown_sec`), guards against simultaneous motor-write collisions, aborts mid-typing immediately, and reports its expiry via optional `human_takeover_until` on `human_takeover` and `ReadChatResponse`, while Envoy owns behavioral takeover blackouts (`15m` / `2m` / `3m` defaults).
-  - **Live motor-phase telemetry (`v1.5`):**
-    connectors report `daemon_typing` (`boolean`), `motor_phase` (`"idle" | "reading_pause" | "pre_typing_delay" | "typing" | "inter_bubble_pause" | "yielding_to_peer_typing" | "viewport_hold" | "offline_teardown"`), and `viewport_hold_remaining_sec` (`float >= 0` while `daemon_in_chat == true` under an active hold, else `null`) both on `ReadChatResponse` (for initial load and reconnect reconciliation) and on `daemon_activity` webhooks whenever phase, typing, viewport hold, active outbound job, or newly delivered outbound `latest_msg_id` transitions.
+  - **Live motor-phase telemetry (`v1.5` / `v1.10`):**
+    connectors report `daemon_typing` (`boolean`), `motor_phase` (`"idle" | "reading_pause" | "pre_typing_delay" | "typing" | "choosing_sticker" | "inter_bubble_pause" | "yielding_to_peer_typing" | "viewport_hold" | "offline_teardown"`), and `viewport_hold_remaining_sec` (`float >= 0` while `daemon_in_chat == true` under an active hold, else `null`) both on `ReadChatResponse` (for initial load and reconnect reconciliation) and on `daemon_activity` webhooks whenever phase, typing, viewport hold, active outbound job, or newly delivered outbound `latest_msg_id` transitions.
+  - **Per-chat FIFO batch continuity & bridge-hold preemption (`v1.10`):**
+    queued outbound jobs for the same `chat_id` MUST execute strictly FIFO;
+    while another job is queued for `chat_id`, the connector keeps `in_chat` open without starting an idle post-job hold or offline teardown, and cancels any active post-job hold from an earlier completed job immediately when the next queued job starts (enabling Envoy to pass a short non-blocking bridge hold such as `5.0s` on intermediate writes in an ordered batch with zero delay penalty once the next job is queued).
+  - **Batch-wide peer-message interruption & trailing-queue abort (`v1.10`):**
+    connectors MUST record enqueue-time peer message sequence and apply stale-queue / pre-start `aborted_new_message` checks across **all** interruptible outbound write job types (`send_message`, `send_sticker`, `send_reaction`, `edit_message`, `delete_message` — excluding `mark_as_read`);
+    whenever an active outbound write job exits with `aborted_new_message`, the connector MUST also drain all trailing `queued` interruptible write jobs for that `chat_id` as `aborted_new_message` so orphaned stickers, reactions, or edits never fire after an aborted draft.
+  - **Sticker, reaction, & inter-job motor cadence (`v1.10`):**
+    `send_sticker` MUST apply a length-scaled `reading_pause` when `unread_chars > 0`, `yield_for_peer_typing()`, and a short interruptible sticker-choosing delay (e.g., `1.0–3.0s` with a `0.5–1.0s` motor-commit window) emitting native sticker-choosing status (`SendMessageChooseStickerAction`, reporting `motor_phase = "choosing_sticker"`, and best-effort `SendMessageCancelAction` on abort);
+    `send_reaction` MUST apply a brief interruptible pause (reading pause when `unread_chars > 0` plus a short natural tap beat);
+    and consecutive back-to-back queued jobs for the same `chat_id` MUST apply a brief interruptible inter-job beat before executing the next job so batched writes (`send_message` → `send_sticker`, `send_reaction` → `send_message`) pace naturally and remain interruptible between tools.
 - **Takeover race invariant:**
   if a Soft-Stall job ends in `aborted_human_takeover`, Envoy MUST treat it as a clean silent abort (skip local pause and skip owner alert).
 - **Partial-send visibility:**

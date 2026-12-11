@@ -176,6 +176,8 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
   [`docs/adr/0014-dialog-representation-eval-and-ab-framework.md`](docs/adr/0014-dialog-representation-eval-and-ab-framework.md).
 - Cadence Protocol `v1.9` (owner-chosen `reactions` context on `get_sticker_emoji_context`, `kind: "reaction"` pure reaction-only candidates on `get_style_profile`, `outbound_jobs` daemon-reaction exclusion), Flyway `V10__reaction_pragmatics.sql` (`reactions_json`), Run 2 reaction pragmatics curation + soft-grounded Block 2 `Reaction pragmatics:` retiring bare `Top reactions:`, Run 1 `reaction` slot support, and `StyleProfileTab` Reaction Pragmatics editing:
   [`docs/adr/0015-per-chat-reaction-pragmatics.md`](docs/adr/0015-per-chat-reaction-pragmatics.md).
+- Ordered Multi-Tool Write Batching (`MAX_WRITES_PER_TURN = 10`, hybrid prefix pre-validation + retry with strict-prefix deduplication, single turn-level cumulative saturating focus/patience pacing + `5.0s` intermediate bridge holds, Flyway `V11` `executed_actions_json` + `"write_batch"` low-cardinality `terminal_action`, chronological multi-tool `v4` cold-start history with `>= 5m` owner-burst gap splitting, Block 4 `time_since_last_message`, `ReplayEvalCli` + Dashboard multi-action parity, and Cadence Protocol `v1.10` batch-wide `aborted_new_message` queue drain + `choosing_sticker` / reaction / inter-job motor cadence):
+  [`docs/adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md`](docs/adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md).
 
 ## Domain & Java 25 Engineering Invariants
 
