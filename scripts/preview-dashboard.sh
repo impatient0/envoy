@@ -180,15 +180,22 @@ DIALOGS = {
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
-    def _send_json(self, status, obj):
+    def _send_json(self, status, obj, extra_headers=None):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/mcp" or parsed.path.startswith("/mcp/"):
+            # MCP Streamable HTTP treats GET 404 as session invalidation; 405 signals SSE is unsupported.
+            self._send_json(405, {"error": "method_not_allowed"}, {"Allow": "POST, DELETE"})
+            return
         if not parsed.path.startswith("/media/sticker/"):
             self._send_json(404, {"error": "not_found"})
             return
