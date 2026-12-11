@@ -15,13 +15,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
-- **Harden async polling flakes in `DialogTurnRunnerStyleCurationTest` & `ScheduledWakeServiceIntegrationTest`:**
-  - **Core files:**
-    [`src/test/java/com/impatient0/envoy/runner/DialogTurnRunnerStyleCurationTest.java`](../src/test/java/com/impatient0/envoy/runner/DialogTurnRunnerStyleCurationTest.java), [`src/test/java/com/impatient0/envoy/scheduler/ScheduledWakeServiceIntegrationTest.java`](../src/test/java/com/impatient0/envoy/scheduler/ScheduledWakeServiceIntegrationTest.java).
-  - **Acceptance criteria:**
-    Replace or harden tight wall-clock polling loops (`DialogTurnRunnerStyleCurationTest` line 285–296 and `ScheduledWakeServiceIntegrationTest` line 334–344) that occasionally flake under full-suite CPU contention with deterministic latches/futures or generous completion synchronization so full `./mvnw test` runs pass reliably without timing sensitivity.
-  - **Verification:**
-    `./mvnw test`.
 - **Audit Admin Dashboard frontend for instant non-animated layout shifts** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
   - **Core files:**
     [`frontend/src/ui/primitives/Banner.tsx`](../frontend/src/ui/primitives/Banner.tsx), [`frontend/src/features/contacts/LiveMonitorTab.tsx`](../frontend/src/features/contacts/LiveMonitorTab.tsx), [`frontend/src/features/contacts/StyleProfileTab.tsx`](../frontend/src/features/contacts/StyleProfileTab.tsx), [`frontend/src/features/contacts/ContactDetailPage.tsx`](../frontend/src/features/contacts/ContactDetailPage.tsx), [`frontend/src/features/contacts/ContactsPage.tsx`](../frontend/src/features/contacts/ContactsPage.tsx), [`frontend/src/features/pacing/PacingWorkbench.tsx`](../frontend/src/features/pacing/PacingWorkbench.tsx), [`frontend/src/features/policies/TierPages.tsx`](../frontend/src/features/policies/TierPages.tsx), [`frontend/src/features/shell/DashboardShell.tsx`](../frontend/src/features/shell/DashboardShell.tsx).
