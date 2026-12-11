@@ -141,6 +141,30 @@ class PromptAssemblerTest {
     }
 
     @Test
+    void buildBlock4VolatileSuffixEmitsTimeSinceLastMessageOnlyAboveThreshold() {
+        String omittedNull = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 0, null, List.of(), "scheduled_wake", null, List.of(), false, null, null);
+        String omittedBelow = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 0, null, List.of(), "scheduled_wake", null, List.of(), false, null, 299L);
+        String tenArgDefault = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 0, null, List.of(), "scheduled_wake", null, List.of(), false, null);
+
+        assertThat(omittedNull).doesNotContain("time_since_last_message:");
+        assertThat(omittedBelow).doesNotContain("time_since_last_message:");
+        assertThat(tenArgDefault).doesNotContain("time_since_last_message:");
+
+        String exactThreshold = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 0, null, List.of(), "scheduled_wake", null, List.of(), false, null, 300L);
+        String multiHour = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 0, null, List.of(), null, null, List.of(), false, null, 7500L);
+
+        assertThat(exactThreshold)
+                .contains("current_local_time: Mon, 2026-11-30 01:00 (+00:00)\ntime_since_last_message: 5m\nunread_count: 0");
+        assertThat(multiHour)
+                .contains("current_local_time: Mon, 2026-11-30 01:00 (+00:00)\ntime_since_last_message: 2h 5m\nunread_count: 0");
+    }
+
+    @Test
     void dmRuntimeRulesDocumentMode2SoftStallAndMode1SilentEscalation() throws Exception {
         PromptResourceLoader loader = PromptResourceLoader.loadFromConfig("nonexistent-owner-profile.md");
         assertThat(loader.runtimeRules())
@@ -942,27 +966,265 @@ class PromptAssemblerTest {
 
         assertThat(bounded.get(2).role()).isEqualTo(LlmMessage.Role.TOOL_RESULT);
 
-        // Mixed reaction+reply #5 keeps chosen attribution on peer line and stays single-tool (only send_message)
+        // Mixed reaction+reply #5 strips owner-chosen reaction from peer line and batches [send_reaction, send_message]
         assertThat(bounded.get(3).role()).isEqualTo(LlmMessage.Role.USER);
         String mixedPeerText = ((LlmContentPart.TextPart) bounded.get(3).parts().getFirst()).text();
         assertThat(mixedPeerText)
                 .startsWith("<new_messages>")
-                .contains("peer: you ready? [reactions: 👍 (owner)]");
+                .contains("peer: you ready?")
+                .doesNotContain("[reactions:");
 
         assertThat(bounded.get(4).role()).isEqualTo(LlmMessage.Role.ASSISTANT);
-        LlmContentPart.ToolUsePart sendCall = (LlmContentPart.ToolUsePart) bounded.get(4).parts().getFirst();
+        assertThat(bounded.get(4).parts()).hasSize(2);
+        LlmContentPart.ToolUsePart mixedReactCall = (LlmContentPart.ToolUsePart) bounded.get(4).parts().get(0);
+        LlmContentPart.ToolUsePart sendCall = (LlmContentPart.ToolUsePart) bounded.get(4).parts().get(1);
+        assertThat(mixedReactCall.name()).isEqualTo("send_reaction");
+        assertThat(mixedReactCall.synthetic()).isTrue();
+        assertThat(mixedReactCall.input()).containsEntry("msg_id", 5L).containsEntry("emoji", "👍");
         assertThat(sendCall.name()).isEqualTo("send_message");
         assertThat(sendCall.synthetic()).isTrue();
         assertThat(sendCall.input().toString()).contains("omw now");
+        assertThat(mixedReactCall.id()).isNotEqualTo(sendCall.id());
 
         assertThat(bounded.get(5).role()).isEqualTo(LlmMessage.Role.TOOL_RESULT);
+        assertThat(bounded.get(5).parts()).hasSize(2);
+        assertThat(((LlmContentPart.ToolResultPart) bounded.get(5).parts().get(0)).toolUseId())
+                .isEqualTo(mixedReactCall.id());
+        assertThat(((LlmContentPart.ToolResultPart) bounded.get(5).parts().get(1)).toolUseId())
+                .isEqualTo(sendCall.id());
 
         assertThat(bounded.get(6).role()).isEqualTo(LlmMessage.Role.USER);
         String trailingPeer = ((LlmContentPart.TextPart) bounded.get(6).parts().getFirst()).text();
         assertThat(trailingPeer).contains("peer: cool see u");
 
-        // Snapshot index retains the full original reaction signature for #4 so future deltas stay accurate.
+        // Snapshot index retains the full original reaction signature for #4 and #5 so future deltas stay accurate.
         assertThat(tailSnaps.get(4L).reactionsSignature()).isEqualTo("🔥x2 (owner+peer)");
+        assertThat(tailSnaps.get(5L).reactionsSignature()).isEqualTo("👍 (owner)");
+    }
+
+    @Test
+    void renderColdStartHistorySplitsConsecutiveOwnerRunsAcrossTimeGaps() {
+        long tNight = Instant.parse("2026-11-30T23:17:00Z").getEpochSecond();
+        long tMorning = Instant.parse("2026-12-01T09:04:00Z").getEpochSecond();
+        List<MessageRecord> history = List.of(
+                msg(1L, false, "peer", "heading to bed", tNight - 30L),
+                msg(2L, true, "human", "good night", tNight),
+                msg(3L, true, "human", "good morning", tMorning));
+
+        Map<Long, CacheSession.MessageSnapshot> snaps = new LinkedHashMap<>();
+        List<LlmMessage> rendered = assembler.renderColdStartHistory(
+                history, snaps, ZoneOffset.UTC, Map.of(), Set.of(), Map.of(),
+                List.of("send_message"), Set.of(), 5);
+
+        // Expected: USER(<conversation_history> #1), ASSISTANT(#2), TOOL_RESULT,
+        //           USER(<new_messages> [time gap: 9h 47m]), ASSISTANT(#3), TOOL_RESULT
+        assertThat(rendered).hasSize(6);
+        assertThat(rendered.get(0).role()).isEqualTo(LlmMessage.Role.USER);
+        assertThat(rendered.get(1).role()).isEqualTo(LlmMessage.Role.ASSISTANT);
+        LlmContentPart.ToolUsePart nightCall = (LlmContentPart.ToolUsePart) rendered.get(1).parts().getFirst();
+        assertThat(nightCall.input().toString()).contains("good night").doesNotContain("good morning");
+
+        assertThat(rendered.get(2).role()).isEqualTo(LlmMessage.Role.TOOL_RESULT);
+        assertThat(rendered.get(3).role()).isEqualTo(LlmMessage.Role.USER);
+        String gapUserText = ((LlmContentPart.TextPart) rendered.get(3).parts().getFirst()).text();
+        assertThat(gapUserText).isEqualTo("<new_messages>\n[time gap: 9h 47m]\n</new_messages>");
+
+        assertThat(rendered.get(4).role()).isEqualTo(LlmMessage.Role.ASSISTANT);
+        LlmContentPart.ToolUsePart morningCall = (LlmContentPart.ToolUsePart) rendered.get(4).parts().getFirst();
+        assertThat(morningCall.input().toString()).contains("good morning").doesNotContain("good night");
+        assertThat(rendered.get(5).role()).isEqualTo(LlmMessage.Role.TOOL_RESULT);
+    }
+
+    @Test
+    void renderColdStartHistoryBatchesReactionsTextAndStickersInChronologicalOrder() {
+        long t0 = 1_764_320_000L;
+        List<MessageRecord> history = List.of(
+                // Older prefix turn (outside N = 2 tail)
+                msg(1L, false, "peer", "old msg", t0),
+                msg(2L, true, "human", "old reply", t0 + 10L),
+                // Tail turn #1: [send_sticker, send_message]
+                new MessageRecord(
+                        101L, 3L, 2L, false, "peer", "look at this", null, null, null, t0 + 20L,
+                        null, null, List.of(), t0 + 20L),
+                stickerMsg(4L, "human", "stk_hi", t0 + 25L, null),
+                msg(5L, true, "human", "haha nice", t0 + 26L),
+                // Tail turn #2: preceding peer burst with chosen reactions (one count=2, one count=1) + [text, sticker, text] + ungrounded photo
+                new MessageRecord(
+                        101L, 6L, 2L, false, "peer", "got the tickets", null, null, null, t0 + 40L,
+                        null, null, List.of(new MessageReaction("🔥", 2, true)), t0 + 40L),
+                new MessageRecord(
+                        101L, 7L, 2L, false, "peer", "front row", null, null, null, t0 + 42L,
+                        null, null, List.of(new MessageReaction("👍", 1, true)), t0 + 42L),
+                msg(8L, true, "human", "no way", t0 + 45L),
+                stickerMsg(9L, "human", "stk_hype", t0 + 46L, 7L),
+                msg(10L, true, "human", "legend", t0 + 47L),
+                new MessageRecord(
+                        101L, 11L, 1L, true, "human", null, "photo",
+                        new MediaMetadata(null, null, "image/jpeg", null, 1024L, null, null, false),
+                        null, t0 + 48L, null, null, List.of(), t0 + 48L));
+
+        Map<Long, CacheSession.MessageSnapshot> snaps = new LinkedHashMap<>();
+        List<LlmMessage> rendered = assembler.renderColdStartHistory(
+                history,
+                snaps,
+                ZoneOffset.UTC,
+                Map.of(),
+                Set.of(),
+                Map.of(),
+                List.of("send_message", "send_sticker", "send_reaction"),
+                Set.of("stk_hi", "stk_hype"),
+                2);
+
+        // Expected: USER(#1,#2,#3), ASSISTANT(send_sticker(stk_hi), send_message("haha nice")), TOOL_RESULT,
+        //           USER(#6[🔥 (peer)], #7[no reactions]), ASSISTANT(react #6, react #7, send_message("no way"), send_sticker("stk_hype"), send_message("legend")), TOOL_RESULT,
+        //           USER(#11 photo)
+        assertThat(rendered).hasSize(7);
+        assertThat(rendered.get(1).role()).isEqualTo(LlmMessage.Role.ASSISTANT);
+        List<String> turn1ToolNames = rendered.get(1).parts().stream()
+                .map(LlmContentPart.ToolUsePart.class::cast)
+                .map(LlmContentPart.ToolUsePart::name)
+                .toList();
+        assertThat(turn1ToolNames).containsExactly("send_sticker", "send_message");
+
+        String peerBurst2Text = ((LlmContentPart.TextPart) rendered.get(3).parts().getFirst()).text();
+        assertThat(peerBurst2Text)
+                .contains("peer: got the tickets [reactions: 🔥 (peer)]")
+                .contains("peer: front row\n")
+                .doesNotContain("🔥x2")
+                .doesNotContain("👍");
+
+        assertThat(rendered.get(4).role()).isEqualTo(LlmMessage.Role.ASSISTANT);
+        List<LlmContentPart.ToolUsePart> turn2Calls = rendered.get(4).parts().stream()
+                .map(LlmContentPart.ToolUsePart.class::cast)
+                .toList();
+        assertThat(turn2Calls)
+                .extracting(LlmContentPart.ToolUsePart::name)
+                .containsExactly("send_reaction", "send_reaction", "send_message", "send_sticker", "send_message");
+        assertThat(turn2Calls.get(0).input()).containsEntry("msg_id", 6L).containsEntry("emoji", "🔥");
+        assertThat(turn2Calls.get(1).input()).containsEntry("msg_id", 7L).containsEntry("emoji", "👍");
+        assertThat(turn2Calls.get(2).input().toString()).contains("no way");
+        assertThat(turn2Calls.get(3).input()).containsEntry("sticker_id", "stk_hype").containsEntry("reply_to_msg_id", 7L);
+        assertThat(turn2Calls.get(4).input().toString()).contains("legend");
+        assertThat(turn2Calls).allMatch(LlmContentPart.ToolUsePart::synthetic);
+
+        assertThat(rendered.get(5).role()).isEqualTo(LlmMessage.Role.TOOL_RESULT);
+        assertThat(rendered.get(5).parts()).hasSize(5);
+
+        String trailingMedia = ((LlmContentPart.TextPart) rendered.get(6).parts().getFirst()).text();
+        assertThat(trailingMedia).contains("owner (human): [media: photo]");
+    }
+
+    @Test
+    void renderColdStartHistoryDoesNotDropChosenReactionBeforeNonConvertibleOwnerMedia() {
+        long t0 = 1_764_320_000L;
+        List<MessageRecord> history = List.of(
+                new MessageRecord(
+                        101L, 1L, 2L, false, "peer", "check this", null, null, null, t0,
+                        null, null, List.of(new MessageReaction("❤️", 1, true)), t0),
+                new MessageRecord(
+                        101L, 2L, 1L, true, "human", null, "photo",
+                        new MediaMetadata(null, null, "image/jpeg", null, 1024L, null, null, false),
+                        null, t0 + 10L, null, null, List.of(), t0 + 10L));
+
+        List<LlmMessage> rendered = assembler.renderColdStartHistory(
+                history,
+                new LinkedHashMap<>(),
+                ZoneOffset.UTC,
+                Map.of(),
+                Set.of(),
+                Map.of(),
+                List.of("send_message", "send_reaction"),
+                Set.of(),
+                5);
+
+        assertThat(rendered).hasSize(4);
+        assertThat(rendered.get(1).role()).isEqualTo(LlmMessage.Role.ASSISTANT);
+        LlmContentPart.ToolUsePart reactCall = (LlmContentPart.ToolUsePart) rendered.get(1).parts().getFirst();
+        assertThat(reactCall.name()).isEqualTo("send_reaction");
+        assertThat(reactCall.input()).containsEntry("msg_id", 1L).containsEntry("emoji", "❤️");
+        assertThat(((LlmContentPart.TextPart) rendered.get(3).parts().getFirst()).text())
+                .contains("owner (human): [media: photo]");
+    }
+
+    @Test
+    void buildBlock2ResolvedPreservesChronologicalOrderAcrossTextAndStickersInExcerpts() {
+        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+                .resolve(101L, List.of("friend"));
+        CuratedStyleProfile curatedStyle = new CuratedStyleProfile(
+                List.of("Mixes stickers and short bubbles"),
+                List.of(
+                        new CuratedStyleExcerpt(
+                                "s_sticker_first",
+                                "reply",
+                                null,
+                                List.of(
+                                        new StyleCandidateMessage(10L, "peer", 1_764_320_000L, "morning", null, null, null, List.of()),
+                                        new StyleCandidateMessage(11L, "owner", 1_764_320_005L, null, null, "sticker", "☀️", "stk_sun", "pack_a", false, List.of()),
+                                        new StyleCandidateMessage(12L, "owner", 1_764_320_006L, "rise and shine", null, null, null, List.of()))),
+                        new CuratedStyleExcerpt(
+                                "s_sandwiched",
+                                "multi_bubble_reply",
+                                null,
+                                List.of(
+                                        new StyleCandidateMessage(
+                                                20L, "peer", 1_764_320_100L, "we won!", null, null, null,
+                                                List.of(new MessageReaction("🔥", 1, true))),
+                                        new StyleCandidateMessage(21L, "owner", 1_764_320_105L, "wait fr?", null, null, null, List.of()),
+                                        new StyleCandidateMessage(22L, "owner", 1_764_320_106L, null, null, "sticker", "🎉", "stk_party", "pack_a", false, List.of()),
+                                        new StyleCandidateMessage(23L, "owner", 1_764_320_107L, "lets gooo", null, null, null, List.of())))),
+                List.of(),
+                List.of());
+        ResolvedStyleProfile resolvedStyle = ResolvedStyleProfile.fromCurated(
+                20, new StyleMetrics(2.0, 14, 0.9, 0.0, 0.1, 0.2, 0.2), curatedStyle);
+        ResolvedPragmaticsProfile pragmatics = new ResolvedPragmaticsProfile(
+                List.of(
+                        new ResolvedPragmaticsProfile.ResolvedSticker(
+                                "stk_sun", "pack_a", "☀️", false, 2, "Smiling sun", "Morning greeting", null),
+                        new ResolvedPragmaticsProfile.ResolvedSticker(
+                                "stk_party", "pack_a", "🎉", false, 2, "Party popper", "Celebration", null)),
+                List.of(),
+                List.of(),
+                true);
+
+        String block2 = assembler.buildBlock2Resolved(
+                101L,
+                "Alice",
+                "alice",
+                policy,
+                resolvedStyle,
+                pragmatics,
+                true,
+                null,
+                List.of(),
+                List.of("read_chat", "send_message", "send_sticker", "send_reaction"));
+
+        assertThat(block2)
+                .contains("  [#10] peer: morning\n"
+                        + "  send_sticker(sticker_id=\"stk_sun\")\n"
+                        + "  send_message(bubbles=[{\"text\":\"rise and shine\"}])")
+                .contains("  [#20] peer: we won!\n"
+                        + "  send_reaction(msg_id=20, emoji=\"🔥\")\n"
+                        + "  send_message(bubbles=[{\"text\":\"wait fr?\"}])\n"
+                        + "  send_sticker(sticker_id=\"stk_party\")\n"
+                        + "  send_message(bubbles=[{\"text\":\"lets gooo\"}])");
+    }
+
+    private static MessageRecord stickerMsg(long msgId, String origin, String stickerId, long ts, Long replyToMsgId) {
+        return new MessageRecord(
+                101L,
+                msgId,
+                "human".equals(origin) ? 1L : 2L,
+                "human".equals(origin),
+                origin,
+                null,
+                "sticker",
+                new MediaMetadata(null, null, "image/webp", "🙂", 128L, stickerId, "pack_a", false),
+                replyToMsgId,
+                ts,
+                null,
+                null,
+                List.of(),
+                ts);
     }
 
     @Test
