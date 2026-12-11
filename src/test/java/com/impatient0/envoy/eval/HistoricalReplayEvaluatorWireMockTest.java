@@ -329,42 +329,45 @@ class HistoricalReplayEvaluatorWireMockTest {
                 .contains("ты где?")
                 .contains("еду уже");
 
-        // Verify Turn 0 initial Block 3 contains media_artifacts transcript enrichment and stops at msg #3
-        JsonNode req0Block3 = req0.path("messages").get(1);
-        String req0Block3Text = req0Block3.path("content").get(0).path("text").asString();
-        assertThat(req0Block3Text)
+        // Verify Turn 0 initial Block 3 uses bounded-tail multi-turn cold-start history:
+        // [0]=system, [1]=user(<conversation_history> #1), [2]=assistant(send_message #2), [3]=tool(#2), [4]=user(<new_messages> #3, Breakpoint 3), [5]=user(Block 4)
+        JsonNode req0Msgs = req0.path("messages");
+        assertThat(req0Msgs).hasSize(6);
+        String req0InitialText = req0Msgs.get(1).path("content").get(0).path("text").asString();
+        String req0TailText = req0Msgs.get(4).path("content").get(0).path("text").asString();
+        assertThat(req0InitialText)
                 .contains("<conversation_history>")
                 .contains("привет, напомни про пятницу")
+                .doesNotContain("FUTURE_LEAK_TOKEN");
+        assertThat(req0TailText)
+                .contains("<new_messages>")
                 .contains("[#3")
                 .doesNotContain("FUTURE_LEAK_TOKEN");
-        assertThat(req0Block3.path("content").get(0).has("cache_control")).isTrue();
+        assertThat(req0Msgs.get(4).path("content").get(0).has("cache_control")).isTrue();
 
         // Verify Turn 0 Round 2 tool responses had ZERO future leakage (clamped <= msg #3)
-        // req1 messages: [0]=system, [1]=Block3 user, [2]=assistant(search+read), [3]=tool(search), [4]=tool(read, Breakpoint 3), [5]=Block4
-        assertThat(req1.path("messages").get(2).path("tool_calls").get(0)
+        // req1 messages: [0]=system, [1..4]=Block3, [5]=assistant(search+read), [6]=tool(search), [7]=tool(read, Breakpoint 3), [8]=Block4
+        assertThat(req1.path("messages").get(5).path("tool_calls").get(0)
                 .path("extra_content").path("google").path("thought_signature").asString())
                 .isEqualTo("sig_eval_round1");
-        String searchToolContent = req1.path("messages").get(3).path("content").asString();
-        JsonNode readToolNode = req1.path("messages").get(4).path("content").get(0);
+        String searchToolContent = req1.path("messages").get(6).path("content").asString();
+        JsonNode readToolNode = req1.path("messages").get(7).path("content").get(0);
         String readToolContent = readToolNode.path("text").asString();
         assertThat(readToolNode.has("cache_control")).isTrue();
         assertThat(JSON_MAPPER.readTree(searchToolContent).path("matches")).isEmpty();
-        assertThat(readToolContent).doesNotContain("FUTURE_LEAK_TOKEN").contains("созвон в пятницу в 15");
+        assertThat(readToolContent)
+                .startsWith("<read_chat_result ")
+                .doesNotContain("FUTURE_LEAK_TOKEN")
+                .contains("созвон в пятницу в 15");
 
-        // Verify Turn 1 (req2) has exact same initial Block 3 text + teacher-forced synthetic historical owner turn!
-        // req2 messages:
-        // [0] system (Block 1 + Block 2)
-        // [1] user (initial Block 3 <conversation_history>, byte-identical text to req0[1], cache_control now moved!)
-        // [2] assistant (teacher-forced send_message with historical bubbles + reply_to_msg_id=3)
-        // [3] tool ({"status":"queued"})
-        // [4] user (<new_messages> with msg #6, cache_control=ephemeral Breakpoint 3)
-        // [5] user (<turn_state> uncached Block 4)
+        // Verify Turn 1 (req2) has exact same initial Block 3 prefix + teacher-forced synthetic historical owner turn!
         JsonNode req2Msgs = req2.path("messages");
-        assertThat(req2Msgs).hasSize(6);
-        assertThat(req2Msgs.get(1).path("content").get(0).path("text").asString()).isEqualTo(req0Block3Text);
-        assertThat(req2Msgs.get(1).path("content").get(0).has("cache_control")).isFalse();
+        assertThat(req2Msgs).hasSize(9);
+        assertThat(req2Msgs.get(1).path("content").get(0).path("text").asString()).isEqualTo(req0InitialText);
+        assertThat(req2Msgs.get(4).path("content").get(0).path("text").asString()).isEqualTo(req0TailText);
+        assertThat(req2Msgs.get(4).path("content").get(0).has("cache_control")).isFalse();
 
-        JsonNode teacherAssistant = req2Msgs.get(2);
+        JsonNode teacherAssistant = req2Msgs.get(5);
         assertThat(teacherAssistant.path("role").asString()).isEqualTo("assistant");
         assertThat(teacherAssistant.path("tool_calls").get(0).path("function").path("name").asString())
                 .isEqualTo("send_message");
@@ -376,22 +379,21 @@ class HistoricalReplayEvaluatorWireMockTest {
                 .contains("не забудь")
                 .contains("\"reply_to_msg_id\":3");
 
-        JsonNode teacherToolResult = req2Msgs.get(3);
+        JsonNode teacherToolResult = req2Msgs.get(6);
         assertThat(teacherToolResult.path("role").asString()).isEqualTo("tool");
         assertThat(teacherToolResult.path("content").asString()).isEqualTo("{\"status\":\"queued\"}");
 
-        JsonNode nextPeerChunk = req2Msgs.get(4);
+        JsonNode nextPeerChunk = req2Msgs.get(7);
         assertThat(nextPeerChunk.path("role").asString()).isEqualTo("user");
         assertThat(nextPeerChunk.path("content").get(0).path("text").asString())
                 .contains("<new_messages>")
-                .contains("[#4 ")
-                .contains("envoy (proxy): (reply to #3) в пятницу в 15")
-                .contains("[#5 ")
-                .contains("envoy (proxy): не забудь")
+                .contains("[delivered #4, #5]")
+                .doesNotContain("envoy (proxy): (reply to #3) в пятницу в 15")
+                .doesNotContain("envoy (proxy): не забудь")
                 .contains("FUTURE_LEAK_TOKEN ок супер");
         assertThat(nextPeerChunk.path("content").get(0).has("cache_control")).isTrue();
 
-        JsonNode block4Turn1 = req2Msgs.get(5);
+        JsonNode block4Turn1 = req2Msgs.get(8);
         assertThat(block4Turn1.path("role").asString()).isEqualTo("user");
         assertThat(block4Turn1.path("content").get(0).path("text").asString()).contains("<turn_state>");
         assertThat(block4Turn1.path("content").get(0).has("cache_control")).isFalse();
@@ -842,7 +844,7 @@ class HistoricalReplayEvaluatorWireMockTest {
                 .contains("active grounded Sticker library");
 
         // req2 (Turn 1): synthetic teacher-forced send_sticker with Gemini thought_signature sentinel +
-        // <new_messages> containing Turn 0's delivered sticker as envoy (proxy) with [visual_summary: ...]
+        // <new_messages> collapsing Turn 0's delivered sticker #27 into [delivered #27] (ADR 0014 §6)
         JsonNode req2 = JSON_MAPPER.readTree(requests.get(2).getBodyAsString());
         JsonNode teacherAssistantCall = req2.path("messages").get(2).path("tool_calls").get(0);
         assertThat(teacherAssistantCall.path("function").path("name").asString()).isEqualTo("send_sticker");
@@ -854,9 +856,8 @@ class HistoricalReplayEvaluatorWireMockTest {
 
         String newMessagesText = req2.path("messages").get(4).path("content").get(0).path("text").asString();
         assertThat(newMessagesText)
-                .contains("[#27 ")
-                .contains("envoy (proxy): (reply to #26) [media: sticker")
-                .contains("[visual_summary: Wide-eyed gray cat staring blankly]")
+                .contains("[delivered #27]")
+                .doesNotContain("envoy (proxy): (reply to #26)")
                 .contains("[#28 ")
                 .contains("(reply to #27) хаха точный стикер");
     }

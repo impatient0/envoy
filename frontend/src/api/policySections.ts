@@ -59,7 +59,8 @@ export const DEFAULTS_SECTIONS: readonly SectionDef[] = [
       p === 'stt_extract_tone' ||
       p === 'vision_summary_model' ||
       p === 'initial_history_budget_tokens' ||
-      p === 'dynamic_context_budget_tokens',
+      p === 'dynamic_context_budget_tokens' ||
+      p === 'cold_start_multiturn_owner_turns',
   },
 ];
 

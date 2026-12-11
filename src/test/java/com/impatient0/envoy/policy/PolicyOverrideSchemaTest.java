@@ -263,4 +263,43 @@ class PolicyOverrideSchemaTest {
                         instructionsSpec, StringNode.valueOf("   "), JSON_MAPPER).asString())
                 .isEmpty();
     }
+
+    @Test
+    void registersColdStartMultiturnOwnerTurnsAsDefaultsOnlyAndValidatesRangeAndYamlRoundTrip() {
+        FieldSpec spec = PolicyOverrideSchema.validateFieldPath(
+                ScopeType.DEFAULTS, "cold_start_multiturn_owner_turns");
+        assertThat(spec.type()).isEqualTo(PolicyOverrideSchema.FieldType.INTEGER);
+        for (ScopeType tier : List.of(ScopeType.PRIMARY_PROFILE, ScopeType.MODIFIER, ScopeType.CHAT)) {
+            assertThatThrownBy(() -> PolicyOverrideSchema.validateFieldPath(tier, "cold_start_multiturn_owner_turns"))
+                    .isInstanceOf(PolicyValidationException.class);
+        }
+        assertThat(PolicyOverrideSchema.MCP_WRITABLE_CHAT_FIELDS)
+                .doesNotContain("cold_start_multiturn_owner_turns");
+
+        PolicyLoader loader = new PolicyLoader();
+        PolicyCatalog baseline = loader.load(java.nio.file.Path.of("config/policies.yaml"));
+        assertThat(baseline.defaults().coldStartMultiturnOwnerTurns()).isEqualTo(12);
+
+        // Round-trip at boundaries 0 and 50 via PolicyYamlSerializer
+        PolicyYamlSerializer serializer = new PolicyYamlSerializer();
+        PolicyCatalog zeroCatalog = new PolicyCatalog(
+                baseline.defaults().withColdStartMultiturnOwnerTurns(0),
+                baseline.toolpacks(), baseline.primaryProfiles(), baseline.modifiers(), baseline.chatOverrides());
+        assertThat(loader.loadYaml(serializer.toYaml(zeroCatalog)).defaults().coldStartMultiturnOwnerTurns())
+                .isEqualTo(0);
+
+        PolicyCatalog maxCatalog = new PolicyCatalog(
+                baseline.defaults().withColdStartMultiturnOwnerTurns(50),
+                baseline.toolpacks(), baseline.primaryProfiles(), baseline.modifiers(), baseline.chatOverrides());
+        assertThat(loader.loadYaml(serializer.toYaml(maxCatalog)).defaults().coldStartMultiturnOwnerTurns())
+                .isEqualTo(50);
+
+        // Reject out-of-range values
+        assertThatThrownBy(() -> baseline.defaults().withColdStartMultiturnOwnerTurns(-1))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("cold_start_multiturn_owner_turns");
+        assertThatThrownBy(() -> baseline.defaults().withColdStartMultiturnOwnerTurns(51))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("cold_start_multiturn_owner_turns");
+    }
 }

@@ -44,7 +44,8 @@ final class PoliciesConfigYaml {
             @JsonProperty("stt_extract_tone") Boolean sttExtractTone,
             @JsonProperty("vision_summary_model") String visionSummaryModel,
             @JsonProperty("initial_history_budget_tokens") Integer initialHistoryBudgetTokens,
-            @JsonProperty("dynamic_context_budget_tokens") Integer dynamicContextBudgetTokens) {}
+            @JsonProperty("dynamic_context_budget_tokens") Integer dynamicContextBudgetTokens,
+            @JsonProperty("cold_start_multiturn_owner_turns") Integer coldStartMultiturnOwnerTurns) {}
 
     record BurstSettleYaml(
             @JsonProperty("base_min") String baseMin,

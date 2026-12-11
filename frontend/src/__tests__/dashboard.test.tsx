@@ -1584,4 +1584,15 @@ describe('policySections', () => {
       clear_fields: ['takeover_cooldown.outgoing_message'],
     });
   });
+
+  it('groups cold_start_multiturn_owner_turns under Global Defaults models section only', () => {
+    const defaultsSections = buildSectionsForScope('defaults', ['cold_start_multiturn_owner_turns']);
+    expect(defaultsSections.find((s) => s.id === 'models')?.match('cold_start_multiturn_owner_turns')).toBe(true);
+    expect(defaultsSections.some((s) => s.id === 'other')).toBe(false);
+
+    for (const scope of ['primary_profile', 'modifier', 'chat'] as const) {
+      const tierSections = buildSectionsForScope(scope, ['cold_start_multiturn_owner_turns']);
+      expect(tierSections.find((s) => s.id === 'budgets')?.match('cold_start_multiturn_owner_turns')).toBe(false);
+    }
+  });
 });

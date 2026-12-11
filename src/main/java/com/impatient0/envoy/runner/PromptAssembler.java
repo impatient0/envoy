@@ -1,5 +1,7 @@
 package com.impatient0.envoy.runner;
 
+import com.impatient0.envoy.llm.LlmContentPart;
+import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageReaction;
@@ -32,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -87,27 +90,6 @@ public final class PromptAssembler {
             "static:fallback", "Envoy · built-in fallback", "static");
 
     /**
-     * Opt-in prompt representation flags for offline A/B evaluation variants (ADR 0014 §3).
-     * Production callers always use {@link #PRODUCTION}, keeping production prompts byte-identical.
-     */
-    public record EvalFormatOptions(
-            boolean stripEmDashes,
-            boolean reactionAttribution,
-            boolean enrichGroundedExcerptStickers,
-            boolean toolCallExcerpts,
-            Map<String, String> groundedStickerVisuals,
-            Set<Long> compactDeliveredMsgIds) {
-
-        public static final EvalFormatOptions PRODUCTION =
-                new EvalFormatOptions(false, false, false, false, Map.of(), Set.of());
-
-        public EvalFormatOptions {
-            groundedStickerVisuals = groundedStickerVisuals == null ? Map.of() : Map.copyOf(groundedStickerVisuals);
-            compactDeliveredMsgIds = compactDeliveredMsgIds == null ? Set.of() : Set.copyOf(compactDeliveredMsgIds);
-        }
-    }
-
-    /**
      * Block 1 — Global static prefix shared across all chats using the same toolpack (ADR 0003 §1).
      */
     public String buildBlock1(String runtimeRules, String ownerProfile) {
@@ -115,26 +97,10 @@ public final class PromptAssembler {
     }
 
     /**
-     * Eval-only Block 1 builder supporting opt-in {@link EvalFormatOptions} (ADR 0014 §3).
-     */
-    public String buildBlock1(String runtimeRules, String ownerProfile, EvalFormatOptions options) {
-        return buildBlock1WithSpans(runtimeRules, ownerProfile, options).text();
-    }
-
-    /**
      * Block 1 with parallel origin-trace spans (ADR 0007 §7); {@code text()} is byte-identical to {@link #buildBlock1}.
      */
     public AssembledBlock buildBlock1WithSpans(String runtimeRules, String ownerProfile) {
-        return buildBlock1WithSpans(runtimeRules, ownerProfile, EvalFormatOptions.PRODUCTION);
-    }
-
-    public AssembledBlock buildBlock1WithSpans(
-            String runtimeRules, String ownerProfile, EvalFormatOptions options) {
-        EvalFormatOptions effective = options == null ? EvalFormatOptions.PRODUCTION : options;
         String rules = runtimeRules == null ? "" : runtimeRules.trim();
-        if (effective.stripEmDashes() && !rules.isEmpty()) {
-            rules = stripRuleEmDashes(rules);
-        }
         StringBuilder sb = new StringBuilder();
         List<TextSpan> spans = new ArrayList<>();
         Map<String, OriginSource> sources = new LinkedHashMap<>();
@@ -241,35 +207,6 @@ public final class PromptAssembler {
             ContactMemorySnapshot memorySnapshot,
             List<Directive> activeDirectives,
             Collection<String> activeToolNames) {
-        return buildBlock2Resolved(
-                chatId,
-                displayName,
-                username,
-                policy,
-                resolvedStyleProfile,
-                resolvedPragmaticsProfile,
-                pragmaticsCurationActive,
-                memorySnapshot,
-                activeDirectives,
-                activeToolNames,
-                EvalFormatOptions.PRODUCTION);
-    }
-
-    /**
-     * Eval-only Block 2 builder supporting opt-in {@link EvalFormatOptions} (ADR 0014 §3).
-     */
-    public String buildBlock2Resolved(
-            long chatId,
-            String displayName,
-            String username,
-            ResolvedPolicy policy,
-            ResolvedStyleProfile resolvedStyleProfile,
-            ResolvedPragmaticsProfile resolvedPragmaticsProfile,
-            boolean pragmaticsCurationActive,
-            ContactMemorySnapshot memorySnapshot,
-            List<Directive> activeDirectives,
-            Collection<String> activeToolNames,
-            EvalFormatOptions options) {
         return buildBlock2ResolvedWithSpans(
                 chatId,
                 displayName,
@@ -281,8 +218,7 @@ public final class PromptAssembler {
                 memorySnapshot,
                 activeDirectives,
                 null,
-                activeToolNames,
-                options).text();
+                activeToolNames).text();
     }
 
     /**
@@ -381,36 +317,7 @@ public final class PromptAssembler {
             List<Directive> activeDirectives,
             PromptPolicyOrigins policyOrigins,
             Collection<String> activeToolNames) {
-        return buildBlock2ResolvedWithSpans(
-                chatId,
-                displayName,
-                username,
-                policy,
-                resolvedStyleProfile,
-                resolvedPragmaticsProfile,
-                pragmaticsCurationActive,
-                memorySnapshot,
-                activeDirectives,
-                policyOrigins,
-                activeToolNames,
-                EvalFormatOptions.PRODUCTION);
-    }
-
-    public AssembledBlock buildBlock2ResolvedWithSpans(
-            long chatId,
-            String displayName,
-            String username,
-            ResolvedPolicy policy,
-            ResolvedStyleProfile resolvedStyleProfile,
-            ResolvedPragmaticsProfile resolvedPragmaticsProfile,
-            boolean pragmaticsCurationActive,
-            ContactMemorySnapshot memorySnapshot,
-            List<Directive> activeDirectives,
-            PromptPolicyOrigins policyOrigins,
-            Collection<String> activeToolNames,
-            EvalFormatOptions options) {
         Objects.requireNonNull(policy, "policy must not be null");
-        EvalFormatOptions effectiveOptions = options == null ? EvalFormatOptions.PRODUCTION : options;
         PromptPolicyOrigins effectiveOrigins =
                 policyOrigins != null ? policyOrigins : PromptPolicyOrigins.fromBaseline(policy);
 
@@ -442,9 +349,12 @@ public final class PromptAssembler {
         sources.put(modeSrc.sourceId(), modeSrc);
         spans.add(new TextSpan(modeLine, modeSrc.sourceId()));
 
-        // ADR 0012 §1, §3.4, ADR 0013 §3 & ADR 0015 §3.3: unified Block 2 style & pragmatics renderer,
+        // ADR 0012 §1, §3.4, ADR 0013 §3, ADR 0014 §6 & ADR 0015 §3.3: unified Block 2 style & pragmatics renderer,
         // gating unactionable sticker and reaction habits directly from activeToolNames.
         Set<String> activeTools = toToolNameSet(activeToolNames);
+        Set<String> activeGroundedStickerIds = extractActiveGroundedStickerIds(resolvedPragmaticsProfile, activeTools);
+        Map<String, String> activeGroundedStickerVisuals =
+                extractActiveGroundedStickerVisuals(resolvedPragmaticsProfile, activeGroundedStickerIds);
         boolean hasCuratedEmojis = hasValidCuratedEmojis(resolvedPragmaticsProfile);
         boolean hasCuratedReactions = hasValidCuratedReactions(resolvedPragmaticsProfile);
         boolean reactionsCurated =
@@ -463,9 +373,10 @@ public final class PromptAssembler {
                     styleSb,
                     resolvedStyleProfile,
                     activeTools,
+                    activeGroundedStickerIds,
+                    activeGroundedStickerVisuals,
                     omitBareTopEmojis,
-                    omitBareTopReactions,
-                    effectiveOptions);
+                    omitBareTopReactions);
         } else if (!policy.coldStartVoiceNotes().isEmpty()) {
             styleSrc = toOriginSource(effectiveOrigins.fieldOrigins().get("cold_start_voice_notes"), policy);
             styleSb.append("(No prior owner sample turns available; cold-start fallback voice notes:)\n");
@@ -481,7 +392,7 @@ public final class PromptAssembler {
         spans.add(new TextSpan(styleSb.toString().trim(), styleSrc.sourceId()));
 
         StringBuilder pragmaticsSb = new StringBuilder();
-        renderPragmaticsSection(pragmaticsSb, resolvedPragmaticsProfile, activeTools, effectiveOptions);
+        renderPragmaticsSection(pragmaticsSb, resolvedPragmaticsProfile, activeTools);
         if (!pragmaticsSb.isEmpty()) {
             sb.append(pragmaticsSb);
             sources.put(SRC_CURATED_PRAGMATICS_PROFILE.sourceId(), SRC_CURATED_PRAGMATICS_PROFILE);
@@ -640,8 +551,9 @@ public final class PromptAssembler {
     /**
      * Renders initial or reconciled incremental Tier 1 messages into a single append-only Block 3 text chunk,
      * enriching attachments with cached {@link MediaArtifact} records and global {@code sticker_visual_cache}
-     * summaries by {@code sticker_id} (for messages without active {@code ImagePart} blocks)
-     * (ADR 0003 §1, ADR 0004 §2, ADR 0013 §3).
+     * summaries by {@code sticker_id} (for messages without active {@code ImagePart} blocks), surfacing
+     * {@link MessageReaction#chosen()} attribution, and collapsing warm-turn delivered {@code daemon} echoes
+     * into compact {@code [delivered #id]} markers (ADR 0003 §1, ADR 0004 §2, ADR 0013 §3, ADR 0014 §6).
      */
     public String renderHistoryChunk(
             List<MessageRecord> rawMessages,
@@ -652,35 +564,9 @@ public final class PromptAssembler {
             Map<Long, MediaArtifact> mediaArtifacts,
             Set<Long> activeVisualMsgIds,
             Map<String, String> stickerVisualSummariesByStickerId) {
-        return renderHistoryChunk(
-                rawMessages,
-                snapshotIndex,
-                previousLastTimestampSec,
-                zoneId,
-                initialWake,
-                mediaArtifacts,
-                activeVisualMsgIds,
-                stickerVisualSummariesByStickerId,
-                EvalFormatOptions.PRODUCTION);
-    }
-
-    /**
-     * Eval-only history chunk renderer supporting opt-in {@link EvalFormatOptions} (ADR 0014 §3).
-     */
-    public String renderHistoryChunk(
-            List<MessageRecord> rawMessages,
-            Map<Long, CacheSession.MessageSnapshot> snapshotIndex,
-            Long previousLastTimestampSec,
-            ZoneId zoneId,
-            boolean initialWake,
-            Map<Long, MediaArtifact> mediaArtifacts,
-            Set<Long> activeVisualMsgIds,
-            Map<String, String> stickerVisualSummariesByStickerId,
-            EvalFormatOptions options) {
         if (rawMessages == null || rawMessages.isEmpty()) {
             return "";
         }
-        EvalFormatOptions effectiveOptions = options == null ? EvalFormatOptions.PRODUCTION : options;
         Map<Long, MediaArtifact> artifacts = mediaArtifacts == null ? Map.of() : mediaArtifacts;
         Set<Long> activeVisuals = activeVisualMsgIds == null ? Set.of() : activeVisualMsgIds;
         Map<String, String> stickerVisuals =
@@ -702,16 +588,22 @@ public final class PromptAssembler {
             if (prevSnap != null) {
                 flushDeliveredMarker(lines, pendingDeliveredIds);
                 if (!initialWake && !prevSnap.equals(currentSnap)) {
-                    lines.add(formatDeltaEntry(msg, prevSnap, currentSnap, effectiveOptions.reactionAttribution()));
+                    lines.add(formatDeltaEntry(msg, prevSnap, currentSnap));
                     snapshotIndex.put(msg.msgId(), currentSnap);
                 }
                 continue;
             }
 
-            if (!initialWake && effectiveOptions.compactDeliveredMsgIds().contains(msg.msgId())) {
-                // ADR 0014 §3 (v3_b3_compact_echo): collapse Turn k's re-echoed daemon messages into [delivered #id]
+            if (!initialWake && "daemon".equals(resolveOrigin(msg))) {
+                // ADR 0014 §6 (v3_b3_compact_echo): collapse Turn k's re-echoed daemon messages into [delivered #id]
                 // so msg_id references stay resolvable while cutting token duplication and self-conditioning.
-                pendingDeliveredIds.add(msg.msgId());
+                if (msg.reactions().isEmpty()) {
+                    pendingDeliveredIds.add(msg.msgId());
+                } else {
+                    flushDeliveredMarker(lines, pendingDeliveredIds);
+                    lines.add("[delivered #" + msg.msgId() + "] [reactions: "
+                            + formatReactionsWithAttribution(msg.reactions()) + "]");
+                }
                 snapshotIndex.put(msg.msgId(), currentSnap);
                 lastTs = msg.timestamp();
                 continue;
@@ -734,7 +626,7 @@ public final class PromptAssembler {
                     artifact,
                     includeVisualSummary,
                     stickerVisualSummary,
-                    effectiveOptions.reactionAttribution()));
+                    msg.reactions()));
             snapshotIndex.put(msg.msgId(), currentSnap);
             lastTs = msg.timestamp();
         }
@@ -749,14 +641,393 @@ public final class PromptAssembler {
     }
 
     /**
-     * Eval-only compact enriched {@code read_chat} formatter matching Block 3 line syntax (ADR 0014 §3).
+     * Renders cold-start Tier 1 history into Block 3 {@link LlmMessage} entries using bounded-tail multi-turn
+     * tool-call synthesis (ADR 0014 §6): older messages remain in a flat {@code USER}
+     * {@code <conversation_history>} chunk, while the most recent {@code maxMultiturnOwnerTurns} authentic
+     * {@code owner (human)} turns (and pure reaction-only peer bursts inside that tail when {@code send_reaction}
+     * is active) are split into synthetic {@code ASSISTANT} ({@code synthetic = true}) + {@code TOOL_RESULT}
+     * turns. Prior {@code origin = "daemon"} messages always stay in {@code USER} chunks.
+     */
+    public List<LlmMessage> renderColdStartHistory(
+            List<MessageRecord> rawMessages,
+            Map<Long, CacheSession.MessageSnapshot> snapshotIndex,
+            ZoneId zoneId,
+            Map<Long, MediaArtifact> mediaArtifacts,
+            Set<Long> activeVisualMsgIds,
+            Map<String, String> stickerVisualSummariesByStickerId,
+            Collection<String> activeToolNames,
+            Set<String> groundedStickerIds,
+            int maxMultiturnOwnerTurns) {
+        if (rawMessages == null || rawMessages.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, MediaArtifact> artifacts = mediaArtifacts == null ? Map.of() : mediaArtifacts;
+        Set<Long> activeVisuals = activeVisualMsgIds == null ? Set.of() : activeVisualMsgIds;
+        Map<String, String> stickerVisuals =
+                stickerVisualSummariesByStickerId == null ? Map.of() : stickerVisualSummariesByStickerId;
+        List<MessageRecord> sorted = rawMessages.stream()
+                .filter(Objects::nonNull)
+                .filter(m -> m.deletedAt() == null)
+                .sorted(Comparator.comparingLong(MessageRecord::msgId))
+                .toList();
+        if (sorted.isEmpty()) {
+            return List.of();
+        }
+
+        if (maxMultiturnOwnerTurns <= 0) {
+            String flat = renderHistoryChunk(
+                    sorted, snapshotIndex, null, zoneId, true, artifacts, activeVisuals, stickerVisuals);
+            return flat.isEmpty() ? List.of() : List.of(LlmMessage.userText(flat));
+        }
+
+        Set<String> activeTools = toToolNameSet(activeToolNames);
+        boolean hasReactionTool = activeTools.contains("send_reaction");
+        boolean hasStickerTool = activeTools.contains(ToolpackShaper.SEND_STICKER_TOOL);
+        Set<String> effectiveGroundedStickers =
+                (hasStickerTool && groundedStickerIds != null) ? groundedStickerIds : Set.of();
+
+        // Pass 1: identify all convertible tail turns (authentic owner text/grounded-sticker turns
+        // plus pure reaction-only peer bursts when send_reaction is active).
+        List<ColdStartTailTurn> convertibleTurns = new ArrayList<>();
+        int scan = 0;
+        while (scan < sorted.size()) {
+            MessageRecord m = sorted.get(scan);
+            String origin = resolveOrigin(m);
+            if ("human".equals(origin)) {
+                int groupStart = scan;
+                boolean hasText = false;
+                boolean hasGroundedSticker = false;
+                while (scan < sorted.size() && "human".equals(resolveOrigin(sorted.get(scan)))) {
+                    MessageRecord om = sorted.get(scan);
+                    if (om.text() != null && !om.text().isBlank()) {
+                        hasText = true;
+                    } else if (isGroundedStickerMessage(om, effectiveGroundedStickers)) {
+                        hasGroundedSticker = true;
+                    }
+                    scan++;
+                }
+                if (hasText || hasGroundedSticker) {
+                    convertibleTurns.add(new ColdStartTailTurn(
+                            groupStart, scan, ColdStartTailTurnKind.OWNER_MESSAGE_OR_STICKER));
+                }
+            } else if ("peer".equals(origin)) {
+                int peerStart = scan;
+                scan++;
+                while (scan < sorted.size()
+                        && "peer".equals(resolveOrigin(sorted.get(scan)))
+                        && (sorted.get(scan).timestamp() - sorted.get(scan - 1).timestamp())
+                                < GAP_ANNOTATION_THRESHOLD_SEC) {
+                    scan++;
+                }
+                // Pure reaction-only peer burst: not immediately followed by an authentic owner message
+                // (mixed reaction+reply turns remain single-tool until Ordered Multi-Tool Write Batching lands).
+                boolean followedByAuthenticOwner =
+                        scan < sorted.size() && "human".equals(resolveOrigin(sorted.get(scan)));
+                if (hasReactionTool && !followedByAuthenticOwner) {
+                    for (int p = peerStart; p < scan; p++) {
+                        if (findFirstChosenReaction(sorted.get(p)) != null) {
+                            convertibleTurns.add(new ColdStartTailTurn(
+                                    p, p + 1, ColdStartTailTurnKind.PURE_REACTION));
+                        }
+                    }
+                }
+            } else {
+                // origin == "daemon": always kept in USER chunks to avoid self-conditioning.
+                scan++;
+            }
+        }
+
+        if (convertibleTurns.isEmpty()) {
+            String flat = renderHistoryChunk(
+                    sorted, snapshotIndex, null, zoneId, true, artifacts, activeVisuals, stickerVisuals);
+            return flat.isEmpty() ? List.of() : List.of(LlmMessage.userText(flat));
+        }
+
+        int tailStartTurnIdx = Math.max(0, convertibleTurns.size() - maxMultiturnOwnerTurns);
+        List<ColdStartTailTurn> selectedTurns = convertibleTurns.subList(tailStartTurnIdx, convertibleTurns.size());
+        Map<Integer, ColdStartTailTurn> selectedByStartIdx = new LinkedHashMap<>();
+        for (ColdStartTailTurn t : selectedTurns) {
+            selectedByStartIdx.put(t.startIdx(), t);
+        }
+
+        // Pass 2: render prefix flat in the initial <conversation_history> USER chunk and synthesize
+        // only the selected tail turns into synthetic ASSISTANT + TOOL_RESULT pairs.
+        List<LlmMessage> messages = new ArrayList<>();
+        List<String> userLines = new ArrayList<>();
+        Long lastTs = null;
+        boolean firstUserChunk = true;
+        int synthTurnIdx = 0;
+
+        int i = 0;
+        while (i < sorted.size()) {
+            ColdStartTailTurn selected = selectedByStartIdx.get(i);
+            if (selected == null) {
+                MessageRecord msg = sorted.get(i);
+                snapshotIndex.put(msg.msgId(), CacheSession.MessageSnapshot.from(msg));
+                appendTimeGapIfNeeded(userLines, lastTs, msg.timestamp());
+                userLines.add(formatMessageLine(
+                        msg,
+                        zoneId,
+                        true,
+                        artifacts.get(msg.msgId()),
+                        !activeVisuals.contains(msg.msgId()),
+                        resolveStickerVisualSummary(msg, stickerVisuals),
+                        msg.reactions()));
+                lastTs = msg.timestamp();
+                i++;
+                continue;
+            }
+
+            if (selected.kind() == ColdStartTailTurnKind.PURE_REACTION) {
+                MessageRecord peerMsg = sorted.get(i);
+                snapshotIndex.put(peerMsg.msgId(), CacheSession.MessageSnapshot.from(peerMsg));
+                MessageReaction chosenReaction = findFirstChosenReaction(peerMsg);
+                List<MessageReaction> strippedReactions = stripChosenReaction(peerMsg.reactions(), chosenReaction);
+                appendTimeGapIfNeeded(userLines, lastTs, peerMsg.timestamp());
+                userLines.add(formatMessageLine(
+                        peerMsg,
+                        zoneId,
+                        true,
+                        artifacts.get(peerMsg.msgId()),
+                        !activeVisuals.contains(peerMsg.msgId()),
+                        resolveStickerVisualSummary(peerMsg, stickerVisuals),
+                        strippedReactions));
+                messages.add(wrapColdStartUserChunk(userLines, firstUserChunk));
+                userLines.clear();
+                firstUserChunk = false;
+
+                String toolCallId = "hist_init_" + synthTurnIdx++ + "_" + peerMsg.msgId();
+                Map<String, Object> reactArgs = new LinkedHashMap<>();
+                reactArgs.put("msg_id", peerMsg.msgId());
+                reactArgs.put("emoji", chosenReaction.emoji());
+                messages.add(new LlmMessage(
+                        LlmMessage.Role.ASSISTANT,
+                        List.of(new LlmContentPart.ToolUsePart(toolCallId, "send_reaction", reactArgs, null, true)),
+                        false,
+                        null));
+                messages.add(new LlmMessage(
+                        LlmMessage.Role.TOOL_RESULT,
+                        List.of(new LlmContentPart.ToolResultPart(
+                                toolCallId, "send_reaction", "{\"status\":\"queued\"}", false)),
+                        false,
+                        null));
+                lastTs = peerMsg.timestamp();
+                i++;
+                continue;
+            }
+
+            // ColdStartTailTurnKind.OWNER_MESSAGE_OR_STICKER
+            List<MessageRecord> ownerGroup = sorted.subList(selected.startIdx(), selected.endIdxExclusive());
+            List<MessageRecord> textOwnerMessages = new ArrayList<>();
+            List<MessageRecord> nonTextOwnerMessages = new ArrayList<>();
+            for (MessageRecord om : ownerGroup) {
+                snapshotIndex.put(om.msgId(), CacheSession.MessageSnapshot.from(om));
+                if (om.text() != null && !om.text().isBlank()) {
+                    textOwnerMessages.add(om);
+                } else {
+                    nonTextOwnerMessages.add(om);
+                }
+            }
+
+            appendTimeGapIfNeeded(userLines, lastTs, ownerGroup.getFirst().timestamp());
+            if (!userLines.isEmpty()) {
+                messages.add(wrapColdStartUserChunk(userLines, firstUserChunk));
+                userLines.clear();
+                firstUserChunk = false;
+            } else if (messages.isEmpty()) {
+                // Ensure the conversation always starts with a USER turn across Anthropic/Gemini/OpenAI.
+                messages.add(LlmMessage.userText("<conversation_history>\n[session start]\n</conversation_history>"));
+                firstUserChunk = false;
+            }
+
+            String toolCallId = "hist_init_" + synthTurnIdx++ + "_" + ownerGroup.getFirst().msgId();
+            if (!textOwnerMessages.isEmpty()) {
+                List<Map<String, Object>> bubbles = new ArrayList<>(textOwnerMessages.size());
+                List<Long> sentIds = new ArrayList<>(textOwnerMessages.size());
+                for (MessageRecord om : textOwnerMessages) {
+                    Map<String, Object> b = new LinkedHashMap<>();
+                    b.put("text", om.text());
+                    if (om.replyToMsgId() != null) {
+                        b.put("reply_to_msg_id", om.replyToMsgId());
+                    }
+                    bubbles.add(b);
+                    sentIds.add(om.msgId());
+                }
+                Map<String, Object> args = new LinkedHashMap<>();
+                args.put("bubbles", bubbles);
+                messages.add(new LlmMessage(
+                        LlmMessage.Role.ASSISTANT,
+                        List.of(new LlmContentPart.ToolUsePart(toolCallId, "send_message", args, null, true)),
+                        false,
+                        null));
+                messages.add(new LlmMessage(
+                        LlmMessage.Role.TOOL_RESULT,
+                        List.of(new LlmContentPart.ToolResultPart(
+                                toolCallId,
+                                "send_message",
+                                formatQueuedMsgIdsJson(sentIds),
+                                false)),
+                        false,
+                        null));
+                for (MessageRecord extra : nonTextOwnerMessages) {
+                    userLines.add(formatMessageLine(
+                            extra,
+                            zoneId,
+                            true,
+                            artifacts.get(extra.msgId()),
+                            !activeVisuals.contains(extra.msgId()),
+                            resolveStickerVisualSummary(extra, stickerVisuals),
+                            extra.reactions()));
+                }
+            } else {
+                MessageRecord groundedStickerMsg = findFirstGroundedStickerMessage(ownerGroup, effectiveGroundedStickers);
+                String stickerId = groundedStickerMsg.mediaMeta().stickerId().strip();
+                Map<String, Object> args = new LinkedHashMap<>();
+                args.put("sticker_id", stickerId);
+                if (groundedStickerMsg.replyToMsgId() != null) {
+                    args.put("reply_to_msg_id", groundedStickerMsg.replyToMsgId());
+                }
+                messages.add(new LlmMessage(
+                        LlmMessage.Role.ASSISTANT,
+                        List.of(new LlmContentPart.ToolUsePart(toolCallId, "send_sticker", args, null, true)),
+                        false,
+                        null));
+                messages.add(new LlmMessage(
+                        LlmMessage.Role.TOOL_RESULT,
+                        List.of(new LlmContentPart.ToolResultPart(
+                                toolCallId,
+                                "send_sticker",
+                                formatQueuedMsgIdsJson(List.of(groundedStickerMsg.msgId())),
+                                false)),
+                        false,
+                        null));
+                for (MessageRecord extra : nonTextOwnerMessages) {
+                    if (extra.msgId() != groundedStickerMsg.msgId()) {
+                        userLines.add(formatMessageLine(
+                                extra,
+                                zoneId,
+                                true,
+                                artifacts.get(extra.msgId()),
+                                !activeVisuals.contains(extra.msgId()),
+                                resolveStickerVisualSummary(extra, stickerVisuals),
+                                extra.reactions()));
+                    }
+                }
+            }
+            lastTs = ownerGroup.getLast().timestamp();
+            i = selected.endIdxExclusive();
+        }
+
+        if (!userLines.isEmpty()) {
+            messages.add(wrapColdStartUserChunk(userLines, firstUserChunk));
+        }
+        return messages;
+    }
+
+    private enum ColdStartTailTurnKind {
+        OWNER_MESSAGE_OR_STICKER,
+        PURE_REACTION
+    }
+
+    private record ColdStartTailTurn(int startIdx, int endIdxExclusive, ColdStartTailTurnKind kind) {}
+
+    private static void appendTimeGapIfNeeded(List<String> lines, Long lastTs, long currentTs) {
+        if (lastTs != null && currentTs > lastTs) {
+            long gapSec = currentTs - lastTs;
+            if (gapSec >= GAP_ANNOTATION_THRESHOLD_SEC) {
+                lines.add("[time gap: " + formatGap(gapSec) + "]");
+            }
+        }
+    }
+
+    private static LlmMessage wrapColdStartUserChunk(List<String> lines, boolean initial) {
+        String tag = initial ? "conversation_history" : "new_messages";
+        return LlmMessage.userText("<" + tag + ">\n" + String.join("\n", lines) + "\n</" + tag + ">");
+    }
+
+    private static String formatQueuedMsgIdsJson(List<Long> msgIds) {
+        StringBuilder sb = new StringBuilder("{\"status\":\"queued\",\"msg_ids\":[");
+        for (int idx = 0; idx < msgIds.size(); idx++) {
+            if (idx > 0) {
+                sb.append(',');
+            }
+            sb.append(msgIds.get(idx));
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    private static boolean isGroundedStickerMessage(MessageRecord msg, Set<String> groundedStickerIds) {
+        if (msg == null || groundedStickerIds == null || groundedStickerIds.isEmpty()) {
+            return false;
+        }
+        if (!"sticker".equalsIgnoreCase(msg.mediaType()) || msg.mediaMeta() == null) {
+            return false;
+        }
+        String stickerId = msg.mediaMeta().stickerId();
+        return stickerId != null && !stickerId.isBlank() && groundedStickerIds.contains(stickerId.strip());
+    }
+
+    private static MessageRecord findFirstGroundedStickerMessage(
+            List<MessageRecord> messages, Set<String> groundedStickerIds) {
+        for (MessageRecord m : messages) {
+            if (isGroundedStickerMessage(m, groundedStickerIds)) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    private static MessageReaction findFirstChosenReaction(MessageRecord msg) {
+        if (msg == null || msg.reactions().isEmpty()) {
+            return null;
+        }
+        for (MessageReaction r : msg.reactions()) {
+            if (r != null && r.chosen() && r.emoji() != null && !r.emoji().isBlank()) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    private static List<MessageReaction> stripChosenReaction(
+            List<MessageReaction> reactions, MessageReaction chosenToStrip) {
+        if (reactions == null || reactions.isEmpty() || chosenToStrip == null) {
+            return reactions == null ? List.of() : reactions;
+        }
+        List<MessageReaction> result = new ArrayList<>(reactions.size());
+        boolean stripped = false;
+        for (MessageReaction r : reactions) {
+            if (r == null) {
+                continue;
+            }
+            if (!stripped && r.chosen() && Objects.equals(r.emoji(), chosenToStrip.emoji())) {
+                stripped = true;
+                if (r.count() >= 2) {
+                    result.add(new MessageReaction(r.emoji(), r.count() - 1, false));
+                }
+            } else {
+                result.add(r);
+            }
+        }
+        return result;
+    }
+
+    private static String resolveOrigin(MessageRecord msg) {
+        if (msg.origin() != null && !msg.origin().isBlank()) {
+            return msg.origin().strip().toLowerCase(Locale.ROOT);
+        }
+        return msg.isOutgoing() ? "human" : "peer";
+    }
+
+    /**
+     * Compact enriched {@code read_chat} formatter matching Block 3 line syntax (ADR 0014 §6).
      */
     public String renderReadChatCompact(
             ReadChatResponse response,
             ZoneId zoneId,
             Map<Long, MediaArtifact> mediaArtifacts,
-            Map<String, String> stickerVisualSummariesByStickerId,
-            boolean reactionAttribution) {
+            Map<String, String> stickerVisualSummariesByStickerId) {
         Objects.requireNonNull(response, "response must not be null");
         Map<Long, MediaArtifact> artifacts = mediaArtifacts == null ? Map.of() : mediaArtifacts;
         Map<String, String> stickerVisuals =
@@ -791,27 +1062,12 @@ public final class PromptAssembler {
                 MediaArtifact artifact = artifacts.get(msg.msgId());
                 String stickerVisual = resolveStickerVisualSummary(msg, stickerVisuals);
                 sb.append(formatMessageLine(
-                        msg, zoneId, true, artifact, true, stickerVisual, reactionAttribution)).append('\n');
+                        msg, zoneId, true, artifact, true, stickerVisual, msg.reactions())).append('\n');
                 lastTs = msg.timestamp();
             }
         }
         sb.append("</read_chat_result>");
         return sb.toString();
-    }
-
-    /**
-     * Eval-only single-message Block 3 line formatter for cold-start multi-turn splitting (ADR 0014 §3).
-     */
-    public String formatHistoryMessageLine(
-            MessageRecord msg,
-            ZoneId zoneId,
-            boolean initialWake,
-            MediaArtifact artifact,
-            boolean includeVisualSummary,
-            String stickerVisualSummary,
-            boolean reactionAttribution) {
-        return formatMessageLine(
-                msg, zoneId, initialWake, artifact, includeVisualSummary, stickerVisualSummary, reactionAttribution);
     }
 
     /**
@@ -1024,13 +1280,13 @@ public final class PromptAssembler {
             MediaArtifact artifact,
             boolean includeVisualSummary,
             String stickerVisualSummary,
-            boolean reactionAttribution) {
+            List<MessageReaction> reactionsToRender) {
         StringBuilder sb = new StringBuilder();
         String timeStr = MSG_TIME_FORMAT.format(Instant.ofEpochSecond(msg.timestamp()).atZone(zoneId));
         sb.append("[#").append(msg.msgId()).append(' ').append(timeStr).append("] ");
 
         // ADR 0012 §1: use owner (human) / envoy (proxy) labels to prevent Block 3 in-context self-conditioning.
-        String origin = msg.origin() == null ? (msg.isOutgoing() ? "human" : "peer") : msg.origin();
+        String origin = resolveOrigin(msg);
         if ("human".equals(origin)) {
             sb.append(initialWake ? "owner (human): " : "[owner phone reply] owner (human): ");
         } else if ("daemon".equals(origin)) {
@@ -1069,11 +1325,8 @@ public final class PromptAssembler {
         if (msg.editedAt() != null) {
             sb.append(" [edited]");
         }
-        if (!msg.reactions().isEmpty()) {
-            String renderedReactions = reactionAttribution
-                    ? formatReactionsWithAttribution(msg.reactions())
-                    : formatReactions(msg.reactions());
-            sb.append(" [reactions: ").append(renderedReactions).append(']');
+        if (reactionsToRender != null && !reactionsToRender.isEmpty()) {
+            sb.append(" [reactions: ").append(formatReactionsWithAttribution(reactionsToRender)).append(']');
         }
         return sb.toString().stripTrailing();
     }
@@ -1151,18 +1404,14 @@ public final class PromptAssembler {
     private static String formatDeltaEntry(
             MessageRecord msg,
             CacheSession.MessageSnapshot prev,
-            CacheSession.MessageSnapshot curr,
-            boolean reactionAttribution) {
+            CacheSession.MessageSnapshot curr) {
         StringBuilder sb = new StringBuilder();
         sb.append("[message delta #").append(msg.msgId()).append("]");
         if (!Objects.equals(prev.text(), curr.text())) {
             sb.append(" edited_text=\"").append(sanitizeInline(curr.text())).append('"');
         }
         if (!Objects.equals(prev.reactionsSignature(), curr.reactionsSignature())) {
-            String sig = reactionAttribution
-                    ? formatReactionsWithAttribution(msg.reactions())
-                    : curr.reactionsSignature();
-            sb.append(" reactions=[").append(sig).append(']');
+            sb.append(" reactions=[").append(formatReactionsWithAttribution(msg.reactions())).append(']');
         }
         return sb.toString();
     }
@@ -1267,13 +1516,50 @@ public final class PromptAssembler {
         return Set.copyOf(set);
     }
 
+    private static Set<String> extractActiveGroundedStickerIds(
+            ResolvedPragmaticsProfile pragmatics, Set<String> activeTools) {
+        if (pragmatics == null
+                || pragmatics.stickers().isEmpty()
+                || !activeTools.contains(ToolpackShaper.SEND_STICKER_TOOL)) {
+            return Set.of();
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        for (ResolvedPragmaticsProfile.ResolvedSticker sticker : pragmatics.stickers()) {
+            if (sticker != null && sticker.stickerId() != null && !sticker.stickerId().isBlank()) {
+                ids.add(sticker.stickerId().strip());
+            }
+        }
+        return Set.copyOf(ids);
+    }
+
+    private static Map<String, String> extractActiveGroundedStickerVisuals(
+            ResolvedPragmaticsProfile pragmatics, Set<String> activeGroundedStickerIds) {
+        if (pragmatics == null || activeGroundedStickerIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> visuals = new LinkedHashMap<>();
+        for (ResolvedPragmaticsProfile.ResolvedSticker sticker : pragmatics.stickers()) {
+            if (sticker == null || sticker.stickerId() == null) {
+                continue;
+            }
+            String id = sticker.stickerId().strip();
+            if (activeGroundedStickerIds.contains(id)
+                    && sticker.visualSummary() != null
+                    && !sticker.visualSummary().isBlank()) {
+                visuals.put(id, sticker.visualSummary().strip());
+            }
+        }
+        return Map.copyOf(visuals);
+    }
+
     private static void renderUnifiedStyleSection(
             StringBuilder styleSb,
             ResolvedStyleProfile style,
             Set<String> activeTools,
+            Set<String> activeGroundedStickerIds,
+            Map<String, String> activeGroundedStickerVisuals,
             boolean omitBareTopEmojis,
-            boolean omitBareTopReactions,
-            EvalFormatOptions options) {
+            boolean omitBareTopReactions) {
         boolean hasStickerTool = activeTools.contains("send_sticker");
         boolean hasReactionTool = activeTools.contains("send_reaction");
 
@@ -1304,7 +1590,7 @@ public final class PromptAssembler {
             }
         }
 
-        // (c) Reconstructed verbatim excerpts grouped by slot with (reply to #...) and reaction markers intact.
+        // (c) Reconstructed verbatim excerpts grouped by slot with structured tool-call owner turns (ADR 0014 §6).
         if (!style.excerpts().isEmpty()) {
             Map<String, List<CuratedStyleExcerpt>> grouped = groupExcerptsBySlot(style.excerpts());
             if (!grouped.isEmpty()) {
@@ -1312,11 +1598,12 @@ public final class PromptAssembler {
                 for (Map.Entry<String, List<CuratedStyleExcerpt>> entry : grouped.entrySet()) {
                     styleSb.append("[").append(entry.getKey()).append("]\n");
                     for (CuratedStyleExcerpt excerpt : entry.getValue()) {
-                        if (options.toolCallExcerpts()) {
-                            renderExcerptToolCalls(styleSb, excerpt, activeTools, options);
-                        } else {
-                            renderExcerpt(styleSb, excerpt, options);
-                        }
+                        renderExcerptToolCalls(
+                                styleSb,
+                                excerpt,
+                                activeTools,
+                                activeGroundedStickerIds,
+                                activeGroundedStickerVisuals);
                     }
                 }
             }
@@ -1367,28 +1654,11 @@ public final class PromptAssembler {
         return ordered;
     }
 
-    private static void renderExcerpt(
-            StringBuilder styleSb, CuratedStyleExcerpt excerpt, EvalFormatOptions options) {
-        List<StyleCandidateMessage> msgs = excerpt.messages();
-        if (msgs.isEmpty()) {
-            return;
-        }
-        boolean startsWithOwner = "owner".equalsIgnoreCase(msgs.getFirst().role());
-        if (startsWithOwner) {
-            // ADR 0012 §1: render unprompted owner turns cleanly; never emit `- Peer: ""`.
-            styleSb.append("- [Owner initiated]\n");
-        } else {
-            styleSb.append("- Exchange:\n");
-        }
-        for (StyleCandidateMessage msg : msgs) {
-            renderExcerptMessageLine(styleSb, msg, options, msg.reactions());
-        }
-    }
-
     private static void renderExcerptMessageLine(
             StringBuilder styleSb,
             StyleCandidateMessage msg,
-            EvalFormatOptions options,
+            Set<String> activeGroundedStickerIds,
+            Map<String, String> activeGroundedStickerVisuals,
             List<MessageReaction> reactionsToRender) {
         styleSb.append("  [#").append(msg.msgId()).append("] ");
         styleSb.append("owner".equalsIgnoreCase(msg.role()) ? "owner (human): " : "peer: ");
@@ -1398,18 +1668,17 @@ public final class PromptAssembler {
         String groundedStickerVisual = null;
         if (msg.mediaType() != null && !msg.mediaType().isBlank()) {
             String stickerId = msg.stickerId() == null ? null : msg.stickerId().strip();
-            boolean isGroundedSticker = options.enrichGroundedExcerptStickers()
-                    && "sticker".equalsIgnoreCase(msg.mediaType())
+            boolean isGroundedSticker = "sticker".equalsIgnoreCase(msg.mediaType())
                     && stickerId != null
                     && !stickerId.isEmpty()
-                    && options.groundedStickerVisuals().containsKey(stickerId);
+                    && activeGroundedStickerIds.contains(stickerId);
             styleSb.append("[media: ").append(msg.mediaType());
             if (msg.stickerEmoji() != null && !msg.stickerEmoji().isBlank()) {
                 styleSb.append(' ').append(msg.stickerEmoji());
             }
             if (isGroundedSticker) {
                 styleSb.append(" sticker_id=").append(stickerId);
-                String visual = options.groundedStickerVisuals().get(stickerId);
+                String visual = activeGroundedStickerVisuals.get(stickerId);
                 if (visual != null && !visual.isBlank()) {
                     groundedStickerVisual = visual.strip();
                 }
@@ -1425,23 +1694,21 @@ public final class PromptAssembler {
             styleSb.append("[empty]");
         }
         if (reactionsToRender != null && !reactionsToRender.isEmpty()) {
-            String renderedReactions = options.reactionAttribution()
-                    ? formatReactionsWithAttribution(reactionsToRender)
-                    : formatReactions(reactionsToRender);
-            styleSb.append(" [reactions: ").append(renderedReactions).append(']');
+            styleSb.append(" [reactions: ").append(formatReactionsWithAttribution(reactionsToRender)).append(']');
         }
         styleSb.append('\n');
     }
 
     /**
-     * ADR 0014 §3 ({@code v2_b2_tool_excerpts}): renders owner turns inside Block 2 excerpts in structured
+     * ADR 0014 §6 ({@code v2_b2_tool_excerpts}): renders owner turns inside Block 2 excerpts in structured
      * tool-call shapes matching {@code dialog-tools.yaml} while keeping peer lines in Block 3's {@code [#id] peer:} format.
      */
     private static void renderExcerptToolCalls(
             StringBuilder styleSb,
             CuratedStyleExcerpt excerpt,
             Set<String> activeTools,
-            EvalFormatOptions options) {
+            Set<String> activeGroundedStickerIds,
+            Map<String, String> activeGroundedStickerVisuals) {
         List<StyleCandidateMessage> msgs = excerpt.messages();
         if (msgs.isEmpty()) {
             return;
@@ -1470,7 +1737,8 @@ public final class PromptAssembler {
                         peerLineReactions.add(r);
                     }
                 }
-                renderExcerptMessageLine(styleSb, msg, options, peerLineReactions);
+                renderExcerptMessageLine(
+                        styleSb, msg, activeGroundedStickerIds, activeGroundedStickerVisuals, peerLineReactions);
                 for (MessageReaction chosen : ownerChosenReactions) {
                     styleSb.append("  send_reaction(msg_id=")
                             .append(msg.msgId())
@@ -1515,21 +1783,20 @@ public final class PromptAssembler {
                 }
                 styleSb.append("])");
                 if (!groupReactions.isEmpty()) {
-                    String renderedReactions = options.reactionAttribution()
-                            ? formatReactionsWithAttribution(groupReactions)
-                            : formatReactions(groupReactions);
-                    styleSb.append(" [reactions: ").append(renderedReactions).append(']');
+                    styleSb.append(" [reactions: ").append(formatReactionsWithAttribution(groupReactions)).append(']');
                 }
                 styleSb.append('\n');
             }
 
             for (StyleCandidateMessage mediaMsg : nonTextMessages) {
                 String stickerId = mediaMsg.stickerId() == null ? null : mediaMsg.stickerId().strip();
+                // ADR 0014 §6: gate send_sticker excerpt rendering on active grounded catalog membership,
+                // not sticker_visual_cache presence.
                 boolean isGroundedSticker = hasStickerTool
                         && "sticker".equalsIgnoreCase(mediaMsg.mediaType())
                         && stickerId != null
                         && !stickerId.isEmpty()
-                        && options.groundedStickerVisuals().containsKey(stickerId);
+                        && activeGroundedStickerIds.contains(stickerId);
                 if (isGroundedSticker) {
                     styleSb.append("  send_sticker(sticker_id=\"")
                             .append(escapeJsonString(stickerId))
@@ -1539,24 +1806,21 @@ public final class PromptAssembler {
                     }
                     styleSb.append(')');
                     if (!mediaMsg.reactions().isEmpty()) {
-                        String renderedReactions = options.reactionAttribution()
-                                ? formatReactionsWithAttribution(mediaMsg.reactions())
-                                : formatReactions(mediaMsg.reactions());
-                        styleSb.append(" [reactions: ").append(renderedReactions).append(']');
+                        styleSb.append(" [reactions: ")
+                                .append(formatReactionsWithAttribution(mediaMsg.reactions()))
+                                .append(']');
                     }
                     styleSb.append('\n');
                 } else {
-                    renderExcerptMessageLine(styleSb, mediaMsg, options, mediaMsg.reactions());
+                    renderExcerptMessageLine(
+                            styleSb,
+                            mediaMsg,
+                            activeGroundedStickerIds,
+                            activeGroundedStickerVisuals,
+                            mediaMsg.reactions());
                 }
             }
         }
-    }
-
-    private static String stripRuleEmDashes(String rules) {
-        String cleaned = rules
-                .replace("(em-dashes `\u2014`", "(em-dashes")
-                .replace("`\u2014`", "em-dash");
-        return cleaned.replaceAll("[ \\t]*\u2014[ \\t]*", " - ");
     }
 
     private static String escapeJsonString(String raw) {
@@ -1651,8 +1915,7 @@ public final class PromptAssembler {
     private static void renderPragmaticsSection(
             StringBuilder out,
             ResolvedPragmaticsProfile pragmatics,
-            Set<String> activeTools,
-            EvalFormatOptions options) {
+            Set<String> activeTools) {
         if (pragmatics == null) {
             return;
         }
@@ -1700,18 +1963,13 @@ public final class PromptAssembler {
             if (!stickers.isEmpty()) {
                 out.append("Sticker library:\n");
                 for (ResolvedPragmaticsProfile.ResolvedSticker sticker : stickers) {
-                    out.append(formatStickerLibraryLine(sticker, options.stripEmDashes())).append('\n');
+                    out.append(formatStickerLibraryLine(sticker)).append('\n');
                 }
             }
         }
     }
 
     static String formatStickerLibraryLine(ResolvedPragmaticsProfile.ResolvedSticker sticker) {
-        return formatStickerLibraryLine(sticker, false);
-    }
-
-    static String formatStickerLibraryLine(
-            ResolvedPragmaticsProfile.ResolvedSticker sticker, boolean stripEmDashes) {
         StringBuilder sb = new StringBuilder("- ").append(sanitizeSingleLine(sticker.stickerId()));
         String emoji = blankToNull(sticker.stickerEmoji());
         String set = blankToNull(sticker.stickerSetName());
@@ -1728,26 +1986,19 @@ public final class PromptAssembler {
         }
         String visual = blankToNull(sticker.visualSummary());
         String whenToUse = blankToNull(sticker.whenToUse());
+        // ADR 0014 §6: strip em-dashes from Sticker library lines to prevent Block 2 self-priming.
         if (visual != null && whenToUse != null) {
-            String cleanVisual = stripEmDashes
-                    ? sanitizeSingleLine(visual).replaceAll("[ \\t]*\u2014[ \\t]*", " - ")
-                    : sanitizeSingleLine(visual);
-            String cleanWhen = stripEmDashes
-                    ? sanitizeSingleLine(whenToUse).replaceAll("[ \\t]*\u2014[ \\t]*", " - ")
-                    : sanitizeSingleLine(whenToUse);
+            String cleanVisual = sanitizeSingleLine(visual).replaceAll("[ \\t]*\u2014[ \\t]*", " - ");
+            String cleanWhen = sanitizeSingleLine(whenToUse).replaceAll("[ \\t]*\u2014[ \\t]*", " - ");
             sb.append(": ")
                     .append(cleanVisual)
-                    .append(stripEmDashes ? " - use when: " : " — use when: ")
+                    .append(" - use when: ")
                     .append(cleanWhen);
         } else if (visual != null) {
-            String cleanVisual = stripEmDashes
-                    ? sanitizeSingleLine(visual).replaceAll("[ \\t]*\u2014[ \\t]*", " - ")
-                    : sanitizeSingleLine(visual);
+            String cleanVisual = sanitizeSingleLine(visual).replaceAll("[ \\t]*\u2014[ \\t]*", " - ");
             sb.append(": ").append(cleanVisual);
         } else if (whenToUse != null) {
-            String cleanWhen = stripEmDashes
-                    ? sanitizeSingleLine(whenToUse).replaceAll("[ \\t]*\u2014[ \\t]*", " - ")
-                    : sanitizeSingleLine(whenToUse);
+            String cleanWhen = sanitizeSingleLine(whenToUse).replaceAll("[ \\t]*\u2014[ \\t]*", " - ");
             sb.append(": use when: ").append(cleanWhen);
         }
         return sb.toString();

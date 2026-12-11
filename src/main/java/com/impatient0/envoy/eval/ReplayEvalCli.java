@@ -530,7 +530,7 @@ public final class ReplayEvalCli {
                   --turns-per-window <int>                  Turns per sampled window (default: 6)
                   --session-gap-min <int>                   Session gap threshold in minutes (default: 60)
                   --seed <long>                             Deterministic RNG seed (default: 42)
-                  --prompt-variant <id>                     Isolated prompt-format variant (baseline|v1_clean|v2_b2_tool_excerpts|v3_b3_compact_echo|v4_b3_multiturn_tools)
+                  --prompt-variant <id>                     Prompt-format arm (baseline|flat_cold_start)
                   --compare <v1,v2,...>                     Run multiple prompt variants on identical windows and produce an A/B comparison
                   --diff <report.json>                      Offline A/B diff across 2+ saved ReplayReport JSON files (repeatable or comma-separated)
                   --format <markdown|json|html>             Output format (default: markdown; html requires --out <dir>)

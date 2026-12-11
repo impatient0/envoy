@@ -175,6 +175,9 @@ public final class PolicyOverrideSchema {
                 "Token budget for initial mirrored chat history loaded into Block 3 on session wake.");
         register(defaults, "dynamic_context_budget_tokens", FieldType.INTEGER,
                 "Max dynamic token growth before rotating a hot prompt-cache session.");
+        // ADR 0014 §6: bounded-tail cold-start synthetic multi-turn owner turns (0 disables splitting).
+        register(defaults, "cold_start_multiturn_owner_turns", FieldType.INTEGER,
+                "Most recent authentic owner turns (0..50, 0 disables) split into synthetic tool-call turns on cold wake.");
         DEFAULTS_FIELDS = Collections.unmodifiableMap(defaults);
 
         Map<String, FieldSpec> chat = new LinkedHashMap<>();

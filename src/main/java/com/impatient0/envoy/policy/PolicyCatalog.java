@@ -92,7 +92,8 @@ public record PolicyCatalog(
             boolean allowUntaggedActiveMode,
             double typingPatience,
             TakeoverCooldown takeoverCooldown,
-            StyleCurator styleCurator) {
+            StyleCurator styleCurator,
+            int coldStartMultiturnOwnerTurns) {
 
         public static final Duration DEFAULT_AVAILABILITY_JITTER = Duration.ofMinutes(20);
         public static final Duration DEFAULT_URGENT_MIN_DELAY = Duration.ofSeconds(1);
@@ -109,6 +110,10 @@ public record PolicyCatalog(
         public static final int DEFAULT_INITIAL_HISTORY_BUDGET_TOKENS = 20_000;
         public static final int MIN_DYNAMIC_CONTEXT_BUDGET_TOKENS = 2_000;
         public static final int DEFAULT_DYNAMIC_CONTEXT_BUDGET_TOKENS = 35_000;
+        // ADR 0014 §6: bounded-tail cold-start synthetic multi-turn owner turns (0 disables splitting).
+        public static final int MIN_COLD_START_MULTITURN_OWNER_TURNS = 0;
+        public static final int MAX_COLD_START_MULTITURN_OWNER_TURNS = 50;
+        public static final int DEFAULT_COLD_START_MULTITURN_OWNER_TURNS = 12;
         public static final boolean DEFAULT_ALLOW_UNTAGGED_ACTIVE_MODE = false;
         public static final double DEFAULT_TYPING_PATIENCE = 0.65;
 
@@ -169,6 +174,62 @@ public record PolicyCatalog(
             }
             Objects.requireNonNull(takeoverCooldown, "defaults.takeover_cooldown must not be null");
             Objects.requireNonNull(styleCurator, "defaults.style_curator must not be null");
+            if (coldStartMultiturnOwnerTurns < MIN_COLD_START_MULTITURN_OWNER_TURNS
+                    || coldStartMultiturnOwnerTurns > MAX_COLD_START_MULTITURN_OWNER_TURNS) {
+                throw new PolicyValidationException(
+                        "defaults.cold_start_multiturn_owner_turns must be in ["
+                                + MIN_COLD_START_MULTITURN_OWNER_TURNS
+                                + ", "
+                                + MAX_COLD_START_MULTITURN_OWNER_TURNS
+                                + "]");
+            }
+        }
+
+        public Defaults(
+                List<AvailabilityWindow> availabilityWindows,
+                boolean allowEmergencyQuietHoursBypass,
+                Duration availabilityJitter,
+                BurstSettle burstSettle,
+                Focus focus,
+                Duration urgentMinDelay,
+                Duration urgentMaxDelay,
+                Duration emergencyMinDelay,
+                Duration emergencyMaxDelay,
+                SemanticClassifier semanticClassifier,
+                Duration recentInChatWindow,
+                Integer styleSampleTurns,
+                String sttModel,
+                boolean sttExtractTone,
+                String visionSummaryModel,
+                int initialHistoryBudgetTokens,
+                int dynamicContextBudgetTokens,
+                boolean allowUntaggedActiveMode,
+                double typingPatience,
+                TakeoverCooldown takeoverCooldown,
+                StyleCurator styleCurator) {
+            this(
+                    availabilityWindows,
+                    allowEmergencyQuietHoursBypass,
+                    availabilityJitter,
+                    burstSettle,
+                    focus,
+                    urgentMinDelay,
+                    urgentMaxDelay,
+                    emergencyMinDelay,
+                    emergencyMaxDelay,
+                    semanticClassifier,
+                    recentInChatWindow,
+                    styleSampleTurns,
+                    sttModel,
+                    sttExtractTone,
+                    visionSummaryModel,
+                    initialHistoryBudgetTokens,
+                    dynamicContextBudgetTokens,
+                    allowUntaggedActiveMode,
+                    typingPatience,
+                    takeoverCooldown,
+                    styleCurator,
+                    DEFAULT_COLD_START_MULTITURN_OWNER_TURNS);
         }
 
         public Defaults(
@@ -321,7 +382,8 @@ public record PolicyCatalog(
                     DEFAULT_ALLOW_UNTAGGED_ACTIVE_MODE,
                     DEFAULT_TYPING_PATIENCE,
                     TakeoverCooldown.standard(),
-                    StyleCurator.standard());
+                    StyleCurator.standard(),
+                    DEFAULT_COLD_START_MULTITURN_OWNER_TURNS);
         }
 
         public Defaults withAvailabilityDefaults(
@@ -347,7 +409,8 @@ public record PolicyCatalog(
                     allowUntaggedActiveMode,
                     typingPatience,
                     takeoverCooldown,
-                    styleCurator);
+                    styleCurator,
+                    coldStartMultiturnOwnerTurns);
         }
 
         public Defaults withAvailabilityJitter(Duration nextJitter) {
@@ -372,7 +435,8 @@ public record PolicyCatalog(
                     allowUntaggedActiveMode,
                     typingPatience,
                     takeoverCooldown,
-                    styleCurator);
+                    styleCurator,
+                    coldStartMultiturnOwnerTurns);
         }
 
         public Defaults withSemanticClassifier(SemanticClassifier nextClassifier) {
@@ -397,7 +461,8 @@ public record PolicyCatalog(
                     allowUntaggedActiveMode,
                     typingPatience,
                     takeoverCooldown,
-                    styleCurator);
+                    styleCurator,
+                    coldStartMultiturnOwnerTurns);
         }
 
         public Defaults withFocus(Focus nextFocus) {
@@ -422,7 +487,8 @@ public record PolicyCatalog(
                     allowUntaggedActiveMode,
                     typingPatience,
                     takeoverCooldown,
-                    styleCurator);
+                    styleCurator,
+                    coldStartMultiturnOwnerTurns);
         }
 
         public Defaults withTakeoverCooldown(TakeoverCooldown nextTakeoverCooldown) {
@@ -447,7 +513,8 @@ public record PolicyCatalog(
                     allowUntaggedActiveMode,
                     typingPatience,
                     nextTakeoverCooldown,
-                    styleCurator);
+                    styleCurator,
+                    coldStartMultiturnOwnerTurns);
         }
 
         public Defaults withStyleCurator(StyleCurator nextStyleCurator) {
@@ -472,7 +539,34 @@ public record PolicyCatalog(
                     allowUntaggedActiveMode,
                     typingPatience,
                     takeoverCooldown,
-                    nextStyleCurator);
+                    nextStyleCurator,
+                    coldStartMultiturnOwnerTurns);
+        }
+
+        public Defaults withColdStartMultiturnOwnerTurns(int nextTurns) {
+            return new Defaults(
+                    availabilityWindows,
+                    allowEmergencyQuietHoursBypass,
+                    availabilityJitter,
+                    burstSettle,
+                    focus,
+                    urgentMinDelay,
+                    urgentMaxDelay,
+                    emergencyMinDelay,
+                    emergencyMaxDelay,
+                    semanticClassifier,
+                    recentInChatWindow,
+                    styleSampleTurns,
+                    sttModel,
+                    sttExtractTone,
+                    visionSummaryModel,
+                    initialHistoryBudgetTokens,
+                    dynamicContextBudgetTokens,
+                    allowUntaggedActiveMode,
+                    typingPatience,
+                    takeoverCooldown,
+                    styleCurator,
+                    nextTurns);
         }
 
         /**

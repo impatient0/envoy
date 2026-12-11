@@ -320,7 +320,7 @@ class DialogTurnRunnerStyleCurationTest {
         assertThat(turn2Block2)
                 .contains("Voice & pragmatic notes:")
                 .contains("Uses enthusiastic slang like yessir!! with quote-replies")
-                .contains("[#202] owner (human): (reply to #201) yessir!! [reactions: 👍]");
+                .contains("send_message(bubbles=[{\"text\":\"yessir!!\",\"reply_to_msg_id\":201}]) [reactions: 👍 (peer)]");
     }
 
     private static final class FakeDialogClient implements DialogClient {

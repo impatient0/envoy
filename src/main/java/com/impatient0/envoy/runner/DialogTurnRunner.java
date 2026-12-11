@@ -2724,13 +2724,19 @@ public final class DialogTurnRunner implements TurnHandler {
         }
         sortedMessages.sort(Comparator.comparingLong(MessageRecord::msgId));
 
+        Set<String> sessionStickers = shapedToolNames.contains(ToolpackShaper.SEND_STICKER_TOOL)
+                ? groundedStickerIds
+                : Set.of();
+        int coldStartMultiturnOwnerTurns =
+                policyResolver.catalogProvider().current().defaults().coldStartMultiturnOwnerTurns();
+
         Map<Long, CacheSession.MessageSnapshot> snapshots = new LinkedHashMap<>();
-        String initialHistoryText = "";
+        List<LlmMessage> initialMessages = new ArrayList<>();
         Long windowStartMsgId = null;
 
         if (!sortedMessages.isEmpty()) {
-            // ADR 0003 §1: trim older messages to fit initial_history_budget_tokens while always
-            // preserving active-turn/unread messages (or at least the newest message).
+            // ADR 0003 §1, ADR 0014 §6: render bounded-tail multi-turn cold-start history and trim older messages
+            // to fit initial_history_budget_tokens while preserving active-turn/unread messages.
             int maxStartIndex = sortedMessages.size() - 1;
             if (activePeerMessages != null && !activePeerMessages.isEmpty()) {
                 Set<Long> activeIds = new LinkedHashSet<>();
@@ -2748,39 +2754,41 @@ public final class DialogTurnRunner implements TurnHandler {
             }
 
             List<MessageRecord> keptMessages = sortedMessages;
-            initialHistoryText = promptAssembler.renderHistoryChunk(
+            List<LlmMessage> candidateHistory = promptAssembler.renderColdStartHistory(
                     sortedMessages,
                     snapshots,
-                    null,
                     zoneId,
-                    true,
                     mediaArtifacts,
                     activeVisualMsgIds,
-                    stickerVisualSummaries);
+                    stickerVisualSummaries,
+                    shapedToolNames,
+                    sessionStickers,
+                    coldStartMultiturnOwnerTurns);
 
             int budget = policy.initialHistoryBudgetTokens();
-            if (TokenEstimator.estimateTokens(initialHistoryText) > budget && maxStartIndex > 0) {
+            if (CacheSession.estimateMessages(candidateHistory) > budget && maxStartIndex > 0) {
                 int low = 1;
                 int high = maxStartIndex;
                 int bestIdx = maxStartIndex;
-                String bestText = null;
+                List<LlmMessage> bestHistory = null;
                 Map<Long, CacheSession.MessageSnapshot> bestSnapshots = null;
                 while (low <= high) {
                     int mid = (low + high) >>> 1;
                     List<MessageRecord> candidate = sortedMessages.subList(mid, sortedMessages.size());
                     Map<Long, CacheSession.MessageSnapshot> candidateSnaps = new LinkedHashMap<>();
-                    String candidateText = promptAssembler.renderHistoryChunk(
+                    List<LlmMessage> sliceHistory = promptAssembler.renderColdStartHistory(
                             candidate,
                             candidateSnaps,
-                            null,
                             zoneId,
-                            true,
                             mediaArtifacts,
                             activeVisualMsgIds,
-                            stickerVisualSummaries);
-                    if (TokenEstimator.estimateTokens(candidateText) <= budget) {
+                            stickerVisualSummaries,
+                            shapedToolNames,
+                            sessionStickers,
+                            coldStartMultiturnOwnerTurns);
+                    if (CacheSession.estimateMessages(sliceHistory) <= budget) {
                         bestIdx = mid;
-                        bestText = candidateText;
+                        bestHistory = sliceHistory;
                         bestSnapshots = candidateSnaps;
                         high = mid - 1;
                     } else {
@@ -2788,37 +2796,37 @@ public final class DialogTurnRunner implements TurnHandler {
                     }
                 }
                 keptMessages = sortedMessages.subList(bestIdx, sortedMessages.size());
-                if (bestText == null) {
+                if (bestHistory == null) {
                     bestSnapshots = new LinkedHashMap<>();
-                    bestText = promptAssembler.renderHistoryChunk(
+                    bestHistory = promptAssembler.renderColdStartHistory(
                             keptMessages,
                             bestSnapshots,
-                            null,
                             zoneId,
-                            true,
                             mediaArtifacts,
                             activeVisualMsgIds,
-                            stickerVisualSummaries);
+                            stickerVisualSummaries,
+                            shapedToolNames,
+                            sessionStickers,
+                            coldStartMultiturnOwnerTurns);
                 }
-                initialHistoryText = bestText;
+                candidateHistory = bestHistory;
                 snapshots = bestSnapshots;
             }
+            initialMessages.addAll(candidateHistory);
             windowStartMsgId = keptMessages.getFirst().msgId();
         }
 
-        List<LlmMessage> initialMessages = new ArrayList<>();
-        if (!initialHistoryText.isEmpty() || !activeImages.isEmpty()) {
-            List<LlmContentPart> parts = new ArrayList<>();
-            if (!initialHistoryText.isEmpty()) {
-                parts.add(new LlmContentPart.TextPart(initialHistoryText));
+        if (!activeImages.isEmpty()) {
+            if (!initialMessages.isEmpty() && initialMessages.getLast().role() == LlmMessage.Role.USER) {
+                LlmMessage lastUser = initialMessages.removeLast();
+                List<LlmContentPart> combinedParts = new ArrayList<>(lastUser.parts());
+                combinedParts.addAll(activeImages);
+                initialMessages.add(new LlmMessage(LlmMessage.Role.USER, combinedParts, false, null));
+            } else {
+                initialMessages.add(new LlmMessage(LlmMessage.Role.USER, List.copyOf(activeImages), false, null));
             }
-            parts.addAll(activeImages);
-            initialMessages.add(new LlmMessage(LlmMessage.Role.USER, parts, false, null));
         }
 
-        Set<String> sessionStickers = shapedToolNames.contains(ToolpackShaper.SEND_STICKER_TOOL)
-                ? groundedStickerIds
-                : Set.of();
         String stickySessionId = "tg-chat-" + chatId;
         String sessionKey = stickySessionId + "-" + UUID.randomUUID().toString().substring(0, 8);
         return new CacheSession(
@@ -3245,7 +3253,13 @@ public final class DialogTurnRunner implements TurnHandler {
                             asLong(args.get("before_msg_id")),
                             asLong(args.get("around_msg_id")),
                             asLong(args.get("after_msg_id")));
-                    yield ToolExecutionOutcome.nonTerminal(toJson(resp));
+                    // ADR 0014 §6: render mid-turn read_chat in Block 3's compact enriched line format.
+                    Map<Long, MediaArtifact> readArtifacts =
+                            loadHistoricalAndTurnArtifacts(target.chatId(), resp.messages(), Map.of());
+                    Map<String, String> readStickerVisuals = loadStickerVisualSummaries(resp.messages());
+                    String compact = promptAssembler.renderReadChatCompact(
+                            resp, runnerProperties.resolvedZoneId(), readArtifacts, readStickerVisuals);
+                    yield ToolExecutionOutcome.nonTerminal(compact);
                 }
                 case "search_chat_history" -> {
                     String query = asString(args.get("query"));

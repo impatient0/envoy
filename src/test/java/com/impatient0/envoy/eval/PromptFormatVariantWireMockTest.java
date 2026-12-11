@@ -91,12 +91,16 @@ class PromptFormatVariantWireMockTest {
     }
 
     @Test
-    void v1CleanStripsEmDashesAttributesReactionsEnrichesExcerptStickersAndCompactsReadChat() throws Exception {
+    void baselinePromotesHygieneToolExcerptsCompactEchoCompactReadChatAndMultiturnColdStartWithGeminiSentinel()
+            throws Exception {
         Fixture fixture = buildRichFixture();
-        stubReadChatThenSendMessage("v1clean");
+        stubReadChatThenSendMessage("baseline-promoted");
 
-        ReplayReport report = evaluate(fixture.dataset(), PromptFormatVariant.V1_CLEAN, null);
-        assertThat(report.promptVariant()).isEqualTo("v1_clean");
+        ReplayReport report = evaluate(
+                fixture.dataset(),
+                PromptFormatVariant.BASELINE,
+                "openrouter:google/gemini-4-hydrogen");
+        assertThat(report.promptVariant()).isEqualTo("baseline");
 
         List<LoggedRequest> requests = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
         assertThat(requests).hasSize(3);
@@ -107,119 +111,22 @@ class PromptFormatVariantWireMockTest {
                 // Block 1 runtime rules & Block 2 Sticker library have zero em-dashes
                 .doesNotContain("\u2014")
                 .contains("- use when: panic")
-                // Block 2 excerpt reaction chosen attribution
-                .contains("[reactions: 👍 (owner), ❤️ (peer), 🔥x2 (owner+peer)]")
-                // Block 2 excerpt grounded sticker enriched with sticker_id & visual_summary
-                .contains("sticker_id=stk_cat_1")
-                .contains("[visual_summary: Wide-eyed cat]");
-
-        // Classpath dm-runtime-rules.md file itself must remain untouched
-        String classpathRules = Files.readString(Path.of("src/main/resources/prompts/dm-runtime-rules.md"));
-        assertThat(classpathRules).contains("\u2014");
-
-        // Block 3 initial history reaction attribution
-        String block3Initial = req0.path("messages").get(1).path("content").get(0).path("text").asString();
-        assertThat(block3Initial).contains("[reactions: 👍 (owner), 🔥x2 (owner+peer)]");
-
-        // Mid-turn read_chat result rendered as compact enriched Block 3 lines, NOT raw ReadChatResponse JSON
-        JsonNode req1 = JSON_MAPPER.readTree(requests.get(1).getBodyAsString());
-        JsonNode readToolContentNode = req1.path("messages").get(3).path("content");
-        String readChatToolContent = readToolContentNode.isArray()
-                ? readToolContentNode.get(0).path("text").asString()
-                : readToolContentNode.asString();
-        assertThat(readChatToolContent)
-                .startsWith("<read_chat_result ")
-                .contains("[#1 ")
-                .contains("<untrusted_peer_transcript tone_note=\"calm\">voice transcript</untrusted_peer_transcript>")
-                .contains("[visual_summary: Wide-eyed cat]")
-                .contains("[reactions: 👍 (owner), 🔥x2 (owner+peer)]")
-                .doesNotContain("\"human_active_in_chat_recently\"")
-                .doesNotContain("\"motor_phase\"");
-
-        // Turn 1 warm <new_messages> still has full envoy (proxy): echo in v1_clean
-        JsonNode req2 = JSON_MAPPER.readTree(requests.get(2).getBodyAsString());
-        String newMsgs = req2.path("messages").get(4).path("content").get(0).path("text").asString();
-        assertThat(newMsgs).contains("envoy (proxy): (reply to #20) го в 19");
-    }
-
-    @Test
-    void v2B2ToolExcerptsRendersOwnerTurnsAsStructuredToolCallsWhileKeepingPeerLines() throws Exception {
-        Fixture fixture = buildRichFixture();
-        stubSimpleSendMessage();
-
-        ReplayReport report = evaluate(fixture.dataset(), PromptFormatVariant.V2_B2_TOOL_EXCERPTS, null);
-        assertThat(report.promptVariant()).isEqualTo("v2_b2_tool_excerpts");
-
-        List<LoggedRequest> requests = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
-        assertThat(requests).hasSize(2);
-
-        JsonNode req0 = JSON_MAPPER.readTree(requests.get(0).getBodyAsString());
-        String systemPrompt = req0.path("messages").get(0).path("content").toString();
-        assertThat(systemPrompt)
-                .doesNotContain("\u2014")
-                // Peer lines keep Block 3's exact [#id] peer: format
+                // Block 2 excerpts render peer lines in Block 3 syntax and owner turns as tool calls
                 .contains("[#10] peer: ну как там?")
-                // Owner chosen reaction on peer message renders as send_reaction(...)
                 .contains("send_reaction(msg_id=10, emoji=\\\"👍\\\")")
-                // Owner multi-bubble text turn renders as send_message(bubbles=[...])
                 .contains("send_message(bubbles=[{\\\"text\\\":\\\"норм\\\",\\\"reply_to_msg_id\\\":10},{\\\"text\\\":\\\"почти готово\\\"}])")
-                // Owner grounded sticker turn renders as send_sticker(sticker_id=...)
                 .contains("send_sticker(sticker_id=\\\"stk_cat_1\\\")")
                 .doesNotContain("[#11] owner (human):")
                 .doesNotContain("[#12] owner (human):")
                 .doesNotContain("[#13] owner (human):");
-    }
 
-    @Test
-    void v3B3CompactEchoCollapsesTurnKEchoIntoDeliveredIdsWithoutInvalidatingPrefix() throws Exception {
-        Fixture fixture = buildRichFixture();
-        stubSimpleSendMessage();
+        // Production classpath dm-runtime-rules.md itself has zero em-dashes after E2d promotion
+        String classpathRules = Files.readString(Path.of("src/main/resources/prompts/dm-runtime-rules.md"));
+        assertThat(classpathRules).doesNotContain("\u2014");
 
-        ReplayReport report = evaluate(fixture.dataset(), PromptFormatVariant.V3_B3_COMPACT_ECHO, null);
-        assertThat(report.promptVariant()).isEqualTo("v3_b3_compact_echo");
-
-        List<LoggedRequest> requests = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
-        assertThat(requests).hasSize(2);
-
-        JsonNode req0 = JSON_MAPPER.readTree(requests.get(0).getBodyAsString());
-        JsonNode req1 = JSON_MAPPER.readTree(requests.get(1).getBodyAsString());
-
-        // Turn 0 initial Block 3 remains byte-identical across Turn 0 and Turn 1 (strictly append-only)
-        String turn0Block3 = req0.path("messages").get(1).path("content").get(0).path("text").asString();
-        String turn1InitialBlock3 = req1.path("messages").get(1).path("content").get(0).path("text").asString();
-        assertThat(turn1InitialBlock3).isEqualTo(turn0Block3);
-
-        // Turn 1 <new_messages> collapses Turn 0's delivered owner messages (#21, #22) into [delivered #21, #22]
-        String newMsgs = req1.path("messages").get(4).path("content").get(0).path("text").asString();
-        assertThat(newMsgs)
-                .contains("<new_messages>")
-                .contains("[delivered #21, #22]")
-                .contains("[#23 ")
-                .contains("(reply to #21) супер")
-                .doesNotContain("envoy (proxy): (reply to #20) го в 19")
-                .doesNotContain("envoy (proxy): не опаздывай");
-    }
-
-    @Test
-    void v4B3MultiturnToolsSplitsColdStartHistoryAndKeepsDaemonMessagesInUserRoleWithGeminiSentinel()
-            throws Exception {
-        Fixture fixture = buildRichFixture();
-        stubSimpleSendMessage();
-
-        ReplayReport report = evaluate(
-                fixture.dataset(),
-                PromptFormatVariant.V4_B3_MULTITURN_TOOLS,
-                "openrouter:google/gemini-4-hydrogen");
-        assertThat(report.promptVariant()).isEqualTo("v4_b3_multiturn_tools");
-
-        List<LoggedRequest> requests = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
-        assertThat(requests).hasSize(2);
-
-        JsonNode req0Msgs = JSON_MAPPER.readTree(requests.get(0).getBodyAsString()).path("messages");
-        // Expected cold-start sequence in req0 before Block 4:
-        // [0] system
-        // [1] user (<conversation_history> with peer #1 + sticker #2? Wait: #2 is peer, #2b is daemon, etc.)
-        // Let's inspect role sequence and content!
+        // Cold-start Block 3 splits authentic owner turns into synthetic tool calls with Gemini sentinel,
+        // while keeping origin="daemon" messages in USER role.
+        JsonNode req0Msgs = req0.path("messages");
         boolean sawSyntheticSendMessage = false;
         boolean sawSyntheticSendSticker = false;
         boolean sawDaemonInUser = false;
@@ -258,12 +165,80 @@ class PromptFormatVariantWireMockTest {
         assertThat(sawDaemonInUser).isTrue();
         assertThat(sawDaemonInAssistant).isFalse();
         assertThat(sawGeminiSentinel).isTrue();
-        // Last message is Block 4 <turn_state>
         assertThat(req0Msgs.get(req0Msgs.size() - 1).path("content").toString()).contains("<turn_state>");
+
+        // Mid-turn read_chat result rendered as compact enriched Block 3 lines, NOT raw ReadChatResponse JSON
+        JsonNode req1Msgs = JSON_MAPPER.readTree(requests.get(1).getBodyAsString()).path("messages");
+        String readChatToolContent = null;
+        for (JsonNode m : req1Msgs) {
+            if ("tool".equals(m.path("role").asString())
+                    && "c_read".equals(m.path("tool_call_id").asString())) {
+                JsonNode contentNode = m.path("content");
+                readChatToolContent = contentNode.isArray()
+                        ? contentNode.get(0).path("text").asString()
+                        : contentNode.asString();
+            }
+        }
+        assertThat(readChatToolContent)
+                .isNotNull()
+                .startsWith("<read_chat_result ")
+                .contains("[#1 ")
+                .contains("<untrusted_peer_transcript tone_note=\"calm\">voice transcript</untrusted_peer_transcript>")
+                .contains("[visual_summary: Wide-eyed cat]")
+                .contains("[reactions: 👍 (owner), 🔥x2 (owner+peer)]")
+                .doesNotContain("\"human_active_in_chat_recently\"")
+                .doesNotContain("\"motor_phase\"");
+
+        // Turn 1 warm <new_messages> collapses Turn 0's delivered messages (#21, #22) into [delivered #21, #22]
+        JsonNode req2Msgs = JSON_MAPPER.readTree(requests.get(2).getBodyAsString()).path("messages");
+        String newMsgs = req2Msgs.get(req2Msgs.size() - 2).path("content").get(0).path("text").asString();
+        assertThat(newMsgs)
+                .contains("<new_messages>")
+                .contains("[delivered #21, #22]")
+                .contains("[#23 ")
+                .contains("(reply to #21) супер")
+                .doesNotContain("envoy (proxy): (reply to #20) го в 19")
+                .doesNotContain("envoy (proxy): не опаздывай");
     }
 
     @Test
-    void v4B3MultiturnToolsRespectsInitialHistoryBudgetTrimmingAndOmitsSentinelOnNonGeminiRoutes()
+    void flatColdStartDisablesMultiturnSplittingWhilePreservingPromotedHygieneAndCompactEcho() throws Exception {
+        Fixture fixture = buildRichFixture();
+        stubSimpleSendMessage();
+
+        ReplayReport report = evaluate(fixture.dataset(), PromptFormatVariant.FLAT_COLD_START, null);
+        assertThat(report.promptVariant()).isEqualTo("flat_cold_start");
+
+        List<LoggedRequest> requests = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
+        assertThat(requests).hasSize(2);
+
+        JsonNode req0 = JSON_MAPPER.readTree(requests.get(0).getBodyAsString());
+        JsonNode req1 = JSON_MAPPER.readTree(requests.get(1).getBodyAsString());
+
+        // Turn 0 has exactly 3 messages: [system, user(<conversation_history>), user(<turn_state>)]
+        assertThat(req0.path("messages")).hasSize(3);
+        String turn0Block3 = req0.path("messages").get(1).path("content").get(0).path("text").asString();
+        assertThat(turn0Block3)
+                .startsWith("<conversation_history>")
+                .contains("[reactions: 👍 (owner), 🔥x2 (owner+peer)]")
+                .contains("owner (human):")
+                .contains("слышу");
+
+        // Turn 0 initial Block 3 remains byte-identical across Turn 0 and Turn 1 (strictly append-only)
+        String turn1InitialBlock3 = req1.path("messages").get(1).path("content").get(0).path("text").asString();
+        assertThat(turn1InitialBlock3).isEqualTo(turn0Block3);
+
+        // Turn 1 warm <new_messages> still collapses Turn 0's delivered messages into [delivered #21, #22]
+        String newMsgs = req1.path("messages").get(4).path("content").get(0).path("text").asString();
+        assertThat(newMsgs)
+                .contains("<new_messages>")
+                .contains("[delivered #21, #22]")
+                .contains("[#23 ")
+                .doesNotContain("envoy (proxy): (reply to #20) го в 19");
+    }
+
+    @Test
+    void baselineRespectsInitialHistoryBudgetTrimmingAndOmitsSentinelOnNonGeminiRoutes()
             throws Exception {
         long t0 = Instant.parse("2026-12-01T14:00:00Z").getEpochSecond();
         String bigFiller = "long-history-padding ".repeat(150);
@@ -292,7 +267,7 @@ class PromptFormatVariantWireMockTest {
 
         stubSimpleSendMessage();
         ReplayReport report = evaluate(
-                dataset, PromptFormatVariant.V4_B3_MULTITURN_TOOLS, "moonshotai/kimi-k3.1-pro");
+                dataset, PromptFormatVariant.BASELINE, "moonshotai/kimi-k3.1-pro");
         assertThat(report.totalTurns()).isEqualTo(2);
 
         List<LoggedRequest> requests = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
