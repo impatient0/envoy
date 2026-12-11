@@ -52,7 +52,9 @@ import {
   formatLiveState,
   formatTurnPhase,
   formatUnixTime,
+  resolveActionBadgeTone,
   resolveClampCause,
+  resolveExecutedActions,
 } from '../live/liveFormatters';
 
 const POLL_INTERVAL_MS = 3000;
@@ -1807,20 +1809,12 @@ export function LiveMonitorTab({
                     return (
                       <div key={entry.key} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <Badge
-                              tone={
-                                d.terminal_action === 'sent'
-                                  ? 'ok'
-                                  : d.terminal_action === 'shadow_draft'
-                                    ? 'override'
-                                    : d.terminal_action === 'escalated'
-                                      ? 'warn'
-                                      : 'neutral'
-                              }
-                            >
-                              {d.terminal_action}
-                            </Badge>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {resolveExecutedActions(d).map((action, idx) => (
+                              <Badge key={`${action}-${idx}`} tone={resolveActionBadgeTone(action)}>
+                                {action}
+                              </Badge>
+                            ))}
                             <span className="text-[11px] font-mono text-[var(--ink-muted)]">
                               {d.latency_ms}ms · {d.tool_rounds}r
                             </span>

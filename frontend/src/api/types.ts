@@ -234,6 +234,7 @@ export interface LastPromptSnapshot {
   tool_names: string[];
   tool_rounds: number;
   terminal_action: string;
+  executed_actions?: string[] | null;
   usage: PromptUsageSummary;
   block1: PromptTextBlock;
   block2: PromptTextBlock;
@@ -582,6 +583,7 @@ export interface TurnDecisionSummary {
   model?: string | null;
   cache_ttl?: string | null;
   terminal_action: string;
+  executed_actions?: string[] | null;
   input_tokens: number;
   output_tokens: number;
   cache_creation_input_tokens: number;

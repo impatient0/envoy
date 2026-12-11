@@ -143,3 +143,31 @@ export function formatCacheHitPct(
   if (total <= 0) return '0%';
   return `${Math.round((cacheRead / total) * 100)}%`;
 }
+
+const OK_TERMINAL_ACTIONS = new Set([
+  'send_message',
+  'send_sticker',
+  'send_reaction',
+  'edit_message',
+  'delete_message',
+  'mark_as_read',
+  'write_batch',
+  'sent',
+]);
+
+// ADR 0016 §4: Map ordered executed_actions / terminal_action names to consistent Dashboard badge tones.
+export function resolveActionBadgeTone(action: string): BadgeTone {
+  if (OK_TERMINAL_ACTIONS.has(action)) return 'ok';
+  if (action === 'save_shadow_draft' || action === 'shadow_draft') return 'override';
+  if (action === 'escalate_to_owner' || action === 'escalated') return 'warn';
+  return 'neutral';
+}
+
+export function resolveExecutedActions(item: {
+  terminal_action: string;
+  executed_actions?: string[] | null;
+}): string[] {
+  return item.executed_actions && item.executed_actions.length > 0
+    ? item.executed_actions
+    : [item.terminal_action];
+}
