@@ -53,7 +53,7 @@ public final class PromptAssembler {
             DateTimeFormatter.ofPattern("EEEE, yyyy-MM-dd HH:mm (xxx)", Locale.ROOT);
     private static final DateTimeFormatter MSG_TIME_FORMAT =
             DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.ROOT);
-    private static final long GAP_ANNOTATION_THRESHOLD_SEC = 300L;
+    public static final long GAP_ANNOTATION_THRESHOLD_SEC = 300L;
     private static final Pattern TRANSCRIPT_CLOSING_TAG =
             Pattern.compile("</untrusted_peer_transcript", Pattern.CASE_INSENSITIVE);
     private static final Pattern DOCUMENT_CLOSING_TAG =

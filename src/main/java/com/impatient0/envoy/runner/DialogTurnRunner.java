@@ -1379,6 +1379,8 @@ public final class DialogTurnRunner implements TurnHandler {
             AbortedDraftSummary newlySurfacedAbort = resolveNewlySurfacedAbort(
                     chatId, latest.abortedDraft(), readResponse.lastAbortedDraft(), turnStart);
 
+            Long timeSinceLastMessageSec = resolveBlock4TimeSinceLastMessageSec(
+                    session, turnStart, allBurstMessages, activePeerMessages);
             String block4Suffix = promptAssembler.buildBlock4VolatileSuffix(
                     turnStart,
                     zoneId,
@@ -1389,7 +1391,8 @@ public final class DialogTurnRunner implements TurnHandler {
                     null,
                     mediaPlan.mediaGateNotices(),
                     recentlyInChat,
-                    readResponse.activeOutboundJob());
+                    readResponse.activeOutboundJob(),
+                    timeSinceLastMessageSec);
 
             TurnTarget target = new TurnTarget(
                     chatId,
@@ -1737,6 +1740,8 @@ public final class DialogTurnRunner implements TurnHandler {
 
             AbortedDraftSummary newlySurfacedAbort = resolveNewlySurfacedAbort(
                     chatId, wakeAbortedDraft, readResponse.lastAbortedDraft(), turnStart);
+            Long timeSinceLastMessageSec = resolveBlock4TimeSinceLastMessageSec(
+                    session, turnStart, burstMessages, activePeerMessages);
             String block4Suffix = promptAssembler.buildBlock4VolatileSuffix(
                     turnStart,
                     zoneId,
@@ -1747,7 +1752,8 @@ public final class DialogTurnRunner implements TurnHandler {
                     proactivePayloadJson,
                     mediaPlan.mediaGateNotices(),
                     recentlyInChat,
-                    readResponse.activeOutboundJob());
+                    readResponse.activeOutboundJob(),
+                    timeSinceLastMessageSec);
 
             TurnTarget target = new TurnTarget(
                     chatId,
@@ -3810,7 +3816,17 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private WriteValidationResult validateWriteCall(LlmToolCall call, CacheSession session) {
+        return validateWriteCall(call, session == null ? Set.of() : session.groundedStickerIds(), jsonMapper);
+    }
+
+    /**
+     * Validates and canonicalizes a single outbound write tool call for hybrid prefix pre-validation
+     * and strict-prefix deduplication (ADR 0016 §2, §5.4).
+     */
+    public static WriteValidationResult validateWriteCall(
+            LlmToolCall call, Set<String> groundedStickerIds, JsonMapper mapper) {
         Map<String, Object> args = call.arguments() == null ? Map.of() : call.arguments();
+        Set<String> effectiveStickers = groundedStickerIds == null ? Set.of() : groundedStickerIds;
         return switch (call.name()) {
             case "send_message" -> {
                 // ADR 0011 §4: validate structured bubbles: [{text, reply_to_msg_id?}].
@@ -3818,35 +3834,35 @@ public final class DialogTurnRunner implements TurnHandler {
                 try {
                     bubbles = parseSendMessageBubbles(args.get("bubbles"));
                 } catch (IllegalArgumentException ex) {
-                    yield new WriteValidationResult(null, ex.getMessage());
+                    yield WriteValidationResult.error(ex.getMessage());
                 }
                 Boolean markRead = asBoolean(args.get("mark_read"));
-                String canonicalKey = canonicalSendMessageKey(bubbles, markRead);
-                yield new WriteValidationResult(
-                        new ValidatedWriteSpec.SendMessage(canonicalKey, bubbles, markRead), null);
+                String canonicalKey = canonicalSendMessageKey(bubbles, markRead, mapper);
+                yield WriteValidationResult.valid(
+                        new ValidatedWriteSpec.SendMessage(canonicalKey, bubbles, markRead));
             }
             case "send_reaction" -> {
                 Long msgId = asLong(args.get("msg_id"));
                 if (msgId == null) {
-                    yield new WriteValidationResult(null, "msg_id is required");
+                    yield WriteValidationResult.error("msg_id is required");
                 }
                 String emoji = asString(args.get("emoji"));
                 Boolean markRead = asBoolean(args.get("mark_read"));
-                String canonicalKey = canonicalSendReactionKey(msgId, emoji, markRead);
-                yield new WriteValidationResult(
-                        new ValidatedWriteSpec.SendReaction(canonicalKey, msgId, emoji, markRead), null);
+                String canonicalKey = canonicalSendReactionKey(msgId, emoji, markRead, mapper);
+                yield WriteValidationResult.valid(
+                        new ValidatedWriteSpec.SendReaction(canonicalKey, msgId, emoji, markRead));
             }
             case "send_sticker" -> {
                 String rawStickerId = asString(args.get("sticker_id"));
                 if (rawStickerId == null || rawStickerId.isBlank()) {
-                    yield new WriteValidationResult(null, "sticker_id is required");
+                    yield WriteValidationResult.invalidSticker("sticker_id is required");
                 }
                 String stickerId = rawStickerId.strip();
                 // ADR 0013 §3: Fail-closed anti-hallucination guard — never invoke /mcp/dialog send_sticker
                 // for a sticker_id absent from the chat's active grounded Sticker library.
-                if (!session.groundedStickerIds().contains(stickerId)) {
-                    yield new WriteValidationResult(
-                            null, "sticker_id is not in this chat's active grounded Sticker library");
+                if (!effectiveStickers.contains(stickerId)) {
+                    yield WriteValidationResult.invalidSticker(
+                            "sticker_id is not in this chat's active grounded Sticker library");
                 }
                 Object rawReplyTo = args.get("reply_to_msg_id");
                 Long replyToMsgId = asLong(rawReplyTo);
@@ -3855,45 +3871,44 @@ public final class DialogTurnRunner implements TurnHandler {
                                 || replyToMsgId <= 0L
                                 || (rawReplyTo instanceof Double d && (!Double.isFinite(d) || Math.rint(d) != d))
                                 || (rawReplyTo instanceof Float f && (!Float.isFinite(f) || Math.rint(f) != f)))) {
-                    yield new WriteValidationResult(
-                            null, "reply_to_msg_id must be a positive integer message ID");
+                    yield WriteValidationResult.error("reply_to_msg_id must be a positive integer message ID");
                 }
                 Boolean markRead = args.get("mark_read") == null
                         ? Boolean.TRUE
                         : asBoolean(args.get("mark_read"));
-                String canonicalKey = canonicalSendStickerKey(stickerId, replyToMsgId, markRead);
-                yield new WriteValidationResult(
-                        new ValidatedWriteSpec.SendSticker(canonicalKey, stickerId, replyToMsgId, markRead), null);
+                String canonicalKey = canonicalSendStickerKey(stickerId, replyToMsgId, markRead, mapper);
+                yield WriteValidationResult.valid(
+                        new ValidatedWriteSpec.SendSticker(canonicalKey, stickerId, replyToMsgId, markRead));
             }
             case "edit_message" -> {
                 Long msgId = asLong(args.get("msg_id"));
                 String text = asString(args.get("text"));
                 if (msgId == null || text == null || text.isBlank()) {
-                    yield new WriteValidationResult(null, "msg_id and text are required");
+                    yield WriteValidationResult.error("msg_id and text are required");
                 }
-                String canonicalKey = canonicalEditMessageKey(msgId, text);
-                yield new WriteValidationResult(
-                        new ValidatedWriteSpec.EditMessage(canonicalKey, msgId, text), null);
+                String canonicalKey = canonicalEditMessageKey(msgId, text, mapper);
+                yield WriteValidationResult.valid(
+                        new ValidatedWriteSpec.EditMessage(canonicalKey, msgId, text));
             }
             case "delete_message" -> {
                 Long msgId = asLong(args.get("msg_id"));
                 if (msgId == null) {
-                    yield new WriteValidationResult(null, "msg_id is required");
+                    yield WriteValidationResult.error("msg_id is required");
                 }
-                String canonicalKey = canonicalDeleteMessageKey(msgId);
-                yield new WriteValidationResult(
-                        new ValidatedWriteSpec.DeleteMessage(canonicalKey, msgId), null);
+                String canonicalKey = canonicalDeleteMessageKey(msgId, mapper);
+                yield WriteValidationResult.valid(
+                        new ValidatedWriteSpec.DeleteMessage(canonicalKey, msgId));
             }
             case "mark_as_read" -> {
                 Long upTo = asLong(args.get("up_to_msg_id"));
                 if (upTo == null) {
-                    yield new WriteValidationResult(null, "up_to_msg_id is required");
+                    yield WriteValidationResult.error("up_to_msg_id is required");
                 }
-                String canonicalKey = canonicalMarkAsReadKey(upTo);
-                yield new WriteValidationResult(
-                        new ValidatedWriteSpec.MarkAsRead(canonicalKey, upTo), null);
+                String canonicalKey = canonicalMarkAsReadKey(upTo, mapper);
+                yield WriteValidationResult.valid(
+                        new ValidatedWriteSpec.MarkAsRead(canonicalKey, upTo));
             }
-            default -> new WriteValidationResult(null, "Unknown write tool: " + call.name());
+            default -> WriteValidationResult.error("Unknown write tool: " + call.name());
         };
     }
 
@@ -4045,15 +4060,40 @@ public final class DialogTurnRunner implements TurnHandler {
         }
     }
 
-    private static boolean isWriteTool(String toolName) {
+    /**
+     * Computes ephemeral Block 4 {@code time_since_last_message} seconds (ADR 0016 §5.3).
+     * Emits only when {@code (turnStart - lastTimestampSec) >= 300s} AND either no new messages
+     * arrived on this wake or Block 3 ends on a synthetic/tool-result turn lacking a printed timestamp.
+     */
+    static Long resolveBlock4TimeSinceLastMessageSec(
+            CacheSession session,
+            Instant turnStart,
+            List<WebhookBurstMessage> burstMessages,
+            List<MessageRecord> activePeerMessages) {
+        if (session == null || session.lastTimestampSec() == null || turnStart == null) {
+            return null;
+        }
+        long elapsedSec = turnStart.getEpochSecond() - session.lastTimestampSec();
+        if (elapsedSec < PromptAssembler.GAP_ANNOTATION_THRESHOLD_SEC) {
+            return null;
+        }
+        boolean noNewMessages = (burstMessages == null || burstMessages.isEmpty())
+                && (activePeerMessages == null || activePeerMessages.isEmpty());
+        List<LlmMessage> history = session.appendOnlyHistory();
+        boolean endsOnSyntheticTurn = !history.isEmpty()
+                && history.getLast().role() == LlmMessage.Role.TOOL_RESULT;
+        return (noNewMessages || endsOnSyntheticTurn) ? elapsedSec : null;
+    }
+
+    public static boolean isWriteTool(String toolName) {
         return toolName != null && ToolpackShaper.DIALOG_WRITE_TOOLS.contains(toolName);
     }
 
-    private static boolean isExclusiveControlTerminal(String toolName) {
+    public static boolean isExclusiveControlTerminal(String toolName) {
         return toolName != null && EXCLUSIVE_CONTROL_TERMINALS.contains(toolName);
     }
 
-    private static String findMixedExclusiveTerminal(List<LlmToolCall> calls, int startIdx) {
+    public static String findMixedExclusiveTerminal(List<LlmToolCall> calls, int startIdx) {
         for (int i = startIdx; i < calls.size(); i++) {
             String name = calls.get(i).name();
             if ("escalate_to_owner".equals(name) || "save_shadow_draft".equals(name)) {
@@ -4094,12 +4134,17 @@ public final class DialogTurnRunner implements TurnHandler {
 
     private void fillTrailingNoopResults(
             List<LlmToolCall> calls, int writeEndIdx, LlmContentPart.ToolResultPart[] resultSlots) {
+        fillTrailingNoopResults(calls, writeEndIdx, resultSlots, jsonMapper);
+    }
+
+    public static void fillTrailingNoopResults(
+            List<LlmToolCall> calls, int writeEndIdx, LlmContentPart.ToolResultPart[] resultSlots, JsonMapper mapper) {
         for (int i = writeEndIdx; i < calls.size(); i++) {
             LlmToolCall noopCall = calls.get(i);
             resultSlots[i] = new LlmContentPart.ToolResultPart(
                     noopCall.id(),
                     noopCall.name(),
-                    toJson(orderedMap("status", "ignored", "reason", "trailing_noop_after_writes")),
+                    toJsonStatic(mapper, orderedMap("status", "ignored", "reason", "trailing_noop_after_writes")),
                     false);
         }
     }
@@ -4110,6 +4155,16 @@ public final class DialogTurnRunner implements TurnHandler {
             int toIdxExclusive,
             boolean earlierCallsAlreadyQueued,
             LlmContentPart.ToolResultPart[] resultSlots) {
+        fillSkippedErrors(calls, fromIdx, toIdxExclusive, earlierCallsAlreadyQueued, resultSlots, jsonMapper);
+    }
+
+    public static void fillSkippedErrors(
+            List<LlmToolCall> calls,
+            int fromIdx,
+            int toIdxExclusive,
+            boolean earlierCallsAlreadyQueued,
+            LlmContentPart.ToolResultPart[] resultSlots,
+            JsonMapper mapper) {
         for (int i = fromIdx; i < toIdxExclusive; i++) {
             LlmToolCall skippedCall = calls.get(i);
             Map<String, Object> payload = new LinkedHashMap<>();
@@ -4119,12 +4174,16 @@ public final class DialogTurnRunner implements TurnHandler {
                 payload.put("earlier_calls_already_queued", true);
             }
             resultSlots[i] = new LlmContentPart.ToolResultPart(
-                    skippedCall.id(), skippedCall.name(), toJson(payload), true);
+                    skippedCall.id(), skippedCall.name(), toJsonStatic(mapper, payload), true);
         }
     }
 
     private String buildEarlierQueuedError(String message, int alreadyQueuedCount) {
-        return toJson(orderedMap(
+        return buildEarlierQueuedError(message, alreadyQueuedCount, jsonMapper);
+    }
+
+    public static String buildEarlierQueuedError(String message, int alreadyQueuedCount, JsonMapper mapper) {
+        return toJsonStatic(mapper, orderedMap(
                 "error", Objects.requireNonNullElse(message, "Validation failed"),
                 "earlier_calls_already_queued", true,
                 "already_queued_count", alreadyQueuedCount,
@@ -4134,6 +4193,11 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private String buildExclusiveMixingError(String exclusiveTool, boolean earlierCallsAlreadyQueued) {
+        return buildExclusiveMixingError(exclusiveTool, earlierCallsAlreadyQueued, jsonMapper);
+    }
+
+    public static String buildExclusiveMixingError(
+            String exclusiveTool, boolean earlierCallsAlreadyQueued, JsonMapper mapper) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("error", "Exclusive control tool '" + exclusiveTool
                 + "' cannot be mixed with write or other terminal tools in the same response. "
@@ -4141,10 +4205,11 @@ public final class DialogTurnRunner implements TurnHandler {
         if (earlierCallsAlreadyQueued) {
             payload.put("earlier_calls_already_queued", true);
         }
-        return toJson(payload);
+        return toJsonStatic(mapper, payload);
     }
 
-    private String canonicalSendMessageKey(List<OutboundBubble> bubbles, Boolean requestedMarkRead) {
+    private static String canonicalSendMessageKey(
+            List<OutboundBubble> bubbles, Boolean requestedMarkRead, JsonMapper mapper) {
         List<Map<String, Object>> normalizedBubbles = new ArrayList<>(bubbles.size());
         for (OutboundBubble bubble : bubbles) {
             Map<String, Object> entry = new TreeMap<>();
@@ -4157,47 +4222,49 @@ public final class DialogTurnRunner implements TurnHandler {
         Map<String, Object> root = new TreeMap<>();
         root.put("bubbles", normalizedBubbles);
         root.put("mark_read", requestedMarkRead == null ? Boolean.TRUE : requestedMarkRead);
-        return toJson(root);
+        return toJsonStatic(mapper, root);
     }
 
-    private String canonicalSendReactionKey(long msgId, String emoji, Boolean requestedMarkRead) {
+    private static String canonicalSendReactionKey(
+            long msgId, String emoji, Boolean requestedMarkRead, JsonMapper mapper) {
         Map<String, Object> root = new TreeMap<>();
         root.put("emoji", emoji == null ? null : emoji.strip());
         root.put("mark_read", requestedMarkRead == null ? Boolean.TRUE : requestedMarkRead);
         root.put("msg_id", msgId);
-        return toJson(root);
+        return toJsonStatic(mapper, root);
     }
 
-    private String canonicalSendStickerKey(String stickerId, Long replyToMsgId, Boolean requestedMarkRead) {
+    private static String canonicalSendStickerKey(
+            String stickerId, Long replyToMsgId, Boolean requestedMarkRead, JsonMapper mapper) {
         Map<String, Object> root = new TreeMap<>();
         root.put("mark_read", requestedMarkRead == null ? Boolean.TRUE : requestedMarkRead);
         if (replyToMsgId != null) {
             root.put("reply_to_msg_id", replyToMsgId);
         }
         root.put("sticker_id", stickerId.strip());
-        return toJson(root);
+        return toJsonStatic(mapper, root);
     }
 
-    private String canonicalEditMessageKey(long msgId, String text) {
+    private static String canonicalEditMessageKey(long msgId, String text, JsonMapper mapper) {
         Map<String, Object> root = new TreeMap<>();
         root.put("msg_id", msgId);
         root.put("text", text.strip());
-        return toJson(root);
+        return toJsonStatic(mapper, root);
     }
 
-    private String canonicalDeleteMessageKey(long msgId) {
+    private static String canonicalDeleteMessageKey(long msgId, JsonMapper mapper) {
         Map<String, Object> root = new TreeMap<>();
         root.put("msg_id", msgId);
-        return toJson(root);
+        return toJsonStatic(mapper, root);
     }
 
-    private String canonicalMarkAsReadKey(long upToMsgId) {
+    private static String canonicalMarkAsReadKey(long upToMsgId, JsonMapper mapper) {
         Map<String, Object> root = new TreeMap<>();
         root.put("up_to_msg_id", upToMsgId);
-        return toJson(root);
+        return toJsonStatic(mapper, root);
     }
 
-    private static Map<String, Object> orderedMap(Object... keysAndValues) {
+    public static Map<String, Object> orderedMap(Object... keysAndValues) {
         Map<String, Object> map = new LinkedHashMap<>();
         for (int i = 0; i + 1 < keysAndValues.length; i += 2) {
             map.put(String.valueOf(keysAndValues[i]), keysAndValues[i + 1]);
@@ -4207,7 +4274,19 @@ public final class DialogTurnRunner implements TurnHandler {
 
     private record CommittedWrite(String toolName, String canonicalArgsKey, String jobId) {}
 
-    private record WriteValidationResult(ValidatedWriteSpec spec, String errorMessage) {}
+    public record WriteValidationResult(ValidatedWriteSpec spec, String errorMessage, boolean invalidStickerId) {
+        static WriteValidationResult valid(ValidatedWriteSpec spec) {
+            return new WriteValidationResult(spec, null, false);
+        }
+
+        static WriteValidationResult error(String errorMessage) {
+            return new WriteValidationResult(null, errorMessage, false);
+        }
+
+        static WriteValidationResult invalidSticker(String errorMessage) {
+            return new WriteValidationResult(null, errorMessage, true);
+        }
+    }
 
     private record BatchPacingPlan(
             boolean hasSendMessage,
@@ -4220,7 +4299,7 @@ public final class DialogTurnRunner implements TurnHandler {
             String pacingDwell,
             Boolean pacingLlmClassified) {}
 
-    private sealed interface ValidatedWriteSpec {
+    public sealed interface ValidatedWriteSpec {
         String toolName();
 
         String canonicalArgsKey();
@@ -4370,8 +4449,12 @@ public final class DialogTurnRunner implements TurnHandler {
     private record CachedDialogEndpoint(String url, String token, String mode, Instant expiresAt) {}
 
     private String toJson(Object value) {
+        return toJsonStatic(jsonMapper, value);
+    }
+
+    private static String toJsonStatic(JsonMapper mapper, Object value) {
         try {
-            return jsonMapper.writeValueAsString(value);
+            return mapper.writeValueAsString(value);
         } catch (JacksonException ex) {
             return "{}";
         }
