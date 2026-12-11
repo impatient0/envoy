@@ -13,6 +13,8 @@ import com.github.tomakehurst.wiremock.stubbing.ServeEvent;
 import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
+import com.impatient0.envoy.llm.LlmRequest;
+import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
@@ -51,6 +53,7 @@ import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ReasoningEffort;
+import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
@@ -78,6 +81,10 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.flywaydb.core.Flyway;
@@ -127,10 +134,20 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
     private FocusPacingEngine focusEngine;
     private LlmRouter llmRouter;
     private Clock clock;
+    private volatile CountDownLatch curatorReleaseLatch;
+    private final AtomicReference<CompletableFuture<StyleProfileCuratorService.CurationResult>> lastStyleCurationFuture =
+            new AtomicReference<>();
+    private final AtomicReference<CompletableFuture<StickerEmojiPragmaticsService.PragmaticsCurationResult>>
+            lastPragmaticsCurationFuture = new AtomicReference<>();
+    private final AtomicBoolean sessionPresentWhenPragmaticsTriggered = new AtomicBoolean(false);
 
     @BeforeEach
     void setUp() {
         wireMock.resetAll();
+        curatorReleaseLatch = null;
+        lastStyleCurationFuture.set(null);
+        lastPragmaticsCurationFuture.set(null);
+        sessionPresentWhenPragmaticsTriggered.set(false);
         HikariConfig hc = new HikariConfig();
         hc.setJdbcUrl("jdbc:sqlite:" + tempDir.resolve("sticker-runner-test.db"));
         hc.setDriverClassName("org.sqlite.JDBC");
@@ -185,8 +202,17 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         HttpClient httpClient = HttpClient.newHttpClient();
         llmRouter = new LlmRouter(
                 llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(20)),
+                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(20))) {
+            @Override
+            public LlmResponse complete(LlmRequest request) throws InterruptedException {
+                CountDownLatch gate = curatorReleaseLatch;
+                if (gate != null && "curator-model".equals(request.model())) {
+                    assertThat(gate.await(15, TimeUnit.SECONDS)).isTrue();
+                }
+                return super.complete(request);
+            }
+        };
     }
 
     @AfterEach
@@ -299,7 +325,6 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .withRequestBody(containing("Envoy Sticker, Emoji & Reaction Pragmatics Curator"))
                 .willReturn(aResponse()
-                        .withFixedDelay(80)
                         .withStatus(200)
                         .withHeader("Content-Type", "application/json")
                         .withBody("""
@@ -336,21 +361,30 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         DialogTurnRunner runner = createRunner(roOps, dialogClient);
 
         // Turn 1: cold wake without pragmatics yet -> send_sticker MUST NOT be advertised in tools.
+        curatorReleaseLatch = new CountDownLatch(1);
         dialogClient.nextMessages = List.of(peerTextMsg(chatId, 300L, "yo"));
         IncomingBurstWebhookPayload burst1 = webhook(chatId, 300L, "yo");
         runner.handle(new DialogTurnContext(chatId, burst1, List.of(burst1), () -> false));
 
-        // Wait for async Run 2 (and Run 1) to complete and evict Turn 1's CacheSession.
-        long deadline = System.currentTimeMillis() + 5000;
-        while (System.currentTimeMillis() < deadline) {
-            var pRow = pragmaticsRepo.findByChatId(chatId);
-            if (pRow.isPresent()
-                    && "ready".equals(pRow.get().status())
-                    && sessionStore.peek(chatId).isEmpty()) {
-                break;
-            }
-            Thread.sleep(20);
-        }
+        // Background pragmatics curation must have been triggered strictly after sessionStore.put(session),
+        // and Turn 1 completed without blocking while curator LLM calls remained gated.
+        assertThat(sessionPresentWhenPragmaticsTriggered.get()).isTrue();
+        assertThat(sessionStore.peek(chatId)).isPresent();
+        CompletableFuture<StyleProfileCuratorService.CurationResult> styleFuture = lastStyleCurationFuture.get();
+        CompletableFuture<StickerEmojiPragmaticsService.PragmaticsCurationResult> pragmaticsFuture =
+                lastPragmaticsCurationFuture.get();
+        assertThat(styleFuture).isNotNull();
+        assertThat(pragmaticsFuture).isNotNull();
+
+        // Release gated curator LLM calls and deterministically await both Run 1 & Run 2 completion + eviction.
+        curatorReleaseLatch.countDown();
+        assertThat(styleFuture.get(15, TimeUnit.SECONDS).outcome())
+                .isEqualTo(StyleProfileCuratorService.CurationOutcome.READY);
+        StickerEmojiPragmaticsService.PragmaticsCurationResult pragmaticsResult =
+                pragmaticsFuture.get(15, TimeUnit.SECONDS);
+        assertThat(pragmaticsResult.outcome())
+                .isEqualTo(StyleProfileCuratorService.CurationOutcome.READY);
+        assertThat(sessionStore.peek(chatId)).isEmpty();
         assertThat(roPragmaticsCalls.get()).isEqualTo(1);
         assertThat(pragmaticsRepo.findByChatId(chatId))
                 .isPresent()
@@ -659,7 +693,16 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                 catalogProvider,
                 sessionStore,
                 JSON_MAPPER,
-                clock);
+                clock) {
+            @Override
+            public Optional<CompletableFuture<CurationResult>> maybeTriggerBackgroundCurationOnColdWake(
+                    long id, ResolvedPolicy policy, StyleProfile initialProfileOrNull) {
+                Optional<CompletableFuture<CurationResult>> triggered =
+                        super.maybeTriggerBackgroundCurationOnColdWake(id, policy, initialProfileOrNull);
+                triggered.ifPresent(lastStyleCurationFuture::set);
+                return triggered;
+            }
+        };
         StickerEmojiPragmaticsService pragmaticsService = new StickerEmojiPragmaticsService(
                 visualRepo,
                 pragmaticsRepo,
@@ -677,7 +720,17 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                 catalogProvider,
                 sessionStore,
                 JSON_MAPPER,
-                clock);
+                clock) {
+            @Override
+            public Optional<CompletableFuture<PragmaticsCurationResult>> maybeTriggerBackgroundCurationOnColdWake(
+                    long id, ResolvedPolicy policy) {
+                sessionPresentWhenPragmaticsTriggered.set(sessionStore.peek(id).isPresent());
+                Optional<CompletableFuture<PragmaticsCurationResult>> triggered =
+                        super.maybeTriggerBackgroundCurationOnColdWake(id, policy);
+                triggered.ifPresent(lastPragmaticsCurationFuture::set);
+                return triggered;
+            }
+        };
         return new DialogTurnRunner(
                 policyResolver,
                 new ToolpackShaper(catalog),
