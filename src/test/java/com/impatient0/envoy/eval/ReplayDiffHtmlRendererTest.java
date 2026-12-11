@@ -225,6 +225,44 @@ class ReplayDiffHtmlRendererTest {
                 .isEqualTo("ага");
     }
 
+    @Test
+    void rendersMultiActionWriteBatchTurnsWithOrderedBadgesAndAllModalities() throws Exception {
+        WindowSummary win = window(101L, "Alice", 0);
+        TurnResult batchTurn = new TurnResult(
+                101L, 0, 0,
+                List.of(new PeerMessageSummary(1L, 1_764_310_000L, "dinner at 7?", null)),
+                List.of("yes"), List.of(new BubbleSummary("yes", 1L)), 1L, "stk_cat_1",
+                "write_batch",
+                List.of("on my way!"),
+                List.of(new BubbleSummary("on my way!", 1L)),
+                1L, "🔥", "stk_cat_1",
+                List.of("send_reaction", "send_message", "send_sticker"),
+                List.of("🔥"),
+                List.of("stk_cat_1"),
+                0, 1, 150, 25, 0, 0, 80, 0.001, null, 200L, 140);
+
+        ReplayReport batchReport = report("batch_arm", win, List.of(batchTurn));
+        Path outDir = tempDir.resolve("html-batch");
+        ReplayDiffHtmlRenderer.renderDirectory(outDir, List.of(batchReport), List.of("batch_arm"), JSON_MAPPER);
+
+        String win0Html = Files.readString(outDir.resolve("window-0.html"), StandardCharsets.UTF_8);
+        assertThat(win0Html)
+                .contains("renderActionBadges")
+                .contains("mt.reactions")
+                .contains("mt.sticker_ids");
+
+        JsonNode win0Data = extractEmbeddedDataJson(win0Html);
+        JsonNode turnData = win0Data.path("arms").get(0).path("turns").get(0);
+        assertThat(turnData.path("action").asString()).isEqualTo("write_batch");
+        assertThat(turnData.path("executed_actions")).hasSize(3);
+        assertThat(turnData.path("executed_actions").get(0).asString()).isEqualTo("send_reaction");
+        assertThat(turnData.path("executed_actions").get(1).asString()).isEqualTo("send_message");
+        assertThat(turnData.path("executed_actions").get(2).asString()).isEqualTo("send_sticker");
+        assertThat(turnData.path("reactions").get(0).asString()).isEqualTo("🔥");
+        assertThat(turnData.path("sticker_ids").get(0).asString()).isEqualTo("stk_cat_1");
+        assertThat(turnData.path("bubbles").get(0).path("text").asString()).isEqualTo("on my way!");
+    }
+
     private static JsonNode extractEmbeddedDataJson(String html) throws Exception {
         String marker = "const DATA = ";
         int start = html.indexOf(marker);

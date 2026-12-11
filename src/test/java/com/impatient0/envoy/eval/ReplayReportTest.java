@@ -349,6 +349,105 @@ class ReplayReportTest {
         assertThat(deserialized.promptVariant()).isEqualTo("baseline");
     }
 
+    @Test
+    void formatsWriteBatchTurnsInMarkdownAndPreservesLegacyTurnDeserialization() throws Exception {
+        WindowSummary win = window(101L, "Alice", 0, true, ReplayReport.STYLE_SOURCE_CURATED);
+        TurnResult batchTurn = new TurnResult(
+                101L,
+                0,
+                0,
+                List.of(new PeerMessageSummary(1L, 1_764_310_000L, "dinner?", null)),
+                List.of("yes!"),
+                List.of(new BubbleSummary("yes!", 1L)),
+                1L,
+                "stk_cat",
+                "write_batch",
+                List.of("be there at 7"),
+                List.of(new BubbleSummary("be there at 7", 1L)),
+                1L,
+                "🔥",
+                "stk_cat",
+                List.of("send_reaction", "send_message", "send_sticker"),
+                List.of("🔥"),
+                List.of("stk_cat"),
+                0,
+                1,
+                100,
+                25,
+                0,
+                0,
+                50,
+                0.001,
+                null,
+                180L,
+                95);
+
+        ReplayReport report = new ReplayReport(
+                "messages.db",
+                "envoy.db",
+                null,
+                "config/policies.yaml",
+                "+03:00",
+                42L,
+                false,
+                null,
+                null,
+                60,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                TokenSummary.fromTurns(List.of(batchTurn)),
+                LatencyQuantiles.fromTurns(List.of(batchTurn), false),
+                StyleTellAnalyzer.analyze(List.of(batchTurn)),
+                List.of(win),
+                List.of(batchTurn));
+
+        String md = report.formatMarkdown();
+        assertThat(md)
+                .contains("**Envoy (`write_batch`: `send_reaction`, `send_message`, `send_sticker`):**")
+                .contains("`[reaction: 🔥]`")
+                .contains("\"be there at 7\" `(reply_to=#1)`")
+                .contains("`[sticker: stk_cat]`")
+                .contains("| Reply turns | 1 | 1 |")
+                .contains("| `send_reaction` count | 1 | 0 |")
+                .contains("| `send_sticker` count | 1 | 1 |");
+
+        JsonNode json = JSON_MAPPER.readTree(report.formatJson(JSON_MAPPER));
+        assertThat(json.path("turns").get(0).path("envoy_executed_actions"))
+                .hasSize(3);
+        assertThat(json.path("turns").get(0).path("envoy_reactions").get(0).asString()).isEqualTo("🔥");
+        assertThat(json.path("turns").get(0).path("envoy_sticker_ids").get(0).asString()).isEqualTo("stk_cat");
+
+        TurnResult legacyReactionTurn = JSON_MAPPER.readValue(
+                """
+                {
+                  "chat_id": 201,
+                  "window_index": 0,
+                  "turn_index": 0,
+                  "peer_burst": [{"msg_id": 1, "timestamp": 1764310000, "text": "ok", "media_type": null}],
+                  "historical_owner_bubbles": ["sure"],
+                  "envoy_terminal_action": "send_reaction",
+                  "envoy_bubbles": [],
+                  "envoy_reaction_emoji": "👍",
+                  "tool_rounds": 1,
+                  "input_tokens": 100,
+                  "output_tokens": 10,
+                  "reasoning_tokens": 0,
+                  "cache_creation_input_tokens": 0,
+                  "cache_read_input_tokens": 0,
+                  "latency_ms": 50,
+                  "estimated_prompt_tokens": 90
+                }
+                """,
+                TurnResult.class);
+        assertThat(legacyReactionTurn.envoyExecutedActions()).containsExactly("send_reaction");
+        assertThat(legacyReactionTurn.envoyReactions()).containsExactly("👍");
+        assertThat(legacyReactionTurn.envoyStickerIds()).isEmpty();
+    }
+
     private static WindowSummary window(
             long chatId, String displayName, int index, boolean usedFrozen, String source) {
         return new WindowSummary(

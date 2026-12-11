@@ -219,4 +219,57 @@ class StyleTellAnalyzerTest {
         assertThat(baseline.lowercaseRate()).isEqualTo(1.0);
         assertThat(baseline.shortBackchannelRate()).isZero();
     }
+
+    @Test
+    void scoresMultiToolWriteBatchModalitiesIndependentlyWithoutMutualExclusion() {
+        List<TurnResult> turns = List.of(
+                // Turn 0: write_batch combining send_reaction + send_message (2 bubbles, 1 tell) + send_sticker
+                new TurnResult(
+                        101L, 0, 0,
+                        List.of(new PeerMessageSummary(1L, 1000L, "dinner?", null)),
+                        List.of("давай"),
+                        List.of(new BubbleSummary("давай", 1L)),
+                        1L,
+                        "stk_owner_1",
+                        "write_batch",
+                        List.of("погнали — да", "в 19:00"),
+                        List.of(new BubbleSummary("погнали — да", 1L), new BubbleSummary("в 19:00", null)),
+                        1L,
+                        "🔥",
+                        "stk_1",
+                        List.of("send_reaction", "send_message", "send_sticker"),
+                        List.of("🔥"),
+                        List.of("stk_1"),
+                        0,
+                        1, 100, 20, 0, 0, 0, null, null, 180L, 90),
+                // Turn 1: write_batch combining send_reaction x2 + send_sticker x2 (no text bubbles)
+                new TurnResult(
+                        101L, 0, 1,
+                        List.of(new PeerMessageSummary(2L, 1100L, "lol", null)),
+                        List.of("ага"),
+                        List.of(new BubbleSummary("ага", null)),
+                        null,
+                        null,
+                        "write_batch",
+                        List.of(),
+                        List.of(),
+                        2L,
+                        "😂",
+                        "stk_2",
+                        List.of("send_reaction", "send_reaction", "send_sticker", "send_sticker"),
+                        List.of("😂", "🔥"),
+                        List.of("stk_2", "stk_3"),
+                        0,
+                        1, 120, 12, 0, 0, 0, null, null, 140L, 100));
+
+        StyleMetrics envoy = StyleTellAnalyzer.analyze(turns).envoy();
+        assertThat(envoy.totalTurns()).isEqualTo(2);
+        assertThat(envoy.replyTurns()).isEqualTo(1);
+        assertThat(envoy.totalBubbles()).isEqualTo(2);
+        assertThat(envoy.emDashCount()).isEqualTo(1);
+        assertThat(envoy.sendReactionCount()).isEqualTo(3);
+        assertThat(envoy.sendStickerCount()).isEqualTo(3);
+        assertThat(envoy.replyToMsgIdCount()).isEqualTo(2);
+        assertThat(envoy.noopCount()).isZero();
+    }
 }

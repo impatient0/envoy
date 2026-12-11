@@ -40,21 +40,35 @@ public final class StyleTellAnalyzer {
             envoyAcc.totalTurns++;
             envoyAcc.invalidStickerIdCount += Math.max(0, turn.invalidStickerIdCount());
             String action = turn.envoyTerminalAction();
-            if ("noop".equals(action)) {
+            List<String> executedActions = turn.envoyExecutedActions();
+            // ADR 0016 §5.4: score text replies, reactions, and stickers independently per turn
+            // so multi-tool write_batch turns credit every executed modality without mutual exclusion.
+            if ("noop".equals(action) && (executedActions.isEmpty() || executedActions.equals(List.of("noop")))) {
                 envoyAcc.noopCount++;
-            } else if ("send_reaction".equals(action)) {
-                envoyAcc.sendReactionCount++;
-            } else if ("send_sticker".equals(action)) {
-                envoyAcc.sendStickerCount++;
-                if (turn.envoyReplyToMsgId() != null) {
+            } else {
+                int reactionCalls = countActionOccurrences(executedActions, "send_reaction");
+                if (reactionCalls == 0 && executedActions.isEmpty() && "send_reaction".equals(action)) {
+                    reactionCalls = 1;
+                }
+                envoyAcc.sendReactionCount += reactionCalls;
+
+                int stickerCalls = countActionOccurrences(executedActions, "send_sticker");
+                if (stickerCalls == 0 && executedActions.isEmpty() && "send_sticker".equals(action)) {
+                    stickerCalls = 1;
+                }
+                envoyAcc.sendStickerCount += stickerCalls;
+
+                boolean hasSendMessage = executedActions.contains("send_message")
+                        || (executedActions.isEmpty() && "send_message".equals(action));
+                if (hasSendMessage) {
+                    envoyAcc.replyTurns++;
+                    envoyAcc.replyToMsgIdCount += countStructuredReplyTos(
+                            turn.envoyBubblesStructured(), turn.envoyReplyToMsgId());
+                    envoyAcc.recordBubbles(turn.envoyBubbles());
+                    envoyAcc.recordTurnBackchannel(turn.envoyBubbles());
+                } else if (stickerCalls > 0 && turn.envoyReplyToMsgId() != null) {
                     envoyAcc.replyToMsgIdCount++;
                 }
-            } else if ("send_message".equals(action)) {
-                envoyAcc.replyTurns++;
-                envoyAcc.replyToMsgIdCount += countStructuredReplyTos(
-                        turn.envoyBubblesStructured(), turn.envoyReplyToMsgId());
-                envoyAcc.recordBubbles(turn.envoyBubbles());
-                envoyAcc.recordTurnBackchannel(turn.envoyBubbles());
             }
 
             baselineAcc.totalTurns++;
@@ -72,6 +86,19 @@ public final class StyleTellAnalyzer {
         }
 
         return new StyleComparison(envoyAcc.build(), baselineAcc.build());
+    }
+
+    private static int countActionOccurrences(List<String> executedActions, String targetAction) {
+        if (executedActions == null || executedActions.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        for (String act : executedActions) {
+            if (targetAction.equals(act)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private static int countStructuredReplyTos(

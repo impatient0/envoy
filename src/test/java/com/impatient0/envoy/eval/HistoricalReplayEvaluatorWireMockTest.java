@@ -21,6 +21,7 @@ import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
 import com.impatient0.envoy.mcp.MediaMetadata;
+import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.SearchChatHistoryResponse;
@@ -860,6 +861,220 @@ class HistoricalReplayEvaluatorWireMockTest {
                 .doesNotContain("envoy (proxy): (reply to #26)")
                 .contains("[#28 ")
                 .contains("(reply to #27) хаха точный стикер");
+    }
+
+    @Test
+    void multiToolBatchHybridRetryDedupAndMixedTeacherForcingParity() throws Exception {
+        long t0 = Instant.parse("2026-12-01T12:00:00Z").getEpochSecond();
+        List<MessageRecord> msgs = List.of(
+                // Turn 0 peer burst with chosen owner reaction, followed by mixed owner text + grounded sticker
+                new MessageRecord(
+                        808L, 1L, 808L, false, "peer", "пойдём в кино?", null, null, null, t0,
+                        null, null, List.of(new MessageReaction("👍", 1, true)), t0),
+                msg(808L, 2L, true, "human", "отлично", null, null, t0 + 10),
+                new MessageRecord(
+                        808L, 3L, 1L, true, "human", "", "sticker",
+                        new MediaMetadata(null, null, "image/webp", "😸", 4200L, "stk_cat_1", "cats", false),
+                        null, t0 + 15, null, null, List.of(), t0 + 15),
+                // Turn 1 peer burst
+                msg(808L, 4L, false, "peer", "в 20:00 ок?", null, null, t0 + 60),
+                msg(808L, 5L, true, "human", "да, до встречи", null, null, t0 + 70));
+
+        ContactHistory contact = new ContactHistory(
+                808L, "Mira", "mira", List.of("friend"), null, msgs, Map.of());
+        ChatPragmaticsProfile pragmatics = new ChatPragmaticsProfile(
+                808L,
+                "[{\"sticker_id\":\"stk_cat_1\",\"sticker_set_name\":\"cats\",\"sticker_emoji\":\"😸\",\"animated\":false,\"owner_send_count\":5,\"when_to_use\":\"happy agreement\",\"tone\":\"playful\",\"disabled\":false}]",
+                "[{\"emoji\":\"🔥\",\"owner_send_count\":3,\"meaning_and_register\":\"hype\"}]",
+                "[{\"emoji\":\"👍\",\"owner_reaction_count\":5,\"when_to_use\":\"quick approval\"}]",
+                "ready", 5, 3L, "curator-model", Instant.ofEpochSecond(t0), false, Instant.ofEpochSecond(t0));
+        ReplayDataset dataset = new ReplayDataset(
+                List.of(contact),
+                msgs.size(),
+                List.of(),
+                Map.of(),
+                Map.of(808L, pragmatics),
+                Map.of("stk_cat_1", "Smiling cat giving thumbs up"));
+
+        // Turn 0 Round 1: valid prefix [send_reaction, send_message] + invalid trailing send_sticker ("bad_stk")
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .inScenario("eval-batch")
+                .whenScenarioStateIs(STARTED)
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                        {
+                          "id": "r0",
+                          "model": "google/gemini-4-hydrogen",
+                          "choices": [{
+                            "message": {
+                              "role": "assistant",
+                              "content": null,
+                              "tool_calls": [
+                                {
+                                  "id": "b1_react",
+                                  "type": "function",
+                                  "function": { "name": "send_reaction", "arguments": "{\\"msg_id\\":1,\\"emoji\\":\\"🔥\\"}" }
+                                },
+                                {
+                                  "id": "b1_msg",
+                                  "type": "function",
+                                  "function": { "name": "send_message", "arguments": "{\\"bubbles\\":[{\\"text\\":\\"погнали!\\"}]}" }
+                                },
+                                {
+                                  "id": "b1_bad_stk",
+                                  "type": "function",
+                                  "function": { "name": "send_sticker", "arguments": "{\\"sticker_id\\":\\"bad_stk\\"}" }
+                                }
+                              ]
+                            },
+                            "finish_reason": "tool_calls"
+                          }],
+                          "usage": { "prompt_tokens": 300, "completion_tokens": 20 }
+                        }
+                        """))
+                .willSetStateTo("turn0_retry"));
+
+        // Turn 0 Round 2: model repeats [send_reaction, send_message] (strict-prefix dedup) + corrected send_sticker
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .inScenario("eval-batch")
+                .whenScenarioStateIs("turn0_retry")
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                        {
+                          "id": "r1",
+                          "model": "google/gemini-4-hydrogen",
+                          "choices": [{
+                            "message": {
+                              "role": "assistant",
+                              "content": null,
+                              "tool_calls": [
+                                {
+                                  "id": "b2_react",
+                                  "type": "function",
+                                  "function": { "name": "send_reaction", "arguments": "{\\"msg_id\\":1,\\"emoji\\":\\"🔥\\"}" }
+                                },
+                                {
+                                  "id": "b2_msg",
+                                  "type": "function",
+                                  "function": { "name": "send_message", "arguments": "{\\"bubbles\\":[{\\"text\\":\\"погнали!\\"}]}" }
+                                },
+                                {
+                                  "id": "b2_good_stk",
+                                  "type": "function",
+                                  "function": { "name": "send_sticker", "arguments": "{\\"sticker_id\\":\\"stk_cat_1\\"}" }
+                                }
+                              ]
+                            },
+                            "finish_reason": "tool_calls"
+                          }],
+                          "usage": { "prompt_tokens": 360, "completion_tokens": 22 }
+                        }
+                        """))
+                .willSetStateTo("turn1"));
+
+        // Turn 1: single send_message
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .inScenario("eval-batch")
+                .whenScenarioStateIs("turn1")
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                        {
+                          "id": "r2",
+                          "model": "google/gemini-4-hydrogen",
+                          "choices": [{
+                            "message": {
+                              "role": "assistant",
+                              "content": null,
+                              "tool_calls": [{
+                                "id": "t1_msg",
+                                "type": "function",
+                                "function": { "name": "send_message", "arguments": "{\\"bubbles\\":[{\\"text\\":\\"ок в 20:00\\"}]}" }
+                              }]
+                            },
+                            "finish_reason": "tool_calls"
+                          }],
+                          "usage": { "prompt_tokens": 420, "completion_tokens": 14 }
+                        }
+                        """)));
+
+        HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
+                catalog, toolCatalog, new PromptAssembler(), promptResources, router, runnerProperties, JSON_MAPPER);
+        EvalConfig config = new EvalConfig(
+                ZoneId.of("+03:00"),
+                1,
+                2,
+                60,
+                42L,
+                "openrouter:google/gemini-4-hydrogen",
+                null,
+                false,
+                StyleProfileSource.empty(),
+                "messages.db",
+                "envoy.db",
+                null,
+                "config/policies.yaml");
+
+        ReplayReport report = evaluator.evaluate(dataset, config);
+
+        assertThat(report.turns()).hasSize(2);
+        var turn0 = report.turns().get(0);
+        assertThat(turn0.envoyTerminalAction()).isEqualTo("write_batch");
+        assertThat(turn0.envoyExecutedActions())
+                .containsExactly("send_reaction", "send_message", "send_sticker");
+        // Strict-prefix dedup must NOT duplicate bubbles, reactions, or stickers across retry rounds
+        assertThat(turn0.envoyBubbles()).containsExactly("погнали!");
+        assertThat(turn0.envoyReactions()).containsExactly("🔥");
+        assertThat(turn0.envoyStickerIds()).containsExactly("stk_cat_1");
+        assertThat(turn0.envoyReactionEmoji()).isEqualTo("🔥");
+        assertThat(turn0.envoyStickerId()).isEqualTo("stk_cat_1");
+        assertThat(turn0.invalidStickerIdCount()).isEqualTo(1);
+        assertThat(turn0.toolRounds()).isEqualTo(2);
+
+        // StyleTellAnalyzer must independently score all three modalities on Turn 0 + Turn 1's send_message
+        assertThat(report.styleTells().envoy().replyTurns()).isEqualTo(2);
+        assertThat(report.styleTells().envoy().totalBubbles()).isEqualTo(2);
+        assertThat(report.styleTells().envoy().sendReactionCount()).isEqualTo(1);
+        assertThat(report.styleTells().envoy().sendStickerCount()).isEqualTo(1);
+        assertThat(report.styleTells().envoy().invalidStickerIdCount()).isEqualTo(1);
+
+        List<LoggedRequest> requests = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
+        assertThat(requests).hasSize(3);
+
+        // Verify Round 2 received earlier_calls_already_queued error for bad_stk
+        JsonNode req1Msgs = JSON_MAPPER.readTree(requests.get(1).getBodyAsString()).path("messages");
+        JsonNode badStkToolResult = req1Msgs.get(req1Msgs.size() - 2);
+        assertThat(badStkToolResult.path("content").get(0).path("text").asString())
+                .contains("\"earlier_calls_already_queued\":true")
+                .contains("active grounded Sticker library");
+
+        // Verify Turn 1 received teacher-forced multi-tool ASSISTANT batch [send_reaction, send_message, send_sticker]
+        JsonNode req2Msgs = JSON_MAPPER.readTree(requests.get(2).getBodyAsString()).path("messages");
+        JsonNode teacherAssistant = null;
+        for (JsonNode m : req2Msgs) {
+            if ("assistant".equals(m.path("role").asString())
+                    && m.path("tool_calls").isArray()
+                    && !m.path("tool_calls").isEmpty()
+                    && m.path("tool_calls").get(0).path("id").asString().startsWith("hist_turn_0_")) {
+                teacherAssistant = m;
+                break;
+            }
+        }
+        assertThat(teacherAssistant).isNotNull();
+        JsonNode teacherCalls = teacherAssistant.path("tool_calls");
+        assertThat(teacherCalls).hasSize(3);
+        assertThat(teacherCalls.get(0).path("function").path("name").asString()).isEqualTo("send_reaction");
+        assertThat(teacherCalls.get(1).path("function").path("name").asString()).isEqualTo("send_message");
+        assertThat(teacherCalls.get(2).path("function").path("name").asString()).isEqualTo("send_sticker");
+
+        // Verify teacher-forced <new_messages> delivered #2 & #3
+        assertThat(req2Msgs.get(req2Msgs.size() - 2).path("content").get(0).path("text").asString())
+                .contains("[delivered #2, #3]");
     }
 
     private static MessageRecord msg(

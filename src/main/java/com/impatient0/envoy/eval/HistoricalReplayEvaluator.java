@@ -18,6 +18,7 @@ import com.impatient0.envoy.llm.LlmToolCall;
 import com.impatient0.envoy.llm.LlmToolDefinition;
 import com.impatient0.envoy.llm.LlmUsage;
 import com.impatient0.envoy.llm.PromptBlock;
+import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.ReadChatResponse;
@@ -35,6 +36,8 @@ import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.runner.CacheSession;
 import com.impatient0.envoy.runner.DialogToolCatalog;
 import com.impatient0.envoy.runner.DialogTurnRunner;
+import com.impatient0.envoy.runner.DialogTurnRunner.ValidatedWriteSpec;
+import com.impatient0.envoy.runner.DialogTurnRunner.WriteValidationResult;
 import com.impatient0.envoy.runner.PromptAssembler;
 import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.runner.ResolvedPragmaticsProfile;
@@ -45,6 +48,7 @@ import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -427,6 +431,9 @@ public final class HistoricalReplayEvaluator {
                         null,
                         null,
                         null,
+                        List.of("dry_run"),
+                        List.of(),
+                        List.of(),
                         0,
                         0,
                         LlmUsage.ZERO,
@@ -462,7 +469,7 @@ public final class HistoricalReplayEvaluator {
                         turnIdx,
                         zoneId,
                         effectiveStickerVisuals,
-                        variant);
+                        shapedToolNames);
             }
         }
 
@@ -521,11 +528,15 @@ public final class HistoricalReplayEvaluator {
         int toolRounds = 0;
 
         String terminalAction = "noop";
-        List<String> envoyBubbles = List.of();
-        List<BubbleSummary> envoyBubblesStructured = List.of();
+        boolean escalationCalled = false;
+        List<CommittedEvalWrite> committedWritesInTurn = new ArrayList<>();
+        List<String> accumulatedBubbles = new ArrayList<>();
+        List<BubbleSummary> accumulatedStructuredBubbles = new ArrayList<>();
         Long envoyReplyToMsgId = null;
         String envoyReactionEmoji = null;
         String envoyStickerId = null;
+        List<String> accumulatedReactions = new ArrayList<>();
+        List<String> accumulatedStickerIds = new ArrayList<>();
         int invalidStickerIdCount = 0;
 
         for (int round = 0; round < maxRounds; round++) {
@@ -547,25 +558,40 @@ public final class HistoricalReplayEvaluator {
             toolRounds++;
 
             if (!response.hasToolCalls()) {
-                terminalAction = "noop";
+                // ADR 0016 §2, §5.4: preserve already-committed writes on a trailing text-only round.
+                terminalAction = !committedWritesInTurn.isEmpty()
+                        ? resolveCommittedEvalTerminalAction(committedWritesInTurn)
+                        : "noop";
                 break;
             }
 
+            List<LlmToolCall> calls = response.toolCalls();
             List<LlmContentPart> assistantParts = new ArrayList<>();
             if (response.textContent() != null && !response.textContent().isBlank()) {
                 assistantParts.add(new LlmContentPart.TextPart(response.textContent()));
             }
-            for (LlmToolCall call : response.toolCalls()) {
+            for (LlmToolCall call : calls) {
                 assistantParts.add(new LlmContentPart.ToolUsePart(
                         call.id(), call.name(), call.arguments(), call.thoughtSignature()));
             }
             LlmMessage assistantMsg = new LlmMessage(
                     LlmMessage.Role.ASSISTANT, assistantParts, false, response.reasoningContent());
 
-            List<LlmContentPart> toolResults = new ArrayList<>();
+            LlmContentPart.ToolResultPart[] resultSlots = new LlmContentPart.ToolResultPart[calls.size()];
             boolean turnFinished = false;
 
-            for (LlmToolCall call : response.toolCalls()) {
+            int firstActionIdx = 0;
+            while (firstActionIdx < calls.size()) {
+                String name = calls.get(firstActionIdx).name();
+                if (DialogTurnRunner.isWriteTool(name) || DialogTurnRunner.isExclusiveControlTerminal(name)) {
+                    break;
+                }
+                firstActionIdx++;
+            }
+
+            // 1. Execute any leading non-terminal tool calls sequentially.
+            for (int i = 0; i < firstActionIdx; i++) {
+                LlmToolCall call = calls.get(i);
                 ToolEvalOutcome outcome = executeInMemoryTool(
                         call,
                         contact,
@@ -574,23 +600,241 @@ public final class HistoricalReplayEvaluator {
                         variant,
                         zoneId,
                         stickerVisualSummaries);
-                if (outcome.invalidStickerId()) {
-                    invalidStickerIdCount++;
-                }
-                toolResults.add(new LlmContentPart.ToolResultPart(
-                        call.id(), call.name(), outcome.resultJson(), outcome.isError()));
-                if (outcome.terminal()) {
-                    terminalAction = outcome.terminalAction();
-                    envoyBubbles = outcome.bubbles();
-                    envoyBubblesStructured = outcome.structuredBubbles();
-                    envoyReplyToMsgId = outcome.replyToMsgId();
-                    envoyReactionEmoji = outcome.reactionEmoji();
-                    envoyStickerId = outcome.stickerId();
-                    turnFinished = true;
+                resultSlots[i] = new LlmContentPart.ToolResultPart(
+                        call.id(), call.name(), outcome.resultJson(), outcome.isError());
+            }
+
+            if (firstActionIdx < calls.size()) {
+                LlmToolCall firstAction = calls.get(firstActionIdx);
+                int tailSize = calls.size() - firstActionIdx;
+
+                if (DialogTurnRunner.isExclusiveControlTerminal(firstAction.name())) {
+                    if (tailSize > 1) {
+                        String mixError = DialogTurnRunner.buildExclusiveMixingError(
+                                firstAction.name(), !committedWritesInTurn.isEmpty(), jsonMapper);
+                        for (int i = firstActionIdx; i < calls.size(); i++) {
+                            LlmToolCall c = calls.get(i);
+                            resultSlots[i] = new LlmContentPart.ToolResultPart(c.id(), c.name(), mixError, true);
+                        }
+                    } else if ("noop".equals(firstAction.name()) && !committedWritesInTurn.isEmpty()) {
+                        String reason = Objects.requireNonNullElse(asString(firstAction.arguments().get("reason")), "");
+                        resultSlots[firstActionIdx] = new LlmContentPart.ToolResultPart(
+                                firstAction.id(),
+                                firstAction.name(),
+                                toJson(DialogTurnRunner.orderedMap("status", "noop", "reason", reason)),
+                                false);
+                        terminalAction = resolveCommittedEvalTerminalAction(committedWritesInTurn);
+                        turnFinished = true;
+                    } else if ("save_shadow_draft".equals(firstAction.name()) && !committedWritesInTurn.isEmpty()) {
+                        resultSlots[firstActionIdx] = new LlmContentPart.ToolResultPart(
+                                firstAction.id(),
+                                firstAction.name(),
+                                DialogTurnRunner.buildEarlierQueuedError(
+                                        "save_shadow_draft cannot be called after write tools were already committed in this turn",
+                                        committedWritesInTurn.size(),
+                                        jsonMapper),
+                                true);
+                    } else {
+                        ToolEvalOutcome outcome = executeInMemoryTool(
+                                firstAction,
+                                contact,
+                                currentMaxPeerMsgId,
+                                session.groundedStickerIds(),
+                                variant,
+                                zoneId,
+                                stickerVisualSummaries);
+                        resultSlots[firstActionIdx] = new LlmContentPart.ToolResultPart(
+                                firstAction.id(), firstAction.name(), outcome.resultJson(), outcome.isError());
+                        if (outcome.terminal()) {
+                            if ("escalate_to_owner".equals(outcome.terminalAction())) {
+                                escalationCalled = true;
+                            }
+                            terminalAction = outcome.terminalAction();
+                            if (committedWritesInTurn.isEmpty()) {
+                                accumulatedBubbles.addAll(outcome.bubbles());
+                                accumulatedStructuredBubbles.addAll(outcome.structuredBubbles());
+                                if (envoyReplyToMsgId == null) {
+                                    envoyReplyToMsgId = outcome.replyToMsgId();
+                                }
+                            }
+                            turnFinished = true;
+                        }
+                    }
+                } else {
+                    // 2. Composable write batch parity with DialogTurnRunner (ADR 0016 §2, §5.4).
+                    String mixedExclusive = DialogTurnRunner.findMixedExclusiveTerminal(calls, firstActionIdx);
+                    if (mixedExclusive != null) {
+                        String mixError = DialogTurnRunner.buildExclusiveMixingError(
+                                mixedExclusive, !committedWritesInTurn.isEmpty(), jsonMapper);
+                        for (int i = firstActionIdx; i < calls.size(); i++) {
+                            LlmToolCall c = calls.get(i);
+                            resultSlots[i] = new LlmContentPart.ToolResultPart(c.id(), c.name(), mixError, true);
+                        }
+                    } else {
+                        int writeEndIdx = calls.size();
+                        while (writeEndIdx > firstActionIdx && "noop".equals(calls.get(writeEndIdx - 1).name())) {
+                            writeEndIdx--;
+                        }
+
+                        // Strict-prefix deduplication against committedWritesInTurn.
+                        int maxDedup = Math.min(writeEndIdx - firstActionIdx, committedWritesInTurn.size());
+                        int dedupCount = 0;
+                        while (dedupCount < maxDedup) {
+                            LlmToolCall dupCandidate = calls.get(firstActionIdx + dedupCount);
+                            WriteValidationResult validated = DialogTurnRunner.validateWriteCall(
+                                    dupCandidate, session.groundedStickerIds(), jsonMapper);
+                            CommittedEvalWrite prior = committedWritesInTurn.get(dedupCount);
+                            if (validated.spec() == null
+                                    || !prior.toolName().equals(validated.spec().toolName())
+                                    || !prior.canonicalArgsKey().equals(validated.spec().canonicalArgsKey())) {
+                                break;
+                            }
+                            dedupCount++;
+                        }
+                        for (int d = 0; d < dedupCount; d++) {
+                            LlmToolCall dupCall = calls.get(firstActionIdx + d);
+                            CommittedEvalWrite prior = committedWritesInTurn.get(d);
+                            resultSlots[firstActionIdx + d] = new LlmContentPart.ToolResultPart(
+                                    dupCall.id(),
+                                    dupCall.name(),
+                                    toJson(DialogTurnRunner.orderedMap(
+                                            "status", "already_queued",
+                                            "deduplicated", true,
+                                            "job_id", prior.jobId())),
+                                    false);
+                        }
+
+                        int netStartIdx = firstActionIdx + dedupCount;
+                        int netCount = writeEndIdx - netStartIdx;
+                        if (netCount == 0) {
+                            DialogTurnRunner.fillTrailingNoopResults(calls, writeEndIdx, resultSlots, jsonMapper);
+                            terminalAction = resolveCommittedEvalTerminalAction(committedWritesInTurn);
+                            turnFinished = true;
+                        } else {
+                            // Hybrid prefix pre-validation across 0..netCount-1.
+                            List<ValidatedWriteSpec> validSpecs = new ArrayList<>(netCount);
+                            String firstValidationError = null;
+                            for (int j = 0; j < netCount; j++) {
+                                LlmToolCall writeCall = calls.get(netStartIdx + j);
+                                if (!DialogTurnRunner.isWriteTool(writeCall.name())) {
+                                    firstValidationError = "Tool '" + writeCall.name()
+                                            + "' cannot follow write tools in the same batch";
+                                    break;
+                                }
+                                if (committedWritesInTurn.size() + j >= DialogTurnRunner.MAX_WRITES_PER_TURN) {
+                                    firstValidationError = "Per-turn write limit ("
+                                            + DialogTurnRunner.MAX_WRITES_PER_TURN
+                                            + ") reached; do not emit more than "
+                                            + DialogTurnRunner.MAX_WRITES_PER_TURN
+                                            + " writes in a single turn";
+                                    break;
+                                }
+                                WriteValidationResult validated = DialogTurnRunner.validateWriteCall(
+                                        writeCall, session.groundedStickerIds(), jsonMapper);
+                                if (validated.errorMessage() != null) {
+                                    if (validated.invalidStickerId()) {
+                                        invalidStickerIdCount++;
+                                    }
+                                    firstValidationError = validated.errorMessage();
+                                    break;
+                                }
+                                validSpecs.add(validated.spec());
+                            }
+
+                            int prefixCount = validSpecs.size();
+                            if (prefixCount == 0) {
+                                String errorJson = !committedWritesInTurn.isEmpty()
+                                        ? DialogTurnRunner.buildEarlierQueuedError(
+                                                firstValidationError, committedWritesInTurn.size(), jsonMapper)
+                                        : toJson(Map.of("error", firstValidationError));
+                                LlmToolCall failedCall = calls.get(netStartIdx);
+                                resultSlots[netStartIdx] = new LlmContentPart.ToolResultPart(
+                                        failedCall.id(), failedCall.name(), errorJson, true);
+                                DialogTurnRunner.fillSkippedErrors(
+                                        calls,
+                                        netStartIdx + 1,
+                                        writeEndIdx,
+                                        !committedWritesInTurn.isEmpty(),
+                                        resultSlots,
+                                        jsonMapper);
+                                DialogTurnRunner.fillTrailingNoopResults(calls, writeEndIdx, resultSlots, jsonMapper);
+                            } else {
+                                boolean completeBatch = (prefixCount == netCount);
+                                for (int j = 0; j < prefixCount; j++) {
+                                    LlmToolCall writeCall = calls.get(netStartIdx + j);
+                                    ValidatedWriteSpec spec = validSpecs.get(j);
+                                    String jobId = "eval-" + spec.toolName() + "-" + (committedWritesInTurn.size() + 1);
+                                    committedWritesInTurn.add(new CommittedEvalWrite(
+                                            spec.toolName(), spec.canonicalArgsKey(), jobId));
+                                    resultSlots[netStartIdx + j] = new LlmContentPart.ToolResultPart(
+                                            writeCall.id(),
+                                            writeCall.name(),
+                                            toJson(DialogTurnRunner.orderedMap("status", "queued", "job_id", jobId)),
+                                            false);
+
+                                    switch (spec) {
+                                        case ValidatedWriteSpec.SendMessage sm -> {
+                                            for (OutboundBubble bubble : sm.bubbles()) {
+                                                accumulatedBubbles.add(bubble.text());
+                                                accumulatedStructuredBubbles.add(
+                                                        new BubbleSummary(bubble.text(), bubble.replyToMsgId()));
+                                                if (envoyReplyToMsgId == null && bubble.replyToMsgId() != null) {
+                                                    envoyReplyToMsgId = bubble.replyToMsgId();
+                                                }
+                                            }
+                                        }
+                                        case ValidatedWriteSpec.SendReaction sr -> {
+                                            String cleanEmoji = sr.emoji() == null ? null : sr.emoji().strip();
+                                            if (cleanEmoji != null && !cleanEmoji.isBlank()) {
+                                                accumulatedReactions.add(cleanEmoji);
+                                                if (envoyReactionEmoji == null) {
+                                                    envoyReactionEmoji = cleanEmoji;
+                                                }
+                                            }
+                                        }
+                                        case ValidatedWriteSpec.SendSticker st -> {
+                                            accumulatedStickerIds.add(st.stickerId());
+                                            if (envoyStickerId == null) {
+                                                envoyStickerId = st.stickerId();
+                                            }
+                                            if (envoyReplyToMsgId == null && st.replyToMsgId() != null) {
+                                                envoyReplyToMsgId = st.replyToMsgId();
+                                            }
+                                        }
+                                        case ValidatedWriteSpec.EditMessage em -> accumulatedBubbles.add(em.text());
+                                        case ValidatedWriteSpec.DeleteMessage ignored -> {}
+                                        case ValidatedWriteSpec.MarkAsRead ignored -> {}
+                                    }
+                                }
+
+                                DialogTurnRunner.fillTrailingNoopResults(calls, writeEndIdx, resultSlots, jsonMapper);
+                                if (completeBatch) {
+                                    terminalAction = resolveCommittedEvalTerminalAction(committedWritesInTurn);
+                                    turnFinished = true;
+                                } else {
+                                    LlmToolCall failedCall = calls.get(netStartIdx + prefixCount);
+                                    resultSlots[netStartIdx + prefixCount] = new LlmContentPart.ToolResultPart(
+                                            failedCall.id(),
+                                            failedCall.name(),
+                                            DialogTurnRunner.buildEarlierQueuedError(
+                                                    firstValidationError, committedWritesInTurn.size(), jsonMapper),
+                                            true);
+                                    DialogTurnRunner.fillSkippedErrors(
+                                            calls,
+                                            netStartIdx + prefixCount + 1,
+                                            writeEndIdx,
+                                            true,
+                                            resultSlots,
+                                            jsonMapper);
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            LlmMessage toolResultMsg = new LlmMessage(LlmMessage.Role.TOOL_RESULT, toolResults, false, null);
+            LlmMessage toolResultMsg = new LlmMessage(
+                    LlmMessage.Role.TOOL_RESULT, List.copyOf(Arrays.asList(resultSlots)), false, null);
             workingHistory.add(assistantMsg);
             workingHistory.add(toolResultMsg);
 
@@ -599,17 +843,38 @@ public final class HistoricalReplayEvaluator {
             }
         }
 
+        if (!escalationCalled && !committedWritesInTurn.isEmpty()) {
+            terminalAction = resolveCommittedEvalTerminalAction(committedWritesInTurn);
+        }
+
+        List<String> executedActions;
+        if (!committedWritesInTurn.isEmpty()) {
+            List<String> list = new ArrayList<>(committedWritesInTurn.size() + 1);
+            for (CommittedEvalWrite cw : committedWritesInTurn) {
+                list.add(cw.toolName());
+            }
+            if (escalationCalled) {
+                list.add(terminalAction);
+            }
+            executedActions = List.copyOf(list);
+        } else {
+            executedActions = List.of(terminalAction);
+        }
+
         return buildTurnResult(
                 contact.chatId(),
                 windowIndex,
                 turnIndex,
                 turn,
                 terminalAction,
-                envoyBubbles,
-                envoyBubblesStructured,
+                List.copyOf(accumulatedBubbles),
+                List.copyOf(accumulatedStructuredBubbles),
                 envoyReplyToMsgId,
                 envoyReactionEmoji,
                 envoyStickerId,
+                executedActions,
+                List.copyOf(accumulatedReactions),
+                List.copyOf(accumulatedStickerIds),
                 invalidStickerIdCount,
                 toolRounds,
                 totalUsage,
@@ -617,13 +882,21 @@ public final class HistoricalReplayEvaluator {
                 estimatedPromptTokens);
     }
 
+    private static String resolveCommittedEvalTerminalAction(List<CommittedEvalWrite> committedWritesInTurn) {
+        if (committedWritesInTurn.size() >= 2) {
+            return "write_batch";
+        }
+        return committedWritesInTurn.getFirst().toolName();
+    }
+
+    private record CommittedEvalWrite(String toolName, String canonicalArgsKey, String jobId) {}
+
     /**
-     * Advances Block 3 strictly append-only via teacher forcing (ADR 0003 §2, ADR 0014 §2):
-     * appends a canonical synthetic {@code ASSISTANT} {@code send_message} (or {@code send_sticker} for
-     * grounded sticker-only turns, or {@code noop} for other media-only turns) + {@code TOOL_RESULT}
-     * pair with {@code synthetic = true}, followed by the next turn's {@code <new_messages>} {@code USER}
-     * chunk reconciling delivered {@code daemon} bubbles and any un-tooled media-only owner messages
-     * identically to {@code DialogTurnRunner.reconcileWarmSession}.
+     * Advances Block 3 strictly append-only via teacher forcing (ADR 0003 §2, ADR 0014 §2, ADR 0016 §5.4):
+     * emits chronological multi-tool batches ({@code [send_reaction, send_message, send_sticker, ...]})
+     * with {@code synthetic = true} matching {@code PromptAssembler.renderColdStartHistory}, or {@code noop}
+     * for un-tooled media-only turns, followed by the next turn's {@code <new_messages>} {@code USER} chunk
+     * reconciling delivered {@code daemon} bubbles/stickers identically to {@code DialogTurnRunner.reconcileWarmSession}.
      */
     private void advanceTeacherForcedBlock3(
             ContactHistory contact,
@@ -633,86 +906,71 @@ public final class HistoricalReplayEvaluator {
             int turnIndex,
             ZoneId zoneId,
             Map<String, String> stickerVisualSummaries,
-            PromptFormatVariant variant) {
-        List<MessageRecord> textOwnerMessages = new ArrayList<>();
+            List<String> shapedToolNames) {
         Set<Long> daemonSentIds = new LinkedHashSet<>();
+        boolean hasReactionTool = shapedToolNames != null && shapedToolNames.contains("send_reaction");
+        Set<String> groundedStickers = session.groundedStickerIds();
+
+        List<LlmContentPart> assistantParts = new ArrayList<>();
+        List<LlmContentPart> toolResultParts = new ArrayList<>();
+        int callIdx = 0;
+
+        if (hasReactionTool) {
+            for (MessageRecord peerMsg : completedTurn.peerBurst()) {
+                for (MessageReaction r : peerMsg.reactions()) {
+                    if (r != null && r.chosen() && r.emoji() != null && !r.emoji().isBlank()) {
+                        String callId = "hist_turn_" + turnIndex + "_" + (callIdx++) + "_" + peerMsg.msgId();
+                        Map<String, Object> reactArgs = new LinkedHashMap<>();
+                        reactArgs.put("msg_id", peerMsg.msgId());
+                        reactArgs.put("emoji", r.emoji());
+                        assistantParts.add(
+                                new LlmContentPart.ToolUsePart(callId, "send_reaction", reactArgs, null, true));
+                        toolResultParts.add(new LlmContentPart.ToolResultPart(
+                                callId, "send_reaction", "{\"status\":\"queued\"}", false));
+                    }
+                }
+            }
+        }
+
+        List<MessageRecord> pendingTextRun = new ArrayList<>();
         for (MessageRecord ownerMsg : completedTurn.ownerMessages()) {
             if (ownerMsg.text() != null && !ownerMsg.text().isBlank()) {
-                textOwnerMessages.add(ownerMsg);
+                pendingTextRun.add(ownerMsg);
                 daemonSentIds.add(ownerMsg.msgId());
-            }
-        }
-
-        String toolCallId = "hist_turn_" + turnIndex + "_" + completedTurn.ownerMessages().getFirst().msgId();
-        if (!textOwnerMessages.isEmpty()) {
-            // ADR 0011 §4, ADR 0014 §2: teacher-forced send_message uses structured v1.6 bubbles with synthetic=true.
-            List<Map<String, Object>> structuredBubbles = new ArrayList<>(textOwnerMessages.size());
-            for (MessageRecord ownerMsg : textOwnerMessages) {
-                Map<String, Object> bubble = new LinkedHashMap<>();
-                bubble.put("text", ownerMsg.text());
-                if (ownerMsg.replyToMsgId() != null) {
-                    bubble.put("reply_to_msg_id", ownerMsg.replyToMsgId());
+            } else if (isGroundedSticker(ownerMsg, groundedStickers)) {
+                if (!pendingTextRun.isEmpty()) {
+                    flushTeacherForcedTextRun(
+                            turnIndex, callIdx++, pendingTextRun, assistantParts, toolResultParts);
+                    pendingTextRun.clear();
                 }
-                structuredBubbles.add(bubble);
-            }
-            Map<String, Object> sendArgs = new LinkedHashMap<>();
-            sendArgs.put("bubbles", structuredBubbles);
-
-            LlmMessage syntheticAssistant = new LlmMessage(
-                    LlmMessage.Role.ASSISTANT,
-                    List.of(new LlmContentPart.ToolUsePart(toolCallId, "send_message", sendArgs, null, true)),
-                    false,
-                    null);
-            LlmMessage syntheticToolResult = new LlmMessage(
-                    LlmMessage.Role.TOOL_RESULT,
-                    List.of(new LlmContentPart.ToolResultPart(toolCallId, "send_message", "{\"status\":\"queued\"}", false)),
-                    false,
-                    null);
-
-            session.appendHistoryMessage(syntheticAssistant);
-            session.appendHistoryMessage(syntheticToolResult);
-        } else {
-            MessageRecord groundedStickerMsg = findFirstGroundedSticker(
-                    completedTurn.ownerMessages(), session.groundedStickerIds());
-            if (groundedStickerMsg != null) {
-                // ADR 0014 §2: grounded sticker-only historical owner turns emit synthetic send_sticker.
-                String stickerId = groundedStickerMsg.mediaMeta().stickerId().strip();
+                String callId = "hist_turn_" + turnIndex + "_" + (callIdx++) + "_" + ownerMsg.msgId();
+                String stickerId = ownerMsg.mediaMeta().stickerId().strip();
                 Map<String, Object> stickerArgs = new LinkedHashMap<>();
                 stickerArgs.put("sticker_id", stickerId);
-                if (groundedStickerMsg.replyToMsgId() != null) {
-                    stickerArgs.put("reply_to_msg_id", groundedStickerMsg.replyToMsgId());
+                if (ownerMsg.replyToMsgId() != null) {
+                    stickerArgs.put("reply_to_msg_id", ownerMsg.replyToMsgId());
                 }
-                daemonSentIds.add(groundedStickerMsg.msgId());
-
-                LlmMessage syntheticAssistant = new LlmMessage(
-                        LlmMessage.Role.ASSISTANT,
-                        List.of(new LlmContentPart.ToolUsePart(toolCallId, "send_sticker", stickerArgs, null, true)),
-                        false,
-                        null);
-                LlmMessage syntheticToolResult = new LlmMessage(
-                        LlmMessage.Role.TOOL_RESULT,
-                        List.of(new LlmContentPart.ToolResultPart(toolCallId, "send_sticker", "{\"status\":\"queued\"}", false)),
-                        false,
-                        null);
-
-                session.appendHistoryMessage(syntheticAssistant);
-                session.appendHistoryMessage(syntheticToolResult);
-            } else {
-                LlmMessage syntheticAssistant = new LlmMessage(
-                        LlmMessage.Role.ASSISTANT,
-                        List.of(new LlmContentPart.ToolUsePart(toolCallId, "noop", Map.of(), null, true)),
-                        false,
-                        null);
-                LlmMessage syntheticToolResult = new LlmMessage(
-                        LlmMessage.Role.TOOL_RESULT,
-                        List.of(new LlmContentPart.ToolResultPart(toolCallId, "noop", "{\"status\":\"ok\"}", false)),
-                        false,
-                        null);
-
-                session.appendHistoryMessage(syntheticAssistant);
-                session.appendHistoryMessage(syntheticToolResult);
+                daemonSentIds.add(ownerMsg.msgId());
+                assistantParts.add(
+                        new LlmContentPart.ToolUsePart(callId, "send_sticker", stickerArgs, null, true));
+                toolResultParts.add(new LlmContentPart.ToolResultPart(
+                        callId, "send_sticker", "{\"status\":\"queued\"}", false));
             }
         }
+        if (!pendingTextRun.isEmpty()) {
+            flushTeacherForcedTextRun(turnIndex, callIdx++, pendingTextRun, assistantParts, toolResultParts);
+            pendingTextRun.clear();
+        }
+
+        if (assistantParts.isEmpty()) {
+            String toolCallId = "hist_turn_" + turnIndex + "_0_" + completedTurn.ownerMessages().getFirst().msgId();
+            assistantParts.add(new LlmContentPart.ToolUsePart(toolCallId, "noop", Map.of(), null, true));
+            toolResultParts.add(
+                    new LlmContentPart.ToolResultPart(toolCallId, "noop", "{\"status\":\"ok\"}", false));
+        }
+
+        session.appendHistoryMessage(new LlmMessage(LlmMessage.Role.ASSISTANT, assistantParts, false, null));
+        session.appendHistoryMessage(new LlmMessage(LlmMessage.Role.TOOL_RESULT, toolResultParts, false, null));
 
         // ADR 0014 §2: match DialogTurnRunner.reconcileWarmSession — render Turn k's tool-sent messages
         // with origin="daemon" in <new_messages> so reply-to #ids resolve and baseline Block 3 matches production,
@@ -1221,6 +1479,9 @@ public final class HistoricalReplayEvaluator {
             Long envoyReplyToMsgId,
             String envoyReactionEmoji,
             String envoyStickerId,
+            List<String> envoyExecutedActions,
+            List<String> envoyReactions,
+            List<String> envoyStickerIds,
             int invalidStickerIdCount,
             int toolRounds,
             LlmUsage usage,
@@ -1260,6 +1521,9 @@ public final class HistoricalReplayEvaluator {
                 envoyReplyToMsgId,
                 envoyReactionEmoji,
                 envoyStickerId,
+                envoyExecutedActions,
+                envoyReactions,
+                envoyStickerIds,
                 invalidStickerIdCount,
                 toolRounds,
                 usage.inputTokens(),
@@ -1301,22 +1565,37 @@ public final class HistoricalReplayEvaluator {
         return Set.copyOf(ids);
     }
 
-    private static MessageRecord findFirstGroundedSticker(
-            List<MessageRecord> ownerMessages, Set<String> groundedStickerIds) {
-        if (ownerMessages == null || ownerMessages.isEmpty()
-                || groundedStickerIds == null || groundedStickerIds.isEmpty()) {
-            return null;
-        }
-        for (MessageRecord msg : ownerMessages) {
-            if (msg != null
-                    && "sticker".equalsIgnoreCase(msg.mediaType())
-                    && msg.mediaMeta() != null
-                    && msg.mediaMeta().stickerId() != null
-                    && groundedStickerIds.contains(msg.mediaMeta().stickerId().strip())) {
-                return msg;
+    private static void flushTeacherForcedTextRun(
+            int turnIndex,
+            int callIdx,
+            List<MessageRecord> textRun,
+            List<LlmContentPart> assistantParts,
+            List<LlmContentPart> toolResultParts) {
+        List<Map<String, Object>> structuredBubbles = new ArrayList<>(textRun.size());
+        for (MessageRecord ownerMsg : textRun) {
+            Map<String, Object> bubble = new LinkedHashMap<>();
+            bubble.put("text", ownerMsg.text());
+            if (ownerMsg.replyToMsgId() != null) {
+                bubble.put("reply_to_msg_id", ownerMsg.replyToMsgId());
             }
+            structuredBubbles.add(bubble);
         }
-        return null;
+        String callId = "hist_turn_" + turnIndex + "_" + callIdx + "_" + textRun.getFirst().msgId();
+        Map<String, Object> sendArgs = new LinkedHashMap<>();
+        sendArgs.put("bubbles", structuredBubbles);
+        assistantParts.add(new LlmContentPart.ToolUsePart(callId, "send_message", sendArgs, null, true));
+        toolResultParts.add(new LlmContentPart.ToolResultPart(
+                callId, "send_message", "{\"status\":\"queued\"}", false));
+    }
+
+    private static boolean isGroundedSticker(MessageRecord msg, Set<String> groundedStickerIds) {
+        return msg != null
+                && groundedStickerIds != null
+                && !groundedStickerIds.isEmpty()
+                && "sticker".equalsIgnoreCase(msg.mediaType())
+                && msg.mediaMeta() != null
+                && msg.mediaMeta().stickerId() != null
+                && groundedStickerIds.contains(msg.mediaMeta().stickerId().strip());
     }
 
     private static MessageRecord withDaemonOrigin(MessageRecord m) {
