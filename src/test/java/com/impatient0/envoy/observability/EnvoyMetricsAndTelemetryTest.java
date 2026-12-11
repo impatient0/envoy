@@ -243,6 +243,7 @@ class EnvoyMetricsAndTelemetryTest {
         assertThat(sendRows).hasSize(1);
         TurnTelemetry sendRow = sendRows.getFirst();
         assertThat(sendRow.terminalAction()).isEqualTo("send_message");
+        assertThat(sendRow.executedActionsJson()).isEqualTo("[\"send_message\"]");
         assertThat(sendRow.toolRounds()).isEqualTo(2);
         assertThat(sendRow.reasoningTokens()).isEqualTo(19);
         assertThat(sendRow.costUsd()).isCloseTo(0.0042, offset(1e-6));
@@ -269,6 +270,7 @@ class EnvoyMetricsAndTelemetryTest {
 
         TurnTelemetry reactRow = telemetryRepo.findRecentByChatId(7702L, 5).getFirst();
         assertThat(reactRow.terminalAction()).isEqualTo("send_reaction");
+        assertThat(reactRow.executedActionsJson()).isEqualTo("[\"send_reaction\"]");
         assertThat(reactRow.toolRounds()).isEqualTo(1);
         assertThat(reactRow.holdInChatSec()).isNotNull().isPositive();
         assertThat(reactRow.pacingDwell()).isNull();
@@ -290,6 +292,7 @@ class EnvoyMetricsAndTelemetryTest {
 
         TurnTelemetry escRow = telemetryRepo.findRecentByChatId(7703L, 5).getFirst();
         assertThat(escRow.terminalAction()).isEqualTo("escalate_to_owner");
+        assertThat(escRow.executedActionsJson()).isEqualTo("[\"escalate_to_owner\"]");
         assertThat(escRow.costUsd()).isNull();
         assertThat(escRow.reasoningTokens()).isZero();
         assertThat(escRow.toolRounds()).isZero();
