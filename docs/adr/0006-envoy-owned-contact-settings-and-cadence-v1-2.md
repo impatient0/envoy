@@ -76,7 +76,7 @@ Chats absent from `chat_settings` resolve with `tags = []`, `mode_override = nul
   Shipped `config/policies.yaml` sets `defaults.allow_untagged_active_mode: false` and keeps `untagged` fail-closed (`mode: ignore`, `honcho_sync: false`, `allowed_honcho_scopes: []`).
   When `defaults.allow_untagged_active_mode` is `false` (default), `PolicyLoader` enforces the existing fail-closed `untagged` check.
   When an operator running a dedicated inbound-leads account explicitly sets `defaults.allow_untagged_active_mode: true`, `untagged` may configure `observe_only`, `shadow_draft`, or `autonomous` provided `model` is non-blank and not `"none"` (and for `shadow_draft`/`autonomous`, `toolpack` is valid and non-`"none"`).
-  `PolicyLoader` also rejects literal `"none"` models whenever `mode` is `shadow_draft` or `autonomous`, and `ContactSettingsService.updateContactSettings` rejects setting `mode_override` to `shadow_draft` or `autonomous` when the resulting resolved policy has no runnable model (`model == "none"`).
+  `PolicyLoader` also rejects literal `"none"` models whenever `mode` is `shadow_draft` or `autonomous`, and `ContactSettingsService.updateSettings` rejects setting `mode_override` to `shadow_draft` or `autonomous` when the resulting resolved policy has no runnable model (`model == "none"`).
 - **Three-tier `typing_patience`:**
   `config/policies.yaml` adds `defaults.typing_patience` (default `0.65`, finite `[0.0, 1.0]`), overridable in `primary_profiles`, `modifiers`, and `chat_overrides`.
   `TurnPacingClassifier.resolvePatience(level, resolvedPolicy.typingPatience())` resolves `NORMAL` from Envoy's resolved policy rather than a connector field.

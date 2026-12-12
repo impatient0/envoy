@@ -4,7 +4,7 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 
 # Backlog
 
-<!-- last-doc-audit: 2026-12-12 commit=88cebfa -->
+<!-- last-doc-audit: 2026-12-12 commit=33025a7 -->
 <!-- Authoring rule: Check docs/adr/ for prior rejections and verify against live code (using a read-only utility research subagent if outside current session context) before inserting any item directly into its actionability tier below. -->
 
 ## Do next
@@ -35,7 +35,7 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
   - **Acceptance criteria:**
     Register `burst_settle.media_grace` (`FieldType.DURATION`) in `PolicyOverrideSchema.DEFAULTS_FIELDS` so it can be overridden via SQLite `policy_overrides` and the Admin Dashboard like the other `burst_settle.*` fields, with unit coverage.
   - **Verification:**
-    `./mvnw test`.
+    `./mvnw test && npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
 
 - **Remove remaining test-only method overloads and `ReplayEvalCli` `JsonMapper` duplication** ([`AGENTS.md`](../AGENTS.md#domain--java-25-engineering-invariants)):
   - **Core files:**

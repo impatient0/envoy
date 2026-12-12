@@ -66,7 +66,7 @@ envoy/
 │   ├── main/
 │   │   ├── java/com/impatient0/envoy/
 │   │   │   ├── EnvoyApplication.java
-│   │   │   ├── admin/                   # Fail-closed /admin/api/** REST controllers, cookie/Bearer auth & SPA serving
+│   │   │   ├── admin/                   # Fail-closed /admin/api/** REST controllers, live monitor, cookie/Bearer auth & SPA serving
 │   │   │   ├── policy/                  # Multi-tag priority resolver, sparse SQLite overlay, toolpacks & media gate
 │   │   │   ├── webhook/                 # tg-cadence raw V2 HMAC receiver, burst settler & Hermes webhook emitter
 │   │   │   ├── runner/                  # Per-chat virtual-thread actors, CacheSession, style curator & turn loop
