@@ -10,23 +10,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **Wave 1 — Remove remaining test-only overloads in `HistoricalReplayEvaluator`, `ReplayMessagesDbReader`, and `StickerEmojiPragmaticsService`** ([`AGENTS.md`](../AGENTS.md#domain--java-25-engineering-invariants)):
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java`](../src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java), [`src/main/java/com/impatient0/envoy/eval/ReplayMessagesDbReader.java`](../src/main/java/com/impatient0/envoy/eval/ReplayMessagesDbReader.java), [`src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java`](../src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java).
-  - **Acceptance criteria:**
-    Delete the unused 0-arg `ReplayMessagesDbReader()` constructor and test-only `load(Path)` overload, the test-only telescoping `HistoricalReplayEvaluator.executeInMemoryTool(...)` overloads, and the test-only `StickerEmojiPragmaticsService.setPinned(long, boolean)` wrapper and 6-arg `validateAndBuild(...)` overload, migrating test callers directly to canonical signatures or test fixtures with zero compatibility shims.
-  - **Verification:**
-    `./mvnw test`.
-
-- **Wave 2 (after Wave 1) — Per-Reaction & Per-Emoji Disable Toggles and Unified Batch Save in `StyleProfileTab`** ([ADR 0015 §4](adr/0015-per-chat-reaction-pragmatics.md#4-unified-per-item-disable-toggles--atomic-batch-save-amendment), [ADR 0013](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md)):
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/state/CuratedEmojiEntry.java`](../src/main/java/com/impatient0/envoy/state/CuratedEmojiEntry.java), [`src/main/java/com/impatient0/envoy/state/CuratedReactionEntry.java`](../src/main/java/com/impatient0/envoy/state/CuratedReactionEntry.java), [`src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java`](../src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java), [`src/main/java/com/impatient0/envoy/admin/AdminContactsController.java`](../src/main/java/com/impatient0/envoy/admin/AdminContactsController.java), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/features/contacts/StyleProfileTab.tsx`](../frontend/src/features/contacts/StyleProfileTab.tsx).
-  - **Acceptance criteria:**
-    Implement [ADR 0015 §4](adr/0015-per-chat-reaction-pragmatics.md#4-unified-per-item-disable-toggles--atomic-batch-save-amendment):
-    add `disabled: boolean` to `CuratedEmojiEntry` and `CuratedReactionEntry` (preserved across refreshes, filtered before per-chat caps in Block 2), extend `PUT /admin/api/contacts/{chatId}/pragmatics` with optional `disabled` on sticker/emoji/reaction updates (text edits auto-pin unless `pinned` is explicit; toggle-only edits do not auto-pin; single `CacheSession` eviction on any change), retire `PATCH /admin/api/contacts/{chatId}/pragmatics/stickers/{stickerId}` + `setStickerDisabled` + `setContactPragmaticsStickerDisabled`, and wire buffered per-row `Switch` toggles across Emoji Pragmatics, Reaction Pragmatics, and Sticker Library saved atomically via the `Save Changes` / `Discard` bar in `StyleProfileTab.tsx` with backend and frontend regression tests.
-  - **Verification:**
-    `./mvnw test && npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
-
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
