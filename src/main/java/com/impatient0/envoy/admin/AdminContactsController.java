@@ -34,8 +34,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -84,130 +82,45 @@ public class AdminContactsController {
             ContactControlService contactControlService,
             ContactSettingsService contactSettingsService,
             PolicyOverrideService policyOverrideService,
-            ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider,
-            ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
-            ObjectProvider<AdminContactFavoriteRepository> favoriteRepositoryProvider,
-            ObjectProvider<Clock> clockProvider) {
-        this(
-                contactControlService,
-                contactSettingsService,
-                policyOverrideService,
-                honchoPeerIdResolverProvider,
-                promptSnapshotStoreProvider,
-                favoriteRepositoryProvider,
-                null,
-                clockProvider);
-    }
-
-    public AdminContactsController(
-            ContactControlService contactControlService,
-            ContactSettingsService contactSettingsService,
-            PolicyOverrideService policyOverrideService,
-            ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider,
-            ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
-            ObjectProvider<AdminContactFavoriteRepository> favoriteRepositoryProvider,
-            ObjectProvider<LiveContactControlService> liveContactControlServiceProvider,
-            ObjectProvider<Clock> clockProvider) {
-        this(
-                contactControlService,
-                contactSettingsService,
-                policyOverrideService,
-                honchoPeerIdResolverProvider,
-                promptSnapshotStoreProvider,
-                favoriteRepositoryProvider,
-                liveContactControlServiceProvider,
-                null,
-                null,
-                null,
-                null,
-                clockProvider);
-    }
-
-    public AdminContactsController(
-            ContactControlService contactControlService,
-            ContactSettingsService contactSettingsService,
-            PolicyOverrideService policyOverrideService,
-            ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider,
-            ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
-            ObjectProvider<AdminContactFavoriteRepository> favoriteRepositoryProvider,
-            ObjectProvider<LiveContactControlService> liveContactControlServiceProvider,
-            ObjectProvider<ChatStyleProfileRepository> styleProfileRepositoryProvider,
-            ObjectProvider<StyleProfileCuratorService> styleProfileCuratorServiceProvider,
-            ObjectProvider<PolicyResolver> policyResolverProvider,
-            ObjectProvider<JsonMapper> jsonMapperProvider,
-            ObjectProvider<Clock> clockProvider) {
-        this(
-                contactControlService,
-                contactSettingsService,
-                policyOverrideService,
-                honchoPeerIdResolverProvider,
-                promptSnapshotStoreProvider,
-                favoriteRepositoryProvider,
-                liveContactControlServiceProvider,
-                styleProfileRepositoryProvider,
-                styleProfileCuratorServiceProvider,
-                null,
-                null,
-                policyResolverProvider,
-                jsonMapperProvider,
-                clockProvider);
-    }
-
-    @Autowired
-    public AdminContactsController(
-            ContactControlService contactControlService,
-            ContactSettingsService contactSettingsService,
-            PolicyOverrideService policyOverrideService,
-            ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider,
-            ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
-            ObjectProvider<AdminContactFavoriteRepository> favoriteRepositoryProvider,
-            ObjectProvider<LiveContactControlService> liveContactControlServiceProvider,
-            ObjectProvider<ChatStyleProfileRepository> styleProfileRepositoryProvider,
-            ObjectProvider<StyleProfileCuratorService> styleProfileCuratorServiceProvider,
-            ObjectProvider<ChatPragmaticsProfileRepository> pragmaticsProfileRepositoryProvider,
-            ObjectProvider<StickerEmojiPragmaticsService> pragmaticsServiceProvider,
-            ObjectProvider<PolicyResolver> policyResolverProvider,
-            ObjectProvider<JsonMapper> jsonMapperProvider,
-            ObjectProvider<Clock> clockProvider) {
+            HonchoPeerIdResolver honchoPeerIdResolver,
+            LastPromptSnapshotStore promptSnapshotStore,
+            AdminContactFavoriteRepository favoriteRepository,
+            LiveContactControlService liveContactControlService,
+            ChatStyleProfileRepository styleProfileRepository,
+            StyleProfileCuratorService styleProfileCuratorService,
+            ChatPragmaticsProfileRepository pragmaticsProfileRepository,
+            StickerEmojiPragmaticsService pragmaticsService,
+            PolicyResolver policyResolver,
+            JsonMapper jsonMapper,
+            Clock clock) {
         this.contactControlService = Objects.requireNonNull(
                 contactControlService, "contactControlService must not be null");
         this.contactSettingsService = Objects.requireNonNull(
                 contactSettingsService, "contactSettingsService must not be null");
         this.policyOverrideService = Objects.requireNonNull(
                 policyOverrideService, "policyOverrideService must not be null");
-        this.honchoPeerIdResolver = honchoPeerIdResolverProvider == null
-                ? new HonchoPeerIdResolver()
-                : honchoPeerIdResolverProvider.getIfAvailable(HonchoPeerIdResolver::new);
-        this.promptSnapshotStore = promptSnapshotStoreProvider == null
-                ? null
-                : promptSnapshotStoreProvider.getIfAvailable();
-        this.favoriteRepository = favoriteRepositoryProvider == null
-                ? null
-                : favoriteRepositoryProvider.getIfAvailable();
-        this.liveContactControlService = liveContactControlServiceProvider == null
-                ? null
-                : liveContactControlServiceProvider.getIfAvailable();
-        this.styleProfileRepository = styleProfileRepositoryProvider == null
-                ? null
-                : styleProfileRepositoryProvider.getIfAvailable();
-        this.styleProfileCuratorService = styleProfileCuratorServiceProvider == null
-                ? null
-                : styleProfileCuratorServiceProvider.getIfAvailable();
-        this.pragmaticsProfileRepository = pragmaticsProfileRepositoryProvider == null
-                ? null
-                : pragmaticsProfileRepositoryProvider.getIfAvailable();
-        this.pragmaticsService = pragmaticsServiceProvider == null
-                ? null
-                : pragmaticsServiceProvider.getIfAvailable();
-        this.policyResolver = policyResolverProvider == null
-                ? null
-                : policyResolverProvider.getIfAvailable();
-        this.jsonMapper = jsonMapperProvider == null
-                ? JsonMapper.builder().build()
-                : jsonMapperProvider.getIfAvailable(() -> JsonMapper.builder().build());
-        this.clock = clockProvider == null
-                ? Clock.systemUTC()
-                : clockProvider.getIfAvailable(Clock::systemUTC);
+        this.honchoPeerIdResolver = Objects.requireNonNull(
+                honchoPeerIdResolver, "honchoPeerIdResolver must not be null");
+        this.promptSnapshotStore = Objects.requireNonNull(
+                promptSnapshotStore, "promptSnapshotStore must not be null");
+        this.favoriteRepository = Objects.requireNonNull(
+                favoriteRepository, "favoriteRepository must not be null");
+        this.liveContactControlService = Objects.requireNonNull(
+                liveContactControlService, "liveContactControlService must not be null");
+        this.styleProfileRepository = Objects.requireNonNull(
+                styleProfileRepository, "styleProfileRepository must not be null");
+        this.styleProfileCuratorService = Objects.requireNonNull(
+                styleProfileCuratorService, "styleProfileCuratorService must not be null");
+        this.pragmaticsProfileRepository = Objects.requireNonNull(
+                pragmaticsProfileRepository, "pragmaticsProfileRepository must not be null");
+        this.pragmaticsService = Objects.requireNonNull(
+                pragmaticsService, "pragmaticsService must not be null");
+        this.policyResolver = Objects.requireNonNull(
+                policyResolver, "policyResolver must not be null");
+        this.jsonMapper = Objects.requireNonNull(
+                jsonMapper, "jsonMapper must not be null");
+        this.clock = Objects.requireNonNull(
+                clock, "clock must not be null");
     }
 
     @GetMapping
@@ -216,9 +129,7 @@ public class AdminContactsController {
             @RequestParam(value = "mode", required = false) String mode,
             @RequestParam(value = "paused_only", defaultValue = "false") boolean pausedOnly,
             @RequestParam(value = "include_unconfigured", defaultValue = "false") boolean includeUnconfigured) {
-        List<Long> favoriteChatIds = favoriteRepository == null
-                ? List.of()
-                : favoriteRepository.findAllChatIdsOrdered();
+        List<Long> favoriteChatIds = favoriteRepository.findAllChatIdsOrdered();
         // ADR 0010 §5: Request 7-day rolling volume metadata for Dashboard sorting/badges (omitted on /mcp list_contacts).
         return new ContactListResponse(
                 contactControlService.listContacts(
@@ -228,10 +139,7 @@ public class AdminContactsController {
 
     @GetMapping("/favorites")
     public FavoriteContactsResponse getFavorites() {
-        List<Long> favoriteChatIds = favoriteRepository == null
-                ? List.of()
-                : favoriteRepository.findAllChatIdsOrdered();
-        return new FavoriteContactsResponse(favoriteChatIds);
+        return new FavoriteContactsResponse(favoriteRepository.findAllChatIdsOrdered());
     }
 
     @PutMapping("/favorites")
@@ -247,9 +155,7 @@ public class AdminContactsController {
             deduplicated.add(chatId);
         }
         List<Long> ordered = List.copyOf(deduplicated);
-        if (favoriteRepository != null) {
-            favoriteRepository.replaceAll(ordered, clock.instant());
-        }
+        favoriteRepository.replaceAll(ordered, clock.instant());
         return new FavoriteContactsResponse(ordered);
     }
 
@@ -270,9 +176,7 @@ public class AdminContactsController {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
         }
-        Optional<LastPromptSnapshot> snapshot = promptSnapshotStore == null
-                ? Optional.empty()
-                : promptSnapshotStore.findByChatId(chatId);
+        Optional<LastPromptSnapshot> snapshot = promptSnapshotStore.findByChatId(chatId);
         return snapshot.map(s -> new ContactPromptResponse(chatId, true, s))
                 .orElseGet(() -> new ContactPromptResponse(chatId, false, null));
     }
@@ -299,13 +203,8 @@ public class AdminContactsController {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
         }
-        if (styleProfileCuratorService == null) {
-            throw new IllegalStateException("StyleProfileCuratorService is not configured");
-        }
         ContactSettings settings = contactSettingsService.getOrDefault(chatId);
-        ResolvedPolicy resolvedPolicy = policyResolver == null
-                ? null
-                : policyResolver.resolve(chatId, settings.tags());
+        ResolvedPolicy resolvedPolicy = policyResolver.resolve(chatId, settings.tags());
         styleProfileCuratorService.triggerManualRefresh(chatId, resolvedPolicy);
         return ResponseEntity.accepted().body(buildStyleProfileResponse(chatId));
     }
@@ -320,9 +219,6 @@ public class AdminContactsController {
             @RequestBody(required = false) StyleProfileUpdateRequest request) {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
-        }
-        if (styleProfileCuratorService == null) {
-            throw new IllegalStateException("StyleProfileCuratorService is not configured");
         }
         if (request == null || (request.pragmaticNotes() == null
                 && request.excerpts() == null
@@ -345,9 +241,6 @@ public class AdminContactsController {
     public ContactStyleProfileResponse deleteContactStyleProfile(@PathVariable("chatId") long chatId) {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
-        }
-        if (styleProfileCuratorService == null) {
-            throw new IllegalStateException("StyleProfileCuratorService is not configured");
         }
         styleProfileCuratorService.deletePersistedProfile(chatId);
         return emptyStyleProfileResponse(chatId);
@@ -377,13 +270,8 @@ public class AdminContactsController {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
         }
-        if (pragmaticsService == null) {
-            throw new IllegalStateException("StickerEmojiPragmaticsService is not configured");
-        }
         ContactSettings settings = contactSettingsService.getOrDefault(chatId);
-        ResolvedPolicy resolvedPolicy = policyResolver == null
-                ? null
-                : policyResolver.resolve(chatId, settings.tags());
+        ResolvedPolicy resolvedPolicy = policyResolver.resolve(chatId, settings.tags());
         pragmaticsService.triggerManualRefresh(chatId, resolvedPolicy);
         return ResponseEntity.accepted().body(buildPragmaticsResponse(chatId));
     }
@@ -399,9 +287,6 @@ public class AdminContactsController {
             @RequestBody(required = false) PragmaticsUpdateRequest request) {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
-        }
-        if (pragmaticsService == null) {
-            throw new IllegalStateException("StickerEmojiPragmaticsService is not configured");
         }
         if (request == null || (request.stickers() == null
                 && request.emojis() == null
@@ -433,9 +318,6 @@ public class AdminContactsController {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
         }
-        if (pragmaticsService == null) {
-            throw new IllegalStateException("StickerEmojiPragmaticsService is not configured");
-        }
         if (request == null || request.disabled() == null) {
             throw new IllegalArgumentException("disabled must be provided");
         }
@@ -456,17 +338,11 @@ public class AdminContactsController {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
         }
-        if (pragmaticsService == null) {
-            throw new IllegalStateException("StickerEmojiPragmaticsService is not configured");
-        }
         pragmaticsService.deletePersistedProfile(chatId);
         return emptyPragmaticsResponse(chatId);
     }
 
     private ContactPragmaticsResponse buildPragmaticsResponse(long chatId) {
-        if (pragmaticsProfileRepository == null) {
-            return emptyPragmaticsResponse(chatId);
-        }
         Optional<ChatPragmaticsProfile> rowOpt = pragmaticsProfileRepository.findByChatId(chatId);
         if (rowOpt.isEmpty()) {
             return emptyPragmaticsResponse(chatId);
@@ -481,7 +357,7 @@ public class AdminContactsController {
         List<CuratedStickerEntry> rawStickers = parseJsonListSafely(row.stickersJson(), STICKER_LIST_TYPE);
         List<CuratedEmojiEntry> emojis = parseJsonListSafely(row.emojisJson(), EMOJI_LIST_TYPE);
         List<CuratedReactionEntry> reactions = parseJsonListSafely(row.reactionsJson(), REACTION_LIST_TYPE);
-        Map<String, String> visualSummaries = (pragmaticsService == null || rawStickers.isEmpty())
+        Map<String, String> visualSummaries = rawStickers.isEmpty()
                 ? Map.of()
                 : Optional.ofNullable(pragmaticsService.findVisualSummaries(
                                 rawStickers.stream()
@@ -537,9 +413,6 @@ public class AdminContactsController {
     }
 
     private ContactStyleProfileResponse buildStyleProfileResponse(long chatId) {
-        if (styleProfileRepository == null) {
-            return emptyStyleProfileResponse(chatId);
-        }
         Optional<ChatStyleProfile> rowOpt = styleProfileRepository.findByChatId(chatId);
         if (rowOpt.isEmpty()) {
             return emptyStyleProfileResponse(chatId);
@@ -631,9 +504,6 @@ public class AdminContactsController {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
         }
-        if (liveContactControlService == null) {
-            throw new IllegalStateException("LiveContactControlService is not configured");
-        }
         return liveContactControlService.clearTakeoverBlackout(chatId);
     }
 
@@ -649,12 +519,7 @@ public class AdminContactsController {
 
     public record ContactListResponse(
             @JsonProperty("contacts") List<ContactControlService.ContactSummary> contacts,
-            @JsonProperty("favorite_chat_ids") List<Long> favoriteChatIds) {
-
-        public ContactListResponse(List<ContactControlService.ContactSummary> contacts) {
-            this(contacts, List.of());
-        }
-    }
+            @JsonProperty("favorite_chat_ids") List<Long> favoriteChatIds) {}
 
     public record FavoriteContactsRequest(@JsonProperty("chat_ids") List<Long> chatIds) {}
 

@@ -157,7 +157,7 @@ class PacingAutoFitServiceTest {
     @Test
     void rejectsEmptyHumanReplyPairs() throws Exception {
         PolicyCatalog catalog = new PolicyLoader().load(DEFAULT_POLICIES);
-        PacingAutoFitService fitService = new PacingAutoFitService();
+        PacingAutoFitService fitService = new PacingAutoFitService(new OfflinePacingSimulator());
         TraceDataset emptyDataset = SimulatorFixtures.traceDataset(
                 List.of(new ContactTrace(1001L, "PeerOnly", List.of("friend"), null, List.of())),
                 0);

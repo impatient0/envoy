@@ -2,6 +2,7 @@ package com.impatient0.envoy.admin;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.impatient0.envoy.testsupport.AdminTestFixtures;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -32,7 +33,7 @@ class AdminSessionSignerTest {
             }
         };
 
-        EnvoyAdminProperties props = new EnvoyAdminProperties(
+        EnvoyAdminProperties props = AdminTestFixtures.adminProperties(
                 "admin-secret-1", true, EnvoyAdminProperties.CookieSecureMode.AUTO, Duration.ofHours(1));
         AdminSessionSigner signer = new AdminSessionSigner(props, clock);
 
@@ -54,7 +55,8 @@ class AdminSessionSignerTest {
 
         // Rotating ENVOY_ADMIN_TOKEN invalidates all existing cookies globally
         AdminSessionSigner rotatedSigner = new AdminSessionSigner(
-                new EnvoyAdminProperties("admin-secret-2", true, EnvoyAdminProperties.CookieSecureMode.AUTO, Duration.ofHours(1)),
+                AdminTestFixtures.adminProperties(
+                        "admin-secret-2", true, EnvoyAdminProperties.CookieSecureMode.AUTO, Duration.ofHours(1)),
                 clock);
         assertThat(rotatedSigner.verifySessionCookie(session.cookieValue())).isEmpty();
 

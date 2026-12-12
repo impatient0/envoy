@@ -3,6 +3,7 @@ package com.impatient0.envoy.admin;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.impatient0.envoy.testsupport.AdminTestFixtures;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -11,7 +12,7 @@ class EnvoyAdminPropertiesTest {
 
     @Test
     void redactsTokenInToStringAndNormalizesWhitespace() {
-        EnvoyAdminProperties props = new EnvoyAdminProperties("  super-secret-admin-token  ");
+        EnvoyAdminProperties props = AdminTestFixtures.adminProperties("  super-secret-admin-token  ");
         assertThat(props.hasToken()).isTrue();
         assertThat(props.token()).isEqualTo("super-secret-admin-token");
         assertThat(props.toString())
@@ -23,34 +24,34 @@ class EnvoyAdminPropertiesTest {
                 .contains("liveStreamHeartbeatInterval=PT15S");
         assertThat(props.liveStreamHeartbeatInterval()).isEqualTo(Duration.ofSeconds(15));
 
-        EnvoyAdminProperties blank = new EnvoyAdminProperties("   ");
+        EnvoyAdminProperties blank = AdminTestFixtures.adminProperties("   ");
         assertThat(blank.hasToken()).isFalse();
         assertThat(blank.toString()).contains("token=<unset>");
     }
 
     @Test
     void validatesPositiveSessionTtlAndHeartbeatInterval() {
-        assertThatThrownBy(() -> new EnvoyAdminProperties(
+        assertThatThrownBy(() -> AdminTestFixtures.adminProperties(
                         "secret", true, EnvoyAdminProperties.CookieSecureMode.AUTO, Duration.ZERO))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new EnvoyAdminProperties(
+        assertThatThrownBy(() -> AdminTestFixtures.adminProperties(
                         "secret", true, EnvoyAdminProperties.CookieSecureMode.AUTO, Duration.ofSeconds(-5)))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new EnvoyAdminProperties(
+        assertThatThrownBy(() -> AdminTestFixtures.adminProperties(
                         "secret",
                         true,
                         EnvoyAdminProperties.CookieSecureMode.AUTO,
                         Duration.ofHours(1),
                         Duration.ZERO))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new EnvoyAdminProperties(
+        assertThatThrownBy(() -> AdminTestFixtures.adminProperties(
                         "secret",
                         true,
                         EnvoyAdminProperties.CookieSecureMode.AUTO,
                         Duration.ofHours(1),
                         Duration.ofSeconds(-1)))
                 .isInstanceOf(IllegalArgumentException.class);
-        EnvoyAdminProperties custom = new EnvoyAdminProperties(
+        EnvoyAdminProperties custom = AdminTestFixtures.adminProperties(
                 "secret",
                 true,
                 EnvoyAdminProperties.CookieSecureMode.AUTO,
@@ -61,7 +62,7 @@ class EnvoyAdminPropertiesTest {
 
     @Test
     void resolvesCookieSecureAcrossAutoTrueAndFalse() {
-        EnvoyAdminProperties autoProps = new EnvoyAdminProperties(
+        EnvoyAdminProperties autoProps = AdminTestFixtures.adminProperties(
                 "secret", true, EnvoyAdminProperties.CookieSecureMode.AUTO, Duration.ofHours(24));
 
         MockHttpServletRequest plainHttp = new MockHttpServletRequest();
@@ -81,11 +82,11 @@ class EnvoyAdminPropertiesTest {
         forwardedChain.addHeader("X-Forwarded-Proto", "https, http");
         assertThat(autoProps.resolveCookieSecure(forwardedChain)).isTrue();
 
-        EnvoyAdminProperties alwaysTrue = new EnvoyAdminProperties(
+        EnvoyAdminProperties alwaysTrue = AdminTestFixtures.adminProperties(
                 "secret", true, EnvoyAdminProperties.CookieSecureMode.TRUE, Duration.ofHours(24));
         assertThat(alwaysTrue.resolveCookieSecure(plainHttp)).isTrue();
 
-        EnvoyAdminProperties alwaysFalse = new EnvoyAdminProperties(
+        EnvoyAdminProperties alwaysFalse = AdminTestFixtures.adminProperties(
                 "secret", true, EnvoyAdminProperties.CookieSecureMode.FALSE, Duration.ofHours(24));
         assertThat(alwaysFalse.resolveCookieSecure(directHttps)).isFalse();
         assertThat(alwaysFalse.resolveCookieSecure(forwardedHttps)).isFalse();

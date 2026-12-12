@@ -25,6 +25,7 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.testsupport.AdminTestFixtures;
 import jakarta.servlet.http.Cookie;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -85,7 +86,11 @@ class AdminPacingControllerMockMvcTest {
             AdminPacingController.class,
             AdminExceptionHandler.class
     })
-    @Import({AdminConfiguration.class, ConfiguredEndpointsTest.MockBeans.class})
+    @Import({
+            ConfiguredEndpointsTest.MockBeans.class,
+            AdminTestFixtures.WebMvcSupportConfiguration.class,
+            AdminConfiguration.class
+    })
     @TestPropertySource(properties = {
             "envoy.admin.token=" + ADMIN_TOKEN,
             "envoy.admin.ui-enabled=false",
@@ -148,9 +153,10 @@ class AdminPacingControllerMockMvcTest {
             }
 
             @Bean
-            PolicyCatalogProvider policyCatalogProvider() throws Exception {
+            PolicyCatalogProvider policyCatalogProvider() {
                 PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-                return PolicyCatalogProvider.staticCatalog(catalog);
+                return AdminTestFixtures.compositePolicyCatalogProvider(
+                        catalog, tools.jackson.databind.json.JsonMapper.builder().build(), Clock.fixed(NOW, ZoneOffset.UTC));
             }
 
             @Bean
@@ -411,7 +417,11 @@ class AdminPacingControllerMockMvcTest {
             AdminPacingController.class,
             AdminExceptionHandler.class
     })
-    @Import({AdminConfiguration.class, MissingRoTokenTest.UnconfiguredRoBeans.class})
+    @Import({
+            MissingRoTokenTest.UnconfiguredRoBeans.class,
+            AdminTestFixtures.WebMvcSupportConfiguration.class,
+            AdminConfiguration.class
+    })
     @TestPropertySource(properties = {
             "envoy.admin.token=" + ADMIN_TOKEN,
             "envoy.admin.ui-enabled=false"
@@ -442,8 +452,8 @@ class AdminPacingControllerMockMvcTest {
             }
 
             @Bean
-            PolicyCatalogProvider policyCatalogProvider() throws Exception {
-                return PolicyCatalogProvider.staticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")));
+            PolicyCatalogProvider policyCatalogProvider() {
+                return AdminTestFixtures.compositePolicyCatalogProvider(Clock.systemUTC());
             }
 
             @Bean

@@ -47,8 +47,6 @@ class SpringWiringAndRecordConstructorRatchetTest {
      * Shrink-only: remove entries as cleanup slices fix them; never add new entries.
      */
     private static final Set<String> ALLOWED_MULTI_CTOR_RECORDS = Set.of(
-            "com.impatient0.envoy.admin.AdminContactsController$ContactListResponse",
-            "com.impatient0.envoy.admin.EnvoyAdminProperties",
             "com.impatient0.envoy.runner.ChatActivityTracker$ChatActivity",
             "com.impatient0.envoy.runner.DialogTurnTrigger$DelayedBurstTrigger",
             "com.impatient0.envoy.runner.DialogTurnTrigger$ProactiveWakeTrigger",
@@ -61,10 +59,6 @@ class SpringWiringAndRecordConstructorRatchetTest {
      * Shrink-only: remove entries as cleanup slices fix them; never add new entries.
      */
     private static final Set<String> ALLOWED_MULTI_CTOR_SPRING_CLASSES = Set.of(
-            "com.impatient0.envoy.admin.AdminContactsController",
-            "com.impatient0.envoy.admin.AdminLoginRateLimiter",
-            "com.impatient0.envoy.admin.AdminStickersController",
-            "com.impatient0.envoy.pacing.PacingAutoFitService",
             "com.impatient0.envoy.runner.ChatActivityTracker",
             "com.impatient0.envoy.runner.DialogActorCoordinator",
             "com.impatient0.envoy.runner.DialogToolCatalog",
