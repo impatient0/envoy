@@ -640,6 +640,54 @@ class CompositePolicyCatalogProviderIntegrationTest {
                 .isEqualTo(baselineInstructions);
     }
 
+    @Test
+    void overridesValidatesAndResetsBurstSettleMediaGraceInDefaultsScope() {
+        Duration baselineMediaGrace = compositeProvider.current().defaults().burstSettle().mediaGrace();
+        assertThat(baselineMediaGrace).isEqualTo(Duration.ofMillis(2500));
+
+        overrideService.patchScope(
+                ScopeType.DEFAULTS,
+                "global",
+                Map.of("burst_settle.media_grace", StringNode.valueOf("4s")),
+                "admin");
+
+        assertThat(compositeProvider.current().defaults().burstSettle().mediaGrace())
+                .isEqualTo(Duration.ofSeconds(4));
+
+        String exportedYaml = compositeProvider.exportEffectiveYaml();
+        PolicyCatalog exported = policyLoader.loadYaml(exportedYaml);
+        assertThat(exported.defaults().burstSettle().mediaGrace())
+                .isEqualTo(Duration.ofSeconds(4));
+
+        ScopeProvenance defaultsProv = overrideService.inspectAll().defaults();
+        FieldProvenance graceProv = findField(defaultsProv.fields(), "burst_settle.media_grace");
+        assertThat(graceProv.overridden()).isTrue();
+        assertThat(graceProv.sourceTier()).isEqualTo(SourceTier.SQLITE_OVERRIDE);
+
+        // Zero duration disables extra media grace cleanly.
+        overrideService.patchScope(
+                ScopeType.DEFAULTS,
+                "global",
+                Map.of("burst_settle.media_grace", StringNode.valueOf("0s")),
+                "admin");
+        assertThat(compositeProvider.current().defaults().burstSettle().mediaGrace())
+                .isEqualTo(Duration.ZERO);
+
+        // Reject negative duration before committing.
+        assertThatThrownBy(() -> overrideService.patchScope(
+                        ScopeType.DEFAULTS,
+                        "global",
+                        Map.of("burst_settle.media_grace", StringNode.valueOf("-500ms")),
+                        "admin"))
+                .isInstanceOf(PolicyValidationException.class);
+        assertThat(compositeProvider.current().defaults().burstSettle().mediaGrace())
+                .isEqualTo(Duration.ZERO);
+
+        overrideService.resetField(ScopeType.DEFAULTS, "global", "burst_settle.media_grace");
+        assertThat(compositeProvider.current().defaults().burstSettle().mediaGrace())
+                .isEqualTo(baselineMediaGrace);
+    }
+
     private static FieldProvenance findField(List<FieldProvenance> fields, String path) {
         return fields.stream()
                 .filter(f -> f.fieldPath().equals(path))
