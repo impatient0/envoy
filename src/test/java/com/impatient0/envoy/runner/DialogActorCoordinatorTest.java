@@ -3,6 +3,7 @@ package com.impatient0.envoy.runner;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import java.time.Duration;
@@ -35,7 +36,7 @@ class DialogActorCoordinatorTest {
         CountDownLatch releaseBoth = new CountDownLatch(1);
         List<Boolean> virtualFlags = new CopyOnWriteArrayList<>();
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
             virtualFlags.add(Thread.currentThread().isVirtual());
             bothStarted.countDown();
             releaseBoth.await(5, TimeUnit.SECONDS);
@@ -60,7 +61,7 @@ class DialogActorCoordinatorTest {
         AtomicInteger maxConcurrent = new AtomicInteger(0);
         List<List<Long>> executedBurstMsgIds = new CopyOnWriteArrayList<>();
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
             int active = concurrentExecutionsForSameChat.incrementAndGet();
             maxConcurrent.accumulateAndGet(active, Math::max);
             try {
@@ -138,7 +139,7 @@ class DialogActorCoordinatorTest {
         AtomicReference<DialogTurnTrigger.WakeTerminalStatus> proactiveStatus = new AtomicReference<>();
         AtomicReference<DialogTurnTrigger.WakeTerminalStatus> delayedStatus = new AtomicReference<>();
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
             if (ctx.trigger() instanceof DialogTurnTrigger.IncomingBurstTrigger) {
                 firstStarted.countDown();
                 releaseFirst.await(3, TimeUnit.SECONDS);
@@ -175,7 +176,7 @@ class DialogActorCoordinatorTest {
             assertThat(proactiveDone.await(3, TimeUnit.SECONDS)).isTrue();
             assertThat(proactiveStatus.get()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
 
-            var delayed = new DialogTurnTrigger.DelayedBurstTrigger(
+            var delayed = RunnerFixtures.delayedBurstTrigger(
                     11L,
                     889L,
                     "http://127.0.0.1:8765/mcp/dialog",
@@ -206,7 +207,7 @@ class DialogActorCoordinatorTest {
         CountDownLatch chat1PostCancelDone = new CountDownLatch(1);
         AtomicReference<DialogTurnTrigger.WakeTerminalStatus> queuedWakeStatus = new AtomicReference<>();
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
             if (ctx.chatId() == 101L) {
                 if (ctx.trigger() instanceof DialogTurnTrigger.ProactiveWakeTrigger p
                         && "post_cancel".equals(p.reason())) {
@@ -268,7 +269,7 @@ class DialogActorCoordinatorTest {
             assertThat(chat2Done.await(3, TimeUnit.SECONDS)).isTrue();
 
             // Coordinator still accepts new turns for chat 101 after granular cancellation.
-            assertThat(coordinator.submit(new DialogTurnTrigger.ProactiveWakeTrigger(
+            assertThat(coordinator.submit(RunnerFixtures.proactiveWakeTrigger(
                     0L, 101L, "post_cancel", null, "http://127.0.0.1:8765/mcp/dialog", null, null)))
                     .isTrue();
             assertThat(chat1PostCancelDone.await(3, TimeUnit.SECONDS)).isTrue();
@@ -288,7 +289,7 @@ class DialogActorCoordinatorTest {
         AtomicReference<Boolean> committedSawInterrupt = new AtomicReference<>(false);
         AtomicReference<Boolean> markCommittedAfterCancel = new AtomicReference<>();
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
             if (ctx.chatId() == 910L) {
                 if (ctx.trigger() instanceof DialogTurnTrigger.ProactiveWakeTrigger) {
                     queuedProactiveDone.countDown();
@@ -326,7 +327,7 @@ class DialogActorCoordinatorTest {
             // 1. Pre-commit turn is cancelled by cancelIfPreemptible while queued trigger is preserved.
             coordinator.submit(burst(910L, 1L, "pre-commit"));
             assertThat(preCommitStarted.await(3, TimeUnit.SECONDS)).isTrue();
-            coordinator.submit(new DialogTurnTrigger.ProactiveWakeTrigger(
+            coordinator.submit(RunnerFixtures.proactiveWakeTrigger(
                     1L, 910L, "queued", null, "http://127.0.0.1:8765/mcp/dialog", null, null));
 
             assertThat(coordinator.cancelIfPreemptible(910L)).isTrue();
@@ -365,7 +366,7 @@ class DialogActorCoordinatorTest {
         CountDownLatch shutdownCancelled = new CountDownLatch(1);
         AtomicReference<DialogTurnContext.CancelReason> shutdownReason = new AtomicReference<>();
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
             long chatId = ctx.chatId();
             if (chatId == 950L) {
                 if (ctx.latestBurst() != null && ctx.latestBurst().burstMessages().getFirst().msgId() == 1L) {

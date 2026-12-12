@@ -71,7 +71,7 @@ class PromptFormatVariantWireMockTest {
         wireMock.resetAll();
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         promptResources = PromptResourceLoader.loadFromConfig("nonexistent-owner-profile.md");
-        toolCatalog = new DialogToolCatalog();
+        toolCatalog = DialogToolCatalog.loadDefault();
         runnerProperties = new RunnerProperties();
 
         LlmProperties props = new LlmProperties();

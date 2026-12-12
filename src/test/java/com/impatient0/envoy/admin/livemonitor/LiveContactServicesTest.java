@@ -75,6 +75,7 @@ import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.testsupport.LiveContactFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
@@ -172,8 +173,8 @@ class LiveContactServicesTest {
         contactSettingsService = StateWebhookFixtures.contactSettingsService(
                 chatSettingsRepo, policyResolver, overrideService, jdbi, JSON_MAPPER, clock);
         sessionStore = new CacheSessionStore();
-        promptSnapshotStore = new LastPromptSnapshotStore();
-        activityTracker = new ChatActivityTracker(clock);
+        promptSnapshotStore = RunnerFixtures.lastPromptSnapshotStore();
+        activityTracker = RunnerFixtures.chatActivityTracker(clock);
         focusPacingEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.5);
         runnerProperties = new RunnerProperties();
         mcpProperties = new TgCadenceMcpProperties(
@@ -228,11 +229,11 @@ class LiveContactServicesTest {
 
         CountDownLatch actor101Started = new CountDownLatch(1);
         CountDownLatch releaseActor101 = new CountDownLatch(1);
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
             actor101Started.countDown();
             releaseActor101.await(3, TimeUnit.SECONDS);
         })) {
-            coordinator.submit(new DialogTurnTrigger.ProactiveWakeTrigger(
+            coordinator.submit(RunnerFixtures.proactiveWakeTrigger(
                     0L, 101L, "mission", null, "http://127.0.0.1:8765/mcp/dialog", null, null));
             assertThat(actor101Started.await(2, TimeUnit.SECONDS)).isTrue();
 
@@ -322,7 +323,7 @@ class LiveContactServicesTest {
             }
         };
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {})) {
             LiveContactQueryService service = newQueryService(coordinator, null, reachableRo);
             ContactLiveSnapshot live = service.getContactLive(201L);
 
@@ -483,7 +484,7 @@ class LiveContactServicesTest {
         CountDownLatch proactiveDispatched = new CountDownLatch(1);
         CountDownLatch burstFlushedDispatched = new CountDownLatch(1);
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
             dispatchedTriggers.add(ctx.trigger());
             if (ctx.chatId() == 404L) {
                 runningStarted404.countDown();
@@ -498,7 +499,7 @@ class LiveContactServicesTest {
                 }
             }
         })) {
-            coordinator.submit(new DialogTurnTrigger.ProactiveWakeTrigger(
+            coordinator.submit(RunnerFixtures.proactiveWakeTrigger(
                     0L, 404L, "running", null, "http://127.0.0.1:8765/mcp/dialog", null, null));
             assertThat(runningStarted404.await(2, TimeUnit.SECONDS)).isTrue();
 
@@ -632,7 +633,7 @@ class LiveContactServicesTest {
             }
         };
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
             turnStarted.countDown();
             try {
                 Thread.sleep(5_000);
@@ -641,7 +642,7 @@ class LiveContactServicesTest {
                 throw ex;
             }
         })) {
-            coordinator.submit(new DialogTurnTrigger.ProactiveWakeTrigger(
+            coordinator.submit(RunnerFixtures.proactiveWakeTrigger(
                     0L, 501L, "mission", null, "http://127.0.0.1:8765/mcp/dialog", null, null));
             assertThat(turnStarted.await(2, TimeUnit.SECONDS)).isTrue();
 
@@ -710,7 +711,7 @@ class LiveContactServicesTest {
             }
         };
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {});
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {});
                 IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
                                 new NoopDispatcher(),
                                 () -> WebhookProperties.BurstSettleConfig.defaults(),
@@ -799,7 +800,7 @@ class LiveContactServicesTest {
         List<DialogTurnTrigger> dispatchedTriggers = new CopyOnWriteArrayList<>();
 
         try (ComposingHoldRegistry holdRegistry = StateWebhookFixtures.composingHoldRegistry(Duration.ofSeconds(30), clock, bus);
-                DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+                DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
                     dispatchedTriggers.add(ctx.trigger());
                     turnStarted.countDown();
                     try {
@@ -944,7 +945,7 @@ class LiveContactServicesTest {
         };
 
         try (ComposingHoldRegistry holdRegistry = StateWebhookFixtures.composingHoldRegistry(Duration.ofSeconds(30), clock, bus);
-                DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {});
+                DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {});
                 ScheduledWakeService wakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
                                 new SchedulerProperties(),
                                 policyResolver,
@@ -1076,7 +1077,7 @@ class LiveContactServicesTest {
             }
         };
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {})) {
             MacroAvailabilityPlanner planner = SchedulerFixtures.macroAvailabilityPlanner(
                     policyResolver.catalogProvider(), runnerProperties);
             LiveContactQueryService service = queryServiceBuilder(coordinator)
@@ -1161,7 +1162,7 @@ class LiveContactServicesTest {
         };
 
         CountDownLatch dispatched910 = new CountDownLatch(1);
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
             if (ctx.chatId() == 910L) {
                 dispatched910.countDown();
             }
@@ -1247,7 +1248,7 @@ class LiveContactServicesTest {
             }
         };
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {})) {
             // 1) Live read_chat reconciliation path (via production ConnectorActivityCache)
             LiveContactQueryService readChatService = newQueryService(coordinator, null, ro);
             ContactLiveSnapshot readChatSnap = readChatService.getContactLive(920L);
@@ -1448,7 +1449,7 @@ class LiveContactServicesTest {
 
     private CacheSession warmSession(long chatId, Instant createdAt) {
         var resolved = contactSettingsService.resolvePolicy(chatId);
-        return new CacheSession(
+        return RunnerFixtures.cacheSession(
                 chatId,
                 "s-" + chatId,
                 "sticky-" + chatId,

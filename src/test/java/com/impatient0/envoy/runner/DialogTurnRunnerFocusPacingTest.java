@@ -162,7 +162,7 @@ class DialogTurnRunnerFocusPacingTest {
         runner = new DialogTurnRunner(
                 policyResolver,
                 ToolpackShaper.forStaticCatalog(catalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> fakeDialog,
                 llmRouter,
                 new PromptAssembler(),
@@ -276,7 +276,7 @@ class DialogTurnRunnerFocusPacingTest {
         DialogTurnRunner liveClockRunner = new DialogTurnRunner(
                 PolicyResolver.forStaticCatalog(catalog),
                 ToolpackShaper.forStaticCatalog(catalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> fakeDialog,
                 timingRouter,
                 new PromptAssembler(),

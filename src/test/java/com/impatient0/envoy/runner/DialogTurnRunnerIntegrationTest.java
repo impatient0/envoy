@@ -58,6 +58,7 @@ import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.testsupport.MediaFixtures;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
@@ -152,7 +153,7 @@ class DialogTurnRunnerIntegrationTest {
 
         clock = new MutableClock(Instant.parse("2026-11-28T10:00:00Z"));
         sessionStore = new CacheSessionStore();
-        promptSnapshotStore = new LastPromptSnapshotStore();
+        promptSnapshotStore = RunnerFixtures.lastPromptSnapshotStore();
         fakeDialog = new FakeDialogClient();
         notifiedDrafts = new ArrayList<>();
         stubbedStyles = new java.util.LinkedHashMap<>();
@@ -198,7 +199,7 @@ class DialogTurnRunnerIntegrationTest {
         runner = new DialogTurnRunner(
                 policyResolver,
                 shaper,
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> fakeDialog,
                 llmRouter,
                 new PromptAssembler(),
@@ -529,7 +530,7 @@ class DialogTurnRunnerIntegrationTest {
         DialogTurnRunner enabledRunner = new DialogTurnRunner(
                 PolicyResolver.forStaticCatalog(catalog),
                 ToolpackShaper.forStaticCatalog(catalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> fakeDialog,
                 llmRouter,
                 new PromptAssembler(),
@@ -683,7 +684,7 @@ class DialogTurnRunnerIntegrationTest {
         DialogTurnRunner unavailableRunner = new DialogTurnRunner(
                 PolicyResolver.forStaticCatalog(catalog),
                 ToolpackShaper.forStaticCatalog(catalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> fakeDialog,
                 llmRouter,
                 new PromptAssembler(),
@@ -772,7 +773,7 @@ class DialogTurnRunnerIntegrationTest {
         DialogTurnRunner availableRunner = new DialogTurnRunner(
                 PolicyResolver.forStaticCatalog(catalog),
                 ToolpackShaper.forStaticCatalog(catalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> fakeDialog,
                 llmRouter,
                 new PromptAssembler(),
@@ -871,14 +872,14 @@ class DialogTurnRunnerIntegrationTest {
         DialogTurnRunner wiredRunner = new DialogTurnRunner(
                 PolicyResolver.forStaticCatalog(catalog),
                 ToolpackShaper.forStaticCatalog(catalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> fakeDialog,
                 llmRouter,
                 new PromptAssembler(),
                 new PromptResourceLoader("Baked runtime rules.", "Name: Ivan"),
                 new CacheSessionStore(),
                 ContactMemoryProvider.noop(),
-                new StealthEscalationHandler(hermesClient, runnerProps, contactSettingsService, null, clock, ms -> {}),
+                new StealthEscalationHandler(hermesClient, runnerProps, contactSettingsService, id -> {}, clock, ms -> {}),
                 new HermesShadowDraftNotifier(hermesClient, JSON_MAPPER, clock),
                 directiveRepo,
                 surfacedAbortRepo,
@@ -996,7 +997,7 @@ class DialogTurnRunnerIntegrationTest {
         DialogTurnRunner budgetRunner = new DialogTurnRunner(
                 PolicyResolver.forStaticCatalog(customCatalog),
                 ToolpackShaper.forStaticCatalog(customCatalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> fakeDialog,
                 llmRouter,
                 new PromptAssembler(),
@@ -1150,7 +1151,7 @@ class DialogTurnRunnerIntegrationTest {
         DialogTurnRunner budgetRunner = new DialogTurnRunner(
                 PolicyResolver.forStaticCatalog(customCatalog),
                 ToolpackShaper.forStaticCatalog(customCatalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> fakeDialog,
                 llmRouter,
                 new PromptAssembler(),

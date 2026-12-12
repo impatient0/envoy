@@ -3,6 +3,7 @@ package com.impatient0.envoy.runner;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -15,7 +16,7 @@ class ChatActivityTrackerTest {
     @Test
     void tracksActivePhasesClearsCleanlyAndRecordsNoopAndErrorsWithBoundedLru() {
         MutableClock clock = new MutableClock(Instant.parse("2026-12-01T12:00:00Z"));
-        ChatActivityTracker tracker = new ChatActivityTracker(3, clock);
+        ChatActivityTracker tracker = RunnerFixtures.chatActivityTracker(3, clock);
 
         assertThat(tracker.maxEntries()).isEqualTo(3);
         assertThat(tracker.findByChatId(101L)).isEmpty();
@@ -83,7 +84,7 @@ class ChatActivityTrackerTest {
     @Test
     void activePhaseSurvivesHistoryLruEviction() {
         MutableClock clock = new MutableClock(Instant.parse("2026-12-01T12:00:00Z"));
-        ChatActivityTracker tracker = new ChatActivityTracker(2, clock);
+        ChatActivityTracker tracker = RunnerFixtures.chatActivityTracker(2, clock);
 
         tracker.startCallingLlm(901L, 1);
         tracker.recordNoop(1L, "n1", clock.instant());
@@ -99,7 +100,7 @@ class ChatActivityTrackerTest {
     @Test
     void recordsInterruptionsAndErrorsInBoundedRingBufferAndClearsUnresolvedBannersOnCleanCompletion() {
         MutableClock clock = new MutableClock(Instant.parse("2026-12-01T12:00:00Z"));
-        ChatActivityTracker tracker = new ChatActivityTracker(clock);
+        ChatActivityTracker tracker = RunnerFixtures.chatActivityTracker(clock);
 
         Instant tNoop = clock.instant();
         tracker.recordNoop(202L, "nothing_to_say", tNoop);
@@ -150,7 +151,7 @@ class ChatActivityTrackerTest {
 
     @Test
     void rejectsNonPositiveMaxEntries() {
-        assertThatThrownBy(() -> new ChatActivityTracker(0, Clock.systemUTC()))
+        assertThatThrownBy(() -> RunnerFixtures.chatActivityTracker(0, Clock.systemUTC()))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

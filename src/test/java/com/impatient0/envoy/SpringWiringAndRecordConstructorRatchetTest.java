@@ -48,13 +48,7 @@ class SpringWiringAndRecordConstructorRatchetTest {
      */
     private static final Set<String> ALLOWED_MULTI_CTOR_RECORDS = Set.of(
             "com.impatient0.envoy.admin.AdminContactsController$ContactListResponse",
-            "com.impatient0.envoy.admin.EnvoyAdminProperties",
-            "com.impatient0.envoy.runner.ChatActivityTracker$ChatActivity",
-            "com.impatient0.envoy.runner.DialogTurnTrigger$DelayedBurstTrigger",
-            "com.impatient0.envoy.runner.DialogTurnTrigger$ProactiveWakeTrigger",
-            "com.impatient0.envoy.runner.EscalationRequest",
-            "com.impatient0.envoy.runner.LastPromptSnapshotStore$TextBlock",
-            "com.impatient0.envoy.runner.ResolvedPragmaticsProfile");
+            "com.impatient0.envoy.admin.EnvoyAdminProperties");
 
     /**
      * Pre-existing {@code src/main} Spring-managed classes with more than one constructor.
@@ -65,14 +59,7 @@ class SpringWiringAndRecordConstructorRatchetTest {
             "com.impatient0.envoy.admin.AdminLoginRateLimiter",
             "com.impatient0.envoy.admin.AdminStickersController",
             "com.impatient0.envoy.pacing.PacingAutoFitService",
-            "com.impatient0.envoy.runner.ChatActivityTracker",
-            "com.impatient0.envoy.runner.DialogActorCoordinator",
-            "com.impatient0.envoy.runner.DialogToolCatalog",
-            "com.impatient0.envoy.runner.DialogTurnRunner",
-            "com.impatient0.envoy.runner.LastPromptSnapshotStore",
-            "com.impatient0.envoy.runner.StealthEscalationHandler",
-            "com.impatient0.envoy.runner.StickerEmojiPragmaticsService",
-            "com.impatient0.envoy.runner.StyleProfileCuratorService");
+            "com.impatient0.envoy.runner.DialogTurnRunner");
 
     @Test
     void mainRecordsDeclareOnlyCanonicalConstructor() throws Exception {

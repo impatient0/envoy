@@ -74,47 +74,6 @@ public sealed interface DialogTurnTrigger permits
             completionCallback = completionCallback == null ? status -> {} : completionCallback;
         }
 
-        public DelayedBurstTrigger(
-                long wakeId,
-                long chatId,
-                String dialogMcpUrl,
-                String cachedDialogToken,
-                Instant tokenExpiresAt,
-                List<WebhookBurstMessage> burstMessages,
-                AbortedDraftSummary abortedDraft,
-                Consumer<WakeTerminalStatus> completionCallback) {
-            this(
-                    wakeId,
-                    chatId,
-                    dialogMcpUrl,
-                    cachedDialogToken,
-                    tokenExpiresAt,
-                    burstMessages,
-                    abortedDraft,
-                    null,
-                    completionCallback);
-        }
-
-        public DelayedBurstTrigger(
-                long wakeId,
-                long chatId,
-                String dialogMcpUrl,
-                String cachedDialogToken,
-                Instant tokenExpiresAt,
-                List<WebhookBurstMessage> burstMessages,
-                AbortedDraftSummary abortedDraft) {
-            this(
-                    wakeId,
-                    chatId,
-                    dialogMcpUrl,
-                    cachedDialogToken,
-                    tokenExpiresAt,
-                    burstMessages,
-                    abortedDraft,
-                    null,
-                    status -> {});
-        }
-
         @Override
         public String toString() {
             return "DelayedBurstTrigger["
@@ -147,25 +106,6 @@ public sealed interface DialogTurnTrigger permits
                 throw new IllegalArgumentException("reason must not be blank");
             }
             completionCallback = completionCallback == null ? status -> {} : completionCallback;
-        }
-
-        public ProactiveWakeTrigger(
-                long wakeId,
-                long chatId,
-                String reason,
-                String payloadJson,
-                String dialogMcpUrl,
-                String cachedDialogToken,
-                Instant tokenExpiresAt) {
-            this(
-                    wakeId,
-                    chatId,
-                    reason,
-                    payloadJson,
-                    dialogMcpUrl,
-                    cachedDialogToken,
-                    tokenExpiresAt,
-                    status -> {});
         }
 
         @Override

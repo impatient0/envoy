@@ -27,6 +27,7 @@ import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -87,7 +88,7 @@ class DraftResolutionAndStatusTest {
         telemetryRepo = stateConfig.turnTelemetryRepository(jdbi);
 
         sessionStore = new CacheSessionStore();
-        coordinator = new DialogActorCoordinator(ctx -> {});
+        coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {});
         sentMessages = new ArrayList<>();
         openedTokens = new ArrayList<>();
         recordedOutcomes = new ArrayList<>();
@@ -179,7 +180,7 @@ class DraftResolutionAndStatusTest {
 
     @Test
     void reportsEnvoyStatusWith24hTelemetryAggregatesAndCounts() {
-        sessionStore.put(new CacheSession(
+        sessionStore.put(RunnerFixtures.cacheSession(
                 101L, "tg-chat-101-a", "tg-chat-101",
                 new CacheSession.SessionFingerprint("friend", "autonomous", "m", "personal", "5m", List.of(), List.of()),
                 null, "b1", "b2", 1L, 1L, null, Map.of(), List.of(), NOW));

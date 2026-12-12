@@ -21,12 +21,6 @@ public record ResolvedPragmaticsProfile(
         reactions = reactions == null ? List.of() : List.copyOf(reactions);
     }
 
-    public ResolvedPragmaticsProfile(
-            List<ResolvedSticker> stickers,
-            List<CuratedEmojiEntry> emojis) {
-        this(stickers, emojis, List.of(), false);
-    }
-
     public boolean isEmpty() {
         return stickers.isEmpty() && emojis.isEmpty() && reactions.isEmpty();
     }

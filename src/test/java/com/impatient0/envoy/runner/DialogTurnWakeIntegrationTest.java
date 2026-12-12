@@ -41,6 +41,7 @@ import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
@@ -180,7 +181,7 @@ class DialogTurnWakeIntegrationTest {
         runner = new DialogTurnRunner(
                 policyResolver,
                 ToolpackShaper.forStaticCatalog(catalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> {
                     openedTokens.add(token);
                     return fakeDialog;
@@ -264,7 +265,7 @@ class DialogTurnWakeIntegrationTest {
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"yep! 11am?\"}]}")));
 
         // Token expires within 30s (< 60s margin), so runner must mint a fresh token via DialogTokenMinter.
-        var trigger = new DialogTurnTrigger.DelayedBurstTrigger(
+        var trigger = RunnerFixtures.delayedBurstTrigger(
                 1L,
                 chatId,
                 "http://tg-cadence:8765/mcp/dialog",
@@ -301,7 +302,7 @@ class DialogTurnWakeIntegrationTest {
         fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId, "Bob", "bob", "online", null, false, 2, true,
                 null, null, List.of(), false, null, null);
-        var humanActiveTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+        var humanActiveTrigger = RunnerFixtures.delayedBurstTrigger(
                 2L, chatId, "http://tg-cadence:8765/mcp/dialog", "cached-valid-token", validExpiry,
                 List.of(), null);
         DialogTurnContext ctx1 = new DialogTurnContext(humanActiveTrigger, List.of(), () -> false);
@@ -337,7 +338,7 @@ class DialogTurnWakeIntegrationTest {
         fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "offline", null, false, 0, false,
                 null, null, List.of(), false, null, null);
-        var pausedTrigger = new DialogTurnTrigger.ProactiveWakeTrigger(
+        var pausedTrigger = RunnerFixtures.proactiveWakeTrigger(
                 10L, chatId, "mission_outreach", "{\"mission_id\":\"m1\"}",
                 null, null, null);
         DialogTurnContext pausedCtx = new DialogTurnContext(pausedTrigger, List.of(), () -> false);
@@ -377,7 +378,7 @@ class DialogTurnWakeIntegrationTest {
     void scheduledWakeResolvesPolicyPreReadAndReconcilesHumanMessageUnpauseWithTokenModeUpgrade() throws Exception {
         // 1. DelayedBurstTrigger for unknown_tag (IGNORE) cancels BEFORE minting token or calling read_chat.
         long ignoredChat = 4301L;
-        var ignoredTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+        var ignoredTrigger = RunnerFixtures.delayedBurstTrigger(
                 20L, ignoredChat, "http://tg-cadence:8765/mcp/dialog", null, null, List.of(), null);
         DialogTurnContext ctx1 = new DialogTurnContext(ignoredTrigger, List.of(), () -> false);
         runner.handle(ctx1);
@@ -388,7 +389,7 @@ class DialogTurnWakeIntegrationTest {
 
         // 2. Untagged chat cancels pre-read without contacting tg-cadence.
         long untaggedChat = 4302L;
-        var legacyTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+        var legacyTrigger = RunnerFixtures.delayedBurstTrigger(
                 21L, untaggedChat, "http://tg-cadence:8765/mcp/dialog", null, null, List.of(), null);
         DialogTurnContext ctx2 = new DialogTurnContext(legacyTrigger, List.of(), () -> false);
         runner.handle(ctx2);
@@ -398,7 +399,7 @@ class DialogTurnWakeIntegrationTest {
 
         // 3. ProactiveWakeTrigger for ignored chat cancels pre-read.
         long proactiveIgnoredChat = 4303L;
-        var proactiveIgnored = new DialogTurnTrigger.ProactiveWakeTrigger(
+        var proactiveIgnored = RunnerFixtures.proactiveWakeTrigger(
                 22L, proactiveIgnoredChat, "mission_outreach", "{\"mission_id\":\"m1\"}", null, null, null);
         DialogTurnContext ctx3 = new DialogTurnContext(proactiveIgnored, List.of(), () -> false);
         runner.handle(ctx3);
@@ -418,7 +419,7 @@ class DialogTurnWakeIntegrationTest {
                 false, null, null, false, null);
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"back now!\"}]}")));
-        var reconciledTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+        var reconciledTrigger = RunnerFixtures.delayedBurstTrigger(
                 23L, reconciledChat, "http://tg-cadence:8765/mcp/dialog", null, null, List.of(), null);
         DialogTurnContext ctx4 = new DialogTurnContext(reconciledTrigger, List.of(), () -> false);
         runner.handle(ctx4);
@@ -464,7 +465,7 @@ class DialogTurnWakeIntegrationTest {
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"back now, what's up?\"}]}")));
 
-        var trigger = new DialogTurnTrigger.DelayedBurstTrigger(
+        var trigger = RunnerFixtures.delayedBurstTrigger(
                 30L,
                 chatId,
                 "http://tg-cadence:8765/mcp/dialog",
@@ -499,7 +500,7 @@ class DialogTurnWakeIntegrationTest {
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"sure, shoot\"}]}")));
 
-        var inChatTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+        var inChatTrigger = RunnerFixtures.delayedBurstTrigger(
                 31L,
                 inChatId,
                 "http://tg-cadence:8765/mcp/dialog",
@@ -527,7 +528,7 @@ class DialogTurnWakeIntegrationTest {
                         msg(recentViewportId, 301L, false, "peer", "part 2", newestBurstTs)),
                 false, null, null, false, newestBurstTs);
 
-        var recentViewportTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+        var recentViewportTrigger = RunnerFixtures.delayedBurstTrigger(
                 32L,
                 recentViewportId,
                 "http://tg-cadence:8765/mcp/dialog",
@@ -554,7 +555,7 @@ class DialogTurnWakeIntegrationTest {
                 List.of(msg(staleViewportId, 302L, false, "peer", "you saw this?", newestBurstTs)),
                 false, null, null, false, newestBurstTs - 1);
 
-        var staleViewportTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+        var staleViewportTrigger = RunnerFixtures.delayedBurstTrigger(
                 33L,
                 staleViewportId,
                 "http://tg-cadence:8765/mcp/dialog",
@@ -585,7 +586,7 @@ class DialogTurnWakeIntegrationTest {
                         msg(viewportChatId, 401L, true, "human", "yep see u at 5", NOW.minusSeconds(5).getEpochSecond())),
                 false, null, null, true, null);
 
-        var viewportTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+        var viewportTrigger = RunnerFixtures.delayedBurstTrigger(
                 34L,
                 viewportChatId,
                 "http://tg-cadence:8765/mcp/dialog",
@@ -625,7 +626,7 @@ class DialogTurnWakeIntegrationTest {
                 "job-out-2", outboundChatId, "send_message", List.of(OutboundBubble.plain("checking")), null, null, true, null,
                 "sent", List.of(411L), null, NOW.minusSeconds(18).getEpochSecond(), NOW.minusSeconds(15).getEpochSecond()));
 
-        var outboundTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+        var outboundTrigger = RunnerFixtures.delayedBurstTrigger(
                 35L,
                 outboundChatId,
                 "http://tg-cadence:8765/mcp/dialog",
@@ -661,7 +662,7 @@ class DialogTurnWakeIntegrationTest {
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("noop", "{\"reason\":\"already replied\"}")));
 
-        var proactiveTrigger = new DialogTurnTrigger.ProactiveWakeTrigger(
+        var proactiveTrigger = RunnerFixtures.proactiveWakeTrigger(
                 40L, idleSyntheticChat, "mission_followup", "{\"mission_id\":\"m1\"}", null, null, null);
         DialogTurnContext idleCtx = new DialogTurnContext(proactiveTrigger, List.of(), () -> false);
         runner.handle(idleCtx);
@@ -679,7 +680,7 @@ class DialogTurnWakeIntegrationTest {
                 idleSyntheticChat, "Ivy", "ivy", "offline", null, false, 0, false,
                 null, null, List.of(), false, null, null);
         DialogTurnContext warmIdleCtx = new DialogTurnContext(
-                new DialogTurnTrigger.ProactiveWakeTrigger(
+                RunnerFixtures.proactiveWakeTrigger(
                         41L, idleSyntheticChat, "mission_followup", "{\"mission_id\":\"m1\"}", null, null, null),
                 List.of(),
                 () -> false);
@@ -700,7 +701,7 @@ class DialogTurnWakeIntegrationTest {
                 null, null, List.of(msg(recentChat, 10L, false, "peer", "ping", recentTs)),
                 false, null, null);
         DialogTurnContext recentCtx = new DialogTurnContext(
-                new DialogTurnTrigger.ProactiveWakeTrigger(
+                RunnerFixtures.proactiveWakeTrigger(
                         42L, recentChat, "mission_followup", "{\"mission_id\":\"m1\"}", null, null, null),
                 List.of(),
                 () -> false);
@@ -721,7 +722,7 @@ class DialogTurnWakeIntegrationTest {
                 null, null, List.of(msg(burstChat, 20L, false, "peer", "are you around?", delayedBurstTs)),
                 false, null, null);
         DialogTurnContext burstCtx = new DialogTurnContext(
-                new DialogTurnTrigger.DelayedBurstTrigger(
+                RunnerFixtures.delayedBurstTrigger(
                         43L,
                         burstChat,
                         "http://tg-cadence:8765/mcp/dialog",
@@ -744,7 +745,7 @@ class DialogTurnWakeIntegrationTest {
         // 5. Direct unit checks on resolveBlock4TimeSinceLastMessageSec edge cases
         CacheSession.SessionFingerprint fp = new CacheSession.SessionFingerprint(
                 "friend", "autonomous", "test", "full", "5m", List.of(), List.of());
-        CacheSession syntheticTailSession = new CacheSession(
+        CacheSession syntheticTailSession = RunnerFixtures.cacheSession(
                 99L, "s-syn", "s-syn", fp, null, "b1", "b2", 1L, 2L, NOW.minusSeconds(400).getEpochSecond(),
                 Map.of(),
                 List.of(
@@ -761,7 +762,7 @@ class DialogTurnWakeIntegrationTest {
         assertThat(DialogTurnRunner.resolveBlock4TimeSinceLastMessageSec(
                 syntheticTailSession, NOW.minusSeconds(200), List.of(), List.of())).isNull();
 
-        CacheSession userTailSession = new CacheSession(
+        CacheSession userTailSession = RunnerFixtures.cacheSession(
                 99L, "s-usr", "s-usr", fp, null, "b1", "b2", 1L, 1L, NOW.minusSeconds(400).getEpochSecond(),
                 Map.of(), List.of(LlmMessage.userText("hi")), NOW.minusSeconds(400));
         assertThat(DialogTurnRunner.resolveBlock4TimeSinceLastMessageSec(

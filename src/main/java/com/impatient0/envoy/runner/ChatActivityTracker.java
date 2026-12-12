@@ -34,22 +34,6 @@ public final class ChatActivityTracker {
     private final ConcurrentHashMap<Long, ActiveTurnPhase> activePhases = new ConcurrentHashMap<>();
     private final LinkedHashMap<Long, ChatHistoryEntry> history;
 
-    public ChatActivityTracker() {
-        this(DEFAULT_MAX_ENTRIES, Clock.systemUTC(), null);
-    }
-
-    public ChatActivityTracker(Clock clock) {
-        this(DEFAULT_MAX_ENTRIES, clock, null);
-    }
-
-    public ChatActivityTracker(Clock clock, LiveMonitorEventBus liveMonitorEventBus) {
-        this(DEFAULT_MAX_ENTRIES, clock, liveMonitorEventBus);
-    }
-
-    public ChatActivityTracker(int maxEntries, Clock clock) {
-        this(maxEntries, clock, null);
-    }
-
     public ChatActivityTracker(
             int maxEntries, Clock clock, LiveMonitorEventBus liveMonitorEventBus) {
         if (maxEntries <= 0) {
@@ -57,7 +41,8 @@ public final class ChatActivityTracker {
         }
         this.maxEntries = maxEntries;
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
-        this.liveMonitorEventBus = liveMonitorEventBus;
+        this.liveMonitorEventBus = Objects.requireNonNull(
+                liveMonitorEventBus, "liveMonitorEventBus must not be null");
         // ADR 0009 §3: Bounded in-memory LRU cap (default 200) matching LastPromptSnapshotStore.
         this.history = new LinkedHashMap<>(16, 0.75f, true) {
             @Override
@@ -223,9 +208,7 @@ public final class ChatActivityTracker {
     }
 
     private void publishSnapshotChanged(long chatId) {
-        if (liveMonitorEventBus != null) {
-            liveMonitorEventBus.publishSnapshotChanged(chatId);
-        }
+        liveMonitorEventBus.publishSnapshotChanged(chatId);
     }
 
     private static List<TurnEvent> prependRecentEvent(List<TurnEvent> existing, TurnEvent event) {
@@ -345,25 +328,6 @@ public final class ChatActivityTracker {
 
         public ChatActivity {
             recentEvents = recentEvents == null ? List.of() : List.copyOf(recentEvents);
-        }
-
-        public ChatActivity(
-                long chatId,
-                ActiveTurnPhase activePhase,
-                String lastNoopReason,
-                Instant lastNoopAt,
-                String lastError,
-                Instant lastErrorAt) {
-            this(
-                    chatId,
-                    activePhase,
-                    lastNoopReason,
-                    lastNoopAt,
-                    lastError,
-                    lastErrorAt,
-                    null,
-                    null,
-                    List.of());
         }
     }
 }

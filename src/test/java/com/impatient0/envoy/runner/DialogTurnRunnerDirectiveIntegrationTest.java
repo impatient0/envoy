@@ -43,6 +43,7 @@ import com.impatient0.envoy.scheduler.SchedulerProperties;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.state.DirectiveRepository;
@@ -169,7 +170,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
             }
         };
 
-        coordinator = new DialogActorCoordinator(ctx -> {});
+        coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {});
         contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
         contactSettingsService.updateSettings(6001L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(6002L, List.of("friend"), null, true, null, true);
@@ -208,7 +209,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         runner = new DialogTurnRunner(
                 policyResolver,
                 shaper,
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> fakeDialog,
                 llmRouter,
                 new PromptAssembler(),
@@ -479,7 +480,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 .willSetStateTo("turn-2")
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"hey, dinner moved to 20:00 tonight!\"}]}")));
 
-        var proactiveTrigger = new DialogTurnTrigger.ProactiveWakeTrigger(
+        var proactiveTrigger = RunnerFixtures.proactiveWakeTrigger(
                 1L, chatId, "mission:mission-os1", "{\"mission_id\":\"mission-os1\",\"one_shot\":true}",
                 "http://127.0.0.1:8765/mcp/dialog", "tok-proactive-os1", t0.plusSeconds(900));
         runner.handle(new DialogTurnContext(proactiveTrigger, List.of(), () -> false));
@@ -604,7 +605,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 false, null, null);
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"hey, does Friday work?\"}]}")));
-        var normalWake = new DialogTurnTrigger.ProactiveWakeTrigger(
+        var normalWake = RunnerFixtures.proactiveWakeTrigger(
                 2L, normalChatId, "directive:dir-normal", "{\"directive_id\":\"dir-normal\"}",
                 "http://127.0.0.1:8765/mcp/dialog", "tok-proactive-normal", t0.plusSeconds(900));
         runner.handle(new DialogTurnContext(normalWake, List.of(), () -> false));
@@ -640,7 +641,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 false, null, null);
 
         // 1. Proactive wake with active directive + humanActiveInChatRecently -> DEFERRED (no LLM call).
-        var proactiveTrigger = new DialogTurnTrigger.ProactiveWakeTrigger(
+        var proactiveTrigger = RunnerFixtures.proactiveWakeTrigger(
                 10L, chatId, "directive:dir-defer-1", "{\"directive_id\":\"dir-defer-1\"}",
                 "http://127.0.0.1:8765/mcp/dialog", "tok-defer-1", t0.plusSeconds(900));
         DialogTurnContext proactiveCtx = new DialogTurnContext(proactiveTrigger, List.of(), () -> false);
@@ -649,7 +650,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         assertThat(wireMock.getAllServeEvents()).isEmpty();
 
         // 2. Non-proactive DelayedBurstTrigger with active directive + humanActiveInChatRecently -> CANCELLED.
-        var burstTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+        var burstTrigger = RunnerFixtures.delayedBurstTrigger(
                 11L, chatId, "http://127.0.0.1:8765/mcp/dialog", "tok-defer-2", t0.plusSeconds(900),
                 List.of(new WebhookBurstMessage(
                         601L, "ping", null, null, null, t0.toString(), false, null)),

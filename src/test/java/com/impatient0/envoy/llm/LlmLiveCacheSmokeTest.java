@@ -73,7 +73,7 @@ class LlmLiveCacheSmokeTest {
         List<PromptBlock> systemBlocks = List.of(
                 new PromptBlock(paddedPrefix, true),
                 new PromptBlock("Chat context: live cache smoke test contact.", true));
-        DialogToolCatalog catalog = new DialogToolCatalog();
+        DialogToolCatalog catalog = DialogToolCatalog.loadDefault();
         List<LlmToolDefinition> tools = catalog.resolve(catalog.toolNames().stream().sorted().toList());
 
         LlmRequest turn1 = LlmFixtures.request(

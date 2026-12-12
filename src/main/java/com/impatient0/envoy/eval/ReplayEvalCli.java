@@ -135,7 +135,7 @@ public final class ReplayEvalCli {
             PolicyCatalog baselineCatalog = policyLoader.loadYaml(rawPoliciesYaml);
             PromptResourceLoader promptResources =
                     PromptResourceLoader.loadFromConfig(appConfig.runnerProperties().getOwnerProfilePath());
-            DialogToolCatalog toolCatalog = new DialogToolCatalog();
+            DialogToolCatalog toolCatalog = DialogToolCatalog.loadDefault();
             LlmRouter llmRouter = AppConfigLoader.createLlmRouter(appConfig.llmProperties());
 
             StyleProfileSource styleProfileSource = loadStyleProfileSource(parsed.styleProfilePath(), jsonMapper);

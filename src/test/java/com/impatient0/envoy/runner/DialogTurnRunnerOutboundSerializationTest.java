@@ -42,6 +42,7 @@ import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.policy.PolicyResolver;
@@ -186,7 +187,7 @@ class DialogTurnRunnerOutboundSerializationTest {
         wakeDialog.jobStatusQueue.add(jobStatus("job-wake-1", wakeChatId, "sent", List.of(21L)));
 
         DialogTurnRunner wakeRunner = createRunner(wakeDialog, props, Clock.fixed(T0, ZoneOffset.UTC), null, id -> false);
-        DialogTurnTrigger.DelayedBurstTrigger wakeTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+        DialogTurnTrigger.DelayedBurstTrigger wakeTrigger = RunnerFixtures.delayedBurstTrigger(
                 1L,
                 wakeChatId,
                 "http://127.0.0.1:8765/mcp/dialog",
@@ -443,7 +444,7 @@ class DialogTurnRunnerOutboundSerializationTest {
         DialogTurnRunner lowBeatRunner = new DialogTurnRunner(
                 PolicyResolver.forStaticCatalog(shortBeatCatalog),
                 ToolpackShaper.forStaticCatalog(shortBeatCatalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> lowBeatDialog,
                 timingRouter,
                 new PromptAssembler(),
@@ -556,7 +557,7 @@ class DialogTurnRunnerOutboundSerializationTest {
         return new DialogTurnRunner(
                 policyResolver,
                 ToolpackShaper.forStaticCatalog(catalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> dialog,
                 llmRouter,
                 new PromptAssembler(),

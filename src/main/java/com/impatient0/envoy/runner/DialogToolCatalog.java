@@ -38,13 +38,13 @@ public final class DialogToolCatalog {
 
     private final Map<String, LlmToolDefinition> definitions;
 
-    public DialogToolCatalog() {
-        this(new ClassPathResource(DEFAULT_RESOURCE_PATH));
-    }
-
     DialogToolCatalog(Resource resource) {
         Objects.requireNonNull(resource, "resource must not be null");
         this.definitions = loadFromResource(resource);
+    }
+
+    public static DialogToolCatalog loadDefault() {
+        return new DialogToolCatalog(new ClassPathResource(DEFAULT_RESOURCE_PATH));
     }
 
     /**

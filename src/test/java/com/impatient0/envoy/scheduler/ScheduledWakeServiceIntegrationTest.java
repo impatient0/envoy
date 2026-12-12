@@ -35,6 +35,7 @@ import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
@@ -142,7 +143,7 @@ class ScheduledWakeServiceIntegrationTest {
         clock = new MutableClock(Instant.parse("2026-11-28T00:30:00Z")); // 03:30 +03:00 (quiet hours!)
 
         dispatchedTurns = new LinkedBlockingQueue<>();
-        coordinator = new DialogActorCoordinator(ctx -> {
+        coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
             ctx.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
             dispatchedTurns.add(ctx);
         });
@@ -562,7 +563,7 @@ class ScheduledWakeServiceIntegrationTest {
         AtomicReference<DialogTurnContext.CancelReason> observedCancelReason = new AtomicReference<>();
         BlockingQueue<DialogTurnContext> localTurns = new LinkedBlockingQueue<>();
 
-        try (DialogActorCoordinator localCoordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator localCoordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
             if (ctx.trigger() instanceof DialogTurnTrigger.ProactiveWakeTrigger p
                     && "pre_takeover_turn".equals(p.reason())) {
                 inFlightStarted.countDown();
@@ -626,7 +627,7 @@ class ScheduledWakeServiceIntegrationTest {
                     overrides));
 
             // Start an in-flight pre-commit turn and seed a pending incoming_burst wake.
-            localCoordinator.submit(new DialogTurnTrigger.ProactiveWakeTrigger(
+            localCoordinator.submit(RunnerFixtures.proactiveWakeTrigger(
                     0L, chatId, "pre_takeover_turn", null, "http://tg-cadence:8765/mcp/dialog", null, null));
             assertThat(inFlightStarted.await(3, TimeUnit.SECONDS)).isTrue();
             wakeRepo.insert(new ScheduledWake(

@@ -33,10 +33,6 @@ public final class LastPromptSnapshotStore {
     private final int maxEntries;
     private final LinkedHashMap<Long, LastPromptSnapshot> snapshots;
 
-    public LastPromptSnapshotStore() {
-        this(DEFAULT_MAX_ENTRIES);
-    }
-
     public LastPromptSnapshotStore(int maxEntries) {
         if (maxEntries <= 0) {
             throw new IllegalArgumentException("maxEntries must be positive");
@@ -374,12 +370,7 @@ public final class LastPromptSnapshotStore {
             @JsonProperty("text") String text,
             @JsonProperty("estimated_tokens") int estimatedTokens,
             @JsonProperty("cached") boolean cached,
-            @JsonProperty("spans") List<TextSpan> spans) {
-
-        public TextBlock(String text, int estimatedTokens, boolean cached) {
-            this(text, estimatedTokens, cached, null);
-        }
-    }
+            @JsonProperty("spans") List<TextSpan> spans) {}
 
     public record HistoryBlock(
             @JsonProperty("messages") List<SanitizedMessage> messages,

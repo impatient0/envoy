@@ -33,6 +33,7 @@ import com.impatient0.envoy.media.VideoMediaProcessor;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.policy.PolicyCatalogProvider.ReloadResult;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
@@ -306,7 +307,7 @@ class StickerEmojiPragmaticsServiceTest {
         AtomicInteger roCalls = new AtomicInteger();
         TgCadenceReadOnlyOperations ro = new StubRoClient(rawContext, roCalls);
 
-        StickerEmojiPragmaticsService service = new StickerEmojiPragmaticsService(
+        StickerEmojiPragmaticsService service = RunnerFixtures.stickerEmojiPragmaticsService(
                 visualRepo,
                 pragmaticsRepo,
                 ro,
@@ -445,7 +446,7 @@ class StickerEmojiPragmaticsServiceTest {
                                 """)));
 
         // Vision cap = 1: only stk_webm_fail is summarized (via thumb fallback), stk_second is never downloaded.
-        StickerEmojiPragmaticsService cappedService = new StickerEmojiPragmaticsService(
+        StickerEmojiPragmaticsService cappedService = RunnerFixtures.stickerEmojiPragmaticsService(
                 visualRepo,
                 pragmaticsRepo,
                 new StubRoClient(rawContext, new AtomicInteger()),
@@ -474,7 +475,7 @@ class StickerEmojiPragmaticsServiceTest {
         llmProps.setModelRoutes(Map.of("moonshotai/kimi-k3.1-pro", textOnlyRoute));
         tokenMints.set(0);
 
-        StickerEmojiPragmaticsService noVisionService = new StickerEmojiPragmaticsService(
+        StickerEmojiPragmaticsService noVisionService = RunnerFixtures.stickerEmojiPragmaticsService(
                 visualRepo,
                 pragmaticsRepo,
                 new StubRoClient(rawContext, new AtomicInteger()),
@@ -537,7 +538,7 @@ class StickerEmojiPragmaticsServiceTest {
                 .containsExactly("✨");
 
         // Operator toggle + pin + delete + fail-open flow.
-        StickerEmojiPragmaticsService service = new StickerEmojiPragmaticsService(
+        StickerEmojiPragmaticsService service = RunnerFixtures.stickerEmojiPragmaticsService(
                 visualRepo,
                 pragmaticsRepo,
                 new StubRoClient(rawContext, new AtomicInteger()),
@@ -645,7 +646,7 @@ class StickerEmojiPragmaticsServiceTest {
         ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
         AtomicInteger roCalls = new AtomicInteger();
 
-        StickerEmojiPragmaticsService service = new StickerEmojiPragmaticsService(
+        StickerEmojiPragmaticsService service = RunnerFixtures.stickerEmojiPragmaticsService(
                 visualRepo,
                 pragmaticsRepo,
                 new StubRoClient(StickerEmojiContextResponse.empty(chatId), roCalls),
@@ -687,7 +688,7 @@ class StickerEmojiPragmaticsServiceTest {
         PolicyResolver resolver = new PolicyResolver(PolicyCatalogProvider.staticCatalog(enabledCatalog));
         ResolvedPolicy friendPolicy = resolver.resolve(chatId, List.of("friend"));
 
-        StickerEmojiPragmaticsService service = new StickerEmojiPragmaticsService(
+        StickerEmojiPragmaticsService service = RunnerFixtures.stickerEmojiPragmaticsService(
                 visualRepo,
                 pragmaticsRepo,
                 new StubRoClient(null, new AtomicInteger()),
@@ -811,7 +812,7 @@ class StickerEmojiPragmaticsServiceTest {
         catalogRef.set(withStyleCurator(baseCatalog, "curator-teacher", true, 12, 8, 1));
         AtomicInteger roCalls = new AtomicInteger();
         StubRoClient roClient = new StubRoClient(reactionOnlyContext, roCalls);
-        StickerEmojiPragmaticsService service = new StickerEmojiPragmaticsService(
+        StickerEmojiPragmaticsService service = RunnerFixtures.stickerEmojiPragmaticsService(
                 visualRepo,
                 pragmaticsRepo,
                 roClient,
@@ -887,7 +888,7 @@ class StickerEmojiPragmaticsServiceTest {
         catalogRef.set(withStyleCurator(baseCatalog, "curator-teacher", true, 20, 8, 8));
         AtomicInteger roCalls = new AtomicInteger();
         StubRoClient roClient = new StubRoClient(v19Context, roCalls);
-        StickerEmojiPragmaticsService service = new StickerEmojiPragmaticsService(
+        StickerEmojiPragmaticsService service = RunnerFixtures.stickerEmojiPragmaticsService(
                 visualRepo,
                 pragmaticsRepo,
                 roClient,
@@ -944,7 +945,7 @@ class StickerEmojiPragmaticsServiceTest {
     void updatePersistedProfileEditsReactionHintsPreservesReactionsOnStickerToggleAndRejectsUnknown() {
         long chatId = 9010L;
         ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
-        StickerEmojiPragmaticsService service = new StickerEmojiPragmaticsService(
+        StickerEmojiPragmaticsService service = RunnerFixtures.stickerEmojiPragmaticsService(
                 visualRepo,
                 pragmaticsRepo,
                 new StubRoClient(StickerEmojiContextResponse.empty(chatId), new AtomicInteger()),
@@ -1069,7 +1070,7 @@ class StickerEmojiPragmaticsServiceTest {
     }
 
     private CacheSession dummySession(long chatId, ResolvedPolicy policy) {
-        return new CacheSession(
+        return RunnerFixtures.cacheSession(
                 chatId,
                 "sess-" + chatId,
                 "sticky-" + chatId,

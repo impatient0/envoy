@@ -192,7 +192,17 @@ class DialogTurnRunnerStyleCurationTest {
                 new AtomicReference<>();
         AtomicBoolean sessionPresentWhenCurationTriggered = new AtomicBoolean(false);
         StyleProfileCuratorService curatorService = new StyleProfileCuratorService(
-                styleRepo, roOps, llmRouter, catalogProvider, sessionStore, JSON_MAPPER, clock) {
+                styleRepo,
+                roOps,
+                llmRouter,
+                catalogProvider,
+                sessionStore,
+                JSON_MAPPER,
+                clock,
+                StyleProfileCuratorService.DEFAULT_REQUEST_TIMEOUT,
+                StyleProfileCuratorService.DEFAULT_MAX_OUTPUT_TOKENS,
+                StyleProfileCuratorService.defaultContractPrompt(),
+                StyleProfileCuratorService.defaultInstructionsPrompt()) {
             @Override
             public Optional<CompletableFuture<CurationResult>> maybeTriggerBackgroundCurationOnColdWake(
                     long id, ResolvedPolicy policy, StyleProfile initialProfileOrNull) {
@@ -209,7 +219,7 @@ class DialogTurnRunnerStyleCurationTest {
         DialogTurnRunner runner = new DialogTurnRunner(
                 policyResolver,
                 ToolpackShaper.forStaticCatalog(catalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> dialogClient,
                 llmRouter,
                 new PromptAssembler(),

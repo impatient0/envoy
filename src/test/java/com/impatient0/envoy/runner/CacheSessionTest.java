@@ -9,6 +9,7 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -29,7 +30,7 @@ class CacheSessionTest {
                 List.of(),
                 List.of());
 
-        CacheSession session = new CacheSession(
+        CacheSession session = RunnerFixtures.cacheSession(
                 101L,
                 "s-101",
                 "tg-chat-101",
@@ -79,7 +80,7 @@ class CacheSessionTest {
                 List.of());
 
         Instant created = Instant.parse("2026-11-28T10:00:00Z");
-        CacheSession session = new CacheSession(
+        CacheSession session = RunnerFixtures.cacheSession(
                 202L,
                 "s-202",
                 "tg-chat-202",

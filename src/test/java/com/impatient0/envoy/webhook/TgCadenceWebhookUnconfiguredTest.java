@@ -10,6 +10,7 @@ import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.state.ComposingHoldRegistry;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -36,7 +37,7 @@ class TgCadenceWebhookUnconfiguredTest {
     static class SliceSupportConfig {
         @Bean
         DialogActorCoordinator dialogActorCoordinator() {
-            return new DialogActorCoordinator(context -> {});
+            return RunnerFixtures.dialogActorCoordinator(context -> {});
         }
 
         @Bean

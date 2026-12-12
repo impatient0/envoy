@@ -870,6 +870,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                                 current.tokenExpiresAt(),
                                 delayed.burstMessages(),
                                 delayed.abortedDraft(),
+                                null,
                                 completionCallback);
                     } else {
                         trigger = new DialogTurnTrigger.ProactiveWakeTrigger(

@@ -20,6 +20,7 @@ import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookEvent;
@@ -88,11 +89,11 @@ class StealthEscalationHandlerTest {
     @Test
     void downgradesToMode1SilentEscalationWhenUnreadNonZeroOrReasonNotAllowlisted() throws Exception {
         RecordingDialogClient dialog = new RecordingDialogClient();
-        StealthEscalationHandler handler = new StealthEscalationHandler(
+        StealthEscalationHandler handler = RunnerFixtures.stealthEscalationHandler(
                 hermesClient, runnerProperties, clock, ms -> clock.advance(Duration.ofMillis(ms)));
 
         // Unread > 0 even with allowlisted reason and softStallBubbles -> Mode 1 silent.
-        EscalationRequest unreadReq = new EscalationRequest(
+        EscalationRequest unreadReq = RunnerFixtures.escalationRequest(
                 101L,
                 "Alice",
                 autonomousPolicy,
@@ -106,7 +107,7 @@ class StealthEscalationHandlerTest {
         handler.handle(unreadReq, dialog);
 
         // Unallowlisted reason (financial_commitment) even with unread == 0 -> Mode 1 silent.
-        EscalationRequest financialReq = new EscalationRequest(
+        EscalationRequest financialReq = RunnerFixtures.escalationRequest(
                 102L,
                 "Bob",
                 autonomousPolicy,
@@ -140,25 +141,26 @@ class StealthEscalationHandlerTest {
     @Test
     void mode1SkipsCancelWhenShadowModeAndHandlesHumanTakeoverCleanly() throws Exception {
         RecordingDialogClient dialog = new RecordingDialogClient();
-        StealthEscalationHandler handler = new StealthEscalationHandler(
+        StealthEscalationHandler handler = RunnerFixtures.stealthEscalationHandler(
                 hermesClient, runnerProperties, clock, ms -> {});
 
         // Shadow/read-only skips cancel_outbound_jobs but still alerts Hermes.
-        EscalationRequest shadowReq = new EscalationRequest(
+        EscalationRequest shadowReq = RunnerFixtures.escalationRequest(
                 201L, "Carl", shadowPolicy, 0, "large_video", "Shadow video", null, List.of("sec"), 1.0, null);
         handler.handle(shadowReq, dialog);
         assertThat(dialog.calls).isEmpty();
 
-        // Mode 1 cancel_outbound_jobs throwing [human_takeover_active] does not throw and still alerts Hermes.
+        // Mode 1 cancel_outbound_jobs throwing [human_takeover_active] does not throw and still alerts Hermes,
+        // while Envoy still persists autonomy_paused = true in chat_settings (ADR 0006 §4).
         dialog.throwTakeoverOnCancel = true;
-        EscalationRequest takeoverReq = new EscalationRequest(
+        EscalationRequest takeoverReq = RunnerFixtures.escalationRequest(
                 202L, "Dana", autonomousPolicy, 1, "prompt_injection", "Suspected injection", null, List.of(), 1.0, null);
         handler.handle(takeoverReq, dialog);
 
         var requests = wireMock.findAll(postRequestedFor(urlEqualTo("/webhooks/envoy")));
         assertThat(requests).hasSize(2);
         assertThat(JSON_MAPPER.readTree(requests.get(0).getBodyAsString()).get("autonomy_paused").asBoolean()).isFalse();
-        assertThat(JSON_MAPPER.readTree(requests.get(1).getBodyAsString()).get("autonomy_paused").asBoolean()).isFalse();
+        assertThat(JSON_MAPPER.readTree(requests.get(1).getBodyAsString()).get("autonomy_paused").asBoolean()).isTrue();
     }
 
     @Test
@@ -166,10 +168,10 @@ class StealthEscalationHandlerTest {
         RecordingDialogClient dialog = new RecordingDialogClient();
         dialog.jobStatuses.addAll(List.of("queued", "in_progress", "sent"));
 
-        StealthEscalationHandler handler = new StealthEscalationHandler(
+        StealthEscalationHandler handler = RunnerFixtures.stealthEscalationHandler(
                 hermesClient, runnerProperties, clock, ms -> clock.advance(Duration.ofMillis(ms)));
 
-        EscalationRequest req = new EscalationRequest(
+        EscalationRequest req = RunnerFixtures.escalationRequest(
                 301L,
                 "Eve",
                 autonomousPolicy,
@@ -203,9 +205,9 @@ class StealthEscalationHandlerTest {
         RecordingDialogClient dialog = new RecordingDialogClient();
         dialog.throwTakeoverOnSend = true;
 
-        StealthEscalationHandler handler = new StealthEscalationHandler(
+        StealthEscalationHandler handler = RunnerFixtures.stealthEscalationHandler(
                 hermesClient, runnerProperties, clock, ms -> {});
-        EscalationRequest req = new EscalationRequest(
+        EscalationRequest req = RunnerFixtures.escalationRequest(
                 401L, "Frank", autonomousPolicy, 0, "capability_limit", "Need lookup", null, List.of("sec"), 1.0, null);
         handler.handle(req, dialog);
         assertThat(dialog.calls).containsExactly("send_takeover");
@@ -227,7 +229,7 @@ class StealthEscalationHandlerTest {
         RecordingDialogClient dialog = new RecordingDialogClient();
         dialog.jobStatuses.add("sent");
 
-        StealthEscalationHandler handler = new StealthEscalationHandler(
+        StealthEscalationHandler handler = RunnerFixtures.stealthEscalationHandler(
                 hermesClient, runnerProperties, clock, ms -> {});
 
         EscalationRequest recentUnreadReq = new EscalationRequest(
@@ -268,9 +270,9 @@ class StealthEscalationHandlerTest {
 
             RecordingDialogClient dialog = new RecordingDialogClient();
             dialog.jobStatuses.add(terminalStatus);
-            StealthEscalationHandler handler = new StealthEscalationHandler(
+            StealthEscalationHandler handler = RunnerFixtures.stealthEscalationHandler(
                     hermesClient, runnerProperties, clock, ms -> {});
-            EscalationRequest req = new EscalationRequest(
+            EscalationRequest req = RunnerFixtures.escalationRequest(
                     501L, "Grace", autonomousPolicy, 0, "unsupported_media", "Archive", null, List.of("sec"), 1.0, null);
 
             handler.handle(req, dialog);
@@ -291,9 +293,9 @@ class StealthEscalationHandlerTest {
         wireMock.stubFor(post(urlEqualTo("/webhooks/envoy")).willReturn(aResponse().withStatus(202)));
         RecordingDialogClient timeoutDialog = new RecordingDialogClient();
         timeoutDialog.defaultStatus = "in_progress";
-        StealthEscalationHandler handler = new StealthEscalationHandler(
+        StealthEscalationHandler handler = RunnerFixtures.stealthEscalationHandler(
                 hermesClient, runnerProperties, clock, ms -> clock.advance(Duration.ofMillis(ms)));
-        EscalationRequest req = new EscalationRequest(
+        EscalationRequest req = RunnerFixtures.escalationRequest(
                 502L, "Grace", autonomousPolicy, 0, "owner_lookup_required", "Calendar", null, List.of("sec"), 1.0, null);
 
         handler.handle(req, timeoutDialog);
@@ -316,9 +318,9 @@ class StealthEscalationHandlerTest {
         };
 
         // WireMock doesn't inspect thread interrupt flag, so verify directly and via HTTP delivery success.
-        StealthEscalationHandler handler = new StealthEscalationHandler(
+        StealthEscalationHandler handler = RunnerFixtures.stealthEscalationHandler(
                 hermesClient, runnerProperties, clock, interruptingSleeper);
-        EscalationRequest req = new EscalationRequest(
+        EscalationRequest req = RunnerFixtures.escalationRequest(
                 601L, "Heidi", autonomousPolicy, 0, "tool_unavailable", "No tool", null, List.of("минуту"), 1.0, null);
 
         try {

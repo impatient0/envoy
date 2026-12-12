@@ -21,6 +21,7 @@ import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.testsupport.MissionFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -294,7 +295,7 @@ class ContactControlServiceTest {
         };
 
         try (com.impatient0.envoy.runner.DialogActorCoordinator coordinator =
-                new com.impatient0.envoy.runner.DialogActorCoordinator(ctx -> {
+                RunnerFixtures.dialogActorCoordinator(ctx -> {
                     turnStarted.countDown();
                     try {
                         Thread.sleep(5_000);
@@ -304,7 +305,7 @@ class ContactControlServiceTest {
                         throw ex;
                     }
                 })) {
-            coordinator.submit(new com.impatient0.envoy.runner.DialogTurnTrigger.ProactiveWakeTrigger(
+            coordinator.submit(RunnerFixtures.proactiveWakeTrigger(
                     0L, 601L, "mission", null, "http://127.0.0.1:8765/mcp/dialog", null, null));
             assertThat(turnStarted.await(3, TimeUnit.SECONDS)).isTrue();
             assertThat(coordinator.isRunning(601L)).isTrue();
