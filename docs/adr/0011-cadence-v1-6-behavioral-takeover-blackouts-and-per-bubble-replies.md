@@ -80,7 +80,7 @@ Advance [`docs/cadence-protocol.md`](../cadence-protocol.md) to `v1.6` as a coor
   3. **Turn-entry defense-in-depth:**
      [`DialogTurnRunner.java`](../../src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java) retains its `readResponse.humanActiveInChatRecently()` check and [ADR 0010 §1](0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md)'s `unread_count == 0` guard so messages already read manually by the owner are silently cancelled at wake time.
 - **Dashboard `Force Wake` during Envoy blackout:**
-  [`LiveContactService.java`](../../src/main/java/com/impatient0/envoy/mission/LiveContactService.java) (`forceWake`) automatically clears Envoy's behavioral `TakeoverBlackoutRegistry` entry on explicit operator click and dispatches immediately, returning `409 human_active_recently` only when `tg-cadence`'s `~5s` mechanical fuse is actively hot.
+  [`LiveContactControlService.java`](../../src/main/java/com/impatient0/envoy/admin/livemonitor/LiveContactControlService.java) (`forceWake`) automatically clears Envoy's behavioral `TakeoverBlackoutRegistry` entry on explicit operator click and dispatches immediately, returning `409 human_active_recently` only when `tg-cadence`'s `~5s` mechanical fuse is actively hot.
 
 ### 4. Structured Per-Bubble `send_message` in Envoy LLM Runtime
 

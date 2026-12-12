@@ -17,7 +17,8 @@ import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.StyleCandidateMessage;
 import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.mission.ContactControlService;
-import com.impatient0.envoy.mission.LiveContactService;
+import com.impatient0.envoy.admin.livemonitor.LiveContactControlService;
+import com.impatient0.envoy.admin.livemonitor.LiveContactQueryService;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
@@ -136,8 +137,13 @@ class AdminStyleProfileControllerMockMvcTest {
         }
 
         @Bean
-        LiveContactService liveContactService() {
-            return mock(LiveContactService.class);
+        LiveContactQueryService liveContactQueryService() {
+            return mock(LiveContactQueryService.class);
+        }
+
+        @Bean
+        LiveContactControlService liveContactControlService() {
+            return mock(LiveContactControlService.class);
         }
 
         @Bean

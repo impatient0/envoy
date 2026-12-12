@@ -1,6 +1,7 @@
 package com.impatient0.envoy.admin;
 
-import com.impatient0.envoy.mission.LiveContactService;
+import com.impatient0.envoy.admin.livemonitor.LiveContactQueryService;
+import com.impatient0.envoy.admin.livemonitor.dto.ContactLiveSnapshot;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
@@ -39,7 +40,7 @@ public class LiveMonitorSseHub implements LiveMonitorEventBus.Listener, AutoClos
 
     private static final Logger log = LoggerFactory.getLogger(LiveMonitorSseHub.class);
 
-    private final LiveContactService liveContactService;
+    private final LiveContactQueryService liveContactQueryService;
     private final LiveMonitorEventBus eventBus;
     private final JsonMapper jsonMapper;
     private final Clock clock;
@@ -52,13 +53,13 @@ public class LiveMonitorSseHub implements LiveMonitorEventBus.Listener, AutoClos
     private final ScheduledExecutorService scheduler;
 
     public LiveMonitorSseHub(
-            LiveContactService liveContactService,
+            LiveContactQueryService liveContactQueryService,
             LiveMonitorEventBus eventBus,
             EnvoyAdminProperties properties,
             JsonMapper jsonMapper,
             Clock clock) {
-        this.liveContactService = Objects.requireNonNull(
-                liveContactService, "liveContactService must not be null");
+        this.liveContactQueryService = Objects.requireNonNull(
+                liveContactQueryService, "liveContactQueryService must not be null");
         this.eventBus = Objects.requireNonNull(eventBus, "eventBus must not be null");
         Objects.requireNonNull(properties, "properties must not be null");
         Duration configuredHeartbeat = properties.liveStreamHeartbeatInterval();
@@ -89,7 +90,7 @@ public class LiveMonitorSseHub implements LiveMonitorEventBus.Listener, AutoClos
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
         }
-        LiveContactService.ContactLiveSnapshot initial = liveContactService.getContactLive(chatId);
+        ContactLiveSnapshot initial = liveContactQueryService.getContactLive(chatId);
 
         SseEmitter emitter = new SseEmitter(0L);
         if (closed.get()) {
@@ -215,10 +216,10 @@ public class LiveMonitorSseHub implements LiveMonitorEventBus.Listener, AutoClos
         }
         if (emitSnapshot && hasSubscribers(chatId)) {
             try {
-                LiveContactService.ContactLiveSnapshot snapshot =
-                        liveContactService.getContactLiveSnapshotCached(chatId);
+                ContactLiveSnapshot snapshot =
+                        liveContactQueryService.getContactLiveSnapshotCached(chatId);
                 if (snapshot == null) {
-                    snapshot = liveContactService.getContactLive(chatId);
+                    snapshot = liveContactQueryService.getContactLive(chatId);
                 }
                 if (snapshot != null) {
                     broadcastJsonEvent(chatId, EVENT_LIVE_SNAPSHOT, snapshot);

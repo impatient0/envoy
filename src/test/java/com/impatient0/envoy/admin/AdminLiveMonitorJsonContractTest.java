@@ -13,13 +13,36 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.impatient0.envoy.admin.livemonitor.LiveContactControlService;
+import com.impatient0.envoy.admin.livemonitor.LiveContactMessagesService;
+import com.impatient0.envoy.admin.livemonitor.LiveContactQueryService;
+import com.impatient0.envoy.admin.livemonitor.dto.ActiveChatSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.ActiveDirectiveSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.CancelTurnResult;
+import com.impatient0.envoy.admin.livemonitor.dto.ClearTakeoverBlackoutResult;
+import com.impatient0.envoy.admin.livemonitor.dto.ComposeHoldResult;
+import com.impatient0.envoy.admin.livemonitor.dto.ConnectorLiveState;
+import com.impatient0.envoy.admin.livemonitor.dto.ContactLiveSnapshot;
+import com.impatient0.envoy.admin.livemonitor.dto.ContactMessagesPage;
+import com.impatient0.envoy.admin.livemonitor.dto.ForceWakeResult;
+import com.impatient0.envoy.admin.livemonitor.dto.ForceWakeSource;
+import com.impatient0.envoy.admin.livemonitor.dto.GlobalLiveSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.LiveChatMessage;
+import com.impatient0.envoy.admin.livemonitor.dto.LiveContactState;
+import com.impatient0.envoy.admin.livemonitor.dto.MediaEnrichment;
+import com.impatient0.envoy.admin.livemonitor.dto.PendingDraftSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.PendingWakeSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.SendHumanMessageResult;
+import com.impatient0.envoy.admin.livemonitor.dto.SessionEvictResult;
+import com.impatient0.envoy.admin.livemonitor.dto.TurnDecisionSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.WakeClampReason;
+import com.impatient0.envoy.admin.livemonitor.dto.WarmSessionSummary;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mission.ContactControlService;
-import com.impatient0.envoy.mission.LiveContactService;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.runner.ChatActivityTracker;
@@ -54,9 +77,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Characterization tests pinning the exact JSON wire contract of every
- * {@link LiveContactService}-backed {@code /admin/api/**} response and SSE event payload
- * (AGENTS.md Governed Contract Boundaries).
+ * Characterization tests pinning the exact JSON wire contract of every live-monitor
+ * {@code /admin/api/**} response and SSE event payload (AGENTS.md Governed Contract Boundaries).
  */
 @WebMvcTest({
         AdminAuthController.class,
@@ -82,7 +104,13 @@ class AdminLiveMonitorJsonContractTest {
     private MockMvc mockMvc;
 
     @Autowired
-    private LiveContactService liveContactService;
+    private LiveContactQueryService liveContactQueryService;
+
+    @Autowired
+    private LiveContactMessagesService liveContactMessagesService;
+
+    @Autowired
+    private LiveContactControlService liveContactControlService;
 
     @Autowired
     private LiveMonitorSseHub liveMonitorSseHub;
@@ -118,8 +146,18 @@ class AdminLiveMonitorJsonContractTest {
         }
 
         @Bean
-        LiveContactService liveContactService() {
-            return mock(LiveContactService.class);
+        LiveContactQueryService liveContactQueryService() {
+            return mock(LiveContactQueryService.class);
+        }
+
+        @Bean
+        LiveContactMessagesService liveContactMessagesService() {
+            return mock(LiveContactMessagesService.class);
+        }
+
+        @Bean
+        LiveContactControlService liveContactControlService() {
+            return mock(LiveContactControlService.class);
         }
 
         @Bean
@@ -150,12 +188,12 @@ class AdminLiveMonitorJsonContractTest {
 
     @BeforeEach
     void setUp() {
-        reset(liveContactService);
+        reset(liveContactQueryService, liveContactMessagesService, liveContactControlService);
     }
 
     @Test
     void pinsGlobalLiveSummaryFullAndMinimalJson() throws Exception {
-        LiveContactService.PendingWakeSummary wake = new LiveContactService.PendingWakeSummary(
+        PendingWakeSummary wake = new PendingWakeSummary(
                 7L,
                 201L,
                 "incoming_burst",
@@ -164,22 +202,22 @@ class AdminLiveMonitorJsonContractTest {
                 NOW.plusSeconds(30),
                 true,
                 NOW.minusSeconds(10),
-                "both");
-        LiveContactService.PendingDraftSummary draft = new LiveContactService.PendingDraftSummary(
+                WakeClampReason.BOTH);
+        PendingDraftSummary draft = new PendingDraftSummary(
                 "draft-1",
                 201L,
                 List.of("hey", "running late"),
                 "check tone",
                 99L,
                 NOW.minusSeconds(5));
-        LiveContactService.ActiveChatSummary activeChat = new LiveContactService.ActiveChatSummary(
+        ActiveChatSummary activeChat = new ActiveChatSummary(
                 201L,
                 List.of("friend", "vip"),
                 "friend",
                 "shadow_draft",
                 false,
                 "manual check",
-                "active_turn",
+                LiveContactState.ACTIVE_TURN,
                 true,
                 1,
                 new ChatActivityTracker.ActiveTurnPhase(
@@ -208,8 +246,8 @@ class AdminLiveMonitorJsonContractTest {
                 NOW.plusSeconds(120),
                 "draft");
 
-        when(liveContactService.getGlobalLiveSummary()).thenReturn(
-                new LiveContactService.GlobalLiveSummary(NOW, List.of(activeChat), List.of(wake), List.of(draft)));
+        when(liveContactQueryService.getGlobalLiveSummary()).thenReturn(
+                new GlobalLiveSummary(NOW, List.of(activeChat), List.of(wake), List.of(draft)));
 
         String expectedFull = """
                 {
@@ -294,14 +332,14 @@ class AdminLiveMonitorJsonContractTest {
                 .andExpect(content().json(expectedFull, JsonCompareMode.STRICT));
 
         // Minimal variant verifies @JsonInclude(NON_NULL) omits null optional fields.
-        LiveContactService.ActiveChatSummary minimalChat = new LiveContactService.ActiveChatSummary(
+        ActiveChatSummary minimalChat = new ActiveChatSummary(
                 202L,
                 List.of(),
                 "default",
                 "autonomous",
                 false,
                 null,
-                "idle",
+                LiveContactState.IDLE,
                 false,
                 0,
                 null,
@@ -327,8 +365,8 @@ class AdminLiveMonitorJsonContractTest {
                 false,
                 null,
                 null);
-        when(liveContactService.getGlobalLiveSummary()).thenReturn(
-                new LiveContactService.GlobalLiveSummary(NOW, List.of(minimalChat), List.of(), List.of()));
+        when(liveContactQueryService.getGlobalLiveSummary()).thenReturn(
+                new GlobalLiveSummary(NOW, List.of(minimalChat), List.of(), List.of()));
 
         String expectedMinimal = """
                 {
@@ -367,14 +405,14 @@ class AdminLiveMonitorJsonContractTest {
 
     @Test
     void pinsContactLiveSnapshotReachableAndDegradedJson() throws Exception {
-        LiveContactService.ContactLiveSnapshot full = buildFullContactLiveSnapshot(201L);
-        when(liveContactService.getContactLive(201L)).thenReturn(full);
+        ContactLiveSnapshot full = buildFullContactLiveSnapshot(201L);
+        when(liveContactQueryService.getContactLive(201L)).thenReturn(full);
 
         mockMvc.perform(get("/admin/api/contacts/201/live").header(HttpHeaders.AUTHORIZATION, BEARER))
                 .andExpect(status().isOk())
                 .andExpect(content().json(EXPECTED_FULL_LIVE_SNAPSHOT_JSON, JsonCompareMode.STRICT));
 
-        LiveContactService.ContactLiveSnapshot degraded = new LiveContactService.ContactLiveSnapshot(
+        ContactLiveSnapshot degraded = new ContactLiveSnapshot(
                 201L,
                 NOW,
                 false,
@@ -387,7 +425,7 @@ class AdminLiveMonitorJsonContractTest {
                 null,
                 null,
                 0.5,
-                "idle",
+                LiveContactState.IDLE,
                 false,
                 0,
                 null,
@@ -410,7 +448,7 @@ class AdminLiveMonitorJsonContractTest {
                 null,
                 null,
                 null,
-                new LiveContactService.ConnectorLiveState(
+                new ConnectorLiveState(
                         false,
                         "tg-cadence connector unreachable",
                         null,
@@ -431,7 +469,7 @@ class AdminLiveMonitorJsonContractTest {
                         null),
                 null,
                 null);
-        when(liveContactService.getContactLive(201L)).thenReturn(degraded);
+        when(liveContactQueryService.getContactLive(201L)).thenReturn(degraded);
 
         String expectedDegraded = """
                 {
@@ -479,9 +517,9 @@ class AdminLiveMonitorJsonContractTest {
 
     @Test
     void pinsSseStreamEventPayloadsExactJson() throws Exception {
-        LiveContactService.ContactLiveSnapshot snapshot = buildFullContactLiveSnapshot(201L);
-        when(liveContactService.getContactLive(201L)).thenReturn(snapshot);
-        when(liveContactService.getContactLiveSnapshotCached(201L)).thenReturn(snapshot);
+        ContactLiveSnapshot snapshot = buildFullContactLiveSnapshot(201L);
+        when(liveContactQueryService.getContactLive(201L)).thenReturn(snapshot);
+        when(liveContactQueryService.getContactLiveSnapshotCached(201L)).thenReturn(snapshot);
 
         MvcResult asyncResult = mockMvc.perform(get("/admin/api/contacts/201/live/stream")
                         .header(HttpHeaders.AUTHORIZATION, BEARER))
@@ -544,7 +582,7 @@ class AdminLiveMonitorJsonContractTest {
                 1796558395L);
         AbortedDraftSummary abortedDraft = new AbortedDraftSummary(
                 "job-0", "aborted_new_message", List.of("first"), List.of("second"));
-        LiveContactService.LiveChatMessage message = new LiveContactService.LiveChatMessage(
+        LiveChatMessage message = new LiveChatMessage(
                 41L,
                 301L,
                 false,
@@ -558,7 +596,7 @@ class AdminLiveMonitorJsonContractTest {
                 null,
                 List.of(new MessageReaction("👍", 1, true)),
                 1796558371L,
-                new LiveContactService.MediaEnrichment(
+                new MediaEnrichment(
                         "voice",
                         "audio/ogg",
                         6.5,
@@ -567,7 +605,7 @@ class AdminLiveMonitorJsonContractTest {
                         "voice summary",
                         "extracted text"));
 
-        LiveContactService.ContactMessagesPage page = new LiveContactService.ContactMessagesPage(
+        ContactMessagesPage page = new ContactMessagesPage(
                 301L,
                 "Bob",
                 "bob_tg",
@@ -583,7 +621,7 @@ class AdminLiveMonitorJsonContractTest {
                 abortedDraft,
                 List.of(message),
                 1796558405L);
-        when(liveContactService.getContactMessages(301L, null, null, null)).thenReturn(page);
+        when(liveContactMessagesService.getContactMessages(301L, null, null, null)).thenReturn(page);
 
         String expected = """
                 {
@@ -678,8 +716,8 @@ class AdminLiveMonitorJsonContractTest {
     @Test
     void pinsControlActionAndConflictResponseJson() throws Exception {
         // POST /wake (with wake_id)
-        when(liveContactService.forceWake(401L, null))
-                .thenReturn(new LiveContactService.ForceWakeResult(401L, true, "pending_wake", 12L, false));
+        when(liveContactControlService.forceWake(401L, null))
+                .thenReturn(new ForceWakeResult(401L, true, ForceWakeSource.PENDING_WAKE, 12L, false));
         mockMvc.perform(post("/admin/api/contacts/401/wake").header(HttpHeaders.AUTHORIZATION, BEARER))
                 .andExpect(status().isOk())
                 .andExpect(content().json("""
@@ -693,8 +731,8 @@ class AdminLiveMonitorJsonContractTest {
                         """, JsonCompareMode.STRICT));
 
         // POST /wake (without wake_id, with steering_hint)
-        when(liveContactService.forceWake(401L, "confirm 7pm"))
-                .thenReturn(new LiveContactService.ForceWakeResult(401L, true, "proactive_turn", null, true));
+        when(liveContactControlService.forceWake(401L, "confirm 7pm"))
+                .thenReturn(new ForceWakeResult(401L, true, ForceWakeSource.PROACTIVE_TURN, null, true));
         mockMvc.perform(post("/admin/api/contacts/401/wake")
                         .header(HttpHeaders.AUTHORIZATION, BEARER)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -710,10 +748,10 @@ class AdminLiveMonitorJsonContractTest {
                         """, JsonCompareMode.STRICT));
 
         // POST /wake -> 409 Conflict envelope
-        doThrow(new LiveContactService.LiveControlConflictException(
-                        LiveContactService.CODE_COMPOSING_HOLD_ACTIVE,
+        doThrow(new AdminConflictException(
+                        LiveContactControlService.CODE_COMPOSING_HOLD_ACTIVE,
                         "Cannot wake chat_id=402: a Dashboard composing hold is active"))
-                .when(liveContactService)
+                .when(liveContactControlService)
                 .forceWake(402L, null);
         mockMvc.perform(post("/admin/api/contacts/402/wake").header(HttpHeaders.AUTHORIZATION, BEARER))
                 .andExpect(status().isConflict())
@@ -725,8 +763,8 @@ class AdminLiveMonitorJsonContractTest {
                         """, JsonCompareMode.STRICT));
 
         // POST /cancel-turn (no error)
-        when(liveContactService.cancelTurn(401L, true))
-                .thenReturn(new LiveContactService.CancelTurnResult(401L, true, 2, true, true, null));
+        when(liveContactControlService.cancelTurn(401L, true))
+                .thenReturn(new CancelTurnResult(401L, true, 2, true, true, null));
         mockMvc.perform(post("/admin/api/contacts/401/cancel-turn").header(HttpHeaders.AUTHORIZATION, BEARER))
                 .andExpect(status().isOk())
                 .andExpect(content().json("""
@@ -740,8 +778,8 @@ class AdminLiveMonitorJsonContractTest {
                         """, JsonCompareMode.STRICT));
 
         // POST /cancel-turn (with outbound_cancel_error)
-        when(liveContactService.cancelTurn(401L, true))
-                .thenReturn(new LiveContactService.CancelTurnResult(
+        when(liveContactControlService.cancelTurn(401L, true))
+                .thenReturn(new CancelTurnResult(
                         401L, false, 0, false, false, "connector unreachable"));
         mockMvc.perform(post("/admin/api/contacts/401/cancel-turn").header(HttpHeaders.AUTHORIZATION, BEARER))
                 .andExpect(status().isOk())
@@ -757,8 +795,8 @@ class AdminLiveMonitorJsonContractTest {
                         """, JsonCompareMode.STRICT));
 
         // POST /compose-hold (active=true and active=false)
-        when(liveContactService.setComposeHold(401L, true))
-                .thenReturn(new LiveContactService.ComposeHoldResult(401L, true, NOW.plusSeconds(30), 30L, true));
+        when(liveContactControlService.setComposeHold(401L, true))
+                .thenReturn(new ComposeHoldResult(401L, true, NOW.plusSeconds(30), 30L, true));
         mockMvc.perform(post("/admin/api/contacts/401/compose-hold")
                         .header(HttpHeaders.AUTHORIZATION, BEARER)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -774,8 +812,8 @@ class AdminLiveMonitorJsonContractTest {
                         }
                         """, JsonCompareMode.STRICT));
 
-        when(liveContactService.setComposeHold(401L, false))
-                .thenReturn(new LiveContactService.ComposeHoldResult(401L, false, null, 0L, false));
+        when(liveContactControlService.setComposeHold(401L, false))
+                .thenReturn(new ComposeHoldResult(401L, false, null, 0L, false));
         mockMvc.perform(post("/admin/api/contacts/401/compose-hold")
                         .header(HttpHeaders.AUTHORIZATION, BEARER)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -791,8 +829,8 @@ class AdminLiveMonitorJsonContractTest {
                         """, JsonCompareMode.STRICT));
 
         // POST /send-human
-        when(liveContactService.sendHumanMessage(401L, "Jumping in!", 42L, false))
-                .thenReturn(new LiveContactService.SendHumanMessageResult(
+        when(liveContactControlService.sendHumanMessage(401L, "Jumping in!", 42L, false))
+                .thenReturn(new SendHumanMessageResult(
                         401L, 99L, 1795975950L, "human", 1, true, 1, true));
         mockMvc.perform(post("/admin/api/contacts/401/send-human")
                         .header(HttpHeaders.AUTHORIZATION, BEARER)
@@ -813,8 +851,8 @@ class AdminLiveMonitorJsonContractTest {
                         """, JsonCompareMode.STRICT));
 
         // DELETE /session
-        when(liveContactService.evictSession(401L))
-                .thenReturn(new LiveContactService.SessionEvictResult(401L, true));
+        when(liveContactControlService.evictSession(401L))
+                .thenReturn(new SessionEvictResult(401L, true));
         mockMvc.perform(delete("/admin/api/contacts/401/session").header(HttpHeaders.AUTHORIZATION, BEARER))
                 .andExpect(status().isOk())
                 .andExpect(content().json("""
@@ -825,8 +863,8 @@ class AdminLiveMonitorJsonContractTest {
                         """, JsonCompareMode.STRICT));
 
         // DELETE /takeover-blackout (on AdminContactsController)
-        when(liveContactService.clearTakeoverBlackout(401L))
-                .thenReturn(new LiveContactService.ClearTakeoverBlackoutResult(401L, true, 2));
+        when(liveContactControlService.clearTakeoverBlackout(401L))
+                .thenReturn(new ClearTakeoverBlackoutResult(401L, true, 2));
         mockMvc.perform(delete("/admin/api/contacts/401/takeover-blackout")
                         .header(HttpHeaders.AUTHORIZATION, BEARER))
                 .andExpect(status().isOk())
@@ -839,7 +877,7 @@ class AdminLiveMonitorJsonContractTest {
                         """, JsonCompareMode.STRICT));
     }
 
-    private static LiveContactService.ContactLiveSnapshot buildFullContactLiveSnapshot(long chatId) {
+    private static ContactLiveSnapshot buildFullContactLiveSnapshot(long chatId) {
         OutboundJobRecord job = new OutboundJobRecord(
                 "job-9",
                 chatId,
@@ -856,7 +894,7 @@ class AdminLiveMonitorJsonContractTest {
                 1796558395L);
         AbortedDraftSummary aborted = new AbortedDraftSummary(
                 "job-8", "aborted_new_message", List.of(), List.of("never mind"));
-        LiveContactService.ConnectorLiveState connector = new LiveContactService.ConnectorLiveState(
+        ConnectorLiveState connector = new ConnectorLiveState(
                 true,
                 null,
                 "Alice",
@@ -875,7 +913,7 @@ class AdminLiveMonitorJsonContractTest {
                 "typing",
                 22.5,
                 1796558410L);
-        return new LiveContactService.ContactLiveSnapshot(
+        return new ContactLiveSnapshot(
                 chatId,
                 NOW,
                 true,
@@ -888,7 +926,7 @@ class AdminLiveMonitorJsonContractTest {
                 "none",
                 NOW.minusSeconds(600),
                 0.55,
-                "active_turn",
+                LiveContactState.ACTIVE_TURN,
                 true,
                 1,
                 new ChatActivityTracker.ActiveTurnPhase(
@@ -900,7 +938,7 @@ class AdminLiveMonitorJsonContractTest {
                 NOW.plusSeconds(3),
                 true,
                 NOW.plusSeconds(30),
-                List.of(new LiveContactService.PendingWakeSummary(
+                List.of(new PendingWakeSummary(
                         7L,
                         chatId,
                         "incoming_burst",
@@ -909,12 +947,12 @@ class AdminLiveMonitorJsonContractTest {
                         NOW.plusSeconds(30),
                         true,
                         NOW.minusSeconds(10),
-                        "quiet_hours")),
-                new LiveContactService.WarmSessionSummary(
+                        WakeClampReason.QUIET_HOURS)),
+                new WarmSessionSummary(
                         "sess-" + chatId, NOW.minusSeconds(60), NOW.plusSeconds(300), 2, 1000, 1400, 50L, false),
-                List.of(new LiveContactService.PendingDraftSummary(
+                List.of(new PendingDraftSummary(
                         "draft-1", chatId, List.of("hey"), "note", 50L, NOW.minusSeconds(5))),
-                List.of(new LiveContactService.ActiveDirectiveSummary(
+                List.of(new ActiveDirectiveSummary(
                         "dir-1",
                         "mission-1",
                         "ask about Friday",
@@ -923,7 +961,7 @@ class AdminLiveMonitorJsonContractTest {
                         false,
                         NOW.plusSeconds(3600),
                         NOW.minusSeconds(120))),
-                List.of(new LiveContactService.TurnDecisionSummary(
+                List.of(new TurnDecisionSummary(
                         1L,
                         "sess-" + chatId,
                         "friend",

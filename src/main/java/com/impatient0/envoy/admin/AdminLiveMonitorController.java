@@ -1,6 +1,16 @@
 package com.impatient0.envoy.admin;
 
-import com.impatient0.envoy.mission.LiveContactService;
+import com.impatient0.envoy.admin.livemonitor.LiveContactControlService;
+import com.impatient0.envoy.admin.livemonitor.LiveContactMessagesService;
+import com.impatient0.envoy.admin.livemonitor.LiveContactQueryService;
+import com.impatient0.envoy.admin.livemonitor.dto.CancelTurnResult;
+import com.impatient0.envoy.admin.livemonitor.dto.ComposeHoldResult;
+import com.impatient0.envoy.admin.livemonitor.dto.ContactLiveSnapshot;
+import com.impatient0.envoy.admin.livemonitor.dto.ContactMessagesPage;
+import com.impatient0.envoy.admin.livemonitor.dto.ForceWakeResult;
+import com.impatient0.envoy.admin.livemonitor.dto.GlobalLiveSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.SendHumanMessageResult;
+import com.impatient0.envoy.admin.livemonitor.dto.SessionEvictResult;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.Objects;
 import java.util.Set;
@@ -30,12 +40,22 @@ public class AdminLiveMonitorController {
     private static final Set<String> COMPOSE_HOLD_FIELDS = Set.of("active");
     private static final Set<String> SEND_HUMAN_FIELDS = Set.of("text", "reply_to_msg_id", "mark_read");
 
-    private final LiveContactService liveContactService;
+    private final LiveContactQueryService liveContactQueryService;
+    private final LiveContactMessagesService liveContactMessagesService;
+    private final LiveContactControlService liveContactControlService;
     private final LiveMonitorSseHub sseHub;
 
-    public AdminLiveMonitorController(LiveContactService liveContactService, LiveMonitorSseHub sseHub) {
-        this.liveContactService = Objects.requireNonNull(
-                liveContactService, "liveContactService must not be null");
+    public AdminLiveMonitorController(
+            LiveContactQueryService liveContactQueryService,
+            LiveContactMessagesService liveContactMessagesService,
+            LiveContactControlService liveContactControlService,
+            LiveMonitorSseHub sseHub) {
+        this.liveContactQueryService = Objects.requireNonNull(
+                liveContactQueryService, "liveContactQueryService must not be null");
+        this.liveContactMessagesService = Objects.requireNonNull(
+                liveContactMessagesService, "liveContactMessagesService must not be null");
+        this.liveContactControlService = Objects.requireNonNull(
+                liveContactControlService, "liveContactControlService must not be null");
         this.sseHub = Objects.requireNonNull(sseHub, "sseHub must not be null");
     }
 
@@ -43,8 +63,8 @@ public class AdminLiveMonitorController {
      * Global Envoy-local live summary with zero {@code tg-cadence} connector calls (ADR 0009 §3).
      */
     @GetMapping("/live/summary")
-    public LiveContactService.GlobalLiveSummary getGlobalLiveSummary() {
-        return liveContactService.getGlobalLiveSummary();
+    public GlobalLiveSummary getGlobalLiveSummary() {
+        return liveContactQueryService.getGlobalLiveSummary();
     }
 
     /**
@@ -52,8 +72,8 @@ public class AdminLiveMonitorController {
      * (ADR 0009 §3).
      */
     @GetMapping("/contacts/{chatId}/live")
-    public LiveContactService.ContactLiveSnapshot getContactLive(@PathVariable("chatId") long chatId) {
-        return liveContactService.getContactLive(chatId);
+    public ContactLiveSnapshot getContactLive(@PathVariable("chatId") long chatId) {
+        return liveContactQueryService.getContactLive(chatId);
     }
 
     /**
@@ -77,12 +97,12 @@ public class AdminLiveMonitorController {
      * local media enrichment (ADR 0009 §2, §3).
      */
     @GetMapping("/contacts/{chatId}/messages")
-    public LiveContactService.ContactMessagesPage getContactMessages(
+    public ContactMessagesPage getContactMessages(
             @PathVariable("chatId") long chatId,
             @RequestParam(value = "limit", required = false) Integer limit,
             @RequestParam(value = "before_msg_id", required = false) Long beforeMsgId,
             @RequestParam(value = "after_msg_id", required = false) Long afterMsgId) {
-        return liveContactService.getContactMessages(chatId, limit, beforeMsgId, afterMsgId);
+        return liveContactMessagesService.getContactMessages(chatId, limit, beforeMsgId, afterMsgId);
     }
 
     /**
@@ -90,11 +110,11 @@ public class AdminLiveMonitorController {
      * steering hint (ADR 0009 §1, §3).
      */
     @PostMapping("/contacts/{chatId}/wake")
-    public LiveContactService.ForceWakeResult forceWake(
+    public ForceWakeResult forceWake(
             @PathVariable("chatId") long chatId,
             @RequestBody(required = false) JsonNode body) {
         String steeringHint = parseSteeringHint(body);
-        return liveContactService.forceWake(chatId, steeringHint);
+        return liveContactControlService.forceWake(chatId, steeringHint);
     }
 
     /**
@@ -102,11 +122,11 @@ public class AdminLiveMonitorController {
      * without latching {@code autonomy_paused} (ADR 0009 §3).
      */
     @PostMapping("/contacts/{chatId}/cancel-turn")
-    public LiveContactService.CancelTurnResult cancelTurn(
+    public CancelTurnResult cancelTurn(
             @PathVariable("chatId") long chatId,
             @RequestBody(required = false) JsonNode body) {
         boolean cancelOutboundJob = parseCancelOutboundJob(body);
-        return liveContactService.cancelTurn(chatId, cancelOutboundJob);
+        return liveContactControlService.cancelTurn(chatId, cancelOutboundJob);
     }
 
     /**
@@ -114,11 +134,11 @@ public class AdminLiveMonitorController {
      * latching {@code autonomy_paused} (ADR 0010 §4).
      */
     @PostMapping("/contacts/{chatId}/compose-hold")
-    public LiveContactService.ComposeHoldResult setComposeHold(
+    public ComposeHoldResult setComposeHold(
             @PathVariable("chatId") long chatId,
             @RequestBody(required = false) JsonNode body) {
         boolean active = parseComposeHoldActive(body);
-        return liveContactService.setComposeHold(chatId, active);
+        return liveContactControlService.setComposeHold(chatId, active);
     }
 
     /**
@@ -128,11 +148,11 @@ public class AdminLiveMonitorController {
      * paused chats per ADR 0006 §4 (ADR 0010 §4).
      */
     @PostMapping("/contacts/{chatId}/send-human")
-    public LiveContactService.SendHumanMessageResult sendHumanMessage(
+    public SendHumanMessageResult sendHumanMessage(
             @PathVariable("chatId") long chatId,
             @RequestBody(required = false) JsonNode body) {
         SendHumanPayload parsed = parseSendHumanPayload(body);
-        return liveContactService.sendHumanMessage(
+        return liveContactControlService.sendHumanMessage(
                 chatId, parsed.text(), parsed.replyToMsgId(), parsed.markRead());
     }
 
@@ -140,8 +160,8 @@ public class AdminLiveMonitorController {
      * Evicts any warm {@code CacheSession} for {@code chatId} (ADR 0009 §3).
      */
     @DeleteMapping("/contacts/{chatId}/session")
-    public LiveContactService.SessionEvictResult evictSession(@PathVariable("chatId") long chatId) {
-        return liveContactService.evictSession(chatId);
+    public SessionEvictResult evictSession(@PathVariable("chatId") long chatId) {
+        return liveContactControlService.evictSession(chatId);
     }
 
     private static String parseSteeringHint(JsonNode body) {

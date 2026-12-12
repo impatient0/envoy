@@ -2,10 +2,11 @@ package com.impatient0.envoy.admin;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.impatient0.envoy.admin.livemonitor.LiveContactControlService;
+import com.impatient0.envoy.admin.livemonitor.dto.ClearTakeoverBlackoutResult;
 import com.impatient0.envoy.honcho.HonchoPeerIdResolver;
 import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.mission.ContactControlService;
-import com.impatient0.envoy.mission.LiveContactService;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
@@ -70,7 +71,7 @@ public class AdminContactsController {
     private final HonchoPeerIdResolver honchoPeerIdResolver;
     private final LastPromptSnapshotStore promptSnapshotStore;
     private final AdminContactFavoriteRepository favoriteRepository;
-    private final LiveContactService liveContactService;
+    private final LiveContactControlService liveContactControlService;
     private final ChatStyleProfileRepository styleProfileRepository;
     private final StyleProfileCuratorService styleProfileCuratorService;
     private final ChatPragmaticsProfileRepository pragmaticsProfileRepository;
@@ -105,7 +106,7 @@ public class AdminContactsController {
             ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider,
             ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
             ObjectProvider<AdminContactFavoriteRepository> favoriteRepositoryProvider,
-            ObjectProvider<LiveContactService> liveContactServiceProvider,
+            ObjectProvider<LiveContactControlService> liveContactControlServiceProvider,
             ObjectProvider<Clock> clockProvider) {
         this(
                 contactControlService,
@@ -114,7 +115,7 @@ public class AdminContactsController {
                 honchoPeerIdResolverProvider,
                 promptSnapshotStoreProvider,
                 favoriteRepositoryProvider,
-                liveContactServiceProvider,
+                liveContactControlServiceProvider,
                 null,
                 null,
                 null,
@@ -129,7 +130,7 @@ public class AdminContactsController {
             ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider,
             ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
             ObjectProvider<AdminContactFavoriteRepository> favoriteRepositoryProvider,
-            ObjectProvider<LiveContactService> liveContactServiceProvider,
+            ObjectProvider<LiveContactControlService> liveContactControlServiceProvider,
             ObjectProvider<ChatStyleProfileRepository> styleProfileRepositoryProvider,
             ObjectProvider<StyleProfileCuratorService> styleProfileCuratorServiceProvider,
             ObjectProvider<PolicyResolver> policyResolverProvider,
@@ -142,7 +143,7 @@ public class AdminContactsController {
                 honchoPeerIdResolverProvider,
                 promptSnapshotStoreProvider,
                 favoriteRepositoryProvider,
-                liveContactServiceProvider,
+                liveContactControlServiceProvider,
                 styleProfileRepositoryProvider,
                 styleProfileCuratorServiceProvider,
                 null,
@@ -160,7 +161,7 @@ public class AdminContactsController {
             ObjectProvider<HonchoPeerIdResolver> honchoPeerIdResolverProvider,
             ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
             ObjectProvider<AdminContactFavoriteRepository> favoriteRepositoryProvider,
-            ObjectProvider<LiveContactService> liveContactServiceProvider,
+            ObjectProvider<LiveContactControlService> liveContactControlServiceProvider,
             ObjectProvider<ChatStyleProfileRepository> styleProfileRepositoryProvider,
             ObjectProvider<StyleProfileCuratorService> styleProfileCuratorServiceProvider,
             ObjectProvider<ChatPragmaticsProfileRepository> pragmaticsProfileRepositoryProvider,
@@ -183,9 +184,9 @@ public class AdminContactsController {
         this.favoriteRepository = favoriteRepositoryProvider == null
                 ? null
                 : favoriteRepositoryProvider.getIfAvailable();
-        this.liveContactService = liveContactServiceProvider == null
+        this.liveContactControlService = liveContactControlServiceProvider == null
                 ? null
-                : liveContactServiceProvider.getIfAvailable();
+                : liveContactControlServiceProvider.getIfAvailable();
         this.styleProfileRepository = styleProfileRepositoryProvider == null
                 ? null
                 : styleProfileRepositoryProvider.getIfAvailable();
@@ -625,15 +626,15 @@ public class AdminContactsController {
      * (ADR 0011 §3, §5).
      */
     @DeleteMapping("/{chatId}/takeover-blackout")
-    public LiveContactService.ClearTakeoverBlackoutResult clearTakeoverBlackout(
+    public ClearTakeoverBlackoutResult clearTakeoverBlackout(
             @PathVariable("chatId") long chatId) {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
         }
-        if (liveContactService == null) {
-            throw new IllegalStateException("LiveContactService is not configured");
+        if (liveContactControlService == null) {
+            throw new IllegalStateException("LiveContactControlService is not configured");
         }
-        return liveContactService.clearTakeoverBlackout(chatId);
+        return liveContactControlService.clearTakeoverBlackout(chatId);
     }
 
     private ContactDetailResponse toDetailResponse(

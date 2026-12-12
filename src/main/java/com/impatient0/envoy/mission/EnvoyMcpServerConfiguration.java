@@ -8,14 +8,9 @@ import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.runner.CacheSessionStore;
-import com.impatient0.envoy.runner.ChatActivityTracker;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
-import com.impatient0.envoy.runner.LastPromptSnapshotStore;
-import com.impatient0.envoy.runner.RunnerProperties;
-import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.MacroAvailabilityPlanner;
 import com.impatient0.envoy.scheduler.ScheduledWakeService;
-import com.impatient0.envoy.state.ComposingHoldRegistry;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
@@ -23,9 +18,7 @@ import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.MissionRepository;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.ShadowDraftRepository;
-import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
-import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
 import io.modelcontextprotocol.json.McpJsonMapper;
@@ -192,60 +185,6 @@ public class EnvoyMcpServerConfiguration {
                 controlClientProvider.getIfAvailable(),
                 mediaArtifactRepositoryProvider.getIfAvailable(),
                 clockProvider.getIfAvailable(Clock::systemUTC));
-    }
-
-    @Bean
-    @ConditionalOnMissingBean(LiveContactService.class)
-    public LiveContactService liveContactService(
-            ContactSettingsService contactSettingsService,
-            PolicyResolver policyResolver,
-            DialogActorCoordinator coordinator,
-            ChatActivityTracker activityTracker,
-            IncomingBurstSettler burstSettler,
-            CacheSessionStore sessionStore,
-            LastPromptSnapshotStore promptSnapshotStore,
-            FocusPacingEngine focusPacingEngine,
-            ScheduledWakeService wakeService,
-            ScheduledWakeRepository wakeRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            DirectiveRepository directiveRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            MediaArtifactRepository mediaArtifactRepository,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            TgCadenceControlClient controlClient,
-            ConnectorActivityCache connectorActivityCache,
-            LiveMonitorEventBus liveMonitorEventBus,
-            ComposingHoldRegistry composingHoldRegistry,
-            TakeoverBlackoutRegistry takeoverBlackoutRegistry,
-            MacroAvailabilityPlanner availabilityPlanner,
-            RunnerProperties runnerProperties,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        return new LiveContactService(
-                contactSettingsService,
-                policyResolver,
-                coordinator,
-                activityTracker,
-                burstSettler,
-                sessionStore,
-                promptSnapshotStore,
-                focusPacingEngine,
-                wakeService,
-                wakeRepository,
-                shadowDraftRepository,
-                directiveRepository,
-                turnTelemetryRepository,
-                mediaArtifactRepository,
-                tgCadenceReadOnly,
-                controlClient,
-                connectorActivityCache,
-                liveMonitorEventBus,
-                composingHoldRegistry,
-                takeoverBlackoutRegistry,
-                availabilityPlanner,
-                runnerProperties,
-                jsonMapper,
-                clock);
     }
 
     @Bean

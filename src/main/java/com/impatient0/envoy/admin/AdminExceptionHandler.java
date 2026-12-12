@@ -1,7 +1,6 @@
 package com.impatient0.envoy.admin;
 
 import com.impatient0.envoy.mcp.TgCadenceToolException;
-import com.impatient0.envoy.mission.LiveContactService;
 import com.impatient0.envoy.policy.PolicyValidationException;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -58,12 +57,6 @@ public class AdminExceptionHandler {
 
     @ExceptionHandler(AdminConflictException.class)
     public ResponseEntity<Map<String, String>> handleConflict(AdminConflictException ex) {
-        return errorResponse(HttpStatus.CONFLICT, ex.getMessage(), ex.code());
-    }
-
-    @ExceptionHandler(LiveContactService.LiveControlConflictException.class)
-    public ResponseEntity<Map<String, String>> handleLiveControlConflict(
-            LiveContactService.LiveControlConflictException ex) {
         return errorResponse(HttpStatus.CONFLICT, ex.getMessage(), ex.code());
     }
 

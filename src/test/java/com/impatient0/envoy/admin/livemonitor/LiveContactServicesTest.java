@@ -1,9 +1,25 @@
-package com.impatient0.envoy.mission;
+package com.impatient0.envoy.admin.livemonitor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
 
+import com.impatient0.envoy.admin.AdminConflictException;
+import com.impatient0.envoy.admin.livemonitor.dto.ActiveChatSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.CancelTurnResult;
+import com.impatient0.envoy.admin.livemonitor.dto.ClearTakeoverBlackoutResult;
+import com.impatient0.envoy.admin.livemonitor.dto.ComposeHoldResult;
+import com.impatient0.envoy.admin.livemonitor.dto.ConnectorLiveState;
+import com.impatient0.envoy.admin.livemonitor.dto.ContactLiveSnapshot;
+import com.impatient0.envoy.admin.livemonitor.dto.ContactMessagesPage;
+import com.impatient0.envoy.admin.livemonitor.dto.ForceWakeResult;
+import com.impatient0.envoy.admin.livemonitor.dto.ForceWakeSource;
+import com.impatient0.envoy.admin.livemonitor.dto.GlobalLiveSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.LiveContactState;
+import com.impatient0.envoy.admin.livemonitor.dto.PendingWakeSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.SendHumanMessageResult;
+import com.impatient0.envoy.admin.livemonitor.dto.SessionEvictResult;
+import com.impatient0.envoy.admin.livemonitor.dto.WakeClampReason;
 import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
@@ -25,7 +41,6 @@ import com.impatient0.envoy.mcp.TgCadenceToolException;
 import com.impatient0.envoy.mcp.WritePolicyReason;
 import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyCatalog;
-import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideService;
@@ -92,7 +107,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.json.JsonMapper;
 
-class LiveContactServiceTest {
+class LiveContactServicesTest {
 
     private static final Instant T0 = Instant.parse("2026-12-01T12:00:00Z");
     private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
@@ -139,7 +154,7 @@ class LiveContactServiceTest {
         PolicyLoader policyLoader = new PolicyLoader();
         PolicyCatalog catalog = policyLoader.load(Path.of("config/policies.yaml"));
         CompositePolicyCatalogProvider compositeCatalog = new CompositePolicyCatalogProvider(
-                PolicyCatalogProvider.staticCatalog(catalog),
+                com.impatient0.envoy.policy.PolicyCatalogProvider.staticCatalog(catalog),
                 stateConfig.policyOverrideRepository(jdbi),
                 policyLoader,
                 JSON_MAPPER,
@@ -226,8 +241,8 @@ class LiveContactServiceTest {
                     clock)) {
                 settler.submitPeerMessage(peerMessage(102L, 50L, "yo"));
 
-                LiveContactService service = newService(coordinator, settler, null, forbiddenRo, null);
-                LiveContactService.GlobalLiveSummary summary = service.getGlobalLiveSummary();
+                LiveContactQueryService service = newQueryService(coordinator, settler, forbiddenRo);
+                GlobalLiveSummary summary = service.getGlobalLiveSummary();
 
                 assertThat(summary.timestamp()).isEqualTo(T0);
                 assertThat(summary.pendingWakes()).hasSize(1);
@@ -235,23 +250,23 @@ class LiveContactServiceTest {
                 assertThat(summary.pendingDrafts()).hasSize(1);
                 assertThat(summary.pendingDrafts().getFirst().bubbles()).containsExactly("hello there");
                 assertThat(summary.activeChats())
-                        .extracting(LiveContactService.ActiveChatSummary::chatId)
+                        .extracting(ActiveChatSummary::chatId)
                         .containsExactly(101L, 102L, 103L);
 
-                LiveContactService.ActiveChatSummary c101 = summary.activeChats().get(0);
-                assertThat(c101.state()).isEqualTo("active_turn");
+                ActiveChatSummary c101 = summary.activeChats().get(0);
+                assertThat(c101.state()).isEqualTo(LiveContactState.ACTIVE_TURN);
                 assertThat(c101.activeTurn()).isTrue();
                 assertThat(c101.activePhase().phase()).isEqualTo(ChatActivityTracker.TurnPhaseKind.CALLING_LLM);
                 assertThat(c101.activeDirectiveCount()).isEqualTo(1);
                 assertThat(c101.warmSession()).isTrue();
 
-                LiveContactService.ActiveChatSummary c102 = summary.activeChats().get(1);
-                assertThat(c102.state()).isEqualTo("settling_burst");
+                ActiveChatSummary c102 = summary.activeChats().get(1);
+                assertThat(c102.state()).isEqualTo(LiveContactState.SETTLING_BURST);
                 assertThat(c102.pendingBurst().messageCount()).isEqualTo(1);
                 assertThat(c102.nextWakeQuietHoursClamped()).isTrue();
 
-                LiveContactService.ActiveChatSummary c103 = summary.activeChats().get(2);
-                assertThat(c103.state()).isEqualTo("pending_draft");
+                ActiveChatSummary c103 = summary.activeChats().get(2);
+                assertThat(c103.state()).isEqualTo(LiveContactState.PENDING_DRAFT);
                 assertThat(c103.pendingDraftCount()).isEqualTo(1);
             } finally {
                 releaseActor101.countDown();
@@ -301,14 +316,14 @@ class LiveContactServiceTest {
         };
 
         try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
-            LiveContactService service = newService(coordinator, null, null, reachableRo, null);
-            LiveContactService.ContactLiveSnapshot live = service.getContactLive(201L);
+            LiveContactQueryService service = newQueryService(coordinator, null, reachableRo);
+            ContactLiveSnapshot live = service.getContactLive(201L);
 
             assertThat(live.chatId()).isEqualTo(201L);
             assertThat(live.connector().reachable()).isTrue();
             assertThat(live.connector().daemonInChat()).isTrue();
             assertThat(live.connector().activeOutboundJob()).isEqualTo(activeJob);
-            assertThat(live.state()).isEqualTo("sending_outbound");
+            assertThat(live.state()).isEqualTo(LiveContactState.SENDING_OUTBOUND);
             assertThat(live.recentDecisions()).hasSize(10);
             assertThat(live.recentDecisions().getFirst().terminalAction()).isEqualTo("write_batch");
             assertThat(live.recentDecisions().getFirst().executedActions())
@@ -345,8 +360,8 @@ class LiveContactServiceTest {
                             "read_chat", WritePolicyReason.UNKNOWN, null, "connector timeout", "connector timeout");
                 }
             };
-            LiveContactService degraded = newService(coordinator, null, null, failingRo, null);
-            LiveContactService.ContactLiveSnapshot offlineLive = degraded.getContactLive(201L);
+            LiveContactQueryService degraded = newQueryService(coordinator, null, failingRo);
+            ContactLiveSnapshot offlineLive = degraded.getContactLive(201L);
             assertThat(offlineLive.connector().reachable()).isFalse();
             assertThat(offlineLive.connector().error()).contains("connector timeout");
             assertThat(offlineLive.warmSession()).isNotNull();
@@ -402,30 +417,28 @@ class LiveContactServiceTest {
             }
         };
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
-            LiveContactService service = newService(coordinator, null, null, ro, null);
-            LiveContactService.ContactMessagesPage page = service.getContactMessages(301L, null, null, null);
+        LiveContactMessagesService service = newMessagesService(ro);
+        ContactMessagesPage page = service.getContactMessages(301L, null, null, null);
 
-            assertThat(seenLimits).containsExactly(30);
-            assertThat(page.hasMore()).isTrue();
-            assertThat(page.nextBeforeMsgId()).isEqualTo(11L);
-            assertThat(page.nextAfterMsgId()).isEqualTo(12L);
-            assertThat(page.lastAbortedDraft()).isEqualTo(abort);
-            assertThat(page.messages()).hasSize(2);
-            assertThat(page.messages().get(0).origin()).isEqualTo("peer");
-            assertThat(page.messages().get(0).mediaEnrichment()).isNotNull();
-            assertThat(page.messages().get(0).mediaEnrichment().transcript()).isEqualTo("hey, running late");
-            assertThat(page.messages().get(0).mediaEnrichment().toneNote()).isEqualTo("hurried");
-            assertThat(page.messages().get(1).origin()).isEqualTo("daemon");
-            assertThat(page.messages().get(1).mediaEnrichment()).isNull();
+        assertThat(seenLimits).containsExactly(30);
+        assertThat(page.hasMore()).isTrue();
+        assertThat(page.nextBeforeMsgId()).isEqualTo(11L);
+        assertThat(page.nextAfterMsgId()).isEqualTo(12L);
+        assertThat(page.lastAbortedDraft()).isEqualTo(abort);
+        assertThat(page.messages()).hasSize(2);
+        assertThat(page.messages().get(0).origin()).isEqualTo("peer");
+        assertThat(page.messages().get(0).mediaEnrichment()).isNotNull();
+        assertThat(page.messages().get(0).mediaEnrichment().transcript()).isEqualTo("hey, running late");
+        assertThat(page.messages().get(0).mediaEnrichment().toneNote()).isEqualTo("hurried");
+        assertThat(page.messages().get(1).origin()).isEqualTo("daemon");
+        assertThat(page.messages().get(1).mediaEnrichment()).isNull();
 
-            assertThatThrownBy(() -> service.getContactMessages(0L, 10, null, null))
-                    .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> service.getContactMessages(301L, 101, null, null))
-                    .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> service.getContactMessages(301L, 0, null, null))
-                    .isInstanceOf(IllegalArgumentException.class);
-        }
+        assertThatThrownBy(() -> service.getContactMessages(0L, 10, null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.getContactMessages(301L, 101, null, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.getContactMessages(301L, 0, null, null))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -509,7 +522,7 @@ class LiveContactServiceTest {
                          clock,
                          contactSettingsService)) {
 
-                LiveContactService service = newService(coordinator, settler, wakeService, ro, null);
+                LiveContactControlService service = newControlService(coordinator, settler, wakeService, ro, null);
 
                 // Hint length validation
                 assertThatThrownBy(() -> service.forceWake(406L, "x".repeat(501)))
@@ -527,9 +540,9 @@ class LiveContactServiceTest {
                 long futureWakeId = wakeRepository.insert(new ScheduledWake(
                         null, 405L, "mission_outreach", T0.plusSeconds(7200), T0.plusSeconds(30),
                         "pending", "normal", null, null, "{\"mission_id\":\"m1\"}", T0, T0));
-                LiveContactService.ForceWakeResult wakeRes = service.forceWake(405L, "  ask about tomorrow  ");
+                ForceWakeResult wakeRes = service.forceWake(405L, "  ask about tomorrow  ");
                 assertThat(wakeRes.dispatched()).isTrue();
-                assertThat(wakeRes.source()).isEqualTo("pending_wake");
+                assertThat(wakeRes.source()).isEqualTo(ForceWakeSource.PENDING_WAKE);
                 assertThat(wakeRes.wakeId()).isEqualTo(futureWakeId);
                 assertThat(wakeRes.steeringHintApplied()).isTrue();
                 assertThat(wakeDispatched.await(2, TimeUnit.SECONDS)).isTrue();
@@ -547,9 +560,9 @@ class LiveContactServiceTest {
                 // Path 1: Unsettled burst in IncomingBurstSettler with steering hint -> flushed immediately!
                 settler.submitPeerMessage(peerMessage(406L, 77L, "hey are you around?"));
                 assertThat(settler.peekPendingBurst(406L)).isPresent();
-                LiveContactService.ForceWakeResult burstRes = service.forceWake(406L, "confirm 7pm");
+                ForceWakeResult burstRes = service.forceWake(406L, "confirm 7pm");
                 assertThat(burstRes.dispatched()).isTrue();
-                assertThat(burstRes.source()).isEqualTo("flushed_burst");
+                assertThat(burstRes.source()).isEqualTo(ForceWakeSource.FLUSHED_BURST);
                 assertThat(burstRes.steeringHintApplied()).isTrue();
                 assertThat(settler.peekPendingBurst(406L)).isEmpty();
                 assertThat(burstFlushedDispatched.await(2, TimeUnit.SECONDS)).isTrue();
@@ -568,9 +581,9 @@ class LiveContactServiceTest {
                 }
 
                 // Path 3: Idle chat -> fresh proactive turn submitted immediately
-                LiveContactService.ForceWakeResult idleRes = service.forceWake(406L, "check in politely");
+                ForceWakeResult idleRes = service.forceWake(406L, "check in politely");
                 assertThat(idleRes.dispatched()).isTrue();
-                assertThat(idleRes.source()).isEqualTo("proactive_turn");
+                assertThat(idleRes.source()).isEqualTo(ForceWakeSource.PROACTIVE_TURN);
                 assertThat(idleRes.steeringHintApplied()).isTrue();
                 assertThat(proactiveDispatched.await(2, TimeUnit.SECONDS)).isTrue();
             } finally {
@@ -630,9 +643,9 @@ class LiveContactServiceTest {
                     clock)) {
                 settler.submitPeerMessage(peerMessage(501L, 1L, "wait"));
 
-                LiveContactService service = newService(coordinator, settler, null, null, controlClient);
+                LiveContactControlService service = newControlService(coordinator, settler, null, null, controlClient);
 
-                LiveContactService.CancelTurnResult res = service.cancelTurn(501L, true);
+                CancelTurnResult res = service.cancelTurn(501L, true);
                 assertThat(res.cancelledBurst()).isTrue();
                 assertThat(res.cancelledWakes()).isEqualTo(1);
                 assertThat(res.cancelledInFlightTurn()).isTrue();
@@ -644,14 +657,14 @@ class LiveContactServiceTest {
                 assertThat(contactSettingsService.getOrDefault(501L).autonomyPaused()).isFalse();
 
                 // Second call hits silent abort on cancel_outbound_jobs and handles cleanly.
-                LiveContactService.CancelTurnResult second = service.cancelTurn(501L, true);
+                CancelTurnResult second = service.cancelTurn(501L, true);
                 assertThat(second.cancelledOutboundJob()).isFalse();
                 assertThat(second.outboundCancelError()).isNull();
 
                 // Session eviction
-                LiveContactService.SessionEvictResult evict1 = service.evictSession(501L);
+                SessionEvictResult evict1 = service.evictSession(501L);
                 assertThat(evict1.evicted()).isTrue();
-                LiveContactService.SessionEvictResult evict2 = service.evictSession(501L);
+                SessionEvictResult evict2 = service.evictSession(501L);
                 assertThat(evict2.evicted()).isFalse();
             }
         }
@@ -695,16 +708,16 @@ class LiveContactServiceTest {
             settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 701L, true, 6.0));
             settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 702L, true, 5.0));
 
-            LiveContactService cachedService = serviceBuilder(coordinator)
+            LiveContactQueryService cachedService = queryServiceBuilder(coordinator)
                     .burstSettler(settler)
                     .tgCadenceReadOnly(forbiddenRo)
                     .connectorActivityCache(cache)
                     .build();
 
             // GlobalLiveSummary reflects ConnectorActivityCache with zero connector RPCs
-            LiveContactService.GlobalLiveSummary summary = cachedService.getGlobalLiveSummary();
+            GlobalLiveSummary summary = cachedService.getGlobalLiveSummary();
             assertThat(summary.activeChats()).hasSize(1);
-            LiveContactService.ActiveChatSummary chatSummary = summary.activeChats().getFirst();
+            ActiveChatSummary chatSummary = summary.activeChats().getFirst();
             assertThat(chatSummary.chatId()).isEqualTo(701L);
             assertThat(chatSummary.daemonInChat()).isTrue();
             assertThat(chatSummary.daemonTyping()).isTrue();
@@ -713,7 +726,7 @@ class LiveContactServiceTest {
             assertThat(chatSummary.viewportHoldRemainingSec()).isEqualTo(24.0);
 
             // Cached snapshot merges ConnectorActivityCache + pre-ingress peer_typing on paused & observe_only chats
-            LiveContactService.ContactLiveSnapshot pausedSnapshot = cachedService.getContactLiveSnapshotCached(701L);
+            ContactLiveSnapshot pausedSnapshot = cachedService.getContactLiveSnapshotCached(701L);
             assertThat(pausedSnapshot.peerTyping()).isTrue();
             assertThat(pausedSnapshot.peerTypingExpiresAt()).isEqualTo(T0.plusSeconds(6));
             assertThat(pausedSnapshot.connector().reachable()).isTrue();
@@ -721,8 +734,8 @@ class LiveContactServiceTest {
             assertThat(pausedSnapshot.connector().motorPhase()).isEqualTo("typing");
             assertThat(pausedSnapshot.connector().viewportHoldRemainingSec()).isEqualTo(24.0);
 
-            LiveContactService.ContactLiveSnapshot observeSnapshot = cachedService.getContactLiveSnapshotCached(702L);
-            assertThat(observeSnapshot.state()).isEqualTo("observe_only");
+            ContactLiveSnapshot observeSnapshot = cachedService.getContactLiveSnapshotCached(702L);
+            assertThat(observeSnapshot.state()).isEqualTo(LiveContactState.OBSERVE_ONLY);
             assertThat(observeSnapshot.peerTyping()).isTrue();
             assertThat(observeSnapshot.peerTypingExpiresAt()).isEqualTo(T0.plusSeconds(5));
 
@@ -742,12 +755,12 @@ class LiveContactServiceTest {
                             false, "viewport_hold", 19.0);
                 }
             };
-            LiveContactService liveService = serviceBuilder(coordinator)
+            LiveContactQueryService liveService = queryServiceBuilder(coordinator)
                     .burstSettler(settler)
                     .tgCadenceReadOnly(reconcilingRo)
                     .connectorActivityCache(cache)
                     .build();
-            LiveContactService.ContactLiveSnapshot reconciled = liveService.getContactLive(701L);
+            ContactLiveSnapshot reconciled = liveService.getContactLive(701L);
             assertThat(reconciled.connector().daemonTyping()).isFalse();
             assertThat(reconciled.connector().motorPhase()).isEqualTo("viewport_hold");
             assertThat(reconciled.connector().viewportHoldRemainingSec()).isEqualTo(19.0);
@@ -814,7 +827,11 @@ class LiveContactServiceTest {
                         null,
                         bus,
                         holdRegistry)) {
-            LiveContactService service = serviceBuilder(coordinator)
+            LiveContactQueryService queryService = queryServiceBuilder(coordinator)
+                    .burstSettler(settler)
+                    .composingHoldRegistry(holdRegistry)
+                    .build();
+            LiveContactControlService controlService = controlServiceBuilder(coordinator)
                     .burstSettler(settler)
                     .wakeService(wakeService)
                     .liveMonitorEventBus(bus)
@@ -826,7 +843,7 @@ class LiveContactServiceTest {
             assertThat(turnStarted.await(3, TimeUnit.SECONDS)).isTrue();
 
             // Acquire composing hold -> cancels pre-commit turn with OPERATOR_CANCELLED, does not pause chat.
-            LiveContactService.ComposeHoldResult held = service.setComposeHold(801L, true);
+            ComposeHoldResult held = controlService.setComposeHold(801L, true);
             assertThat(held.active()).isTrue();
             assertThat(held.ttlSec()).isEqualTo(30L);
             assertThat(held.cancelledInFlightTurn()).isTrue();
@@ -841,11 +858,11 @@ class LiveContactServiceTest {
                     .isEqualTo(com.impatient0.envoy.runner.DialogTurnContext.CancelReason.OPERATOR_CANCELLED);
 
             // Snapshot & global summary reflect composing_hold_active.
-            LiveContactService.ContactLiveSnapshot snap = service.getContactLive(801L);
+            ContactLiveSnapshot snap = queryService.getContactLive(801L);
             assertThat(snap.composingHoldActive()).isTrue();
             assertThat(snap.composingHoldExpiresAt()).isEqualTo(T0.plusSeconds(30));
-            assertThat(snap.state()).isEqualTo("composing_hold");
-            assertThat(service.getGlobalLiveSummary().activeChats())
+            assertThat(snap.state()).isEqualTo(LiveContactState.COMPOSING_HOLD);
+            assertThat(queryService.getGlobalLiveSummary().activeChats())
                     .anySatisfy(c -> {
                         assertThat(c.chatId()).isEqualTo(801L);
                         assertThat(c.composingHoldActive()).isTrue();
@@ -853,8 +870,8 @@ class LiveContactServiceTest {
 
             // Force Wake rejects with 409 composing_hold_active while held.
             assertConflictCode(
-                    () -> service.forceWake(801L, null),
-                    LiveContactService.CODE_COMPOSING_HOLD_ACTIVE);
+                    () -> controlService.forceWake(801L, null),
+                    LiveContactControlService.CODE_COMPOSING_HOLD_ACTIVE);
 
             // Due wake and incoming burst stay deferred while hold is active.
             wakeService.scheduleProactiveWake(801L, "mission_check", T0.minusSeconds(1), "normal", null, null, null);
@@ -864,7 +881,7 @@ class LiveContactServiceTest {
             assertThat(settler.hasPendingBurst(801L)).isTrue();
 
             // Releasing the hold unblocks due wakes immediately.
-            LiveContactService.ComposeHoldResult released = service.setComposeHold(801L, false);
+            ComposeHoldResult released = controlService.setComposeHold(801L, false);
             assertThat(released.active()).isFalse();
             assertThat(wakeService.pollDueWakes()).isGreaterThanOrEqualTo(0);
             assertThat(snapshotEvents).contains(801L);
@@ -945,7 +962,7 @@ class LiveContactServiceTest {
                         null,
                         bus,
                         holdRegistry)) {
-            LiveContactService service = serviceBuilder(coordinator)
+            LiveContactControlService service = controlServiceBuilder(coordinator)
                     .burstSettler(settler)
                     .wakeService(wakeService)
                     .controlClient(stubControl)
@@ -976,7 +993,7 @@ class LiveContactServiceTest {
             service.setComposeHold(802L, true);
             assertThat(holdRegistry.isHeld(802L)).isTrue();
 
-            LiveContactService.SendHumanMessageResult result =
+            SendHumanMessageResult result =
                     service.sendHumanMessage(802L, "On it personally!", 499L, true);
 
             assertThat(recordedSuppressCooldown.get()).isTrue();
@@ -1048,43 +1065,43 @@ class LiveContactServiceTest {
         try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
             MacroAvailabilityPlanner planner = new MacroAvailabilityPlanner(
                     policyResolver.catalogProvider(), runnerProperties);
-            LiveContactService service = serviceBuilder(coordinator)
+            LiveContactQueryService service = queryServiceBuilder(coordinator)
                     .tgCadenceReadOnly(forbiddenRo)
                     .takeoverBlackoutRegistry(blackoutRegistry)
                     .availabilityPlanner(planner)
                     .build();
 
-            LiveContactService.GlobalLiveSummary summary = service.getGlobalLiveSummary();
+            GlobalLiveSummary summary = service.getGlobalLiveSummary();
             assertThat(summary.activeChats())
-                    .extracting(LiveContactService.ActiveChatSummary::chatId)
+                    .extracting(ActiveChatSummary::chatId)
                     .containsExactly(901L, 902L, 903L, 904L);
 
-            LiveContactService.ActiveChatSummary c901 = summary.activeChats().get(0);
+            ActiveChatSummary c901 = summary.activeChats().get(0);
             assertThat(c901.takeoverBlackoutUntil()).isEqualTo(T0.plus(Duration.ofMinutes(3)));
             assertThat(c901.takeoverBlackoutReason()).isEqualTo("draft");
 
-            LiveContactService.PendingWakeSummary w902 = summary.pendingWakes().stream()
+            PendingWakeSummary w902 = summary.pendingWakes().stream()
                     .filter(w -> w.chatId() == 902L)
                     .findFirst()
                     .orElseThrow();
-            assertThat(w902.clampReason()).isEqualTo(MacroAvailabilityPlanner.CLAMP_REASON_TAKEOVER_BLACKOUT);
+            assertThat(w902.clampReason()).isEqualTo(WakeClampReason.TAKEOVER_BLACKOUT);
             assertThat(w902.quietHoursClamped()).isFalse();
 
-            LiveContactService.PendingWakeSummary w903 = summary.pendingWakes().stream()
+            PendingWakeSummary w903 = summary.pendingWakes().stream()
                     .filter(w -> w.chatId() == 903L)
                     .findFirst()
                     .orElseThrow();
-            assertThat(w903.clampReason()).isEqualTo(MacroAvailabilityPlanner.CLAMP_REASON_QUIET_HOURS);
+            assertThat(w903.clampReason()).isEqualTo(WakeClampReason.QUIET_HOURS);
             assertThat(w903.quietHoursClamped()).isTrue();
 
-            LiveContactService.PendingWakeSummary w904 = summary.pendingWakes().stream()
+            PendingWakeSummary w904 = summary.pendingWakes().stream()
                     .filter(w -> w.chatId() == 904L)
                     .findFirst()
                     .orElseThrow();
-            assertThat(w904.clampReason()).isEqualTo(MacroAvailabilityPlanner.CLAMP_REASON_BOTH);
+            assertThat(w904.clampReason()).isEqualTo(WakeClampReason.BOTH);
             assertThat(w904.quietHoursClamped()).isTrue();
 
-            LiveContactService.ContactLiveSnapshot snap901 = service.getContactLiveSnapshotCached(901L);
+            ContactLiveSnapshot snap901 = service.getContactLiveSnapshotCached(901L);
             assertThat(snap901.takeoverBlackoutUntil()).isEqualTo(T0.plus(Duration.ofMinutes(3)));
             assertThat(snap901.takeoverBlackoutReason()).isEqualTo("draft");
         }
@@ -1159,12 +1176,11 @@ class LiveContactServiceTest {
                     blackoutRegistry,
                     null)) {
 
-                LiveContactService service = serviceBuilder(coordinator)
+                LiveContactControlService service = controlServiceBuilder(coordinator)
                         .wakeService(wakeService)
                         .tgCadenceReadOnly(ro)
                         .liveMonitorEventBus(eventBus)
                         .takeoverBlackoutRegistry(blackoutRegistry)
-                        .availabilityPlanner(planner)
                         .build();
 
                 // 911: mechanical fuse hot -> 409 human_active_recently, blackout preserved.
@@ -1172,7 +1188,7 @@ class LiveContactServiceTest {
                 assertThat(blackoutRegistry.isBlackedOut(911L)).isTrue();
 
                 // 910: mechanical fuse cold -> Force Wake auto-clears behavioral blackout & dispatches.
-                LiveContactService.ForceWakeResult wakeResult = service.forceWake(910L, null);
+                ForceWakeResult wakeResult = service.forceWake(910L, null);
                 assertThat(wakeResult.dispatched()).isTrue();
                 assertThat(blackoutRegistry.isBlackedOut(910L)).isFalse();
                 assertThat(dispatched910.await(3, TimeUnit.SECONDS)).isTrue();
@@ -1184,7 +1200,7 @@ class LiveContactServiceTest {
                         "pending", "normal", null, null, "{}", T0, T0));
                 sseSnapshots.clear();
 
-                LiveContactService.ClearTakeoverBlackoutResult clearRes = service.clearTakeoverBlackout(911L);
+                ClearTakeoverBlackoutResult clearRes = service.clearTakeoverBlackout(911L);
                 assertThat(clearRes.chatId()).isEqualTo(911L);
                 assertThat(clearRes.cleared()).isTrue();
                 assertThat(clearRes.reclampedWakes()).isEqualTo(1);
@@ -1220,8 +1236,8 @@ class LiveContactServiceTest {
 
         try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
             // 1) Live read_chat reconciliation path (via production ConnectorActivityCache)
-            LiveContactService readChatService = newService(coordinator, null, null, ro, null);
-            LiveContactService.ContactLiveSnapshot readChatSnap = readChatService.getContactLive(920L);
+            LiveContactQueryService readChatService = newQueryService(coordinator, null, ro);
+            ContactLiveSnapshot readChatSnap = readChatService.getContactLive(920L);
             assertThat(readChatSnap.connector().reachable()).isTrue();
             assertThat(readChatSnap.connector().humanActiveInChatRecently()).isTrue();
             assertThat(readChatSnap.connector().humanTakeoverUntil()).isEqualTo(fuseUntil);
@@ -1231,14 +1247,13 @@ class LiveContactServiceTest {
                     .isEqualTo(fuseUntil);
 
             // Null human_takeover_until omitted from JSON (@JsonInclude(NON_NULL))
-            LiveContactService.ContactLiveSnapshot nullTakeoverSnap = readChatService.getContactLive(921L);
+            ContactLiveSnapshot nullTakeoverSnap = readChatService.getContactLive(921L);
             assertThat(nullTakeoverSnap.connector().humanTakeoverUntil()).isNull();
             var nullTakeoverJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(nullTakeoverSnap));
             assertThat(nullTakeoverJson.path("connector").has("human_takeover_until")).isFalse();
 
             // Unreachable connector also omits human_takeover_until
-            LiveContactService.ConnectorLiveState unreachable =
-                    LiveContactService.ConnectorLiveState.unreachable("offline");
+            ConnectorLiveState unreachable = ConnectorLiveState.unreachable("offline");
             assertThat(unreachable.humanTakeoverUntil()).isNull();
             var unreachableJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(unreachable));
             assertThat(unreachableJson.has("human_takeover_until")).isFalse();
@@ -1247,13 +1262,12 @@ class LiveContactServiceTest {
             ConnectorActivityCache activityCache = new ConnectorActivityCache(clock);
             activityCache.recordHumanTakeover(new HumanTakeoverWebhookPayload(
                     "human_takeover", 920L, "draft", T0.getEpochSecond(), fuseUntil));
-            LiveContactService cachedService = serviceBuilder(coordinator)
+            LiveContactQueryService cachedService = queryServiceBuilder(coordinator)
                     .tgCadenceReadOnly(ro)
                     .connectorActivityCache(activityCache)
                     .build();
 
-            LiveContactService.ContactLiveSnapshot activeCachedSnap =
-                    cachedService.getContactLiveSnapshotCached(920L);
+            ContactLiveSnapshot activeCachedSnap = cachedService.getContactLiveSnapshotCached(920L);
             assertThat(activeCachedSnap.connector().humanActiveInChatRecently()).isTrue();
             assertThat(activeCachedSnap.connector().humanTakeoverUntil()).isEqualTo(fuseUntil);
             var activeCachedJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(activeCachedSnap));
@@ -1264,9 +1278,8 @@ class LiveContactServiceTest {
             // human_active_in_chat_recently to false via effectiveHumanActiveInChatRecently(now).
             ConnectorActivityCache.CachedConnectorState rawCachedBeforeExpiry =
                     activityCache.findByChatId(920L).orElseThrow();
-            LiveContactService.ConnectorLiveState decayedConnector =
-                    LiveContactService.ConnectorLiveState.reachable(
-                            rawCachedBeforeExpiry, Instant.ofEpochSecond(fuseUntil));
+            ConnectorLiveState decayedConnector = ConnectorLiveState.reachable(
+                    rawCachedBeforeExpiry, Instant.ofEpochSecond(fuseUntil));
             assertThat(decayedConnector.humanActiveInChatRecently()).isFalse();
             assertThat(decayedConnector.humanTakeoverUntil()).isEqualTo(fuseUntil);
         }
@@ -1292,26 +1305,52 @@ class LiveContactServiceTest {
             }
         };
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
-            LiveContactService service = newService(coordinator, null, null, ro, null);
+        LiveContactMessagesService service = newMessagesService(ro);
 
-            LiveContactService.ContactMessagesPage activePage =
-                    service.getContactMessages(922L, null, null, null);
-            assertThat(activePage.humanActiveInChatRecently()).isTrue();
-            assertThat(activePage.humanTakeoverUntil()).isEqualTo(fuseUntil);
-            var activeJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(activePage));
-            assertThat(activeJson.path("human_takeover_until").asLong()).isEqualTo(fuseUntil);
+        ContactMessagesPage activePage = service.getContactMessages(922L, null, null, null);
+        assertThat(activePage.humanActiveInChatRecently()).isTrue();
+        assertThat(activePage.humanTakeoverUntil()).isEqualTo(fuseUntil);
+        var activeJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(activePage));
+        assertThat(activeJson.path("human_takeover_until").asLong()).isEqualTo(fuseUntil);
 
-            LiveContactService.ContactMessagesPage nullPage =
-                    service.getContactMessages(923L, null, null, null);
-            assertThat(nullPage.humanActiveInChatRecently()).isFalse();
-            assertThat(nullPage.humanTakeoverUntil()).isNull();
-            var nullJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(nullPage));
-            assertThat(nullJson.has("human_takeover_until")).isFalse();
-        }
+        ContactMessagesPage nullPage = service.getContactMessages(923L, null, null, null);
+        assertThat(nullPage.humanActiveInChatRecently()).isFalse();
+        assertThat(nullPage.humanTakeoverUntil()).isNull();
+        var nullJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(nullPage));
+        assertThat(nullJson.has("human_takeover_until")).isFalse();
     }
 
-    private LiveContactFixtures.LiveContactServiceBuilder serviceBuilder(DialogActorCoordinator coordinator) {
+    private LiveContactFixtures.LiveContactQueryServiceBuilder queryServiceBuilder(
+            DialogActorCoordinator coordinator) {
+        IncomingBurstSettler defaultSettler = new IncomingBurstSettler(
+                new NoopDispatcher(),
+                WebhookProperties.BurstSettleConfig::defaults,
+                clock,
+                contactSettingsService);
+        autoCloseables.add(defaultSettler);
+        MacroAvailabilityPlanner defaultPlanner = new MacroAvailabilityPlanner(
+                policyResolver.catalogProvider(), runnerProperties);
+        return LiveContactFixtures.queryServiceBuilder()
+                .contactSettingsService(contactSettingsService)
+                .policyResolver(policyResolver)
+                .coordinator(coordinator)
+                .activityTracker(activityTracker)
+                .burstSettler(defaultSettler)
+                .sessionStore(sessionStore)
+                .promptSnapshotStore(promptSnapshotStore)
+                .focusPacingEngine(focusPacingEngine)
+                .wakeRepository(wakeRepository)
+                .shadowDraftRepository(shadowDraftRepository)
+                .directiveRepository(directiveRepository)
+                .turnTelemetryRepository(telemetryRepository)
+                .availabilityPlanner(defaultPlanner)
+                .runnerProperties(runnerProperties)
+                .jsonMapper(JSON_MAPPER)
+                .clock(clock);
+    }
+
+    private LiveContactFixtures.LiveContactControlServiceBuilder controlServiceBuilder(
+            DialogActorCoordinator coordinator) {
         IncomingBurstSettler defaultSettler = new IncomingBurstSettler(
                 new NoopDispatcher(),
                 WebhookProperties.BurstSettleConfig::defaults,
@@ -1336,34 +1375,49 @@ class LiveContactServiceTest {
                 clock,
                 contactSettingsService);
         autoCloseables.add(defaultWakeService);
-        return LiveContactFixtures.serviceBuilder()
+        return LiveContactFixtures.controlServiceBuilder()
                 .contactSettingsService(contactSettingsService)
                 .policyResolver(policyResolver)
                 .coordinator(coordinator)
-                .activityTracker(activityTracker)
                 .burstSettler(defaultSettler)
                 .sessionStore(sessionStore)
-                .promptSnapshotStore(promptSnapshotStore)
-                .focusPacingEngine(focusPacingEngine)
                 .wakeService(defaultWakeService)
-                .wakeRepository(wakeRepository)
-                .shadowDraftRepository(shadowDraftRepository)
-                .directiveRepository(directiveRepository)
-                .turnTelemetryRepository(telemetryRepository)
-                .mediaArtifactRepository(mediaArtifactRepository)
-                .availabilityPlanner(defaultPlanner)
-                .runnerProperties(runnerProperties)
                 .jsonMapper(JSON_MAPPER)
                 .clock(clock);
     }
 
-    private LiveContactService newService(
+    private LiveContactQueryService newQueryService(
+            DialogActorCoordinator coordinator,
+            IncomingBurstSettler settler,
+            TgCadenceReadOnlyOperations ro) {
+        LiveContactFixtures.LiveContactQueryServiceBuilder builder = queryServiceBuilder(coordinator);
+        if (settler != null) {
+            builder.burstSettler(settler);
+        }
+        if (ro != null) {
+            builder.tgCadenceReadOnly(ro);
+        }
+        return builder.build();
+    }
+
+    private LiveContactMessagesService newMessagesService(TgCadenceReadOnlyOperations ro) {
+        LiveContactFixtures.LiveContactMessagesServiceBuilder builder = LiveContactFixtures.messagesServiceBuilder()
+                .contactSettingsService(contactSettingsService)
+                .mediaArtifactRepository(mediaArtifactRepository)
+                .clock(clock);
+        if (ro != null) {
+            builder.tgCadenceReadOnly(ro);
+        }
+        return builder.build();
+    }
+
+    private LiveContactControlService newControlService(
             DialogActorCoordinator coordinator,
             IncomingBurstSettler settler,
             ScheduledWakeService wakeService,
             TgCadenceReadOnlyOperations ro,
             TgCadenceControlClient controlClient) {
-        LiveContactFixtures.LiveContactServiceBuilder builder = serviceBuilder(coordinator);
+        LiveContactFixtures.LiveContactControlServiceBuilder builder = controlServiceBuilder(coordinator);
         if (settler != null) {
             builder.burstSettler(settler);
         }
@@ -1415,7 +1469,7 @@ class LiveContactServiceTest {
             org.assertj.core.api.ThrowableAssert.ThrowingCallable callable, String expectedCode) {
         assertThatThrownBy(callable)
                 .isInstanceOfSatisfying(
-                        LiveContactService.LiveControlConflictException.class,
+                        AdminConflictException.class,
                         ex -> assertThat(ex.code()).isEqualTo(expectedCode));
     }
 
@@ -1430,7 +1484,7 @@ class LiveContactServiceTest {
     private static final class MutableClock extends Clock {
         private Instant current;
 
-        MutableClock(Instant initial) {
+        private MutableClock(Instant initial) {
             this.current = initial;
         }
 
