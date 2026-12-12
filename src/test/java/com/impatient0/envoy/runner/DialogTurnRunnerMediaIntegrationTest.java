@@ -32,7 +32,6 @@ import com.impatient0.envoy.media.InboundMediaPipeline;
 import com.impatient0.envoy.media.JailedDocumentStore;
 import com.impatient0.envoy.media.LlmAudioSpeechToTextClient;
 import com.impatient0.envoy.media.MediaProperties;
-import com.impatient0.envoy.media.PeerDocumentExtractor;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.VideoMediaProcessor;
 import com.impatient0.envoy.media.WebSearchClient;
@@ -49,6 +48,7 @@ import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.testsupport.MediaFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
@@ -213,7 +213,7 @@ class DialogTurnRunnerMediaIntegrationTest {
                 mediaClient,
                 new LlmAudioSpeechToTextClient(llmRouter, JSON_MAPPER),
                 fakeVideoProcessor,
-                new PeerDocumentExtractor(),
+                MediaFixtures.peerDocumentExtractor(),
                 imageSummaryService,
                 mediaArtifactRepo,
                 mediaProps,
@@ -791,8 +791,8 @@ class DialogTurnRunnerMediaIntegrationTest {
                 mediaClient,
                 new LlmAudioSpeechToTextClient(llmRouter, JSON_MAPPER),
                 fakeVideoProcessor,
-                new PeerDocumentExtractor(),
-                new ImageSummaryService(llmRouter, mediaArtifactRepo, mediaProps, clock),
+                MediaFixtures.peerDocumentExtractor(),
+                MediaFixtures.imageSummaryService(llmRouter, mediaArtifactRepo, mediaProps, clock),
                 mediaArtifactRepo,
                 mediaProps,
                 clock);

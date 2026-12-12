@@ -11,6 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.impatient0.envoy.testsupport.MediaFixtures;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -40,7 +41,7 @@ class TavilyWebSearchClientWireMockTest {
         props.getWebSearch().setApiKey("tvly-super-secret-key");
         assertThat(props.toString()).doesNotContain("tvly-super-secret-key").contains("[REDACTED]");
 
-        TavilyWebSearchClient disabledClient = new TavilyWebSearchClient(
+        TavilyWebSearchClient disabledClient = MediaFixtures.tavilyWebSearchClient(
                 HttpClient.newHttpClient(),
                 jsonMapper,
                 false,
@@ -54,7 +55,7 @@ class TavilyWebSearchClientWireMockTest {
         assertThatThrownBy(() -> disabledClient.search("envoy"))
                 .isInstanceOf(WebSearchException.class);
 
-        TavilyWebSearchClient blankKeyClient = new TavilyWebSearchClient(
+        TavilyWebSearchClient blankKeyClient = MediaFixtures.tavilyWebSearchClient(
                 HttpClient.newHttpClient(),
                 jsonMapper,
                 true,
@@ -89,7 +90,7 @@ class TavilyWebSearchClientWireMockTest {
                                 }
                                 """)));
 
-        TavilyWebSearchClient client = new TavilyWebSearchClient(
+        TavilyWebSearchClient client = MediaFixtures.tavilyWebSearchClient(
                 HttpClient.newHttpClient(),
                 jsonMapper,
                 true,
@@ -143,7 +144,7 @@ class TavilyWebSearchClientWireMockTest {
                                 """.formatted(longCyrillicContent))));
 
         int maxBytes = 240;
-        TavilyWebSearchClient client = new TavilyWebSearchClient(
+        TavilyWebSearchClient client = MediaFixtures.tavilyWebSearchClient(
                 HttpClient.newHttpClient(),
                 jsonMapper,
                 true,
@@ -171,7 +172,7 @@ class TavilyWebSearchClientWireMockTest {
                         .withStatus(429)
                         .withBody("rate limited")));
 
-        TavilyWebSearchClient client = new TavilyWebSearchClient(
+        TavilyWebSearchClient client = MediaFixtures.tavilyWebSearchClient(
                 HttpClient.newHttpClient(),
                 jsonMapper,
                 true,

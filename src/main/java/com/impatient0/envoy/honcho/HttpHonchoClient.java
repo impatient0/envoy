@@ -38,15 +38,6 @@ public final class HttpHonchoClient implements HonchoClient {
             JsonMapper jsonMapper,
             String baseUrl,
             String apiKey,
-            Duration requestTimeout) {
-        this(httpClient, jsonMapper, baseUrl, apiKey, requestTimeout, requestTimeout);
-    }
-
-    public HttpHonchoClient(
-            HttpClient httpClient,
-            JsonMapper jsonMapper,
-            String baseUrl,
-            String apiKey,
             Duration requestTimeout,
             Duration chatTimeout) {
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient must not be null");
