@@ -2,10 +2,9 @@ package com.impatient0.envoy.scheduler;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
@@ -410,11 +409,7 @@ class ScheduledWakeServiceFastPathTest {
     private static LlmRouter dummyRouter() {
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
-        HttpClient httpClient = HttpClient.newHttpClient();
-        return new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)));
+        return LlmFixtures.router(llmProps, Duration.ofSeconds(5));
     }
 
     private static PolicyCatalog withDelays(

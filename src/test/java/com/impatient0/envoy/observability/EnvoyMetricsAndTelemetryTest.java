@@ -9,11 +9,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.data.Offset.offset;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.LeaveChatResponse;
@@ -145,11 +144,7 @@ class EnvoyMetricsAndTelemetryTest {
         cfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", cfg);
 
-        HttpClient httpClient = HttpClient.newHttpClient();
-        llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)));
+        llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(5));
     }
 
     @AfterEach

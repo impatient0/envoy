@@ -9,11 +9,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
 import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.PolicyCatalog;
@@ -176,11 +175,7 @@ class ScheduledWakeServiceIntegrationTest {
         cfg.setApiKey("test-key");
         cfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", cfg);
-        HttpClient httpClient = HttpClient.newHttpClient();
-        llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(20)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(20)));
+        llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(20));
         urgencyClassifier = new LlmUrgencyClassifier(llmRouter, catalogProvider);
         focusPacingEngine = new FocusPacingEngine(catalogProvider, () -> 1.0);
         contactSettingsService = new ContactSettingsService(
@@ -741,10 +736,7 @@ class ScheduledWakeServiceIntegrationTest {
         ConnectorActivityCache connectorCache = new ConnectorActivityCache(clock);
         AtomicReference<WakeUrgency> nextUrgency = new AtomicReference<>(WakeUrgency.URGENT);
         LlmUrgencyClassifier stubClassifier = new LlmUrgencyClassifier(
-                new LlmRouter(
-                        new LlmProperties(),
-                        new OpenAiCompletionsLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(2)),
-                        new AnthropicMessagesLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(2))),
+                LlmFixtures.router(new LlmProperties(), Duration.ofSeconds(2)),
                 catalogProvider) {
             @Override
             public boolean isAvailable() {

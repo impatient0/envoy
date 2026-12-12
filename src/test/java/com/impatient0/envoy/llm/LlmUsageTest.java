@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Test;
 class LlmUsageTest {
 
     @Test
-    void zeroAndFiveArgConstructorDefaultCostUsdToNullAndReasoningTokensToZero() {
+    void zeroDefaultsCostsToNullAndTokenCountsToZero() {
         assertThat(LlmUsage.ZERO.inputTokens()).isZero();
         assertThat(LlmUsage.ZERO.outputTokens()).isZero();
         assertThat(LlmUsage.ZERO.cacheCreationInputTokens()).isZero();
@@ -16,15 +16,6 @@ class LlmUsageTest {
         assertThat(LlmUsage.ZERO.costRub()).isNull();
         assertThat(LlmUsage.ZERO.costUsd()).isNull();
         assertThat(LlmUsage.ZERO.reasoningTokens()).isZero();
-
-        LlmUsage fiveArg = new LlmUsage(100, 20, 50, 30, 0.75);
-        assertThat(fiveArg.inputTokens()).isEqualTo(100);
-        assertThat(fiveArg.outputTokens()).isEqualTo(20);
-        assertThat(fiveArg.cacheCreationInputTokens()).isEqualTo(50);
-        assertThat(fiveArg.cacheReadInputTokens()).isEqualTo(30);
-        assertThat(fiveArg.costRub()).isEqualTo(0.75);
-        assertThat(fiveArg.costUsd()).isNull();
-        assertThat(fiveArg.reasoningTokens()).isZero();
     }
 
     @Test

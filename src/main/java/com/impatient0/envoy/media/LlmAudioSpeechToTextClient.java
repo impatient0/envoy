@@ -79,6 +79,7 @@ public class LlmAudioSpeechToTextClient implements SpeechToTextClient {
                 List.of(),
                 List.of(new PromptBlock(verbatimGuard, false)),
                 List.of(userMessage),
+                null,
                 null);
 
         LlmResponse response = llmRouter.complete(request);

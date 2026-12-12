@@ -18,8 +18,4 @@ public record LlmToolCall(
         arguments = arguments == null ? Map.of() : arguments;
         thoughtSignature = (thoughtSignature == null || thoughtSignature.isBlank()) ? null : thoughtSignature;
     }
-
-    public LlmToolCall(String id, String name, Map<String, Object> arguments) {
-        this(id, name, arguments, null);
-    }
 }

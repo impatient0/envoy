@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.ReasoningEffort;
 import com.impatient0.envoy.runner.DialogToolCatalog;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.http.HttpClient;
@@ -63,7 +64,7 @@ class LlmLiveProviderContractTest {
         LlmMessage turn1History = LlmMessage.userText("[12:00] Peer: Hey, did you see my earlier message?");
         String step1Block4 = "<turn_state>turn=1, round=1</turn_state>\n"
                 + "Call the read_chat tool right now with {\"limit\": 1}. Do not call any other tool.";
-        LlmRequest step1Req = new LlmRequest(
+        LlmRequest step1Req = LlmFixtures.request(
                 chatId,
                 stickySessionId,
                 env.model(),
@@ -88,7 +89,7 @@ class LlmLiveProviderContractTest {
         List<LlmMessage> round2History = List.of(turn1History, step1Assistant, step1ToolResult);
         String step2Block4 = "<turn_state>turn=1, round=2</turn_state>\n"
                 + "Tool results received. Now call the noop tool with reason 'contract_step2'.";
-        LlmRequest step2Req = new LlmRequest(
+        LlmRequest step2Req = LlmFixtures.request(
                 chatId,
                 stickySessionId,
                 env.model(),
@@ -112,7 +113,7 @@ class LlmLiveProviderContractTest {
         turn2History.add(LlmMessage.userText("[12:05] Peer: Actually never mind, talk later!"));
         String step3Block4 = "<turn_state>turn=2, round=1</turn_state>\n"
                 + "Call the noop tool with reason 'contract_step3'.";
-        LlmRequest step3Req = new LlmRequest(
+        LlmRequest step3Req = LlmFixtures.request(
                 chatId,
                 stickySessionId,
                 env.model(),
@@ -186,7 +187,7 @@ class LlmLiveProviderContractTest {
 
         String block4 = "<turn_state>\nturn=1, round=1\n</turn_state>\n"
                 + "Call the noop tool right now with reason 'synthetic_multitool_ok'. Do not call any other tool.";
-        LlmRequest request = new LlmRequest(
+        LlmRequest request = LlmFixtures.request(
                 chatId,
                 stickySessionId,
                 env.model(),
@@ -212,7 +213,7 @@ class LlmLiveProviderContractTest {
         PresetEnv env = loadPresetEnvOrAssume(preset);
         LlmRouter router = buildRouterForPreset(preset, env);
 
-        LlmRequest request = new LlmRequest(
+        LlmRequest request = LlmFixtures.request(
                 999002L,
                 "live-contract-none-" + preset.configValue() + "-" + UUID.randomUUID(),
                 env.model(),
@@ -245,7 +246,7 @@ class LlmLiveProviderContractTest {
                         new LlmContentPart.ImagePart("image/png", pngBase64)),
                 false,
                 null);
-        LlmRequest request = new LlmRequest(
+        LlmRequest request = LlmFixtures.request(
                 999003L,
                 "live-contract-vision-" + preset.configValue() + "-" + UUID.randomUUID(),
                 env.model(),
@@ -320,7 +321,7 @@ class LlmLiveProviderContractTest {
                         new LlmContentPart.AudioPart("wav", wavBase64)),
                 false,
                 null);
-        LlmRequest request = new LlmRequest(
+        LlmRequest request = LlmFixtures.request(
                 999004L,
                 sessionPrefix + "-" + UUID.randomUUID(),
                 model,
@@ -348,7 +349,7 @@ class LlmLiveProviderContractTest {
             parts.add(new LlmContentPart.TextPart(response.textContent()));
         }
         for (LlmToolCall call : response.toolCalls()) {
-            parts.add(new LlmContentPart.ToolUsePart(
+            parts.add(LlmFixtures.toolUse(
                     call.id(), call.name(), call.arguments(), call.thoughtSignature()));
         }
         return new LlmMessage(LlmMessage.Role.ASSISTANT, parts, false, response.reasoningContent());
@@ -394,13 +395,7 @@ class LlmLiveProviderContractTest {
         }
         props.getProviders().put(preset.configValue(), cfg);
 
-        JsonMapper mapper = LlmConfiguration.deterministicJsonMapper();
-        HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
-        return new LlmRouter(
-                props,
-                new OpenAiCompletionsLlmClient(httpClient, mapper, Duration.ofSeconds(60)),
-                new AnthropicMessagesLlmClient(httpClient, mapper, Duration.ofSeconds(60)),
-                new GoogleGeminiLlmClient(httpClient, mapper, Duration.ofSeconds(60)));
+        return LlmFixtures.router(props, Duration.ofSeconds(60));
     }
 
     private static void logSummary(String stage, LlmPreset preset, String model, LlmResponse resp) {

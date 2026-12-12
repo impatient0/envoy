@@ -9,12 +9,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
 import com.impatient0.envoy.mcp.InboxStatusResponse;
 import com.impatient0.envoy.mcp.MessageReaction;
@@ -125,11 +124,7 @@ class StyleProfileCuratorServiceTest {
         providerConfig.setApiKey("test-key");
         llmProps.setProviders(Map.of("openrouter", providerConfig));
 
-        HttpClient httpClient = HttpClient.newHttpClient();
-        llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
     }
 
     @AfterEach
@@ -243,19 +238,11 @@ class StyleProfileCuratorServiceTest {
         sessionStore.put(dummySession(chatId, friendPolicy));
 
         // Coalescing check: slow LLM mock via custom LlmRouter wrapper or simultaneous cold wakes.
-        HttpClient blockingHttp = HttpClient.newHttpClient();
-        LlmRouter blockingRouter = new LlmRouter(
-                new LlmProperties(),
-                new OpenAiCompletionsLlmClient(blockingHttp, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(blockingHttp, JSON_MAPPER, Duration.ofSeconds(10))) {
-            @Override
-            public com.impatient0.envoy.llm.LlmResponse complete(com.impatient0.envoy.llm.LlmRequest request)
-                    throws InterruptedException {
-                llmEntered.countDown();
-                releaseLlm.await(5, TimeUnit.SECONDS);
-                return llmRouter.complete(request);
-            }
-        };
+        LlmRouter blockingRouter = LlmFixtures.stubRouter(request -> {
+            llmEntered.countDown();
+            releaseLlm.await(5, TimeUnit.SECONDS);
+            return llmRouter.complete(request);
+        });
 
         StyleProfileCuratorService curator = new StyleProfileCuratorService(
                 repo, ro, blockingRouter, catalogProvider, sessionStore, JSON_MAPPER, clock);

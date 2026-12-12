@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.ReasoningEffort;
 import com.impatient0.envoy.runner.DialogToolCatalog;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.List;
@@ -65,13 +66,7 @@ class LlmLiveCacheSmokeTest {
         }
         props.getProviders().put(preset.configValue(), cfg);
 
-        JsonMapper mapper = LlmConfiguration.deterministicJsonMapper();
-        HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
-        LlmRouter router = new LlmRouter(
-                props,
-                new OpenAiCompletionsLlmClient(httpClient, mapper, Duration.ofSeconds(60)),
-                new AnthropicMessagesLlmClient(httpClient, mapper, Duration.ofSeconds(60)),
-                new GoogleGeminiLlmClient(httpClient, mapper, Duration.ofSeconds(60)));
+        LlmRouter router = LlmFixtures.router(props, Duration.ofSeconds(60));
 
         // Pad Block 1 above provider minimum cacheable prefix thresholds (> 2,048 tokens).
         String paddedPrefix = "Envoy DM protocol rule reference paragraph for prefix caching verification.\n".repeat(260);
@@ -81,7 +76,7 @@ class LlmLiveCacheSmokeTest {
         DialogToolCatalog catalog = new DialogToolCatalog();
         List<LlmToolDefinition> tools = catalog.resolve(catalog.toolNames().stream().sorted().toList());
 
-        LlmRequest turn1 = new LlmRequest(
+        LlmRequest turn1 = LlmFixtures.request(
                 999999L,
                 "tg-chat-live-smoke",
                 model,
@@ -108,7 +103,7 @@ class LlmLiveCacheSmokeTest {
                 resp1.toolCalls().stream().map(LlmToolCall::name).toList());
         assertThat(resp1.usage().totalInputTokens()).isPositive();
 
-        LlmRequest turn2 = new LlmRequest(
+        LlmRequest turn2 = LlmFixtures.request(
                 999999L,
                 "tg-chat-live-smoke",
                 model,

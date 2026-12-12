@@ -550,6 +550,7 @@ public final class HistoricalReplayEvaluator {
                     toolDefs,
                     systemBlocks,
                     requestMessages,
+                    null,
                     null);
 
             LlmResponse response = llmRouter.complete(request);
@@ -572,7 +573,7 @@ public final class HistoricalReplayEvaluator {
             }
             for (LlmToolCall call : calls) {
                 assistantParts.add(new LlmContentPart.ToolUsePart(
-                        call.id(), call.name(), call.arguments(), call.thoughtSignature()));
+                        call.id(), call.name(), call.arguments(), call.thoughtSignature(), false));
             }
             LlmMessage assistantMsg = new LlmMessage(
                     LlmMessage.Role.ASSISTANT, assistantParts, false, response.reasoningContent());

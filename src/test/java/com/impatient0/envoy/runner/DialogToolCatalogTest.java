@@ -7,6 +7,7 @@ import com.impatient0.envoy.llm.LlmParameterSchema;
 import com.impatient0.envoy.llm.LlmSchemaWireFormats;
 import com.impatient0.envoy.llm.LlmToolDefinition;
 import com.impatient0.envoy.policy.ToolpackShaper;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -329,14 +330,14 @@ class DialogToolCatalogTest {
         assertThat(def.parameters().properties()).isEmpty();
 
         Map<String, LlmParameterSchema> badOrder = new LinkedHashMap<>();
-        badOrder.put("opt", new LlmParameterSchema.StringSchema("optional"));
-        badOrder.put("req", new LlmParameterSchema.StringSchema("required"));
-        assertThatThrownBy(() -> new LlmParameterSchema.ObjectSchema(badOrder, List.of("req")))
+        badOrder.put("opt", LlmFixtures.stringSchema("optional"));
+        badOrder.put("req", LlmFixtures.stringSchema("required"));
+        assertThatThrownBy(() -> LlmFixtures.objectSchema(badOrder, List.of("req")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("before optional");
 
-        assertThatThrownBy(() -> new LlmParameterSchema.ObjectSchema(
-                        Map.of("a", new LlmParameterSchema.StringSchema("a")), List.of("b")))
+        assertThatThrownBy(() -> LlmFixtures.objectSchema(
+                        Map.of("a", LlmFixtures.stringSchema("a")), List.of("b")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("not defined in properties");
     }

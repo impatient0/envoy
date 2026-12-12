@@ -1,17 +1,14 @@
 package com.impatient0.envoy.eval;
 
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
-import com.impatient0.envoy.llm.GoogleGeminiLlmClient;
+import com.impatient0.envoy.llm.LlmConfiguration;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
 import com.impatient0.envoy.llm.OpenRouterProviderRouting;
 import com.impatient0.envoy.policy.DurationParser;
 import com.impatient0.envoy.runner.RunnerProperties;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,7 +23,6 @@ import java.util.regex.Pattern;
 import org.springframework.core.io.ClassPathResource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.dataformat.yaml.YAMLMapper;
 
 /**
@@ -84,19 +80,7 @@ public final class AppConfigLoader {
     }
 
     public static LlmRouter createLlmRouter(LlmProperties properties) {
-        Objects.requireNonNull(properties, "properties must not be null");
-        // ADR 0003 §1–§2: preserve LinkedHashMap insertion order matching LlmConfiguration (never sort properties alphabetically).
-        JsonMapper jsonMapper = JsonMapper.builder().build();
-        HttpClient httpClient = HttpClient.newBuilder()
-                .connectTimeout(properties.getConnectTimeout())
-                .build();
-        OpenAiCompletionsLlmClient openAiClient =
-                new OpenAiCompletionsLlmClient(httpClient, jsonMapper, properties.getRequestTimeout());
-        AnthropicMessagesLlmClient anthropicClient =
-                new AnthropicMessagesLlmClient(httpClient, jsonMapper, properties.getRequestTimeout());
-        GoogleGeminiLlmClient googleGeminiClient =
-                new GoogleGeminiLlmClient(httpClient, jsonMapper, properties.getRequestTimeout());
-        return new LlmRouter(properties, openAiClient, anthropicClient, googleGeminiClient);
+        return LlmConfiguration.createLlmRouter(properties);
     }
 
     private static LlmProperties parseLlmProperties(JsonNode llmNode, Function<String, String> envLookup) {
