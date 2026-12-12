@@ -38,6 +38,7 @@ import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.runner.CacheSessionStore;
 import com.impatient0.envoy.runner.ContactMemoryProvider;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.runner.DialogToolCatalog;
 import com.impatient0.envoy.runner.DialogTurnContext;
@@ -177,7 +178,7 @@ class EnvoyMetricsAndTelemetryTest {
         DialogTurnRunner runner = new DialogTurnRunner(
                 PolicyResolver.forStaticCatalog(catalog),
                 ToolpackShaper.forStaticCatalog(catalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> dialogClient,
                 llmRouter,
                 new PromptAssembler(),
@@ -394,7 +395,7 @@ class EnvoyMetricsAndTelemetryTest {
 
         SchedulerProperties schedProps = new SchedulerProperties();
         schedProps.setEnabled(true);
-        DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {});
+        DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {});
         ScheduledWakeService.WakeupScheduler manualWakeup = new ScheduledWakeService.WakeupScheduler() {
             @Override
             public void kickNow(Runnable task) {}

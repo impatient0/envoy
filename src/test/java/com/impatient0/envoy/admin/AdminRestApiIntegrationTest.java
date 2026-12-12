@@ -20,6 +20,7 @@ import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.runner.CacheSession;
 import com.impatient0.envoy.runner.CacheSessionStore;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.state.ChatStyleProfile;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.CuratedStyleExcerpt;
@@ -408,7 +409,7 @@ class AdminRestApiIntegrationTest {
                 now));
 
         var policy = policyResolver.resolve(chatId, List.of("friend"));
-        CacheSession session = new CacheSession(
+        CacheSession session = RunnerFixtures.cacheSession(
                 chatId,
                 "sess-" + chatId,
                 "sticky-" + chatId,

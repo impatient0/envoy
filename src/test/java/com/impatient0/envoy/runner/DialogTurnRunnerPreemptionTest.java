@@ -40,6 +40,7 @@ import com.impatient0.envoy.webhook.PeerMessageWebhookPayload;
 import com.impatient0.envoy.webhook.PeerTypingWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.WebhookProperties;
@@ -157,7 +158,7 @@ class DialogTurnRunnerPreemptionTest {
                 (req, client) -> {},
                 id -> settlerRef.get() != null && settlerRef.get().hasPendingBurst(id));
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
                     runner.handle(ctx);
                     if (llmCallCounter.get() >= 2) {
                         turn2Completed.countDown();
@@ -265,7 +266,7 @@ class DialogTurnRunnerPreemptionTest {
                 (req, client) -> {},
                 id -> settlerRef.get() != null && settlerRef.get().hasPendingBurst(id));
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
                     runner.handle(ctx);
                     turnDone.countDown();
                 });
@@ -359,7 +360,7 @@ class DialogTurnRunnerPreemptionTest {
                 (req, client) -> {},
                 id -> sendSettlerRef.get() != null && sendSettlerRef.get().hasPendingBurst(id));
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
                     sendRunner.handle(ctx);
                     if (sendChatLlmCalls.get() >= 2) {
                         secondTurnDone.countDown();
@@ -469,7 +470,7 @@ class DialogTurnRunnerPreemptionTest {
                 10L));
 
         AtomicReference<IncomingBurstSettler> stallSettlerRef = new AtomicReference<>();
-        StealthEscalationHandler escalationHandler = new StealthEscalationHandler(
+        StealthEscalationHandler escalationHandler = RunnerFixtures.stealthEscalationHandler(
                 recordingHermes,
                 runnerProps,
                 contactSettingsService,
@@ -486,7 +487,7 @@ class DialogTurnRunnerPreemptionTest {
                 escalationHandler,
                 id -> stallSettlerRef.get() != null && stallSettlerRef.get().hasPendingBurst(id));
 
-        try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
                     stallRunner.handle(ctx);
                     stallTurnDone.countDown();
                 });
@@ -586,7 +587,7 @@ class DialogTurnRunnerPreemptionTest {
                     id -> bufferedBurstByChat.getOrDefault(id, false));
 
             AtomicReference<DialogTurnTrigger.WakeTerminalStatus> wakeStatus = new AtomicReference<>();
-            DialogTurnTrigger.DelayedBurstTrigger delayedTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+            DialogTurnTrigger.DelayedBurstTrigger delayedTrigger = RunnerFixtures.delayedBurstTrigger(
                     1L,
                     chatId,
                     "http://127.0.0.1:8765/mcp/dialog",
@@ -704,7 +705,7 @@ class DialogTurnRunnerPreemptionTest {
             DialogTurnRunner runner = new DialogTurnRunner(
                     policyResolver,
                     ToolpackShaper.forStaticCatalog(catalog),
-                    new DialogToolCatalog(),
+                    DialogToolCatalog.loadDefault(),
                     (url, token) -> client,
                     router,
                     new PromptAssembler(),
@@ -741,7 +742,7 @@ class DialogTurnRunnerPreemptionTest {
                     JSON_MAPPER,
                     clock);
 
-            try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
+            try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
                         if (ctx.latestBurst().burstMessages().getFirst().msgId() == 601L) {
                             runner.handle(ctx);
                             turnDone.countDown();
@@ -801,7 +802,7 @@ class DialogTurnRunnerPreemptionTest {
         return new DialogTurnRunner(
                 policyResolver,
                 ToolpackShaper.forStaticCatalog(catalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> dialogClient,
                 llmRouter,
                 new PromptAssembler(),

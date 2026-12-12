@@ -32,6 +32,7 @@ import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.testsupport.MissionFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
@@ -153,7 +154,7 @@ class ScheduledWakeServiceReclampTest {
         nextTurnOutcome = new AtomicReference<>(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
         recordingScheduler = new RecordingWakeupScheduler();
         dispatchedTurns = new LinkedBlockingQueue<>();
-        coordinator = new DialogActorCoordinator(ctx -> {
+        coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
             ctx.markWakeOutcome(nextTurnOutcome.get());
             dispatchedTurns.add(ctx);
         });

@@ -25,6 +25,7 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService.EmojiHintUpdate;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService.PragmaticsCurationResult;
@@ -139,7 +140,7 @@ class AdminStyleProfileControllerMockMvcTest {
 
         @Bean
         LastPromptSnapshotStore lastPromptSnapshotStore() {
-            return new LastPromptSnapshotStore();
+            return RunnerFixtures.lastPromptSnapshotStore();
         }
 
         @Bean

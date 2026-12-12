@@ -51,6 +51,7 @@ import com.impatient0.envoy.state.StickerVisualEntry;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
@@ -141,7 +142,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         directiveRepo = stateConfig.directiveRepository(jdbi);
         telemetryRepo = stateConfig.turnTelemetryRepository(jdbi);
         sessionStore = new CacheSessionStore();
-        snapshotStore = new LastPromptSnapshotStore();
+        snapshotStore = RunnerFixtures.lastPromptSnapshotStore();
         meterRegistry = new SimpleMeterRegistry();
         envoyMetrics = new EnvoyMetrics(meterRegistry);
         focusEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> Math.exp(-1.0));
@@ -587,13 +588,13 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         runnerProps.setTimezone("+03:00");
         runnerProps.setOutboundSendWaitPollInterval(Duration.ofMillis(1));
         runnerProps.setOutboundSendWaitTimeout(Duration.ofSeconds(2));
-        StickerEmojiPragmaticsService pragmaticsService = new StickerEmojiPragmaticsService(
+        StickerEmojiPragmaticsService pragmaticsService = RunnerFixtures.stickerEmojiPragmaticsService(
                 visualRepo, pragmaticsRepo, null, null, null, null,
                 llmRouter, policyResolver.catalogProvider(), sessionStore, JSON_MAPPER, clock);
         return new DialogTurnRunner(
                 policyResolver,
                 ToolpackShaper.forStaticCatalog(catalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> dialogClient,
                 llmRouter,
                 new PromptAssembler(),

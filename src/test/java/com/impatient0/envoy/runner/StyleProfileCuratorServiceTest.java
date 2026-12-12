@@ -40,6 +40,7 @@ import com.impatient0.envoy.state.CuratedStyleExcerpt;
 import com.impatient0.envoy.state.CuratedStyleProfile;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.http.HttpClient;
 import java.nio.file.Files;
@@ -246,7 +247,7 @@ class StyleProfileCuratorServiceTest {
             return llmRouter.complete(request);
         });
 
-        StyleProfileCuratorService curator = new StyleProfileCuratorService(
+        StyleProfileCuratorService curator = RunnerFixtures.styleProfileCuratorService(
                 repo, ro, blockingRouter, catalogProvider, sessionStore, JSON_MAPPER, clock);
 
         CompletableFuture<CurationResult> f1 = curator
@@ -297,7 +298,7 @@ class StyleProfileCuratorServiceTest {
         sessionStore.put(dummySession(chatId, friendPolicy));
         StyleProfile v2Raw = sampleRawProfile(60, 299L);
         TgCadenceReadOnlyOperations roV2 = new StubRoClient(v2Raw, roCalls);
-        StyleProfileCuratorService curatorV2 = new StyleProfileCuratorService(
+        StyleProfileCuratorService curatorV2 = RunnerFixtures.styleProfileCuratorService(
                 repo, roV2, llmRouter, catalogProvider, sessionStore, JSON_MAPPER, clock);
         CurationResult routineRefresh = curatorV2
                 .maybeTriggerBackgroundCurationOnColdWake(chatId, friendPolicy, null)
@@ -347,7 +348,7 @@ class StyleProfileCuratorServiceTest {
                                 }
                                 """)));
 
-        StyleProfileCuratorService curator = new StyleProfileCuratorService(
+        StyleProfileCuratorService curator = RunnerFixtures.styleProfileCuratorService(
                 repo, ro, llmRouter, catalogProvider, sessionStore, JSON_MAPPER, clock);
 
         CurationResult initial = curator.triggerManualRefresh(chatId, friendPolicy).get(5, TimeUnit.SECONDS);
@@ -399,7 +400,7 @@ class StyleProfileCuratorServiceTest {
 
     @Test
     void assemblesExternalizedCuratorPromptsWithDefaultFallbackCustomInstructionsAndCapabilities() throws Exception {
-        StyleProfileCuratorService curator = new StyleProfileCuratorService(
+        StyleProfileCuratorService curator = RunnerFixtures.styleProfileCuratorService(
                 repo,
                 new StubRoClient(sampleRawProfile(30, 106L), new AtomicInteger()),
                 llmRouter,
@@ -567,7 +568,7 @@ class StyleProfileCuratorServiceTest {
     void updatesPersistedProfileWithValidationPinSemanticsSelectiveEvictionAndDeletesCleanly() throws Exception {
         long chatId = 7004L;
         ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
-        StyleProfileCuratorService curator = new StyleProfileCuratorService(
+        StyleProfileCuratorService curator = RunnerFixtures.styleProfileCuratorService(
                 repo,
                 new StubRoClient(sampleRawProfile(30, 106L), new AtomicInteger()),
                 llmRouter,
@@ -828,7 +829,7 @@ class StyleProfileCuratorServiceTest {
 
         long chatId = 7010L;
         ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
-        StyleProfileCuratorService curator = new StyleProfileCuratorService(
+        StyleProfileCuratorService curator = RunnerFixtures.styleProfileCuratorService(
                 repo,
                 roWithCapture,
                 llmRouter,
@@ -905,7 +906,7 @@ class StyleProfileCuratorServiceTest {
             }
         };
 
-        StyleProfileCuratorService curator = new StyleProfileCuratorService(
+        StyleProfileCuratorService curator = RunnerFixtures.styleProfileCuratorService(
                 repo, ro, llmRouter, catalogProvider, sessionStore, JSON_MAPPER, clock);
 
         // Seed initial curated profile.
@@ -1161,7 +1162,7 @@ class StyleProfileCuratorServiceTest {
                 "curator-model",
                 clock.instant(),
                 clock.instant());
-        StyleProfileCuratorService curator = new StyleProfileCuratorService(
+        StyleProfileCuratorService curator = RunnerFixtures.styleProfileCuratorService(
                 repo, new StubRoClient(raw, new AtomicInteger()), llmRouter, catalogProvider, sessionStore, JSON_MAPPER, clock);
 
         assertThatThrownBy(() -> curator.updatePersistedProfile(
@@ -1207,7 +1208,7 @@ class StyleProfileCuratorServiceTest {
     }
 
     private CacheSession dummySession(long chatId, ResolvedPolicy policy) {
-        return new CacheSession(
+        return RunnerFixtures.cacheSession(
                 chatId,
                 "sess-" + chatId,
                 "sticky-" + chatId,

@@ -42,6 +42,7 @@ import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.testsupport.MissionFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
@@ -145,7 +146,7 @@ class MissionServiceIntegrationTest {
         LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(5));
         HttpClient httpClient = HttpClient.newHttpClient();
 
-        coordinator = new DialogActorCoordinator(ctx -> {});
+        coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {});
         wakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
                         schedProps,
                         policyResolver,

@@ -76,7 +76,7 @@ class HistoricalReplayEvaluatorWireMockTest {
         wireMock.resetAll();
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         promptResources = PromptResourceLoader.loadFromConfig("nonexistent-owner-profile.md");
-        toolCatalog = new DialogToolCatalog();
+        toolCatalog = DialogToolCatalog.loadDefault();
         runnerProperties = new RunnerProperties();
 
         LlmProperties props = new LlmProperties();
@@ -527,7 +527,7 @@ class HistoricalReplayEvaluatorWireMockTest {
 
         HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
                 catalog,
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 new PromptAssembler(),
                 new PromptResourceLoader("rules", "owner"),
                 router,

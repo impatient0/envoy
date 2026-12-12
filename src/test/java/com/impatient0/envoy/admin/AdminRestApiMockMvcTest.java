@@ -40,6 +40,7 @@ import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.PolicyValidationException;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.testsupport.AdminTestFixtures;
@@ -177,7 +178,7 @@ class AdminRestApiMockMvcTest {
 
         @Bean
         LastPromptSnapshotStore lastPromptSnapshotStore() {
-            return new LastPromptSnapshotStore();
+            return RunnerFixtures.lastPromptSnapshotStore();
         }
 
         @Bean

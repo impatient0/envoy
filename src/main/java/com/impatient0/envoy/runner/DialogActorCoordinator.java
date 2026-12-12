@@ -21,17 +21,13 @@ import org.slf4j.LoggerFactory;
 public class DialogActorCoordinator implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(DialogActorCoordinator.class);
-    private static final Duration DEFAULT_SHUTDOWN_TIMEOUT = Duration.ofSeconds(5);
+    public static final Duration DEFAULT_SHUTDOWN_TIMEOUT = Duration.ofSeconds(5);
 
     private final TurnHandler turnHandler;
     private final Duration shutdownTimeout;
     private final ConcurrentHashMap<Long, ChatActor> actors = new ConcurrentHashMap<>();
     private final Set<Thread> activeThreads = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
-
-    public DialogActorCoordinator(TurnHandler turnHandler) {
-        this(turnHandler, DEFAULT_SHUTDOWN_TIMEOUT);
-    }
 
     public DialogActorCoordinator(TurnHandler turnHandler, Duration shutdownTimeout) {
         this.turnHandler = Objects.requireNonNull(turnHandler, "turnHandler must not be null");

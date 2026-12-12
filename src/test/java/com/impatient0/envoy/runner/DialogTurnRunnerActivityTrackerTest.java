@@ -30,6 +30,7 @@ import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.state.StateConfiguration;
@@ -89,8 +90,8 @@ class DialogTurnRunnerActivityTrackerTest {
         contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
         contactSettingsService.updateSettings(701L, List.of("friend"), null, false, null, false);
         sessionStore = new CacheSessionStore();
-        activityTracker = new ChatActivityTracker(clock);
-        promptSnapshotStore = new LastPromptSnapshotStore();
+        activityTracker = RunnerFixtures.chatActivityTracker(clock);
+        promptSnapshotStore = RunnerFixtures.lastPromptSnapshotStore();
     }
 
     @AfterEach
@@ -211,7 +212,7 @@ class DialogTurnRunnerActivityTrackerTest {
         DialogTurnRunner runner = new DialogTurnRunner(
                 policyResolver,
                 ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> stubDialogClient,
                 stubRouter,
                 new PromptAssembler(),
@@ -278,7 +279,7 @@ class DialogTurnRunnerActivityTrackerTest {
 
         // Turn 2: ProactiveWakeTrigger with unhandled LLM exception -> records error & clears phase in finally
         throwInLlm.set(true);
-        DialogTurnTrigger trigger2 = new DialogTurnTrigger.ProactiveWakeTrigger(
+        DialogTurnTrigger trigger2 = RunnerFixtures.proactiveWakeTrigger(
                 0L,
                 701L,
                 "admin_force_wake",
@@ -305,7 +306,7 @@ class DialogTurnRunnerActivityTrackerTest {
 
         // Turn 3: Typed PEER_PREEMPTED cancellation routes to recordInterruption without touching turn_telemetry or lastError.
         int telemetryBefore = stateConfig.turnTelemetryRepository(jdbi).findRecentByChatId(701L, 20).size();
-        DialogTurnTrigger trigger3 = new DialogTurnTrigger.ProactiveWakeTrigger(
+        DialogTurnTrigger trigger3 = RunnerFixtures.proactiveWakeTrigger(
                 0L, 701L, "admin_force_wake", null, "http://127.0.0.1:8765/mcp/dialog", "tok-1", T0.plusSeconds(300));
         runner.handle(new DialogTurnContext(
                 trigger3,
@@ -428,7 +429,7 @@ class DialogTurnRunnerActivityTrackerTest {
         DialogTurnRunner runner = new DialogTurnRunner(
                 policyResolver,
                 ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> stubDialogClient,
                 stubRouter,
                 new PromptAssembler(),
@@ -463,7 +464,7 @@ class DialogTurnRunnerActivityTrackerTest {
                 JSON_MAPPER,
                 clock);
 
-        DialogTurnTrigger trigger = new DialogTurnTrigger.ProactiveWakeTrigger(
+        DialogTurnTrigger trigger = RunnerFixtures.proactiveWakeTrigger(
                 0L, 701L, "admin_force_wake", null, "http://127.0.0.1:8765/mcp/dialog", "tok-1", T0.plusSeconds(300));
 
         assertThatThrownBy(() -> runner.handle(new DialogTurnContext(
@@ -594,7 +595,7 @@ class DialogTurnRunnerActivityTrackerTest {
         DialogTurnRunner runner = new DialogTurnRunner(
                 policyResolver,
                 ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> stubDialogClient,
                 stubRouter,
                 new PromptAssembler(),
@@ -629,7 +630,7 @@ class DialogTurnRunnerActivityTrackerTest {
                 JSON_MAPPER,
                 clock);
 
-        DialogTurnTrigger trigger = new DialogTurnTrigger.ProactiveWakeTrigger(
+        DialogTurnTrigger trigger = RunnerFixtures.proactiveWakeTrigger(
                 0L, 701L, "admin_force_wake", null, "http://127.0.0.1:8765/mcp/dialog", "tok-1", T0.plusSeconds(300));
         runner.handle(new DialogTurnContext(trigger, List.of(), () -> false));
 

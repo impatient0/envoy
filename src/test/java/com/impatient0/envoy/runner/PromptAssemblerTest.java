@@ -23,6 +23,7 @@ import com.impatient0.envoy.state.CuratedStyleProfile;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -482,7 +483,7 @@ class PromptAssemblerTest {
                 new StyleMetrics(2.0, 20, 0.5, 0.1, 0.15, 0.1, 0.2),
                 curatedStyle);
 
-        ResolvedPragmaticsProfile pragmatics = new ResolvedPragmaticsProfile(
+        ResolvedPragmaticsProfile pragmatics = RunnerFixtures.resolvedPragmaticsProfile(
                 List.of(
                         new ResolvedPragmaticsProfile.ResolvedSticker(
                                 "AgAD_cat_1",

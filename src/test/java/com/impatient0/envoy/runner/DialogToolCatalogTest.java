@@ -38,7 +38,7 @@ class DialogToolCatalogTest {
 
     @Test
     void loadsCanonicalToolCatalogFromYamlWithValidSchemasAndZeroForbiddenTools() {
-        DialogToolCatalog catalog = new DialogToolCatalog();
+        DialogToolCatalog catalog = DialogToolCatalog.loadDefault();
 
         assertThat(catalog.toolNames()).containsExactlyElementsOf(EXPECTED_RUNTIME_TOOLS);
         assertThat(catalog.toolNames()).doesNotContainAnyElementsOf(ToolpackShaper.FORBIDDEN_LLM_TOOLS);
@@ -125,8 +125,8 @@ class DialogToolCatalogTest {
         // ADR 0003 §1: byte stability comes from LinkedHashMap insertion order, never ORDER_MAP_ENTRIES_BY_KEYS.
         JsonMapper insertionOrderMapper = JsonMapper.builder().build();
 
-        DialogToolCatalog first = new DialogToolCatalog();
-        DialogToolCatalog second = new DialogToolCatalog();
+        DialogToolCatalog first = DialogToolCatalog.loadDefault();
+        DialogToolCatalog second = DialogToolCatalog.loadDefault();
 
         String json1 = insertionOrderMapper.writeValueAsString(first.resolve(EXPECTED_RUNTIME_TOOLS));
         String json2 = insertionOrderMapper.writeValueAsString(second.resolve(EXPECTED_RUNTIME_TOOLS));

@@ -123,110 +123,6 @@ public class StickerEmojiPragmaticsService {
             PolicyCatalogProvider policyCatalogProvider,
             CacheSessionStore sessionStore,
             JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                visualCacheRepository,
-                pragmaticsRepository,
-                tgCadenceReadOnly,
-                tokenMinter,
-                mediaClient,
-                videoMediaProcessor,
-                llmRouter,
-                policyCatalogProvider,
-                sessionStore,
-                jsonMapper,
-                clock,
-                DEFAULT_REQUEST_TIMEOUT,
-                DEFAULT_MAX_OUTPUT_TOKENS,
-                DEFAULT_MAX_VISION_SUMMARIES_PER_RUN,
-                DEFAULT_VISION_SUMMARY_TIMEOUT,
-                DEFAULT_TOKEN_TTL_SEC);
-    }
-
-    public StickerEmojiPragmaticsService(
-            StickerVisualCacheRepository visualCacheRepository,
-            ChatPragmaticsProfileRepository pragmaticsRepository,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            DialogTurnRunner.DialogTokenMinter tokenMinter,
-            TgCadenceMediaClient mediaClient,
-            VideoMediaProcessor videoMediaProcessor,
-            LlmRouter llmRouter,
-            PolicyCatalogProvider policyCatalogProvider,
-            CacheSessionStore sessionStore,
-            JsonMapper jsonMapper,
-            Clock clock,
-            Duration requestTimeout,
-            int maxOutputTokens,
-            int maxVisionSummariesPerRun,
-            Duration visionSummaryTimeout) {
-        this(
-                visualCacheRepository,
-                pragmaticsRepository,
-                tgCadenceReadOnly,
-                tokenMinter,
-                mediaClient,
-                videoMediaProcessor,
-                llmRouter,
-                policyCatalogProvider,
-                sessionStore,
-                jsonMapper,
-                clock,
-                requestTimeout,
-                maxOutputTokens,
-                maxVisionSummariesPerRun,
-                visionSummaryTimeout,
-                DEFAULT_TOKEN_TTL_SEC);
-    }
-
-    public StickerEmojiPragmaticsService(
-            StickerVisualCacheRepository visualCacheRepository,
-            ChatPragmaticsProfileRepository pragmaticsRepository,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            DialogTurnRunner.DialogTokenMinter tokenMinter,
-            TgCadenceMediaClient mediaClient,
-            VideoMediaProcessor videoMediaProcessor,
-            LlmRouter llmRouter,
-            PolicyCatalogProvider policyCatalogProvider,
-            CacheSessionStore sessionStore,
-            JsonMapper jsonMapper,
-            Clock clock,
-            Duration requestTimeout,
-            int maxOutputTokens,
-            int maxVisionSummariesPerRun,
-            Duration visionSummaryTimeout,
-            int tokenTtlSec) {
-        this(
-                visualCacheRepository,
-                pragmaticsRepository,
-                tgCadenceReadOnly,
-                tokenMinter,
-                mediaClient,
-                videoMediaProcessor,
-                llmRouter,
-                policyCatalogProvider,
-                sessionStore,
-                jsonMapper,
-                clock,
-                requestTimeout,
-                maxOutputTokens,
-                maxVisionSummariesPerRun,
-                visionSummaryTimeout,
-                tokenTtlSec,
-                PromptResourceLoader.loadClasspathResource(CONTRACT_RESOURCE),
-                PromptResourceLoader.loadClasspathResource(VISION_SYSTEM_RESOURCE));
-    }
-
-    StickerEmojiPragmaticsService(
-            StickerVisualCacheRepository visualCacheRepository,
-            ChatPragmaticsProfileRepository pragmaticsRepository,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            DialogTurnRunner.DialogTokenMinter tokenMinter,
-            TgCadenceMediaClient mediaClient,
-            VideoMediaProcessor videoMediaProcessor,
-            LlmRouter llmRouter,
-            PolicyCatalogProvider policyCatalogProvider,
-            CacheSessionStore sessionStore,
-            JsonMapper jsonMapper,
             Clock clock,
             Duration requestTimeout,
             int maxOutputTokens,
@@ -275,6 +171,14 @@ public class StickerEmojiPragmaticsService {
         this.contractPrompt = Objects.requireNonNull(contractPrompt, "contractPrompt must not be null").trim();
         this.visionSystemPrompt =
                 Objects.requireNonNull(visionSystemPrompt, "visionSystemPrompt must not be null").trim();
+    }
+
+    public static String defaultContractPrompt() {
+        return PromptResourceLoader.loadClasspathResource(CONTRACT_RESOURCE);
+    }
+
+    public static String defaultVisionSystemPrompt() {
+        return PromptResourceLoader.loadClasspathResource(VISION_SYSTEM_RESOURCE);
     }
 
     public PolicyCatalog.Defaults.StyleCurator currentConfig() {

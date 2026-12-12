@@ -65,7 +65,7 @@ public class RunnerConfiguration {
 
     @Bean
     public DialogToolCatalog dialogToolCatalog() {
-        return new DialogToolCatalog();
+        return DialogToolCatalog.loadDefault();
     }
 
     @Bean
@@ -81,70 +81,55 @@ public class RunnerConfiguration {
     @Bean
     @ConditionalOnMissingBean(StyleProfileCuratorService.class)
     public StyleProfileCuratorService styleProfileCuratorService(
-            ObjectProvider<ChatStyleProfileRepository> styleProfileRepositoryProvider,
-            ObjectProvider<TgCadenceReadOnlyOperations> readOnlyClientProvider,
-            ObjectProvider<LlmRouter> llmRouterProvider,
-            ObjectProvider<PolicyCatalogProvider> catalogProviderProvider,
+            ChatStyleProfileRepository styleProfileRepository,
+            TgCadenceReadOnlyOperations readOnlyClient,
+            LlmRouter llmRouter,
+            PolicyCatalogProvider catalogProvider,
             CacheSessionStore sessionStore,
             StyleCuratorProperties styleCuratorProperties,
             JsonMapper jsonMapper,
             Clock clock) {
-        ChatStyleProfileRepository repo = styleProfileRepositoryProvider.getIfAvailable();
-        PolicyCatalogProvider catalogProvider = catalogProviderProvider.getIfAvailable();
-        if (repo == null || catalogProvider == null) {
-            return null;
-        }
         return new StyleProfileCuratorService(
-                repo,
-                readOnlyClientProvider.getIfAvailable(),
-                llmRouterProvider.getIfAvailable(),
+                styleProfileRepository,
+                readOnlyClient,
+                llmRouter,
                 catalogProvider,
                 sessionStore,
                 jsonMapper,
                 clock,
                 styleCuratorProperties.getTimeout(),
-                styleCuratorProperties.getMaxOutputTokens());
+                styleCuratorProperties.getMaxOutputTokens(),
+                StyleProfileCuratorService.defaultContractPrompt(),
+                StyleProfileCuratorService.defaultInstructionsPrompt());
     }
 
     @Bean
     @ConditionalOnMissingBean(StickerEmojiPragmaticsService.class)
     public StickerEmojiPragmaticsService stickerEmojiPragmaticsService(
-            ObjectProvider<StickerVisualCacheRepository> visualCacheRepositoryProvider,
-            ObjectProvider<ChatPragmaticsProfileRepository> pragmaticsProfileRepositoryProvider,
-            ObjectProvider<TgCadenceReadOnlyOperations> readOnlyClientProvider,
-            ObjectProvider<TgCadenceControlClient> controlClientProvider,
-            ObjectProvider<TgCadenceMediaClient> mediaClientProvider,
-            ObjectProvider<VideoMediaProcessor> videoMediaProcessorProvider,
-            ObjectProvider<LlmRouter> llmRouterProvider,
-            ObjectProvider<PolicyCatalogProvider> catalogProviderProvider,
+            StickerVisualCacheRepository visualCacheRepository,
+            ChatPragmaticsProfileRepository pragmaticsProfileRepository,
+            TgCadenceReadOnlyOperations readOnlyClient,
+            TgCadenceControlClient controlClient,
+            TgCadenceMediaClient mediaClient,
+            VideoMediaProcessor videoMediaProcessor,
+            LlmRouter llmRouter,
+            PolicyCatalogProvider catalogProvider,
             CacheSessionStore sessionStore,
             StyleCuratorProperties styleCuratorProperties,
-            ObjectProvider<MediaProperties> mediaPropertiesProvider,
+            MediaProperties mediaProperties,
             @Value("${envoy.scheduler.token-ttl-sec:900}") int tokenTtlSec,
             JsonMapper jsonMapper,
             Clock clock) {
-        StickerVisualCacheRepository visualRepo = visualCacheRepositoryProvider.getIfAvailable();
-        ChatPragmaticsProfileRepository pragmaticsRepo = pragmaticsProfileRepositoryProvider.getIfAvailable();
-        PolicyCatalogProvider catalogProvider = catalogProviderProvider.getIfAvailable();
-        if (visualRepo == null || pragmaticsRepo == null || catalogProvider == null) {
-            return null;
-        }
-        TgCadenceControlClient controlClient = controlClientProvider.getIfAvailable();
-        DialogTurnRunner.DialogTokenMinter tokenMinter = controlClient == null
-                ? null
-                : (chatId, mode, ttlSec) -> controlClient.mintDialogToken(chatId, mode, ttlSec);
-        MediaProperties mediaProperties = mediaPropertiesProvider.getIfAvailable();
-        Duration visionTimeout = mediaProperties != null
-                ? mediaProperties.getVisionSummary().getTimeout()
-                : styleCuratorProperties.getTimeout();
+        DialogTurnRunner.DialogTokenMinter tokenMinter =
+                (chatId, mode, ttlSec) -> controlClient.mintDialogToken(chatId, mode, ttlSec);
         return new StickerEmojiPragmaticsService(
-                visualRepo,
-                pragmaticsRepo,
-                readOnlyClientProvider.getIfAvailable(),
+                visualCacheRepository,
+                pragmaticsProfileRepository,
+                readOnlyClient,
                 tokenMinter,
-                mediaClientProvider.getIfAvailable(),
-                videoMediaProcessorProvider.getIfAvailable(),
-                llmRouterProvider.getIfAvailable(),
+                mediaClient,
+                videoMediaProcessor,
+                llmRouter,
                 catalogProvider,
                 sessionStore,
                 jsonMapper,
@@ -152,19 +137,22 @@ public class RunnerConfiguration {
                 styleCuratorProperties.getTimeout(),
                 styleCuratorProperties.getMaxOutputTokens(),
                 styleCuratorProperties.getMaxVisionSummariesPerRun(),
-                visionTimeout,
-                tokenTtlSec);
+                mediaProperties.getVisionSummary().getTimeout(),
+                tokenTtlSec,
+                StickerEmojiPragmaticsService.defaultContractPrompt(),
+                StickerEmojiPragmaticsService.defaultVisionSystemPrompt());
     }
 
     @Bean
     public LastPromptSnapshotStore lastPromptSnapshotStore() {
-        return new LastPromptSnapshotStore();
+        return new LastPromptSnapshotStore(LastPromptSnapshotStore.DEFAULT_MAX_ENTRIES);
     }
 
     @Bean
     public ChatActivityTracker chatActivityTracker(
-            Clock clock, ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider) {
-        return new ChatActivityTracker(clock, liveMonitorEventBusProvider.getIfAvailable());
+            Clock clock, LiveMonitorEventBus liveMonitorEventBus) {
+        return new ChatActivityTracker(
+                ChatActivityTracker.DEFAULT_MAX_ENTRIES, clock, liveMonitorEventBus);
     }
 
     @Bean
@@ -179,7 +167,7 @@ public class RunnerConfiguration {
     public EscalationHandler stealthEscalationHandler(
             HermesWebhookClient hermesWebhookClient,
             RunnerProperties runnerProperties,
-            ObjectProvider<ContactSettingsService> contactSettingsServiceProvider,
+            ContactSettingsService contactSettingsService,
             ObjectProvider<IncomingBurstSettler> burstSettlerProvider,
             ObjectProvider<ScheduledWakeService> wakeServiceProvider,
             Clock clock) {
@@ -187,18 +175,13 @@ public class RunnerConfiguration {
         return new StealthEscalationHandler(
                 hermesWebhookClient,
                 runnerProperties,
-                contactSettingsServiceProvider.getIfAvailable(),
+                contactSettingsService,
                 chatId -> {
-                    IncomingBurstSettler settler = burstSettlerProvider.getIfAvailable();
-                    if (settler != null) {
-                        settler.cancelPendingBurst(chatId);
-                    }
-                    ScheduledWakeService wakeService = wakeServiceProvider.getIfAvailable();
-                    if (wakeService != null) {
-                        wakeService.cancelAllPendingWakes(chatId);
-                    }
+                    burstSettlerProvider.getObject().cancelPendingBurst(chatId);
+                    wakeServiceProvider.getObject().cancelAllPendingWakes(chatId);
                 },
-                clock);
+                clock,
+                Thread::sleep);
     }
 
     @Bean
@@ -319,6 +302,6 @@ public class RunnerConfiguration {
 
     @Bean
     public DialogActorCoordinator dialogActorCoordinator(TurnHandler turnHandler) {
-        return new DialogActorCoordinator(turnHandler);
+        return new DialogActorCoordinator(turnHandler, DialogActorCoordinator.DEFAULT_SHUTDOWN_TIMEOUT);
     }
 }

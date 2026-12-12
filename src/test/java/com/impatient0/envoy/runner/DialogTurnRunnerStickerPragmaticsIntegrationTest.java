@@ -41,6 +41,7 @@ import com.impatient0.envoy.mcp.WritePolicyReason;
 import com.impatient0.envoy.media.InboundMediaPipeline;
 import com.impatient0.envoy.media.JailedDocumentStore;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.media.MediaProperties;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.WebSearchClient;
@@ -172,8 +173,8 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         policyResolver = PolicyResolver.forStaticCatalog(catalog);
         contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
         sessionStore = new CacheSessionStore();
-        activityTracker = new ChatActivityTracker(clock);
-        snapshotStore = new LastPromptSnapshotStore();
+        activityTracker = RunnerFixtures.chatActivityTracker(clock);
+        snapshotStore = RunnerFixtures.lastPromptSnapshotStore();
         meterRegistry = new SimpleMeterRegistry();
         envoyMetrics = new EnvoyMetrics(meterRegistry);
         focusEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> Math.exp(-1.0));
@@ -631,7 +632,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                 601L, null, null, "sticker",
                 new MediaMetadata(null, null, "image/webp", "🔥", 800L, "s_scheduled", "pack_a", false),
                 "2026-12-09T14:00:00Z", false, null));
-        DialogTurnTrigger.DelayedBurstTrigger delayedTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
+        DialogTurnTrigger.DelayedBurstTrigger delayedTrigger = RunnerFixtures.delayedBurstTrigger(
                 1L,
                 scheduledFriendChat,
                 "http://localhost/mcp/dialog",
@@ -676,7 +677,11 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                 catalogProvider,
                 sessionStore,
                 JSON_MAPPER,
-                clock) {
+                clock,
+                StyleProfileCuratorService.DEFAULT_REQUEST_TIMEOUT,
+                StyleProfileCuratorService.DEFAULT_MAX_OUTPUT_TOKENS,
+                StyleProfileCuratorService.defaultContractPrompt(),
+                StyleProfileCuratorService.defaultInstructionsPrompt()) {
             @Override
             public Optional<CompletableFuture<CurationResult>> maybeTriggerBackgroundCurationOnColdWake(
                     long id, ResolvedPolicy policy, StyleProfile initialProfileOrNull) {
@@ -703,7 +708,14 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                 catalogProvider,
                 sessionStore,
                 JSON_MAPPER,
-                clock) {
+                clock,
+                StickerEmojiPragmaticsService.DEFAULT_REQUEST_TIMEOUT,
+                StickerEmojiPragmaticsService.DEFAULT_MAX_OUTPUT_TOKENS,
+                StickerEmojiPragmaticsService.DEFAULT_MAX_VISION_SUMMARIES_PER_RUN,
+                StickerEmojiPragmaticsService.DEFAULT_VISION_SUMMARY_TIMEOUT,
+                StickerEmojiPragmaticsService.DEFAULT_TOKEN_TTL_SEC,
+                StickerEmojiPragmaticsService.defaultContractPrompt(),
+                StickerEmojiPragmaticsService.defaultVisionSystemPrompt()) {
             @Override
             public Optional<CompletableFuture<PragmaticsCurationResult>> maybeTriggerBackgroundCurationOnColdWake(
                     long id, ResolvedPolicy policy) {
@@ -717,7 +729,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         return new DialogTurnRunner(
                 policyResolver,
                 ToolpackShaper.forStaticCatalog(catalog),
-                new DialogToolCatalog(),
+                DialogToolCatalog.loadDefault(),
                 (url, token) -> dialogClient,
                 llmRouter,
                 new PromptAssembler(),

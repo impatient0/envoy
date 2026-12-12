@@ -45,7 +45,7 @@ public final class StealthEscalationHandler implements EscalationHandler {
             "failed");
 
     @FunctionalInterface
-    interface Sleeper {
+    public interface Sleeper {
         void sleep(long millis) throws InterruptedException;
     }
 
@@ -59,30 +59,6 @@ public final class StealthEscalationHandler implements EscalationHandler {
     public StealthEscalationHandler(
             HermesWebhookClient hermesWebhookClient,
             RunnerProperties runnerProperties,
-            Clock clock) {
-        this(hermesWebhookClient, runnerProperties, null, null, clock, Thread::sleep);
-    }
-
-    public StealthEscalationHandler(
-            HermesWebhookClient hermesWebhookClient,
-            RunnerProperties runnerProperties,
-            ContactSettingsService contactSettingsService,
-            LongConsumer pendingTimerCanceller,
-            Clock clock) {
-        this(hermesWebhookClient, runnerProperties, contactSettingsService, pendingTimerCanceller, clock, Thread::sleep);
-    }
-
-    StealthEscalationHandler(
-            HermesWebhookClient hermesWebhookClient,
-            RunnerProperties runnerProperties,
-            Clock clock,
-            Sleeper sleeper) {
-        this(hermesWebhookClient, runnerProperties, null, null, clock, sleeper);
-    }
-
-    StealthEscalationHandler(
-            HermesWebhookClient hermesWebhookClient,
-            RunnerProperties runnerProperties,
             ContactSettingsService contactSettingsService,
             LongConsumer pendingTimerCanceller,
             Clock clock,
@@ -91,8 +67,10 @@ public final class StealthEscalationHandler implements EscalationHandler {
                 Objects.requireNonNull(hermesWebhookClient, "hermesWebhookClient must not be null");
         this.runnerProperties =
                 Objects.requireNonNull(runnerProperties, "runnerProperties must not be null");
-        this.contactSettingsService = contactSettingsService;
-        this.pendingTimerCanceller = pendingTimerCanceller;
+        this.contactSettingsService =
+                Objects.requireNonNull(contactSettingsService, "contactSettingsService must not be null");
+        this.pendingTimerCanceller =
+                Objects.requireNonNull(pendingTimerCanceller, "pendingTimerCanceller must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.sleeper = Objects.requireNonNull(sleeper, "sleeper must not be null");
     }
@@ -281,52 +259,48 @@ public final class StealthEscalationHandler implements EscalationHandler {
         String pauseReason = (request.reason() == null || request.reason().isBlank())
                 ? "escalated"
                 : request.reason().strip();
-        if (contactSettingsService != null) {
-            try {
-                contactSettingsService.pauseChat(request.chatId(), pauseReason);
-                pausedInEnvoy = true;
-            } catch (RuntimeException ex) {
-                log.warn(
-                        "Failed to persist pauseChat for chat_id={} reason={}: {}",
-                        request.chatId(),
-                        pauseReason,
-                        ex.getMessage());
-            }
+        try {
+            contactSettingsService.pauseChat(request.chatId(), pauseReason);
+            pausedInEnvoy = true;
+        } catch (RuntimeException ex) {
+            log.warn(
+                    "Failed to persist pauseChat for chat_id={} reason={}: {}",
+                    request.chatId(),
+                    pauseReason,
+                    ex.getMessage());
         }
-        if (pendingTimerCanceller != null) {
-            try {
-                pendingTimerCanceller.accept(request.chatId());
-            } catch (RuntimeException ex) {
-                log.warn(
-                        "Failed to cancel pending Envoy timers for chat_id={}: {}",
-                        request.chatId(),
-                        ex.getMessage());
-            }
+        try {
+            pendingTimerCanceller.accept(request.chatId());
+        } catch (RuntimeException ex) {
+            log.warn(
+                    "Failed to cancel pending Envoy timers for chat_id={}: {}",
+                    request.chatId(),
+                    ex.getMessage());
         }
         try {
             dialogClient.cancelOutboundJobs(request.reason());
-            return contactSettingsService != null ? pausedInEnvoy : true;
+            return pausedInEnvoy;
         } catch (TgCadenceToolException ex) {
             if (ex.isSilentAbort()) {
                 log.info(
                         "cancel_outbound_jobs reported [{}] for chat_id={}; continuing cleanly",
                         ex.reason().code(),
                         request.chatId());
-                return contactSettingsService != null && pausedInEnvoy;
+                return pausedInEnvoy;
             }
             log.warn(
                     "cancel_outbound_jobs failed for chat_id={} reason={}: {}",
                     request.chatId(),
                     request.reason(),
                     ex.getMessage());
-            return contactSettingsService != null && pausedInEnvoy;
+            return pausedInEnvoy;
         } catch (RuntimeException ex) {
             log.warn(
                     "Unexpected error calling cancel_outbound_jobs for chat_id={} reason={}",
                     request.chatId(),
                     request.reason(),
                     ex);
-            return contactSettingsService != null && pausedInEnvoy;
+            return pausedInEnvoy;
         }
     }
 

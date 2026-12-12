@@ -20,6 +20,7 @@ import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
@@ -108,7 +109,7 @@ class ScheduledWakeServiceFastPathTest {
         clock = new MutableClock(Instant.parse("2026-11-28T00:30:00Z")); // 03:30 +03:00
 
         dispatchedTurns = new LinkedBlockingQueue<>();
-        coordinator = new DialogActorCoordinator(ctx -> {
+        coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
             dispatchedTurns.add(ctx);
             ctx.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
         });

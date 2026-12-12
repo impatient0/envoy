@@ -47,7 +47,7 @@ class LlmLiveProviderContractTest {
     void contract1DialogLifecycleThreeStep(LlmPreset preset) throws Exception {
         PresetEnv env = loadPresetEnvOrAssume(preset);
         LlmRouter router = buildRouterForPreset(preset, env);
-        DialogToolCatalog catalog = new DialogToolCatalog();
+        DialogToolCatalog catalog = DialogToolCatalog.loadDefault();
         List<LlmToolDefinition> allTools = catalog.resolve(List.copyOf(catalog.toolNames()));
         assertThat(allTools).hasSize(EXPECTED_TOOL_COUNT);
 
@@ -136,7 +136,7 @@ class LlmLiveProviderContractTest {
     void contract4SyntheticMultiToolWriteBatch(LlmPreset preset) throws Exception {
         PresetEnv env = loadPresetEnvOrAssume(preset);
         LlmRouter router = buildRouterForPreset(preset, env);
-        DialogToolCatalog catalog = new DialogToolCatalog();
+        DialogToolCatalog catalog = DialogToolCatalog.loadDefault();
         List<LlmToolDefinition> allTools = catalog.resolve(List.copyOf(catalog.toolNames()));
         assertThat(allTools).hasSize(EXPECTED_TOOL_COUNT);
 

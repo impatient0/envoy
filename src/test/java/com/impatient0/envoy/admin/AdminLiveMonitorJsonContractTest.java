@@ -48,6 +48,7 @@ import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.runner.ChatActivityTracker;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
@@ -188,7 +189,7 @@ class AdminLiveMonitorJsonContractTest {
 
         @Bean
         LastPromptSnapshotStore lastPromptSnapshotStore() {
-            return new LastPromptSnapshotStore();
+            return RunnerFixtures.lastPromptSnapshotStore();
         }
     }
 

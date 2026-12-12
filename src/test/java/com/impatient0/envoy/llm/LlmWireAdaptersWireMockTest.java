@@ -963,7 +963,7 @@ class LlmWireAdaptersWireMockTest {
                                 }
                                 """)));
 
-        DialogToolCatalog catalog = new DialogToolCatalog();
+        DialogToolCatalog catalog = DialogToolCatalog.loadDefault();
         List<LlmToolDefinition> tools = catalog.resolve(List.of("escalate_to_owner", "send_message"));
         LlmRequest req = LlmFixtures.request(
                 42L,
@@ -1117,7 +1117,7 @@ class LlmWireAdaptersWireMockTest {
                                 }
                                 """)));
 
-        DialogToolCatalog catalog = new DialogToolCatalog();
+        DialogToolCatalog catalog = DialogToolCatalog.loadDefault();
         List<LlmToolDefinition> tools = catalog.resolve(List.of("list_jailed_docs", "noop", "record_directive_outcome", "send_message"));
 
         router.complete(LlmFixtures.request(

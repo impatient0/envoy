@@ -122,119 +122,6 @@ public class StyleProfileCuratorService {
             PolicyCatalogProvider policyCatalogProvider,
             CacheSessionStore sessionStore,
             JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                repository,
-                tgCadenceReadOnly,
-                llmRouter,
-                policyCatalogProvider,
-                sessionStore,
-                jsonMapper,
-                clock,
-                DEFAULT_REQUEST_TIMEOUT);
-    }
-
-    public StyleProfileCuratorService(
-            ChatStyleProfileRepository repository,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            LlmRouter llmRouter,
-            PolicyCatalogProvider policyCatalogProvider,
-            CacheSessionStore sessionStore,
-            JsonMapper jsonMapper,
-            Clock clock,
-            Duration requestTimeout) {
-        this(
-                repository,
-                tgCadenceReadOnly,
-                llmRouter,
-                policyCatalogProvider,
-                sessionStore,
-                jsonMapper,
-                clock,
-                requestTimeout,
-                DEFAULT_MAX_OUTPUT_TOKENS);
-    }
-
-    public StyleProfileCuratorService(
-            ChatStyleProfileRepository repository,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            LlmRouter llmRouter,
-            PolicyCatalogProvider policyCatalogProvider,
-            CacheSessionStore sessionStore,
-            JsonMapper jsonMapper,
-            Clock clock,
-            Duration requestTimeout,
-            int maxOutputTokens) {
-        this(
-                repository,
-                tgCadenceReadOnly,
-                llmRouter,
-                policyCatalogProvider,
-                sessionStore,
-                jsonMapper,
-                clock,
-                requestTimeout,
-                maxOutputTokens,
-                loadClasspathResource(CONTRACT_RESOURCE),
-                loadClasspathResource(DEFAULT_INSTRUCTIONS_RESOURCE));
-    }
-
-    StyleProfileCuratorService(
-            ChatStyleProfileRepository repository,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            LlmRouter llmRouter,
-            PolicyCatalogProvider policyCatalogProvider,
-            CacheSessionStore sessionStore,
-            JsonMapper jsonMapper,
-            Clock clock,
-            String contractPrompt,
-            String defaultInstructionsPrompt) {
-        this(
-                repository,
-                tgCadenceReadOnly,
-                llmRouter,
-                policyCatalogProvider,
-                sessionStore,
-                jsonMapper,
-                clock,
-                DEFAULT_REQUEST_TIMEOUT,
-                DEFAULT_MAX_OUTPUT_TOKENS,
-                contractPrompt,
-                defaultInstructionsPrompt);
-    }
-
-    StyleProfileCuratorService(
-            ChatStyleProfileRepository repository,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            LlmRouter llmRouter,
-            PolicyCatalogProvider policyCatalogProvider,
-            CacheSessionStore sessionStore,
-            JsonMapper jsonMapper,
-            Clock clock,
-            Duration requestTimeout,
-            String contractPrompt,
-            String defaultInstructionsPrompt) {
-        this(
-                repository,
-                tgCadenceReadOnly,
-                llmRouter,
-                policyCatalogProvider,
-                sessionStore,
-                jsonMapper,
-                clock,
-                requestTimeout,
-                DEFAULT_MAX_OUTPUT_TOKENS,
-                contractPrompt,
-                defaultInstructionsPrompt);
-    }
-
-    StyleProfileCuratorService(
-            ChatStyleProfileRepository repository,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            LlmRouter llmRouter,
-            PolicyCatalogProvider policyCatalogProvider,
-            CacheSessionStore sessionStore,
-            JsonMapper jsonMapper,
             Clock clock,
             Duration requestTimeout,
             int maxOutputTokens,
@@ -260,6 +147,14 @@ public class StyleProfileCuratorService {
         this.contractPrompt = Objects.requireNonNull(contractPrompt, "contractPrompt must not be null").trim();
         this.defaultInstructionsPrompt = Objects.requireNonNull(
                 defaultInstructionsPrompt, "defaultInstructionsPrompt must not be null").trim();
+    }
+
+    public static String defaultContractPrompt() {
+        return loadClasspathResource(CONTRACT_RESOURCE);
+    }
+
+    public static String defaultInstructionsPrompt() {
+        return loadClasspathResource(DEFAULT_INSTRUCTIONS_RESOURCE);
     }
 
     public boolean isEnabledFor(ResolvedPolicy policy) {

@@ -139,7 +139,7 @@ class GoogleGeminiLlmClientWireMockTest {
                                 }
                                 """)));
 
-        DialogToolCatalog catalog = new DialogToolCatalog();
+        DialogToolCatalog catalog = DialogToolCatalog.loadDefault();
         List<LlmToolDefinition> tools = catalog.resolve(List.of("escalate_to_owner", "send_message"));
 
         LlmRequest req = LlmFixtures.request(
@@ -245,7 +245,7 @@ class GoogleGeminiLlmClientWireMockTest {
                                 }
                                 """)));
 
-        DialogToolCatalog catalog = new DialogToolCatalog();
+        DialogToolCatalog catalog = DialogToolCatalog.loadDefault();
         List<String> allToolNames = List.copyOf(catalog.toolNames());
         assertThat(allToolNames).hasSize(16);
         List<LlmToolDefinition> allTools = catalog.resolve(allToolNames);
@@ -723,7 +723,7 @@ class GoogleGeminiLlmClientWireMockTest {
                                 }
                                 """)));
 
-        DialogToolCatalog catalog = new DialogToolCatalog();
+        DialogToolCatalog catalog = DialogToolCatalog.loadDefault();
         List<LlmToolDefinition> tools = catalog.resolve(List.of("noop", "send_message"));
 
         // Tool-enabled Turn 2 request (prior functionResponse + new peer message) must emit toolConfig.mode = ANY
@@ -783,7 +783,7 @@ class GoogleGeminiLlmClientWireMockTest {
                                 }
                                 """)));
 
-        DialogToolCatalog catalog = new DialogToolCatalog();
+        DialogToolCatalog catalog = DialogToolCatalog.loadDefault();
         List<LlmToolDefinition> tools = catalog.resolve(List.of("noop", "send_message"));
 
         router.complete(LlmFixtures.request(

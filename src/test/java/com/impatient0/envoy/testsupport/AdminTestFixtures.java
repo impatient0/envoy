@@ -190,7 +190,7 @@ public final class AdminTestFixtures {
         @Bean
         @Fallback
         public LastPromptSnapshotStore fallbackLastPromptSnapshotStore() {
-            return new LastPromptSnapshotStore();
+            return RunnerFixtures.lastPromptSnapshotStore();
         }
 
         @Bean

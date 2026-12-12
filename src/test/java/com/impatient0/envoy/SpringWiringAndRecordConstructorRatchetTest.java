@@ -46,27 +46,14 @@ class SpringWiringAndRecordConstructorRatchetTest {
      * Pre-existing {@code src/main} records with non-canonical constructors.
      * Shrink-only: remove entries as cleanup slices fix them; never add new entries.
      */
-    private static final Set<String> ALLOWED_MULTI_CTOR_RECORDS = Set.of(
-            "com.impatient0.envoy.runner.ChatActivityTracker$ChatActivity",
-            "com.impatient0.envoy.runner.DialogTurnTrigger$DelayedBurstTrigger",
-            "com.impatient0.envoy.runner.DialogTurnTrigger$ProactiveWakeTrigger",
-            "com.impatient0.envoy.runner.EscalationRequest",
-            "com.impatient0.envoy.runner.LastPromptSnapshotStore$TextBlock",
-            "com.impatient0.envoy.runner.ResolvedPragmaticsProfile");
+    private static final Set<String> ALLOWED_MULTI_CTOR_RECORDS = Set.of();
 
     /**
      * Pre-existing {@code src/main} Spring-managed classes with more than one constructor.
      * Shrink-only: remove entries as cleanup slices fix them; never add new entries.
      */
     private static final Set<String> ALLOWED_MULTI_CTOR_SPRING_CLASSES = Set.of(
-            "com.impatient0.envoy.runner.ChatActivityTracker",
-            "com.impatient0.envoy.runner.DialogActorCoordinator",
-            "com.impatient0.envoy.runner.DialogToolCatalog",
-            "com.impatient0.envoy.runner.DialogTurnRunner",
-            "com.impatient0.envoy.runner.LastPromptSnapshotStore",
-            "com.impatient0.envoy.runner.StealthEscalationHandler",
-            "com.impatient0.envoy.runner.StickerEmojiPragmaticsService",
-            "com.impatient0.envoy.runner.StyleProfileCuratorService");
+            "com.impatient0.envoy.runner.DialogTurnRunner");
 
     @Test
     void mainRecordsDeclareOnlyCanonicalConstructor() throws Exception {
