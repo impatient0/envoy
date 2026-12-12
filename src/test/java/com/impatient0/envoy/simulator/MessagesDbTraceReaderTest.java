@@ -38,7 +38,7 @@ class MessagesDbTraceReaderTest {
         }
 
         MessagesDbTraceReader reader = new MessagesDbTraceReader(JSON_MAPPER);
-        TraceDataset untagged = reader.load(dbPath);
+        TraceDataset untagged = reader.load(dbPath, null, Filter.none());
         assertThat(untagged.contacts()).hasSize(2);
         assertThat(untagged.contacts().get(0).tags()).isEmpty();
         assertThat(untagged.contacts().get(0).modeOverride()).isNull();
@@ -168,7 +168,7 @@ class MessagesDbTraceReaderTest {
         }
 
         MessagesDbTraceReader reader = new MessagesDbTraceReader(JSON_MAPPER);
-        TraceDataset withMedia = reader.load(withMediaDb);
+        TraceDataset withMedia = reader.load(withMediaDb, null, Filter.none());
         assertThat(withMedia.contacts()).hasSize(1);
         assertThat(withMedia.contacts().getFirst().messages())
                 .extracting(TraceMessage::mediaType)
@@ -206,7 +206,7 @@ class MessagesDbTraceReaderTest {
                     """);
         }
 
-        TraceDataset withoutMediaCol = reader.load(noMediaDb);
+        TraceDataset withoutMediaCol = reader.load(noMediaDb, null, Filter.none());
         assertThat(withoutMediaCol.contacts()).hasSize(1);
         assertThat(withoutMediaCol.contacts().getFirst().messages()).hasSize(1);
         assertThat(withoutMediaCol.contacts().getFirst().messages().getFirst().mediaType()).isNull();
