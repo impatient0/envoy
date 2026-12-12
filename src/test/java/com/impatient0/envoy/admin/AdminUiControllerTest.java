@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.impatient0.envoy.testsupport.AdminTestFixtures;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ByteArrayResource;
@@ -33,7 +34,7 @@ class AdminUiControllerTest {
 
     @Test
     void servesSpaIndexWithStrictSecurityHeadersWhenUiEnabled() throws Exception {
-        EnvoyAdminProperties props = new EnvoyAdminProperties("secret-token", true, null, null);
+        EnvoyAdminProperties props = AdminTestFixtures.adminProperties("secret-token", true, null, null);
         AdminUiController controller = new AdminUiController(props, inMemoryIndexLoader());
         MockMvc mvc = MockMvcBuilders.standaloneSetup(controller)
                 .addFilters(new EnvoyAdminUiFilter(props))
@@ -56,11 +57,11 @@ class AdminUiControllerTest {
 
     @Test
     void returns404OnUiRoutesAndAssetsWhenUiDisabledWhileLeavingApiUntouched() throws Exception {
-        EnvoyAdminProperties props = new EnvoyAdminProperties("secret-token", false, null, null);
+        EnvoyAdminProperties props = AdminTestFixtures.adminProperties("secret-token", false, null, null);
         AdminUiController uiController = new AdminUiController(props, inMemoryIndexLoader());
         AdminAuthController authController = new AdminAuthController(
                 props, new AdminSessionSigner(props, java.time.Clock.systemUTC()),
-                new AdminLoginRateLimiter(java.time.Clock.systemUTC()));
+                AdminTestFixtures.loginRateLimiter(java.time.Clock.systemUTC()));
         MockMvc mvc = MockMvcBuilders.standaloneSetup(uiController, authController)
                 .addFilters(new EnvoyAdminUiFilter(props))
                 .build();

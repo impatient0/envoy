@@ -4,9 +4,8 @@ import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -36,20 +35,12 @@ public class AdminStickersController {
     private final TgCadenceMediaClient mediaClient;
     private final TgCadenceMcpProperties cadenceProperties;
 
-    @Autowired
-    public AdminStickersController(
-            ObjectProvider<TgCadenceMediaClient> mediaClientProvider,
-            ObjectProvider<TgCadenceMcpProperties> cadencePropertiesProvider) {
-        this(
-                mediaClientProvider == null ? null : mediaClientProvider.getIfAvailable(),
-                cadencePropertiesProvider == null ? null : cadencePropertiesProvider.getIfAvailable());
-    }
-
     public AdminStickersController(
             TgCadenceMediaClient mediaClient,
             TgCadenceMcpProperties cadenceProperties) {
-        this.mediaClient = mediaClient;
-        this.cadenceProperties = cadenceProperties;
+        this.mediaClient = Objects.requireNonNull(mediaClient, "mediaClient must not be null");
+        this.cadenceProperties = Objects.requireNonNull(
+                cadenceProperties, "cadenceProperties must not be null");
     }
 
     @GetMapping("/{stickerId}/thumbnail")
@@ -58,9 +49,6 @@ public class AdminStickersController {
             HttpServletResponse response) {
         String validStickerId = TgCadenceMediaClient.validateStickerId(stickerId);
 
-        if (mediaClient == null) {
-            throw new IllegalStateException("tg-cadence media client is not configured");
-        }
         String token = resolveToken(cadenceProperties);
         if (token == null) {
             throw new IllegalStateException("tg-cadence ro_token or control_token is not configured");
@@ -96,9 +84,6 @@ public class AdminStickersController {
     }
 
     private static String resolveToken(TgCadenceMcpProperties properties) {
-        if (properties == null) {
-            return null;
-        }
         if (properties.hasRoToken()) {
             return properties.roToken().strip();
         }

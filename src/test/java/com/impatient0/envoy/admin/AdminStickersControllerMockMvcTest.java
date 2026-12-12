@@ -14,6 +14,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
+import com.impatient0.envoy.testsupport.AdminTestFixtures;
 import jakarta.servlet.http.Cookie;
 import java.time.Clock;
 import java.time.Duration;
@@ -37,7 +38,11 @@ import org.springframework.test.web.servlet.MvcResult;
         AdminStickersController.class,
         AdminExceptionHandler.class
 })
-@Import({AdminConfiguration.class, AdminStickersControllerMockMvcTest.MockServicesConfig.class})
+@Import({
+        AdminStickersControllerMockMvcTest.MockServicesConfig.class,
+        AdminTestFixtures.WebMvcSupportConfiguration.class,
+        AdminConfiguration.class
+})
 @TestPropertySource(properties = {
         "envoy.admin.token=test-admin-secret",
         "envoy.admin.ui-enabled=false",
@@ -78,12 +83,7 @@ class AdminStickersControllerMockMvcTest {
 
         @Bean
         TgCadenceMcpProperties tgCadenceMcpProperties() {
-            return new TgCadenceMcpProperties(
-                    "http://127.0.0.1:8765",
-                    CONTROL_TOKEN,
-                    RO_TOKEN,
-                    Duration.ofSeconds(5),
-                    Duration.ofSeconds(15));
+            return AdminTestFixtures.tgCadenceMcpProperties(CONTROL_TOKEN, RO_TOKEN);
         }
     }
 

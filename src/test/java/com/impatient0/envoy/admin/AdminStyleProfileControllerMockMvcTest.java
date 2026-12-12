@@ -35,6 +35,7 @@ import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationOutcome;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationResult;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.ExcerptSelection;
+import com.impatient0.envoy.testsupport.AdminTestFixtures;
 import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
@@ -73,7 +74,11 @@ import tools.jackson.databind.json.JsonMapper;
         AdminContactsController.class,
         AdminExceptionHandler.class
 })
-@Import({AdminConfiguration.class, AdminStyleProfileControllerMockMvcTest.MockServicesConfig.class})
+@Import({
+        AdminStyleProfileControllerMockMvcTest.MockServicesConfig.class,
+        AdminTestFixtures.WebMvcSupportConfiguration.class,
+        AdminConfiguration.class
+})
 @TestPropertySource(properties = {
         "envoy.admin.token=test-admin-secret",
         "envoy.admin.ui-enabled=false",
@@ -151,7 +156,8 @@ class AdminStyleProfileControllerMockMvcTest {
         @Bean
         PolicyCatalogProvider policyCatalogProvider() {
             PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-            return PolicyCatalogProvider.staticCatalog(catalog);
+            return AdminTestFixtures.compositePolicyCatalogProvider(
+                    catalog, JSON_MAPPER, Clock.fixed(NOW, ZoneOffset.UTC));
         }
 
         @Bean

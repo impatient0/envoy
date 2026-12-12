@@ -7,8 +7,8 @@ import com.impatient0.envoy.pacing.PacingAutoFitService;
 import com.impatient0.envoy.pacing.PacingSessionCleaner;
 import com.impatient0.envoy.pacing.PacingSufficiencyEvaluator;
 import com.impatient0.envoy.pacing.PacingWorkbenchService;
+import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
-import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.simulator.OfflinePacingSimulator;
 import com.impatient0.envoy.state.ComposingHoldRegistry;
@@ -18,7 +18,6 @@ import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import jakarta.servlet.DispatcherType;
 import java.time.Clock;
 import java.util.EnumSet;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -36,14 +35,16 @@ import tools.jackson.databind.json.JsonMapper;
 public class AdminConfiguration {
 
     @Bean
-    public AdminSessionSigner adminSessionSigner(
-            EnvoyAdminProperties properties, ObjectProvider<Clock> clockProvider) {
-        return new AdminSessionSigner(properties, clockProvider.getIfAvailable(Clock::systemUTC));
+    public AdminSessionSigner adminSessionSigner(EnvoyAdminProperties properties, Clock clock) {
+        return new AdminSessionSigner(properties, clock);
     }
 
     @Bean
-    public AdminLoginRateLimiter adminLoginRateLimiter(ObjectProvider<Clock> clockProvider) {
-        return new AdminLoginRateLimiter(clockProvider.getIfAvailable(Clock::systemUTC));
+    public AdminLoginRateLimiter adminLoginRateLimiter(Clock clock) {
+        return new AdminLoginRateLimiter(
+                clock,
+                AdminLoginRateLimiter.DEFAULT_MAX_FAILED_ATTEMPTS,
+                AdminLoginRateLimiter.DEFAULT_WINDOW);
     }
 
     @Bean
@@ -63,30 +64,31 @@ public class AdminConfiguration {
 
     @Bean
     public PacingWorkbenchService pacingWorkbenchService(
-            ObjectProvider<TgCadenceReadOnlyOperations> readOnlyOpsProvider,
-            ObjectProvider<TgCadenceMcpProperties> cadencePropertiesProvider,
-            ObjectProvider<PolicyCatalogProvider> catalogProviderProvider,
-            ObjectProvider<PolicyLoader> policyLoaderProvider,
-            ObjectProvider<ContactSettingsService> contactSettingsServiceProvider,
+            TgCadenceReadOnlyOperations readOnlyOps,
+            TgCadenceMcpProperties cadenceProperties,
+            PolicyCatalogProvider catalogProvider,
+            ContactSettingsService contactSettingsService,
             PacingSessionCleaner sessionCleaner,
             PacingSufficiencyEvaluator sufficiencyEvaluator,
             PacingAutoFitService autoFitService,
-            ObjectProvider<RunnerProperties> runnerPropertiesProvider,
-            ObjectProvider<JsonMapper> jsonMapperProvider,
-            ObjectProvider<Clock> clockProvider) {
+            RunnerProperties runnerProperties,
+            Clock clock) {
+        if (!(catalogProvider instanceof CompositePolicyCatalogProvider composite)) {
+            throw new IllegalStateException(
+                    "PacingWorkbenchService requires CompositePolicyCatalogProvider, got: "
+                            + catalogProvider.getClass().getName());
+        }
         return new PacingWorkbenchService(
-                readOnlyOpsProvider.getIfAvailable(),
-                cadencePropertiesProvider.getIfAvailable(),
-                catalogProviderProvider.getIfAvailable(),
-                policyLoaderProvider.getIfAvailable(PolicyLoader::new),
-                contactSettingsServiceProvider.getIfAvailable(),
+                readOnlyOps,
+                cadenceProperties,
+                composite,
+                contactSettingsService,
                 new OfflinePacingSimulator(),
                 sessionCleaner,
                 sufficiencyEvaluator,
                 autoFitService,
-                runnerPropertiesProvider.getIfAvailable(RunnerProperties::new),
-                jsonMapperProvider.getIfAvailable(() -> JsonMapper.builder().build()),
-                clockProvider.getIfAvailable(Clock::systemUTC));
+                runnerProperties,
+                clock);
     }
 
     @Bean
@@ -99,23 +101,21 @@ public class AdminConfiguration {
     @ConditionalOnMissingBean(ComposingHoldRegistry.class)
     public ComposingHoldRegistry composingHoldRegistry(
             EnvoyAdminProperties properties,
-            ObjectProvider<Clock> clockProvider,
-            ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider) {
+            Clock clock,
+            LiveMonitorEventBus liveMonitorEventBus) {
         return new ComposingHoldRegistry(
                 properties.composingHoldTtl(),
-                clockProvider.getIfAvailable(Clock::systemUTC),
-                liveMonitorEventBusProvider.getIfAvailable(),
+                clock,
+                liveMonitorEventBus,
                 ComposingHoldRegistry.defaultExpiryScheduler());
     }
 
     @Bean
     @ConditionalOnMissingBean(TakeoverBlackoutRegistry.class)
     public TakeoverBlackoutRegistry takeoverBlackoutRegistry(
-            ObjectProvider<Clock> clockProvider,
-            ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider) {
-        return new TakeoverBlackoutRegistry(
-                clockProvider.getIfAvailable(Clock::systemUTC),
-                liveMonitorEventBusProvider.getIfAvailable());
+            Clock clock,
+            LiveMonitorEventBus liveMonitorEventBus) {
+        return new TakeoverBlackoutRegistry(clock, liveMonitorEventBus);
     }
 
     @Bean

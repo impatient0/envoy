@@ -48,6 +48,7 @@ import com.impatient0.envoy.mission.DraftResolutionService;
 import com.impatient0.envoy.runner.ChatActivityTracker;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
+import com.impatient0.envoy.testsupport.AdminTestFixtures;
 import com.impatient0.envoy.testsupport.LiveContactFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
 import jakarta.servlet.http.Cookie;
@@ -78,7 +79,11 @@ import org.springframework.test.web.servlet.MvcResult;
         AdminDraftsController.class,
         AdminExceptionHandler.class
 })
-@Import({AdminConfiguration.class, AdminLiveMonitorControllerMockMvcTest.MockBeans.class})
+@Import({
+        AdminLiveMonitorControllerMockMvcTest.MockBeans.class,
+        AdminTestFixtures.WebMvcSupportConfiguration.class,
+        AdminConfiguration.class
+})
 @TestPropertySource(properties = {
         "envoy.admin.token=test-admin-secret",
         "envoy.admin.ui-enabled=false",

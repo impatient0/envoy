@@ -43,6 +43,7 @@ import com.impatient0.envoy.runner.LastPromptSnapshotStore;
 import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.testsupport.AdminTestFixtures;
 import com.impatient0.envoy.testsupport.MissionFixtures;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
 import java.nio.file.Path;
@@ -77,7 +78,11 @@ import org.springframework.test.web.servlet.MvcResult;
         AdminPoliciesController.class,
         AdminExceptionHandler.class
 })
-@Import({AdminConfiguration.class, AdminRestApiMockMvcTest.MockServicesConfig.class})
+@Import({
+        AdminRestApiMockMvcTest.MockServicesConfig.class,
+        AdminTestFixtures.WebMvcSupportConfiguration.class,
+        AdminConfiguration.class
+})
 @TestPropertySource(properties = {
         "envoy.admin.token=test-admin-secret",
         "envoy.admin.ui-enabled=false",
@@ -168,7 +173,7 @@ class AdminRestApiMockMvcTest {
 
         @Bean
         PolicyCatalogProvider policyCatalogProvider() {
-            return mock(PolicyCatalogProvider.class);
+            return mock(CompositePolicyCatalogProvider.class);
         }
 
         @Bean

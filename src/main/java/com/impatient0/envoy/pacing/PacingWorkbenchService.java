@@ -22,13 +22,9 @@ import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalog.Defaults.Focus;
 import com.impatient0.envoy.policy.PolicyCatalog.PrimaryProfile;
-import com.impatient0.envoy.policy.PolicyCatalogProvider;
-import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyOverrideSchema;
-import com.impatient0.envoy.policy.PolicyOverrideSchema.FieldSpec;
 import com.impatient0.envoy.policy.PolicyOverrideSchema.ScopeType;
 import com.impatient0.envoy.policy.PolicyResolver;
-import com.impatient0.envoy.policy.PolicyYamlSerializer;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader.ContactTrace;
@@ -56,8 +52,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Orchestrates privacy-safe {@code /mcp/ro} {@code get_pacing_history} sampling with a bounded
@@ -83,15 +77,13 @@ public class PacingWorkbenchService {
 
     private final TgCadenceReadOnlyOperations readOnlyOps;
     private final TgCadenceMcpProperties cadenceProperties;
-    private final PolicyCatalogProvider catalogProvider;
-    private final PolicyLoader policyLoader;
+    private final CompositePolicyCatalogProvider catalogProvider;
     private final ContactSettingsService contactSettingsService;
     private final OfflinePacingSimulator simulator;
     private final PacingSessionCleaner sessionCleaner;
     private final PacingSufficiencyEvaluator sufficiencyEvaluator;
     private final PacingAutoFitService autoFitService;
     private final RunnerProperties runnerProperties;
-    private final JsonMapper jsonMapper;
     private final Clock clock;
     private final Object cacheLock = new Object();
     private final Map<HistoryCacheKey, CachedHistorySnapshot> historyCache =
@@ -105,30 +97,26 @@ public class PacingWorkbenchService {
     public PacingWorkbenchService(
             TgCadenceReadOnlyOperations readOnlyOps,
             TgCadenceMcpProperties cadenceProperties,
-            PolicyCatalogProvider catalogProvider,
-            PolicyLoader policyLoader,
+            CompositePolicyCatalogProvider catalogProvider,
             ContactSettingsService contactSettingsService,
             OfflinePacingSimulator simulator,
             PacingSessionCleaner sessionCleaner,
             PacingSufficiencyEvaluator sufficiencyEvaluator,
             PacingAutoFitService autoFitService,
             RunnerProperties runnerProperties,
-            JsonMapper jsonMapper,
             Clock clock) {
-        this.readOnlyOps = readOnlyOps;
-        this.cadenceProperties = cadenceProperties;
-        this.catalogProvider = catalogProvider;
-        this.policyLoader = policyLoader != null ? policyLoader : new PolicyLoader();
-        this.contactSettingsService = contactSettingsService;
-        this.simulator = simulator != null ? simulator : new OfflinePacingSimulator();
-        this.sessionCleaner = sessionCleaner != null ? sessionCleaner : new PacingSessionCleaner();
-        this.sufficiencyEvaluator = sufficiencyEvaluator != null
-                ? sufficiencyEvaluator
-                : new PacingSufficiencyEvaluator();
-        this.autoFitService = autoFitService != null ? autoFitService : new PacingAutoFitService(this.simulator);
-        this.runnerProperties = runnerProperties != null ? runnerProperties : new RunnerProperties();
-        this.jsonMapper = jsonMapper != null ? jsonMapper : JsonMapper.builder().build();
-        this.clock = clock != null ? clock : Clock.systemUTC();
+        this.readOnlyOps = Objects.requireNonNull(readOnlyOps, "readOnlyOps must not be null");
+        this.cadenceProperties = Objects.requireNonNull(cadenceProperties, "cadenceProperties must not be null");
+        this.catalogProvider = Objects.requireNonNull(catalogProvider, "catalogProvider must not be null");
+        this.contactSettingsService = Objects.requireNonNull(
+                contactSettingsService, "contactSettingsService must not be null");
+        this.simulator = Objects.requireNonNull(simulator, "simulator must not be null");
+        this.sessionCleaner = Objects.requireNonNull(sessionCleaner, "sessionCleaner must not be null");
+        this.sufficiencyEvaluator = Objects.requireNonNull(
+                sufficiencyEvaluator, "sufficiencyEvaluator must not be null");
+        this.autoFitService = Objects.requireNonNull(autoFitService, "autoFitService must not be null");
+        this.runnerProperties = Objects.requireNonNull(runnerProperties, "runnerProperties must not be null");
+        this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
 
     public SimulateResult simulate(SimulateCommand cmd) {
@@ -304,9 +292,6 @@ public class PacingWorkbenchService {
             Integer rawLookbackDays,
             Map<String, JsonNode> candidateOverrides,
             boolean refreshHistory) {
-        if (catalogProvider == null || contactSettingsService == null) {
-            throw new IllegalStateException("Pacing workbench dependencies are not available");
-        }
         if (scopeType == null) {
             throw new IllegalArgumentException("scope_type is required");
         }
@@ -366,13 +351,7 @@ public class PacingWorkbenchService {
     }
 
     private void ensureReadOnlyAvailable() {
-        if (readOnlyOps == null) {
-            throw new IllegalStateException(
-                    "tg-cadence /mcp/ro client is not available");
-        }
-        if (readOnlyOps instanceof TgCadenceReadOnlyClient
-                && cadenceProperties != null
-                && !cadenceProperties.hasRoToken()) {
+        if (readOnlyOps instanceof TgCadenceReadOnlyClient && !cadenceProperties.hasRoToken()) {
             throw new IllegalStateException(
                     "envoy.tg-cadence.ro-token (TG_CADENCE_RO_TOKEN) is not configured");
         }
@@ -531,47 +510,7 @@ public class PacingWorkbenchService {
                 setFields.put(entry.getKey(), entry.getValue());
             }
         }
-        if (catalogProvider instanceof CompositePolicyCatalogProvider composite) {
-            return composite.previewWithCandidateOverrides(scopeType, canonicalKey, setFields, clearFields);
-        }
-
-        // StaticPolicyCatalogProvider fallback (used in standalone unit tests without SQLite).
-        PolicyCatalog current = catalogProvider.current();
-        PolicyYamlSerializer serializer = new PolicyYamlSerializer();
-        ObjectNode tree = policyLoader.parseYamlTree(serializer.toYaml(current));
-        for (String clearPath : clearFields) {
-            FieldSpec spec = PolicyOverrideSchema.validateFieldPath(scopeType, clearPath);
-            removeNestedLeaf(tree, scopeType, canonicalKey, spec.fieldPath());
-        }
-        for (Map.Entry<String, JsonNode> entry : setFields.entrySet()) {
-            FieldSpec spec = PolicyOverrideSchema.validateFieldPath(scopeType, entry.getKey());
-            JsonNode normalized = PolicyOverrideSchema.validateAndNormalizeValue(spec, entry.getValue(), jsonMapper);
-            PolicyOverrideSchema.setNestedLeaf(tree, scopeType, canonicalKey, spec.fieldPath(), normalized);
-        }
-        return policyLoader.loadTree(tree);
-    }
-
-    private static void removeNestedLeaf(
-            ObjectNode root, ScopeType scopeType, String scopeKey, String fieldPath) {
-        JsonNode scopeNode = switch (scopeType) {
-            case DEFAULTS -> root.get(ScopeType.DEFAULTS.yamlRootSection());
-            case PRIMARY_PROFILE, MODIFIER, CHAT -> {
-                JsonNode section = root.get(scopeType.yamlRootSection());
-                yield (section == null || !section.isObject()) ? null : section.get(scopeKey);
-            }
-        };
-        if (!(scopeNode instanceof ObjectNode cursor)) {
-            return;
-        }
-        String[] segments = fieldPath.split("\\.");
-        for (int i = 0; i < segments.length - 1; i++) {
-            JsonNode child = cursor.get(segments[i]);
-            if (!(child instanceof ObjectNode childObj)) {
-                return;
-            }
-            cursor = childObj;
-        }
-        cursor.remove(segments[segments.length - 1]);
+        return catalogProvider.previewWithCandidateOverrides(scopeType, canonicalKey, setFields, clearFields);
     }
 
     private static TraceDataset toTraceDataset(

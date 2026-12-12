@@ -23,10 +23,6 @@ public class AdminLoginRateLimiter {
     private final Duration window;
     private final ConcurrentHashMap<String, Deque<Instant>> failuresByIp = new ConcurrentHashMap<>();
 
-    public AdminLoginRateLimiter(Clock clock) {
-        this(clock, DEFAULT_MAX_FAILED_ATTEMPTS, DEFAULT_WINDOW);
-    }
-
     public AdminLoginRateLimiter(Clock clock, int maxFailedAttempts, Duration window) {
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         if (maxFailedAttempts <= 0) {

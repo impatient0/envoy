@@ -59,45 +59,6 @@ public record EnvoyAdminProperties(
         }
     }
 
-    public EnvoyAdminProperties(
-            String token,
-            boolean uiEnabled,
-            CookieSecureMode cookieSecure,
-            Duration sessionTtl,
-            Duration liveStreamHeartbeatInterval) {
-        this(
-                token,
-                uiEnabled,
-                cookieSecure,
-                sessionTtl,
-                liveStreamHeartbeatInterval,
-                DEFAULT_COMPOSING_HOLD_TTL);
-    }
-
-    public EnvoyAdminProperties(
-            String token,
-            boolean uiEnabled,
-            CookieSecureMode cookieSecure,
-            Duration sessionTtl) {
-        this(
-                token,
-                uiEnabled,
-                cookieSecure,
-                sessionTtl,
-                DEFAULT_LIVE_STREAM_HEARTBEAT_INTERVAL,
-                DEFAULT_COMPOSING_HOLD_TTL);
-    }
-
-    public EnvoyAdminProperties(String token) {
-        this(
-                token,
-                true,
-                CookieSecureMode.AUTO,
-                DEFAULT_SESSION_TTL,
-                DEFAULT_LIVE_STREAM_HEARTBEAT_INTERVAL,
-                DEFAULT_COMPOSING_HOLD_TTL);
-    }
-
     public boolean hasToken() {
         return token != null && !token.isBlank();
     }

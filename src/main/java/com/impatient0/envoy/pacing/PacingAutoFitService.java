@@ -44,10 +44,6 @@ public final class PacingAutoFitService {
 
     private final OfflinePacingSimulator simulator;
 
-    public PacingAutoFitService() {
-        this(new OfflinePacingSimulator());
-    }
-
     public PacingAutoFitService(OfflinePacingSimulator simulator) {
         this.simulator = Objects.requireNonNull(simulator, "simulator must not be null");
     }
