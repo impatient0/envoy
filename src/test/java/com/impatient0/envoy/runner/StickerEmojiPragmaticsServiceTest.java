@@ -33,6 +33,7 @@ import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.VideoMediaProcessor;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.policy.PolicyCatalogProvider.ReloadResult;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
@@ -1052,20 +1053,20 @@ class StickerEmojiPragmaticsServiceTest {
             int maxStickersPerChat,
             int maxEmojisPerChat,
             int maxReactionsPerChat) {
-        PolicyCatalog.Defaults.StyleCurator next = new PolicyCatalog.Defaults.StyleCurator(
-                model,
-                ReasoningEffort.LOW,
-                40,
-                Duration.ofMinutes(30),
-                8,
-                25,
-                Duration.ofDays(14),
-                source.defaults().styleCurator().instructions(),
-                6,
-                pragmaticsEnabled,
-                maxStickersPerChat,
-                maxEmojisPerChat,
-                maxReactionsPerChat);
+        PolicyCatalog.Defaults.StyleCurator next = PolicyFixtures.styleCuratorBuilder(source.defaults().styleCurator())
+                .model(model)
+                .reasoningEffort(ReasoningEffort.LOW)
+                .maxCandidateSnippets(40)
+                .maxPromptGap(Duration.ofMinutes(30))
+                .targetExcerpts(8)
+                .refreshMinNewTurns(25)
+                .refreshInterval(Duration.ofDays(14))
+                .maxExchangeTurns(6)
+                .pragmaticsEnabled(pragmaticsEnabled)
+                .maxStickersPerChat(maxStickersPerChat)
+                .maxEmojisPerChat(maxEmojisPerChat)
+                .maxReactionsPerChat(maxReactionsPerChat)
+                .build();
         return new PolicyCatalog(
                 source.defaults().withStyleCurator(next),
                 source.toolpacks(),

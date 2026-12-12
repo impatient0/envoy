@@ -126,7 +126,7 @@ class EnvoyMetricsAndTelemetryTest {
 
         clock = Clock.fixed(Instant.parse("2026-12-02T14:00:00Z"), ZoneOffset.UTC);
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
         contactSettingsService.updateSettings(7701L, List.of("friend"), null, true, null, true);
@@ -178,8 +178,8 @@ class EnvoyMetricsAndTelemetryTest {
         runnerProps.setTimezone("+03:00");
 
         DialogTurnRunner runner = new DialogTurnRunner(
-                new PolicyResolver(catalog),
-                new ToolpackShaper(catalog),
+                PolicyResolver.forStaticCatalog(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> dialogClient,
                 llmRouter,
@@ -407,7 +407,7 @@ class EnvoyMetricsAndTelemetryTest {
         };
         try (ScheduledWakeService wakeService = new ScheduledWakeService(
                 schedProps,
-                new PolicyResolver(enabledCatalog),
+                PolicyResolver.forStaticCatalog(enabledCatalog),
                 new CacheSessionStore(),
                 wakeRepo,
                 coordinator,

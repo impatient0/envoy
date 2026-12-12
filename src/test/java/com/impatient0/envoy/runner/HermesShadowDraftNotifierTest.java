@@ -55,7 +55,7 @@ class HermesShadowDraftNotifierTest {
         HermesShadowDraftNotifier notifier = new HermesShadowDraftNotifier(client, JSON_MAPPER, fixedClock);
 
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        ResolvedPolicy shadowPolicy = new PolicyResolver(catalog).resolve(88001L, List.of("friend", "shadow"));
+        ResolvedPolicy shadowPolicy = PolicyResolver.forStaticCatalog(catalog).resolve(88001L, List.of("friend", "shadow"));
 
         ShadowDraft draft = new ShadowDraft(
                 "draft-123456789abc",

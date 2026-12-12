@@ -223,7 +223,7 @@ class LastPromptSnapshotStoreTest {
 
     private static ResolvedPolicy sampleFriendPolicy(long chatId) {
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        return new PolicyResolver(catalog).resolve(chatId, List.of("friend"));
+        return PolicyResolver.forStaticCatalog(catalog).resolve(chatId, List.of("friend"));
     }
 
     private static LastPromptSnapshot sampleSnapshot(

@@ -16,6 +16,7 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.ContactMemorySnapshot;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -42,7 +43,7 @@ class HonchoContactMemoryProviderTest {
     void setUp() {
         wireMock.resetAll();
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        policyResolver = new PolicyResolver(catalog);
+        policyResolver = PolicyResolver.forStaticCatalog(catalog);
 
         HonchoProperties props = new HonchoProperties();
         props.setBaseUrl(wireMock.baseUrl());
@@ -79,16 +80,11 @@ class HonchoContactMemoryProviderTest {
     @Test
     void emptyAllowedScopesUsesSessionIdOnlyAndFormatsPeerCardList() {
         PolicyCatalog base = policyResolver.catalogProvider().current();
-        PolicyCatalog emptyScopesCatalog = new PolicyCatalog(
-                base.defaults(),
-                base.toolpacks(),
-                base.primaryProfiles(),
-                base.modifiers(),
-                java.util.Map.of(
-                        202L,
-                        new PolicyCatalog.PolicyPatch(
-                                null, null, List.of(), null, null, null, null, null, null, null, null, null)));
-        ResolvedPolicy shadow = new PolicyResolver(emptyScopesCatalog).resolve(202L, List.of("friend", "shadow"));
+        PolicyCatalog emptyScopesCatalog = PolicyFixtures.withChatOverride(
+                base,
+                202L,
+                PolicyFixtures.policyPatchBuilder().allowedHonchoScopes(List.of()).build());
+        ResolvedPolicy shadow = PolicyResolver.forStaticCatalog(emptyScopesCatalog).resolve(202L, List.of("friend", "shadow"));
         assertThat(shadow.honchoSync()).isTrue();
         assertThat(shadow.allowedHonchoScopes()).isEmpty();
 
