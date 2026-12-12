@@ -90,7 +90,10 @@ public final class PacingSimulatorCli {
                     zoneId,
                     parsed.dwellOverride(),
                     OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC,
-                    parsed.overlapInChatTyping());
+                    parsed.overlapInChatTyping(),
+                    false,
+                    0L,
+                    0L);
 
             SimulationOutcome outcome = parsed.sweep()
                     ? simulator.simulateSweepWithTrace(

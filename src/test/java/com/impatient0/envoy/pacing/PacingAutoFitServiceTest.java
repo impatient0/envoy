@@ -13,6 +13,7 @@ import com.impatient0.envoy.simulator.MessagesDbTraceReader.TraceDataset;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader.TraceMessage;
 import com.impatient0.envoy.simulator.OfflinePacingSimulator;
 import com.impatient0.envoy.simulator.OfflinePacingSimulator.SimulationConfig;
+import com.impatient0.envoy.testsupport.SimulatorFixtures;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -41,7 +42,7 @@ class PacingAutoFitServiceTest {
             messages.add(TraceMessage.metadataOnly(1001L, msgId++, true, "human", peerTs + replyDelay, 18, false));
         }
 
-        TraceDataset raw = new TraceDataset(
+        TraceDataset raw = SimulatorFixtures.traceDataset(
                 List.of(new ContactTrace(1001L, "SlowFriend", List.of("friend"), null, messages)),
                 messages.size());
         CleanedPacingDataset cleaned = cleaner.clean(raw);
@@ -122,7 +123,7 @@ class PacingAutoFitServiceTest {
             messages.add(TraceMessage.metadataOnly(1001L, msgId++, false, "peer", peerTs, 20, true));
             messages.add(TraceMessage.metadataOnly(1001L, msgId++, true, "human", peerTs + 90L, 15, false));
         }
-        TraceDataset raw = new TraceDataset(
+        TraceDataset raw = SimulatorFixtures.traceDataset(
                 List.of(new ContactTrace(1001L, "Friend", List.of("friend"), null, messages)),
                 messages.size());
         CleanedPacingDataset cleaned = cleaner.clean(raw);
@@ -157,7 +158,7 @@ class PacingAutoFitServiceTest {
     void rejectsEmptyHumanReplyPairs() throws Exception {
         PolicyCatalog catalog = new PolicyLoader().load(DEFAULT_POLICIES);
         PacingAutoFitService fitService = new PacingAutoFitService();
-        TraceDataset emptyDataset = new TraceDataset(
+        TraceDataset emptyDataset = SimulatorFixtures.traceDataset(
                 List.of(new ContactTrace(1001L, "PeerOnly", List.of("friend"), null, List.of())),
                 0);
 

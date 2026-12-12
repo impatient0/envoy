@@ -13,6 +13,7 @@ import com.impatient0.envoy.simulator.OfflinePacingSimulator.OnlineInterval;
 import com.impatient0.envoy.simulator.OfflinePacingSimulator.SimulationConfig;
 import com.impatient0.envoy.simulator.OfflinePacingSimulator.SimulationOutcome;
 import com.impatient0.envoy.simulator.SimulationTrace.TurnTrace;
+import com.impatient0.envoy.testsupport.SimulatorFixtures;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -50,8 +51,8 @@ class OfflinePacingSimulatorMetadataTest {
                 List.of("friend"),
                 null,
                 List.of(
-                        new TraceMessage(502L, 1L, false, "peer", "sound good?", t0),
-                        new TraceMessage(502L, 2L, true, "human", "ok", t0 + 12)));
+                        SimulatorFixtures.traceMessage(502L, 1L, false, "peer", "sound good?", t0),
+                        SimulatorFixtures.traceMessage(502L, 2L, true, "human", "ok", t0 + 12)));
 
         // Contact 3: observe_only contact -> skipped when includeNonAutonomous=false, simulated when true.
         ContactTrace observeOnlyContact = new ContactTrace(
@@ -61,9 +62,10 @@ class OfflinePacingSimulatorMetadataTest {
                 PolicyMode.OBSERVE_ONLY,
                 List.of(TraceMessage.metadataOnly(503L, 1L, false, "peer", t0, 15, false)));
 
-        TraceDataset dataset = new TraceDataset(List.of(metadataContact, plaintextContact, observeOnlyContact), 7);
+        TraceDataset dataset = SimulatorFixtures.traceDataset(
+                List.of(metadataContact, plaintextContact, observeOnlyContact), 7);
 
-        SimulationConfig defaultCfg = new SimulationConfig(
+        SimulationConfig defaultCfg = SimulatorFixtures.simulationConfig(
                 3.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC);
         SimulationOutcome withoutNonAuto = simulator.simulateWithTrace(dataset, catalog, defaultCfg, "ro", "yaml");
         assertThat(withoutNonAuto.report().contactsSimulated()).isEqualTo(2);

@@ -43,6 +43,7 @@ import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.runner.ResolvedPragmaticsProfile;
 import com.impatient0.envoy.runner.ResolvedStyleProfile;
 import com.impatient0.envoy.runner.RunnerProperties;
+import com.impatient0.envoy.runner.StickerEmojiPragmaticsService;
 import com.impatient0.envoy.runner.TokenEstimator;
 import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import java.time.Instant;
@@ -231,7 +232,7 @@ public final class HistoricalReplayEvaluator {
                 : curatedFromDb;
 
         // ADR 0014 §2: resolve persisted V9/V10 pragmatics + sticker visual cache identically to DialogTurnRunner.
-        ResolvedPragmaticsProfile resolvedPragmatics = ReplayMessagesDbReader.resolvePragmaticsForBlock2(
+        ResolvedPragmaticsProfile resolvedPragmatics = StickerEmojiPragmaticsService.resolvePragmaticsForBlock2(
                 rawPragmatics, styleCuratorConfig, effectiveStickerVisuals, jsonMapper).orElse(null);
         boolean pragmaticsEnabledInConfig = styleCuratorConfig != null
                 && styleCuratorConfig.pragmaticsEnabled()
@@ -1773,37 +1774,6 @@ public final class HistoricalReplayEvaluator {
             }
             styleProfileSource = styleProfileSource == null ? StyleProfileSource.empty() : styleProfileSource;
             promptVariant = promptVariant == null ? PromptFormatVariant.BASELINE : promptVariant;
-        }
-
-        public EvalConfig(
-                ZoneId timezone,
-                int windows,
-                int turnsPerWindow,
-                int sessionGapMin,
-                long seed,
-                String modelOverride,
-                ReasoningEffort reasoningEffortOverride,
-                boolean dryRunPrompts,
-                StyleProfileSource styleProfileSource,
-                String dbPathLabel,
-                String envoyDbPathLabel,
-                String styleProfilePathLabel,
-                String policiesPathLabel) {
-            this(
-                    timezone,
-                    windows,
-                    turnsPerWindow,
-                    sessionGapMin,
-                    seed,
-                    modelOverride,
-                    reasoningEffortOverride,
-                    dryRunPrompts,
-                    styleProfileSource,
-                    dbPathLabel,
-                    envoyDbPathLabel,
-                    styleProfilePathLabel,
-                    policiesPathLabel,
-                    PromptFormatVariant.BASELINE);
         }
 
         public EvalConfig withPromptVariant(PromptFormatVariant variant) {

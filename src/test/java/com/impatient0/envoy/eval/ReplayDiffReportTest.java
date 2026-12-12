@@ -8,6 +8,7 @@ import com.impatient0.envoy.eval.ReplayReport.PeerMessageSummary;
 import com.impatient0.envoy.eval.ReplayReport.TokenSummary;
 import com.impatient0.envoy.eval.ReplayReport.TurnResult;
 import com.impatient0.envoy.eval.ReplayReport.WindowSummary;
+import com.impatient0.envoy.testsupport.EvalFixtures;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -123,7 +124,7 @@ class ReplayDiffReportTest {
         List<BubbleSummary> structured = envoyBubbles.stream()
                 .map(t -> new BubbleSummary(t, envoyReplyTo))
                 .toList();
-        return new TurnResult(
+        return EvalFixtures.turnResult(
                 101L,
                 0,
                 turnIdx,

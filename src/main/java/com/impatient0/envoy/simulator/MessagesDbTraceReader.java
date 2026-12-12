@@ -66,7 +66,7 @@ public final class MessagesDbTraceReader {
         config.setReadOnly(true);
         String jdbcUrl = "jdbc:sqlite:" + dbPath.toAbsolutePath();
 
-        Map<Long, ContactBuilder> contactsById = new LinkedHashMap<>();
+        Map<Long, ContactBuilder<TraceMessage>> contactsById = new LinkedHashMap<>();
         int totalMessages = 0;
 
         try (Connection conn = DriverManager.getConnection(jdbcUrl, config.toProperties())) {
@@ -104,7 +104,7 @@ public final class MessagesDbTraceReader {
                     String displayName = rs.getString("display_name");
                     contactsById.put(
                             chatId,
-                            new ContactBuilder(
+                            new ContactBuilder<>(
                                     chatId,
                                     displayName == null ? String.valueOf(chatId) : displayName,
                                     tags,
@@ -132,7 +132,7 @@ public final class MessagesDbTraceReader {
                         ResultSet rs = stmt.executeQuery()) {
                     while (rs.next()) {
                         long chatId = rs.getLong("chat_id");
-                        ContactBuilder builder = contactsById.get(chatId);
+                        ContactBuilder<TraceMessage> builder = contactsById.get(chatId);
                         if (builder == null) {
                             continue;
                         }
@@ -142,8 +142,8 @@ public final class MessagesDbTraceReader {
                         String text = rs.getString("text");
                         String mediaType = hasMediaType ? rs.getString("media_type") : null;
                         long timestampSec = rs.getLong("timestamp");
-                        builder.messages.add(
-                                new TraceMessage(chatId, msgId, isOutgoing, origin, text, mediaType, timestampSec));
+                        builder.addMessage(TraceMessage.fromText(
+                                chatId, msgId, isOutgoing, origin, text, mediaType, timestampSec));
                         totalMessages++;
                     }
                 }
@@ -151,7 +151,7 @@ public final class MessagesDbTraceReader {
         }
 
         List<ContactTrace> contacts = contactsById.values().stream()
-                .map(ContactBuilder::build)
+                .map(b -> new ContactTrace(b.chatId(), b.displayName(), b.tags(), b.modeOverride(), b.messages()))
                 .toList();
         return new TraceDataset(contacts, totalMessages, envoyOverlay.policyOverrides());
     }
@@ -164,31 +164,12 @@ public final class MessagesDbTraceReader {
         SQLiteConfig config = new SQLiteConfig();
         config.setReadOnly(true);
         String jdbcUrl = "jdbc:sqlite:" + envoyDbPath.toAbsolutePath();
-        Map<Long, EnvoyChatSettings> settings = new LinkedHashMap<>();
+        Map<Long, EnvoyChatSettings> settings = Map.of();
         List<PolicyOverride> policyOverrides = List.of();
         try (Connection conn = DriverManager.getConnection(jdbcUrl, config.toProperties())) {
             Set<String> tables = readTableNames(conn);
             if (tables.contains("chat_settings")) {
-                Set<String> chatCols = readTableColumns(conn, "chat_settings");
-                boolean hasLegacyModeOverride = chatCols.contains("mode_override");
-                String sql = hasLegacyModeOverride
-                        ? "SELECT chat_id, tags_json, mode_override FROM chat_settings ORDER BY chat_id ASC"
-                        : "SELECT chat_id, tags_json FROM chat_settings ORDER BY chat_id ASC";
-                try (PreparedStatement stmt = conn.prepareStatement(sql);
-                        ResultSet rs = stmt.executeQuery()) {
-                    while (rs.next()) {
-                        long chatId = rs.getLong("chat_id");
-                        List<String> tags = parseTags(rs.getString("tags_json"));
-                        PolicyMode legacyModeOverride = null;
-                        if (hasLegacyModeOverride) {
-                            String rawModeOverride = rs.getString("mode_override");
-                            if (rawModeOverride != null && !rawModeOverride.isBlank()) {
-                                legacyModeOverride = PolicyMode.fromYaml(rawModeOverride);
-                            }
-                        }
-                        settings.put(chatId, new EnvoyChatSettings(tags, legacyModeOverride));
-                    }
-                }
+                settings = readChatSettings(conn, jsonMapper);
             }
             if (tables.contains("policy_overrides")) {
                 policyOverrides = readPolicyOverrides(conn);
@@ -278,7 +259,34 @@ public final class MessagesDbTraceReader {
         return tables;
     }
 
-    private static Instant parseInstantOrNull(String raw) {
+    public static Map<Long, EnvoyChatSettings> readChatSettings(Connection conn, JsonMapper jsonMapper)
+            throws SQLException {
+        Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
+        Map<Long, EnvoyChatSettings> settings = new LinkedHashMap<>();
+        Set<String> chatCols = readTableColumns(conn, "chat_settings");
+        boolean hasLegacyModeOverride = chatCols.contains("mode_override");
+        String sql = hasLegacyModeOverride
+                ? "SELECT chat_id, tags_json, mode_override FROM chat_settings ORDER BY chat_id ASC"
+                : "SELECT chat_id, tags_json FROM chat_settings ORDER BY chat_id ASC";
+        try (PreparedStatement stmt = conn.prepareStatement(sql);
+                ResultSet rs = stmt.executeQuery()) {
+            while (rs.next()) {
+                long chatId = rs.getLong("chat_id");
+                List<String> tags = parseTags(rs.getString("tags_json"), jsonMapper);
+                PolicyMode legacyModeOverride = null;
+                if (hasLegacyModeOverride) {
+                    String rawModeOverride = rs.getString("mode_override");
+                    if (rawModeOverride != null && !rawModeOverride.isBlank()) {
+                        legacyModeOverride = PolicyMode.fromYaml(rawModeOverride);
+                    }
+                }
+                settings.put(chatId, new EnvoyChatSettings(tags, legacyModeOverride));
+            }
+        }
+        return Map.copyOf(settings);
+    }
+
+    public static Instant parseInstantOrNull(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
         }
@@ -289,7 +297,8 @@ public final class MessagesDbTraceReader {
         }
     }
 
-    private List<String> parseTags(String tagsJson) {
+    public static List<String> parseTags(String tagsJson, JsonMapper jsonMapper) {
+        Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         if (tagsJson == null || tagsJson.isBlank()) {
             return List.of();
         }
@@ -313,7 +322,7 @@ public final class MessagesDbTraceReader {
         }
     }
 
-    private static String normalizeOrigin(String origin) {
+    public static String normalizeOrigin(String origin) {
         if (origin == null || origin.isBlank()) {
             return "unknown";
         }
@@ -346,29 +355,7 @@ public final class MessagesDbTraceReader {
             charLen = Math.max(0, charLen);
         }
 
-        public TraceMessage(
-                long chatId,
-                long msgId,
-                boolean isOutgoing,
-                String origin,
-                String text,
-                long timestampSec,
-                int charLen,
-                boolean endsWithQuestion) {
-            this(chatId, msgId, isOutgoing, origin, text, timestampSec, charLen, endsWithQuestion, null);
-        }
-
-        public TraceMessage(
-                long chatId,
-                long msgId,
-                boolean isOutgoing,
-                String origin,
-                String text,
-                long timestampSec) {
-            this(chatId, msgId, isOutgoing, origin, text, null, timestampSec);
-        }
-
-        public TraceMessage(
+        public static TraceMessage fromText(
                 long chatId,
                 long msgId,
                 boolean isOutgoing,
@@ -376,7 +363,7 @@ public final class MessagesDbTraceReader {
                 String text,
                 String mediaType,
                 long timestampSec) {
-            this(
+            return new TraceMessage(
                     chatId,
                     msgId,
                     isOutgoing,
@@ -432,17 +419,13 @@ public final class MessagesDbTraceReader {
             int totalMessages,
             List<PolicyOverride> policyOverrides) {
 
-        public TraceDataset(List<ContactTrace> contacts, int totalMessages) {
-            this(contacts, totalMessages, List.of());
-        }
-
         public TraceDataset {
             contacts = contacts == null ? List.of() : List.copyOf(contacts);
             policyOverrides = policyOverrides == null ? List.of() : List.copyOf(policyOverrides);
         }
     }
 
-    private record EnvoyChatSettings(List<String> tags, PolicyMode legacyModeOverride) {}
+    public record EnvoyChatSettings(List<String> tags, PolicyMode legacyModeOverride) {}
 
     private record EnvoyStateOverlay(
             Map<Long, EnvoyChatSettings> chatSettings,
@@ -453,22 +436,42 @@ public final class MessagesDbTraceReader {
         }
     }
 
-    private static final class ContactBuilder {
-        final long chatId;
-        final String displayName;
-        final List<String> tags;
-        final PolicyMode modeOverride;
-        final List<TraceMessage> messages = new ArrayList<>();
+    public static final class ContactBuilder<M> {
+        private final long chatId;
+        private final String displayName;
+        private final List<String> tags;
+        private final PolicyMode modeOverride;
+        private final List<M> messages = new ArrayList<>();
 
-        ContactBuilder(long chatId, String displayName, List<String> tags, PolicyMode modeOverride) {
+        public ContactBuilder(long chatId, String displayName, List<String> tags, PolicyMode modeOverride) {
             this.chatId = chatId;
             this.displayName = displayName;
             this.tags = tags;
             this.modeOverride = modeOverride;
         }
 
-        ContactTrace build() {
-            return new ContactTrace(chatId, displayName, tags, modeOverride, messages);
+        public long chatId() {
+            return chatId;
+        }
+
+        public String displayName() {
+            return displayName;
+        }
+
+        public List<String> tags() {
+            return tags;
+        }
+
+        public PolicyMode modeOverride() {
+            return modeOverride;
+        }
+
+        public List<M> messages() {
+            return messages;
+        }
+
+        public void addMessage(M message) {
+            messages.add(message);
         }
     }
 }

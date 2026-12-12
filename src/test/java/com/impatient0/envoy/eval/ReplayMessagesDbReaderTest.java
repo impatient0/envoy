@@ -11,6 +11,7 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.ReasoningEffort;
 import com.impatient0.envoy.runner.ResolvedPragmaticsProfile;
+import com.impatient0.envoy.runner.StickerEmojiPragmaticsService;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader.Filter;
 import com.impatient0.envoy.state.MediaArtifact;
 import java.nio.file.Path;
@@ -309,7 +310,12 @@ class ReplayMessagesDbReaderTest {
                 1,
                 1);
 
-        ResolvedPragmaticsProfile alice = reader.resolvePragmaticsForBlock2(101L, dataset, cappedConfig).orElseThrow();
+        ResolvedPragmaticsProfile alice = StickerEmojiPragmaticsService.resolvePragmaticsForBlock2(
+                        dataset.curatedPragmaticsProfiles().get(101L),
+                        cappedConfig,
+                        dataset.stickerVisualSummaries(),
+                        JSON_MAPPER)
+                .orElseThrow();
         // Disabled sticker must be filtered BEFORE max_stickers_per_chat=2 cap
         assertThat(alice.stickers()).extracting(ResolvedPragmaticsProfile.ResolvedSticker::stickerId)
                 .containsExactly("stk_1", "stk_2");
@@ -321,13 +327,23 @@ class ReplayMessagesDbReaderTest {
         assertThat(alice.reactionsCurated()).isTrue();
 
         // Empty V10 reactions_json='[]' still resolves with reactionsCurated=true so Top reactions: retires
-        ResolvedPragmaticsProfile bob = reader.resolvePragmaticsForBlock2(102L, dataset, cappedConfig).orElseThrow();
+        ResolvedPragmaticsProfile bob = StickerEmojiPragmaticsService.resolvePragmaticsForBlock2(
+                        dataset.curatedPragmaticsProfiles().get(102L),
+                        cappedConfig,
+                        dataset.stickerVisualSummaries(),
+                        JSON_MAPPER)
+                .orElseThrow();
         assertThat(bob.isEmpty()).isTrue();
         assertThat(bob.reactionsCurated()).isTrue();
 
         PolicyCatalog.Defaults.StyleCurator disabledConfig = new PolicyCatalog.Defaults.StyleCurator(
                 "", ReasoningEffort.LOW, 40, Duration.ofMinutes(30), 8, 25, Duration.ofDays(14), "", 6, false, 12, 8, 8);
-        assertThat(reader.resolvePragmaticsForBlock2(101L, dataset, disabledConfig)).isEmpty();
+        assertThat(StickerEmojiPragmaticsService.resolvePragmaticsForBlock2(
+                        dataset.curatedPragmaticsProfiles().get(101L),
+                        disabledConfig,
+                        dataset.stickerVisualSummaries(),
+                        JSON_MAPPER))
+                .isEmpty();
     }
 
     @Test
@@ -371,8 +387,11 @@ class ReplayMessagesDbReaderTest {
         ReplayMessagesDbReader reader = new ReplayMessagesDbReader(JSON_MAPPER);
         ReplayDataset dataset = reader.load(dbPath, envoyDbPath, Filter.none());
         PolicyCatalog defaults = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        Optional<ResolvedPragmaticsProfile> resolved =
-                reader.resolvePragmaticsForBlock2(101L, dataset, defaults.defaults().styleCurator());
+        Optional<ResolvedPragmaticsProfile> resolved = StickerEmojiPragmaticsService.resolvePragmaticsForBlock2(
+                dataset.curatedPragmaticsProfiles().get(101L),
+                defaults.defaults().styleCurator(),
+                dataset.stickerVisualSummaries(),
+                JSON_MAPPER);
 
         assertThat(resolved).isPresent();
         assertThat(resolved.get().stickers()).hasSize(1);

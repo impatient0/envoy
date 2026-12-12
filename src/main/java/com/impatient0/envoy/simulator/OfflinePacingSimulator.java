@@ -1066,54 +1066,6 @@ public final class OfflinePacingSimulator {
             long excludedSpanMs,
             long sessionGapSec) {
 
-        public SimulationConfig(
-                double llmLatencySec,
-                long seed,
-                ZoneId timezone,
-                TurnPacingClassifier.Level dwellOverride,
-                long humanBaselineSessionCapSec) {
-            this(llmLatencySec, seed, timezone, dwellOverride, humanBaselineSessionCapSec, true, false, 0L, 0L);
-        }
-
-        public SimulationConfig(
-                double llmLatencySec,
-                long seed,
-                ZoneId timezone,
-                TurnPacingClassifier.Level dwellOverride,
-                long humanBaselineSessionCapSec,
-                boolean overlapInChatTyping) {
-            this(
-                    llmLatencySec,
-                    seed,
-                    timezone,
-                    dwellOverride,
-                    humanBaselineSessionCapSec,
-                    overlapInChatTyping,
-                    false,
-                    0L,
-                    0L);
-        }
-
-        public SimulationConfig(
-                double llmLatencySec,
-                long seed,
-                ZoneId timezone,
-                TurnPacingClassifier.Level dwellOverride,
-                long humanBaselineSessionCapSec,
-                boolean overlapInChatTyping,
-                boolean includeNonAutonomous) {
-            this(
-                    llmLatencySec,
-                    seed,
-                    timezone,
-                    dwellOverride,
-                    humanBaselineSessionCapSec,
-                    overlapInChatTyping,
-                    includeNonAutonomous,
-                    0L,
-                    0L);
-        }
-
         public SimulationConfig {
             if (!Double.isFinite(llmLatencySec) || llmLatencySec < 0.0) {
                 throw new IllegalArgumentException("llmLatencySec must be finite and >= 0");

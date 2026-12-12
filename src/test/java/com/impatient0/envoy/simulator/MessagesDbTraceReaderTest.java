@@ -174,9 +174,8 @@ class MessagesDbTraceReaderTest {
                 .extracting(TraceMessage::mediaType)
                 .containsExactly(null, "photo", "VIDEO", "document", "sticker");
 
-        // Backward-compatible constructors and metadataOnly factory default mediaType to null.
-        assertThat(new TraceMessage(1L, 1L, false, "peer", "hi", 100L).mediaType()).isNull();
-        assertThat(new TraceMessage(1L, 1L, false, "peer", "hi", 100L, 2, false).mediaType()).isNull();
+        // fromText and metadataOnly factories default mediaType to null when omitted.
+        assertThat(TraceMessage.fromText(1L, 1L, false, "peer", "hi", null, 100L).mediaType()).isNull();
         assertThat(TraceMessage.metadataOnly(1L, 1L, false, "peer", 100L, 2, false).mediaType()).isNull();
 
         // Minimal legacy fixture without media_type column loads cleanly with null mediaType.
