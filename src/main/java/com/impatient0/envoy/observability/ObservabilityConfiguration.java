@@ -16,6 +16,8 @@ public class ObservabilityConfiguration {
     @Bean
     @ConditionalOnMissingBean(EnvoyMetrics.class)
     public EnvoyMetrics envoyMetrics(ObjectProvider<MeterRegistry> meterRegistryProvider) {
+        // MeterRegistry is conditionally registered by Spring Boot Actuator metrics auto-configuration
+        // (absent in non-Actuator test slices or when Actuator metrics auto-configuration is excluded/disabled).
         MeterRegistry registry = meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new);
         return new EnvoyMetrics(registry);
     }
