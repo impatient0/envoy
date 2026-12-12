@@ -4,8 +4,6 @@ import com.impatient0.envoy.mission.LiveContactService;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.Objects;
 import java.util.Set;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -35,20 +33,10 @@ public class AdminLiveMonitorController {
     private final LiveContactService liveContactService;
     private final LiveMonitorSseHub sseHub;
 
-    public AdminLiveMonitorController(LiveContactService liveContactService) {
-        this(liveContactService, (LiveMonitorSseHub) null);
-    }
-
-    @Autowired
-    public AdminLiveMonitorController(
-            LiveContactService liveContactService, ObjectProvider<LiveMonitorSseHub> sseHubProvider) {
-        this(liveContactService, sseHubProvider == null ? null : sseHubProvider.getIfAvailable());
-    }
-
     public AdminLiveMonitorController(LiveContactService liveContactService, LiveMonitorSseHub sseHub) {
         this.liveContactService = Objects.requireNonNull(
                 liveContactService, "liveContactService must not be null");
-        this.sseHub = sseHub;
+        this.sseHub = Objects.requireNonNull(sseHub, "sseHub must not be null");
     }
 
     /**
@@ -77,9 +65,6 @@ public class AdminLiveMonitorController {
             @PathVariable("chatId") long chatId, HttpServletResponse response) {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
-        }
-        if (sseHub == null) {
-            throw new IllegalStateException("Live Monitor SSE hub is not configured");
         }
         // ADR 0010 §3: Disable reverse-proxy buffering and caching on live SSE streams.
         response.setHeader("X-Accel-Buffering", "no");

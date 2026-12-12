@@ -19,7 +19,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
@@ -40,8 +39,7 @@ public class LiveMonitorSseHub implements LiveMonitorEventBus.Listener, AutoClos
 
     private static final Logger log = LoggerFactory.getLogger(LiveMonitorSseHub.class);
 
-    private final ObjectProvider<LiveContactService> liveContactServiceProvider;
-    private final LiveContactService directLiveContactService;
+    private final LiveContactService liveContactService;
     private final LiveMonitorEventBus eventBus;
     private final JsonMapper jsonMapper;
     private final Clock clock;
@@ -54,58 +52,24 @@ public class LiveMonitorSseHub implements LiveMonitorEventBus.Listener, AutoClos
     private final ScheduledExecutorService scheduler;
 
     public LiveMonitorSseHub(
-            ObjectProvider<LiveContactService> liveContactServiceProvider,
+            LiveContactService liveContactService,
             LiveMonitorEventBus eventBus,
             EnvoyAdminProperties properties,
             JsonMapper jsonMapper,
             Clock clock) {
-        this(
-                liveContactServiceProvider,
-                null,
-                eventBus,
-                properties != null
-                        ? properties.liveStreamHeartbeatInterval()
-                        : EnvoyAdminProperties.DEFAULT_LIVE_STREAM_HEARTBEAT_INTERVAL,
-                DEFAULT_COALESCE_WINDOW,
-                jsonMapper,
-                clock);
-    }
-
-    public LiveMonitorSseHub(
-            LiveContactService liveContactService,
-            Duration heartbeatInterval,
-            Duration coalesceWindow,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                null,
-                Objects.requireNonNull(liveContactService, "liveContactService must not be null"),
-                null,
-                heartbeatInterval,
-                coalesceWindow,
-                jsonMapper,
-                clock);
-    }
-
-    private LiveMonitorSseHub(
-            ObjectProvider<LiveContactService> liveContactServiceProvider,
-            LiveContactService directLiveContactService,
-            LiveMonitorEventBus eventBus,
-            Duration heartbeatInterval,
-            Duration coalesceWindow,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this.liveContactServiceProvider = liveContactServiceProvider;
-        this.directLiveContactService = directLiveContactService;
-        this.eventBus = eventBus;
-        this.heartbeatInterval = (heartbeatInterval == null || heartbeatInterval.isZero() || heartbeatInterval.isNegative())
+        this.liveContactService = Objects.requireNonNull(
+                liveContactService, "liveContactService must not be null");
+        this.eventBus = Objects.requireNonNull(eventBus, "eventBus must not be null");
+        Objects.requireNonNull(properties, "properties must not be null");
+        Duration configuredHeartbeat = properties.liveStreamHeartbeatInterval();
+        this.heartbeatInterval = (configuredHeartbeat == null
+                        || configuredHeartbeat.isZero()
+                        || configuredHeartbeat.isNegative())
                 ? EnvoyAdminProperties.DEFAULT_LIVE_STREAM_HEARTBEAT_INTERVAL
-                : heartbeatInterval;
-        this.coalesceWindow = (coalesceWindow == null || coalesceWindow.isNegative())
-                ? DEFAULT_COALESCE_WINDOW
-                : coalesceWindow;
-        this.jsonMapper = jsonMapper == null ? JsonMapper.builder().build() : jsonMapper;
-        this.clock = clock == null ? Clock.systemUTC() : clock;
+                : configuredHeartbeat;
+        this.coalesceWindow = DEFAULT_COALESCE_WINDOW;
+        this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
+        this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread t = new Thread(runnable, "envoy-live-sse-hub");
             t.setDaemon(true);
@@ -114,9 +78,7 @@ public class LiveMonitorSseHub implements LiveMonitorEventBus.Listener, AutoClos
         long heartbeatMs = Math.max(10L, this.heartbeatInterval.toMillis());
         this.scheduler.scheduleAtFixedRate(
                 this::sendHeartbeatsSafely, heartbeatMs, heartbeatMs, TimeUnit.MILLISECONDS);
-        if (this.eventBus != null) {
-            this.eventBus.addListener(this);
-        }
+        this.eventBus.addListener(this);
     }
 
     /**
@@ -127,8 +89,7 @@ public class LiveMonitorSseHub implements LiveMonitorEventBus.Listener, AutoClos
         if (chatId <= 0) {
             throw new IllegalArgumentException("chat_id must be a positive integer");
         }
-        LiveContactService service = resolveLiveContactService();
-        LiveContactService.ContactLiveSnapshot initial = service.getContactLive(chatId);
+        LiveContactService.ContactLiveSnapshot initial = liveContactService.getContactLive(chatId);
 
         SseEmitter emitter = new SseEmitter(0L);
         if (closed.get()) {
@@ -196,9 +157,7 @@ public class LiveMonitorSseHub implements LiveMonitorEventBus.Listener, AutoClos
     @Override
     public void close() {
         if (closed.compareAndSet(false, true)) {
-            if (eventBus != null) {
-                eventBus.removeListener(this);
-            }
+            eventBus.removeListener(this);
             completeAll();
             scheduler.shutdownNow();
         }
@@ -256,10 +215,10 @@ public class LiveMonitorSseHub implements LiveMonitorEventBus.Listener, AutoClos
         }
         if (emitSnapshot && hasSubscribers(chatId)) {
             try {
-                LiveContactService service = resolveLiveContactService();
-                LiveContactService.ContactLiveSnapshot snapshot = service.getContactLiveSnapshotCached(chatId);
+                LiveContactService.ContactLiveSnapshot snapshot =
+                        liveContactService.getContactLiveSnapshotCached(chatId);
                 if (snapshot == null) {
-                    snapshot = service.getContactLive(chatId);
+                    snapshot = liveContactService.getContactLive(chatId);
                 }
                 if (snapshot != null) {
                     broadcastJsonEvent(chatId, EVENT_LIVE_SNAPSHOT, snapshot);
@@ -340,19 +299,6 @@ public class LiveMonitorSseHub implements LiveMonitorEventBus.Listener, AutoClos
                 subscribers.remove(chatId, list);
             }
         }
-    }
-
-    private LiveContactService resolveLiveContactService() {
-        if (directLiveContactService != null) {
-            return directLiveContactService;
-        }
-        LiveContactService service = liveContactServiceProvider != null
-                ? liveContactServiceProvider.getIfAvailable()
-                : null;
-        if (service == null) {
-            throw new IllegalStateException("LiveContactService is not available");
-        }
-        return service;
     }
 
     private static final class CoalesceState {

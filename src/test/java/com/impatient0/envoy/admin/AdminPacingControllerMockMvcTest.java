@@ -164,6 +164,11 @@ class AdminPacingControllerMockMvcTest {
             }
 
             @Bean
+            com.impatient0.envoy.mission.LiveContactService liveContactService() {
+                return mock(com.impatient0.envoy.mission.LiveContactService.class);
+            }
+
+            @Bean
             RunnerProperties runnerProperties() {
                 return new RunnerProperties();
             }
@@ -421,6 +426,11 @@ class AdminPacingControllerMockMvcTest {
         static class UnconfiguredRoBeans {
 
             @Bean
+            Clock clock() {
+                return Clock.systemUTC();
+            }
+
+            @Bean
             TgCadenceMcpProperties tgCadenceMcpProperties() {
                 return new TgCadenceMcpProperties("http://127.0.0.1:8765", "ctrl", "", null, null);
             }
@@ -438,6 +448,11 @@ class AdminPacingControllerMockMvcTest {
             @Bean
             ContactSettingsService contactSettingsService() {
                 return mock(ContactSettingsService.class);
+            }
+
+            @Bean
+            com.impatient0.envoy.mission.LiveContactService liveContactService() {
+                return mock(com.impatient0.envoy.mission.LiveContactService.class);
             }
         }
 

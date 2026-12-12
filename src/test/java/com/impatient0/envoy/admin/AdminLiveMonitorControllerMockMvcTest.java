@@ -29,6 +29,7 @@ import com.impatient0.envoy.mission.LiveContactService;
 import com.impatient0.envoy.runner.ChatActivityTracker;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
+import com.impatient0.envoy.testsupport.LiveContactFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
 import jakarta.servlet.http.Cookie;
 import java.time.Clock;
@@ -196,37 +197,26 @@ class AdminLiveMonitorControllerMockMvcTest {
 
     @Test
     void servesGlobalSummaryAndPerContactLiveSnapshotIncludingDegradedConnector() throws Exception {
-        LiveContactService.PendingWakeSummary wake = new LiveContactService.PendingWakeSummary(
+        LiveContactService.PendingWakeSummary wake = LiveContactFixtures.pendingWakeSummary(
                 7L, 201L, "incoming_burst", "normal", NOW.plusSeconds(300), NOW.plusSeconds(30), true, NOW);
         LiveContactService.PendingDraftSummary draft = new LiveContactService.PendingDraftSummary(
                 "draft-1", 201L, List.of("hey", "running late"), "check", 99L, NOW);
-        LiveContactService.ActiveChatSummary activeChat = new LiveContactService.ActiveChatSummary(
-                201L,
-                List.of("friend"),
-                "friend",
-                "shadow_draft",
-                false,
-                null,
-                "active_turn",
-                true,
-                1,
-                new ChatActivityTracker.ActiveTurnPhase(
-                        ChatActivityTracker.TurnPhaseKind.CALLING_LLM, 2, null, NOW),
-                new IncomingBurstSettler.PendingBurstSnapshot(
-                        201L, 2, NOW.minusSeconds(10), NOW, NOW.plusSeconds(5), null, false),
-                wake.wakeAt(),
-                true,
-                1,
-                1,
-                1,
-                true,
-                0.78,
-                null,
-                null,
-                null,
-                null,
-                "Preempted by newer peer message",
-                NOW.minusSeconds(5));
+        LiveContactService.ActiveChatSummary activeChat = LiveContactFixtures.activeChatSummary(201L)
+                .tags(List.of("friend"))
+                .policyProfile("friend")
+                .policyMode("shadow_draft")
+                .state("active_turn")
+                .activeTurn(true, 1)
+                .activePhase(new ChatActivityTracker.ActiveTurnPhase(
+                        ChatActivityTracker.TurnPhaseKind.CALLING_LLM, 2, null, NOW))
+                .pendingBurst(new IncomingBurstSettler.PendingBurstSnapshot(
+                        201L, 2, NOW.minusSeconds(10), NOW, NOW.plusSeconds(5), null, false))
+                .nextWake(wake.wakeAt(), true, 1)
+                .counts(1, 1)
+                .warmSession(true)
+                .focus(0.78)
+                .lastInterruption("Preempted by newer peer message", NOW.minusSeconds(5))
+                .build();
 
         when(liveContactService.getGlobalLiveSummary()).thenReturn(
                 new LiveContactService.GlobalLiveSummary(NOW, List.of(activeChat), List.of(wake), List.of(draft)));
@@ -246,23 +236,17 @@ class AdminLiveMonitorControllerMockMvcTest {
         LiveContactService.ContactLiveSnapshot healthyLive = sampleLiveSnapshot(
                 201L,
                 "in_chat_hold",
-                new LiveContactService.ConnectorLiveState(
-                        true,
-                        null,
-                        "Alice",
-                        "alice_tg",
-                        "online",
-                        1796558300L,
-                        false,
-                        1,
-                        true,
-                        1796558350L,
-                        false,
-                        1796550000L,
-                        new OutboundJobRecord(
-                                "job-9", 201L, "send_message", List.of(new OutboundBubble("hi")), Map.of(),
-                                50L, true, 0.7, "sending", List.of(), null, 1796558340L, 1796558350L),
-                        new AbortedDraftSummary("job-8", "aborted", List.of("wait"), List.of("nvm"))));
+                LiveContactFixtures.connectorLiveState(true)
+                        .identity("Alice", "alice_tg")
+                        .presence("online", 1796558300L, false, 1)
+                        .daemon(true, 1796558350L, false, null, null)
+                        .human(false, 1796550000L, null)
+                        .outbound(
+                                new OutboundJobRecord(
+                                        "job-9", 201L, "send_message", List.of(new OutboundBubble("hi")), Map.of(),
+                                        50L, true, 0.7, "sending", List.of(), null, 1796558340L, 1796558350L),
+                                new AbortedDraftSummary("job-8", "aborted", List.of("wait"), List.of("nvm")))
+                        .build());
         when(liveContactService.getContactLive(201L)).thenReturn(healthyLive);
 
         mockMvc.perform(get("/admin/api/contacts/201/live")
@@ -283,9 +267,9 @@ class AdminLiveMonitorControllerMockMvcTest {
         LiveContactService.ContactLiveSnapshot degradedLive = sampleLiveSnapshot(
                 201L,
                 "waiting_wake",
-                new LiveContactService.ConnectorLiveState(
-                        false, "tg-cadence offline", null, null, null, null,
-                        false, 0, false, null, false, null, null, null));
+                LiveContactFixtures.connectorLiveState(false)
+                        .error("tg-cadence offline")
+                        .build());
         when(liveContactService.getContactLive(201L)).thenReturn(degradedLive);
 
         mockMvc.perform(get("/admin/api/contacts/201/live")
@@ -305,7 +289,7 @@ class AdminLiveMonitorControllerMockMvcTest {
 
     @Test
     void proxiesStealthMessagesWithCursorsMediaEnrichmentValidationAndUpstreamErrors() throws Exception {
-        LiveContactService.ContactMessagesPage page = new LiveContactService.ContactMessagesPage(
+        LiveContactService.ContactMessagesPage page = LiveContactFixtures.contactMessagesPage(
                 301L,
                 "Bob",
                 "bob_tg",
@@ -602,17 +586,21 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("chat_id must be a positive integer"));
 
-        LiveContactService.ConnectorLiveState initialConnector = new LiveContactService.ConnectorLiveState(
-                true, null, "Alice", "alice_tg", "online", 1796558300L, false, 0,
-                true, 1796558350L, false, 1796550000L, null, null,
-                false, "viewport_hold", 30.0);
+        LiveContactService.ConnectorLiveState initialConnector = LiveContactFixtures.connectorLiveState(true)
+                .identity("Alice", "alice_tg")
+                .presence("online", 1796558300L, false, 0)
+                .daemon(true, 1796558350L, false, "viewport_hold", 30.0)
+                .human(false, 1796550000L, null)
+                .build();
         LiveContactService.ContactLiveSnapshot initial =
                 sampleLiveSnapshot(201L, "in_chat_hold", initialConnector);
 
-        LiveContactService.ConnectorLiveState updatedConnector = new LiveContactService.ConnectorLiveState(
-                true, null, "Alice", "alice_tg", "online", 1796558300L, true, 1,
-                true, 1796558355L, false, 1796550000L, null, null,
-                true, "typing", null);
+        LiveContactService.ConnectorLiveState updatedConnector = LiveContactFixtures.connectorLiveState(true)
+                .identity("Alice", "alice_tg")
+                .presence("online", 1796558300L, true, 1)
+                .daemon(true, 1796558355L, true, "typing", null)
+                .human(false, 1796550000L, null)
+                .build();
         LiveContactService.ContactLiveSnapshot updated =
                 sampleLiveSnapshot(201L, "active_turn", updatedConnector);
 
@@ -752,45 +740,26 @@ class AdminLiveMonitorControllerMockMvcTest {
 
     private static LiveContactService.ContactLiveSnapshot sampleLiveSnapshot(
             long chatId, String state, LiveContactService.ConnectorLiveState connector) {
-        return new LiveContactService.ContactLiveSnapshot(
-                chatId,
-                NOW,
-                true,
-                List.of("friend"),
-                "friend",
-                "autonomous",
-                null,
-                null,
-                false,
-                null,
-                null,
-                0.55,
-                state,
-                false,
-                0,
-                null,
-                new FocusPacingEngine.FocusSnapshot(0.65, 2.0, 15.0, 18.0),
-                null,
-                List.of(),
-                new LiveContactService.WarmSessionSummary(
-                        "sess-" + chatId, NOW.minusSeconds(60), NOW.plusSeconds(300), 2, 1000, 1400, 50L, false),
-                List.of(),
-                List.of(),
-                List.of(new LiveContactService.TurnDecisionSummary(
+        return LiveContactFixtures.contactLiveSnapshot(chatId, NOW)
+                .tags(List.of("friend"))
+                .policyProfile("friend")
+                .policyMode("autonomous")
+                .state(state)
+                .focus(new FocusPacingEngine.FocusSnapshot(0.65, 2.0, 15.0, 18.0))
+                .peerTyping(connector != null && connector.reachable() && connector.isTyping(), null)
+                .warmSession(new LiveContactService.WarmSessionSummary(
+                        "sess-" + chatId, NOW.minusSeconds(60), NOW.plusSeconds(300), 2, 1000, 1400, 50L, false))
+                .recentDecisions(List.of(LiveContactFixtures.turnDecisionSummary(
                         1L, "sess-" + chatId, "friend", "kimi-k3", "5m", "send_message",
-                        200, 30, 0, 150, 0, 1, 0.002, 0.2, 450L, 0.65, 18.0, "normal", 0.55, false, NOW)),
-                List.of(new ChatActivityTracker.TurnEvent(
+                        200, 30, 0, 150, 0, 1, 0.002, 0.2, 450L, 0.65, 18.0, "normal", 0.55, false, NOW)))
+                .recentEvents(List.of(new ChatActivityTracker.TurnEvent(
                         ChatActivityTracker.TurnEventKind.INTERRUPTION,
                         "peer_preempted",
                         "Preempted by newer peer message",
-                        NOW.minusSeconds(5))),
-                true,
-                null,
-                null,
-                null,
-                null,
-                "Preempted by newer peer message",
-                NOW.minusSeconds(5),
-                connector);
+                        NOW.minusSeconds(5))))
+                .promptSnapshotAvailable(true)
+                .lastInterruption("Preempted by newer peer message", NOW.minusSeconds(5))
+                .connector(connector)
+                .build();
     }
 }
