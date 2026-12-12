@@ -7,11 +7,10 @@ import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMoc
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.runner.PromptResourceLoader;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -45,11 +44,7 @@ class LlmAudioSpeechToTextClientWireMockTest {
         cfg.setMaxTokens(512);
         props.getProviders().put("openrouter", cfg);
 
-        HttpClient http = HttpClient.newHttpClient();
-        LlmRouter router = new LlmRouter(
-                props,
-                new OpenAiCompletionsLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter router = LlmFixtures.router(props, Duration.ofSeconds(10));
         sttClient = new LlmAudioSpeechToTextClient(router, JSON_MAPPER);
     }
 

@@ -3025,6 +3025,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     toolDefs,
                     systemBlocks,
                     requestMessages,
+                    null,
                     null);
 
             startPhaseCallingLlm(context.chatId(), round + 1);
@@ -3059,7 +3060,7 @@ public final class DialogTurnRunner implements TurnHandler {
             }
             for (LlmToolCall call : calls) {
                 assistantParts.add(new LlmContentPart.ToolUsePart(
-                        call.id(), call.name(), call.arguments(), call.thoughtSignature()));
+                        call.id(), call.name(), call.arguments(), call.thoughtSignature(), false));
             }
             LlmMessage assistantMsg = new LlmMessage(
                     LlmMessage.Role.ASSISTANT, assistantParts, false, response.reasoningContent());

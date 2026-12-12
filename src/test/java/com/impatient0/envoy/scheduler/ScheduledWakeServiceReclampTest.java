@@ -2,10 +2,9 @@ package com.impatient0.envoy.scheduler;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.InboxDialogSummary;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
 import com.impatient0.envoy.mcp.InboxStatusResponse;
@@ -31,6 +30,7 @@ import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.ScheduledWake;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
@@ -111,7 +111,7 @@ class ScheduledWakeServiceReclampTest {
 
         clock = new MutableClock(Instant.parse("2026-11-28T00:30:00Z")); // 03:30 +03:00 (quiet hours)
         PolicyLoader loader = new PolicyLoader();
-        reloadingProvider = new ReloadingPolicyCatalogProvider(policyFile, loader, clock);
+        reloadingProvider = ReloadingPolicyCatalogProvider.fromPath(policyFile, loader, clock);
         compositeProvider = new CompositePolicyCatalogProvider(
                 reloadingProvider,
                 stateConfig.policyOverrideRepository(jdbi),
@@ -160,11 +160,7 @@ class ScheduledWakeServiceReclampTest {
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
-        HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(2)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(2)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(2));
         LlmUrgencyClassifier urgencyClassifier = new LlmUrgencyClassifier(llmRouter, compositeProvider) {
             @Override
             public boolean isAvailable() {
@@ -592,7 +588,7 @@ class ScheduledWakeServiceReclampTest {
                     @Override
                     public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
                         return new InboxStatusResponse("offline", false, null, List.of(
-                                new InboxDialogSummary(
+                                McpFixtures.inboxDialogSummary(
                                         chatId, displayName, username, "offline", null, false, 0,
                                         false, false, null, null, null, null, null)), null);
                     }

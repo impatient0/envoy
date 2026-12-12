@@ -235,7 +235,7 @@ public class ContactSettingsService {
     private static void validateRunnableModel(
             PolicyCatalog candidateCatalog, long chatId, List<String> nextTags) {
         // ADR 0006 §3, ADR 0007 §1: Reject active mode/tag combinations without a runnable model before persisting.
-        ResolvedPolicy resolved = new PolicyResolver(candidateCatalog).resolve(chatId, nextTags);
+        ResolvedPolicy resolved = PolicyResolver.forStaticCatalog(candidateCatalog).resolve(chatId, nextTags);
         if ((resolved.mode() == PolicyMode.SHADOW_DRAFT || resolved.mode() == PolicyMode.AUTONOMOUS)
                 && (resolved.model() == null
                         || resolved.model().isBlank()

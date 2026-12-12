@@ -128,7 +128,7 @@ public class MissionService implements DirectiveOutcomeRecorder {
         }
 
         InboxStatusResponse inbox = tgCadenceReadOnly.getInboxStatus(new InboxStatusQuery(
-                Math.max(uniqueIds.size(), 100), null, null, uniqueIds, null, false, null));
+                Math.max(uniqueIds.size(), 100), null, null, uniqueIds, null, false, null, null));
         Map<Long, InboxDialogSummary> byChatId = new LinkedHashMap<>();
         for (InboxDialogSummary dialog : inbox.dialogs()) {
             byChatId.put(dialog.chatId(), dialog);

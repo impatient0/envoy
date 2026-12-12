@@ -23,7 +23,7 @@ public record OutboundBubble(
         }
     }
 
-    public OutboundBubble(String text) {
-        this(text, null);
+    public static OutboundBubble plain(String text) {
+        return new OutboundBubble(text, null);
     }
 }

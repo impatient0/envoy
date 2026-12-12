@@ -28,6 +28,7 @@ import com.impatient0.envoy.state.PolicyOverride;
 import com.impatient0.envoy.state.PolicyOverrideRepository;
 import com.impatient0.envoy.state.ShadowDraft;
 import com.impatient0.envoy.state.ShadowDraftRepository;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import jakarta.servlet.http.Cookie;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -382,16 +383,16 @@ class AdminRestApiIntegrationTest {
                                 "multi_bubble_reply",
                                 "two-bubble cadence",
                                 List.of(
-                                        new StyleCandidateMessage(10L, "peer", 1_764_320_000L, "coffee?", null, null, null, List.of()),
-                                        new StyleCandidateMessage(11L, "owner", 1_764_320_010L, "yeah", null, null, null, List.of()),
-                                        new StyleCandidateMessage(12L, "owner", 1_764_320_012L, "at 5?", null, null, null, List.of()))),
+                                        McpFixtures.styleCandidateMessage(10L, "peer", 1_764_320_000L, "coffee?", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(11L, "owner", 1_764_320_010L, "yeah", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(12L, "owner", 1_764_320_012L, "at 5?", null, null, null, List.of()))),
                         new CuratedStyleExcerpt(
                                 "s2",
                                 "quote_reply",
                                 "quote reply habit",
                                 List.of(
-                                        new StyleCandidateMessage(20L, "peer", 1_764_321_000L, "location?", null, null, null, List.of()),
-                                        new StyleCandidateMessage(21L, "owner", 1_764_321_010L, "cafe blu", 20L, null, null, List.of(new MessageReaction("👍", 1, false)))))),
+                                        McpFixtures.styleCandidateMessage(20L, "peer", 1_764_321_000L, "location?", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(21L, "owner", 1_764_321_010L, "cafe blu", 20L, null, null, List.of(new MessageReaction("👍", 1, false)))))),
                 List.of("😂"),
                 List.of("👍"));
         chatStyleProfileRepository.upsert(new ChatStyleProfile(

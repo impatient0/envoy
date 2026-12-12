@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.state.MediaArtifact;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -65,7 +66,7 @@ class HonchoMessageMapperTest {
 
         Instant now = Instant.parse("2026-11-28T10:00:00Z");
         MessageRecord voice = msg(
-                10L, false, "peer", null, "voice", new MediaMetadata(12.4, null, "audio/ogg", null, 4096L), null);
+                10L, false, "peer", null, "voice", McpFixtures.mediaMetadata(12.4, null, "audio/ogg", null, 4096L), null);
         MediaArtifact artifact = new MediaArtifact(
                 101L, 10L, "voice", "audio/ogg", 4096L, 12.4,
                 "Running ten minutes late", "upbeat", "Voice note about running late", null, "whisper", now, now);

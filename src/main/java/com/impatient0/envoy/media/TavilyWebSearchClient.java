@@ -35,34 +35,19 @@ public final class TavilyWebSearchClient implements WebSearchClient {
             HttpClient httpClient,
             JsonMapper jsonMapper,
             ToolsProperties.WebSearch config) {
-        this(
-                httpClient,
-                jsonMapper,
-                Objects.requireNonNull(config, "config must not be null").isEnabled(),
-                config.getBaseUrl(),
-                config.getApiKey(),
-                config.getMaxResults(),
-                config.getRequestTimeout(),
-                config.getMaxOutputBytes());
-    }
-
-    public TavilyWebSearchClient(
-            HttpClient httpClient,
-            JsonMapper jsonMapper,
-            boolean enabled,
-            String baseUrl,
-            String apiKey,
-            int maxResults,
-            Duration requestTimeout,
-            int maxOutputBytes) {
+        Objects.requireNonNull(config, "config must not be null");
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
-        this.enabled = enabled;
-        this.baseUrl = normalizeBaseUrl(baseUrl);
-        this.apiKey = (apiKey == null || apiKey.isBlank()) ? "" : apiKey.strip();
-        this.maxResults = maxResults <= 0 ? 5 : maxResults;
-        this.requestTimeout = requestTimeout == null ? Duration.ofSeconds(10) : requestTimeout;
-        this.maxOutputBytes = maxOutputBytes <= 0 ? 8192 : maxOutputBytes;
+        this.enabled = config.isEnabled();
+        this.baseUrl = normalizeBaseUrl(config.getBaseUrl());
+        String rawApiKey = config.getApiKey();
+        this.apiKey = (rawApiKey == null || rawApiKey.isBlank()) ? "" : rawApiKey.strip();
+        int rawMaxResults = config.getMaxResults();
+        this.maxResults = rawMaxResults <= 0 ? 5 : rawMaxResults;
+        Duration rawTimeout = config.getRequestTimeout();
+        this.requestTimeout = rawTimeout == null ? Duration.ofSeconds(10) : rawTimeout;
+        int rawMaxOutputBytes = config.getMaxOutputBytes();
+        this.maxOutputBytes = rawMaxOutputBytes <= 0 ? 8192 : rawMaxOutputBytes;
     }
 
     @Override

@@ -3,15 +3,11 @@ package com.impatient0.envoy.runner;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
-import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRequest;
 import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.LlmToolCall;
 import com.impatient0.envoy.llm.LlmUsage;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
-import com.impatient0.envoy.llm.ResolvedLlmRoute;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.LeaveChatResponse;
 import com.impatient0.envoy.mcp.MessageRecord;
@@ -33,6 +29,7 @@ import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -85,7 +82,7 @@ class DialogTurnRunnerActivityTrackerTest {
         stateConfig = new StateConfiguration();
         jdbi = stateConfig.jdbi(dataSource);
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        policyResolver = new PolicyResolver(catalog);
+        policyResolver = PolicyResolver.forStaticCatalog(catalog);
         clock = Clock.fixed(T0, ZoneOffset.UTC);
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
@@ -111,36 +108,24 @@ class DialogTurnRunnerActivityTrackerTest {
         AtomicReference<LlmRequest> capturedRequest = new AtomicReference<>();
         AtomicBoolean throwInLlm = new AtomicBoolean(false);
 
-        LlmRouter stubRouter = new LlmRouter(
-                new LlmProperties(),
-                new OpenAiCompletionsLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, java.time.Duration.ofSeconds(5)),
-                new AnthropicMessagesLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, java.time.Duration.ofSeconds(5))) {
-            @Override
-            public ResolvedLlmRoute resolveRoute(String requestedModel) {
-                return new ResolvedLlmRoute(
-                        "stub", new LlmProperties.ProviderConfig(), requestedModel, null, false);
+        LlmRouter stubRouter = LlmFixtures.stubRouter(request -> {
+            capturedRequest.set(request);
+            ChatActivityTracker.ActiveTurnPhase phase = activityTracker.activePhase(701L).orElseThrow();
+            observedPhases.add(phase.phase());
+            observedLlmRound.set(phase.round());
+            if (throwInLlm.get()) {
+                throw new IllegalStateException("upstream 500");
             }
-
-            @Override
-            public LlmResponse complete(LlmRequest request) {
-                capturedRequest.set(request);
-                ChatActivityTracker.ActiveTurnPhase phase = activityTracker.activePhase(701L).orElseThrow();
-                observedPhases.add(phase.phase());
-                observedLlmRound.set(phase.round());
-                if (throwInLlm.get()) {
-                    throw new IllegalStateException("upstream 500");
-                }
-                return new LlmResponse(
-                        "resp-1",
-                        request.model(),
-                        null,
-                        null,
-                        List.of(new LlmToolCall("tc-1", "noop", Map.of("reason", "peer_sleeping"))),
-                        "tool_use",
-                        new LlmUsage(100, 10, 0, 0, null, null, 0),
-                        25L);
-            }
-        };
+            return new LlmResponse(
+                    "resp-1",
+                    request.model(),
+                    null,
+                    null,
+                    List.of(LlmFixtures.toolCall("tc-1", "noop", Map.of("reason", "peer_sleeping"))),
+                    "tool_use",
+                    new LlmUsage(100, 10, 0, 0, null, null, 0),
+                    25L);
+        });
 
         DialogClient stubDialogClient = new DialogClient() {
             @Override
@@ -152,7 +137,7 @@ class DialogTurnRunnerActivityTrackerTest {
             public ReadChatResponse readChat(
                     Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
                 activityTracker.activePhase(701L).ifPresent(p -> observedPhases.add(p.phase()));
-                return new ReadChatResponse(
+                return McpFixtures.readChatResponse(
                         701L,
                         "Alice",
                         "alice",
@@ -224,7 +209,7 @@ class DialogTurnRunnerActivityTrackerTest {
 
         DialogTurnRunner runner = new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(policyResolver.catalogProvider().current()),
+                ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
                 new DialogToolCatalog(),
                 (url, token) -> stubDialogClient,
                 stubRouter,
@@ -355,22 +340,10 @@ class DialogTurnRunnerActivityTrackerTest {
     @Test
     void routesOperatorCancelledShutdownAndHumanTakeoverToInterruptionsInsteadOfErrors() throws Exception {
         AtomicBoolean operatorCancelled = new AtomicBoolean(false);
-        LlmRouter stubRouter = new LlmRouter(
-                new LlmProperties(),
-                new OpenAiCompletionsLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, java.time.Duration.ofSeconds(5)),
-                new AnthropicMessagesLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, java.time.Duration.ofSeconds(5))) {
-            @Override
-            public ResolvedLlmRoute resolveRoute(String requestedModel) {
-                return new ResolvedLlmRoute(
-                        "stub", new LlmProperties.ProviderConfig(), requestedModel, null, false);
-            }
-
-            @Override
-            public LlmResponse complete(LlmRequest request) throws InterruptedException {
-                operatorCancelled.set(true);
-                throw new InterruptedException("sleep interrupted");
-            }
-        };
+        LlmRouter stubRouter = LlmFixtures.stubRouter(request -> {
+            operatorCancelled.set(true);
+            throw new InterruptedException("sleep interrupted");
+        });
 
         DialogClient stubDialogClient = new DialogClient() {
             @Override
@@ -381,7 +354,7 @@ class DialogTurnRunnerActivityTrackerTest {
             @Override
             public ReadChatResponse readChat(
                     Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
-                return new ReadChatResponse(
+                return McpFixtures.readChatResponse(
                         701L,
                         "Alice",
                         "alice",
@@ -453,7 +426,7 @@ class DialogTurnRunnerActivityTrackerTest {
 
         DialogTurnRunner runner = new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(policyResolver.catalogProvider().current()),
+                ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
                 new DialogToolCatalog(),
                 (url, token) -> stubDialogClient,
                 stubRouter,
@@ -531,29 +504,15 @@ class DialogTurnRunnerActivityTrackerTest {
     @Test
     void routesHumanTakeoverAbortToInterruptionAndClearsBannerOnSubsequentCleanSend() throws Exception {
         AtomicBoolean triggerTakeover = new AtomicBoolean(true);
-        LlmRouter stubRouter = new LlmRouter(
-                new LlmProperties(),
-                new OpenAiCompletionsLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, java.time.Duration.ofSeconds(5)),
-                new AnthropicMessagesLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, java.time.Duration.ofSeconds(5))) {
-            @Override
-            public ResolvedLlmRoute resolveRoute(String requestedModel) {
-                return new ResolvedLlmRoute(
-                        "stub", new LlmProperties.ProviderConfig(), requestedModel, null, false);
-            }
-
-            @Override
-            public LlmResponse complete(LlmRequest request) {
-                return new LlmResponse(
-                        "resp-1",
-                        request.model(),
-                        null,
-                        null,
-                        List.of(new LlmToolCall("tc-1", "send_message", Map.of("bubbles", List.of(Map.of("text", "hey"))))),
-                        "tool_use",
-                        new LlmUsage(100, 10, 0, 0, null, null, 0),
-                        10L);
-            }
-        };
+        LlmRouter stubRouter = LlmFixtures.stubRouter(request -> new LlmResponse(
+                "resp-1",
+                request.model(),
+                null,
+                null,
+                List.of(LlmFixtures.toolCall("tc-1", "send_message", Map.of("bubbles", List.of(Map.of("text", "hey"))))),
+                "tool_use",
+                new LlmUsage(100, 10, 0, 0, null, null, 0),
+                10L));
 
         DialogClient stubDialogClient = new DialogClient() {
             @Override
@@ -564,7 +523,7 @@ class DialogTurnRunnerActivityTrackerTest {
             @Override
             public ReadChatResponse readChat(
                     Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
-                return new ReadChatResponse(
+                return McpFixtures.readChatResponse(
                         701L, "Alice", "alice", "offline", null, false, 1, false, null, null,
                         List.of(new MessageRecord(
                                 701L, 11L, 701L, false, "peer", "hello", null, null,
@@ -633,7 +592,7 @@ class DialogTurnRunnerActivityTrackerTest {
 
         DialogTurnRunner runner = new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(policyResolver.catalogProvider().current()),
+                ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
                 new DialogToolCatalog(),
                 (url, token) -> stubDialogClient,
                 stubRouter,

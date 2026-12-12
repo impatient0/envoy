@@ -428,7 +428,7 @@ class AdminRestApiMockMvcTest {
 
         // Policies dotted path reset + validation 400 + reload + YAML export
         PolicyOverrideService.ScopeProvenance scopeProv = new PolicyOverrideService.ScopeProvenance(
-                ScopeType.CHAT, "1001", List.of());
+                ScopeType.CHAT, "1001", List.of(), null);
         when(policyOverrideService.resetField(ScopeType.CHAT, "1001", "pickup_curve.min_delay"))
                 .thenReturn(scopeProv);
         mockMvc.perform(delete("/admin/api/policies/chat/1001/fields/pickup_curve.min_delay")
@@ -492,7 +492,7 @@ class AdminRestApiMockMvcTest {
 
         // Populate bounded in-memory snapshot and verify all 4 blocks & sanitized media placeholder
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        var policy = new PolicyResolver(catalog).resolve(1001L, List.of("friend"));
+        var policy = PolicyResolver.forStaticCatalog(catalog).resolve(1001L, List.of("friend"));
         lastPromptSnapshotStore.put(LastPromptSnapshotStore.capture(
                 1001L,
                 START,

@@ -11,12 +11,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
 import com.impatient0.envoy.mcp.InboxStatusResponse;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
@@ -33,6 +32,7 @@ import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.VideoMediaProcessor;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.policy.PolicyCatalogProvider.ReloadResult;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
@@ -43,6 +43,7 @@ import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationOutcome;
 import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
 import com.impatient0.envoy.state.CuratedEmojiEntry;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.state.CuratedPragmaticsProfile;
 import com.impatient0.envoy.state.CuratedReactionEntry;
 import com.impatient0.envoy.state.CuratedStickerEntry;
@@ -139,10 +140,7 @@ class StickerEmojiPragmaticsServiceTest {
         llmProps.setProviders(Map.of("openrouter", providerConfig));
 
         HttpClient httpClient = HttpClient.newHttpClient();
-        llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
         mediaClient = new TgCadenceMediaClient(
                 httpClient,
                 JSON_MAPPER,
@@ -167,7 +165,7 @@ class StickerEmojiPragmaticsServiceTest {
         ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
         sessionStore.put(dummySession(chatId, friendPolicy));
 
-        StickerEmojiContextResponse rawContext = new StickerEmojiContextResponse(
+        StickerEmojiContextResponse rawContext = McpFixtures.stickerEmojiContext(
                 chatId,
                 20,
                 505L,
@@ -275,39 +273,35 @@ class StickerEmojiPragmaticsServiceTest {
                                 }
                                 """)));
 
-        LlmRouter inspectingRouter = new LlmRouter(
+        LlmRouter inspectingRouter = LlmFixtures.interceptingRouter(
                 llmProps,
-                new OpenAiCompletionsLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(10))) {
-            @Override
-            public com.impatient0.envoy.llm.LlmResponse complete(com.impatient0.envoy.llm.LlmRequest request)
-                    throws InterruptedException {
-                if (request.stickySessionId().startsWith("sticker-vision-")) {
-                    int n = visionCalls.incrementAndGet();
-                    long imageCount = request.messages().getFirst().parts().stream()
-                            .filter(p -> p instanceof com.impatient0.envoy.llm.LlmContentPart.ImagePart)
-                            .count();
-                    if (request.stickySessionId().equals("sticker-vision-stk_webm")) {
-                        assertThat(imageCount).isEqualTo(3L);
-                    } else {
-                        assertThat(imageCount).isEqualTo(1L);
+                Duration.ofSeconds(10),
+                (request, delegate) -> {
+                    if (request.stickySessionId().startsWith("sticker-vision-")) {
+                        int n = visionCalls.incrementAndGet();
+                        long imageCount = request.messages().getFirst().parts().stream()
+                                .filter(p -> p instanceof com.impatient0.envoy.llm.LlmContentPart.ImagePart)
+                                .count();
+                        if (request.stickySessionId().equals("sticker-vision-stk_webm")) {
+                            assertThat(imageCount).isEqualTo(3L);
+                        } else {
+                            assertThat(imageCount).isEqualTo(1L);
+                        }
+                        return new com.impatient0.envoy.llm.LlmResponse(
+                                "vis-" + n,
+                                request.model(),
+                                "Visual summary for " + request.stickySessionId(),
+                                null,
+                                List.of(),
+                                "stop",
+                                null,
+                                5L);
                     }
-                    return new com.impatient0.envoy.llm.LlmResponse(
-                            "vis-" + n,
-                            request.model(),
-                            "Visual summary for " + request.stickySessionId(),
-                            null,
-                            List.of(),
-                            "stop",
-                            null,
-                            5L);
-                }
-                pragmaticsCalls.incrementAndGet();
-                llmGateEntered.countDown();
-                llmGateRelease.await(5, TimeUnit.SECONDS);
-                return llmRouter.complete(request);
-            }
-        };
+                    pragmaticsCalls.incrementAndGet();
+                    llmGateEntered.countDown();
+                    llmGateRelease.await(5, TimeUnit.SECONDS);
+                    return llmRouter.complete(request);
+                });
 
         AtomicInteger roCalls = new AtomicInteger();
         TgCadenceReadOnlyOperations ro = new StubRoClient(rawContext, roCalls);
@@ -391,7 +385,7 @@ class StickerEmojiPragmaticsServiceTest {
         long chatId = 9002L;
         ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
 
-        StickerEmojiContextResponse rawContext = new StickerEmojiContextResponse(
+        StickerEmojiContextResponse rawContext = McpFixtures.stickerEmojiContext(
                 chatId,
                 10,
                 602L,
@@ -504,7 +498,7 @@ class StickerEmojiPragmaticsServiceTest {
         long chatId = 9004L;
         ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
 
-        StickerEmojiContextResponse rawContext = new StickerEmojiContextResponse(
+        StickerEmojiContextResponse rawContext = McpFixtures.stickerEmojiContext(
                 chatId,
                 12,
                 701L,
@@ -765,7 +759,7 @@ class StickerEmojiPragmaticsServiceTest {
                 "🔥",
                 6,
                 List.of(new ContextWindow(List.of(
-                        new StyleCandidateMessage(
+                        McpFixtures.styleCandidateMessage(
                                 862714L,
                                 "peer",
                                 1_796_679_500L,
@@ -778,7 +772,7 @@ class StickerEmojiPragmaticsServiceTest {
                 "👍",
                 4,
                 List.of(new ContextWindow(List.of(
-                        new StyleCandidateMessage(
+                        McpFixtures.styleCandidateMessage(
                                 862720L,
                                 "peer",
                                 1_796_679_600L,
@@ -1024,8 +1018,8 @@ class StickerEmojiPragmaticsServiceTest {
 
     private static ContextWindow sampleWindow(long ownerMsgId, String stickerEmoji, String ownerText) {
         return new ContextWindow(List.of(
-                new StyleCandidateMessage(ownerMsgId - 1, "peer", 1_796_678_000L, "you good?", null, null, null, List.of()),
-                new StyleCandidateMessage(
+                McpFixtures.styleCandidateMessage(ownerMsgId - 1, "peer", 1_796_678_000L, "you good?", null, null, null, List.of()),
+                McpFixtures.styleCandidateMessage(
                         ownerMsgId,
                         "owner",
                         1_796_678_010L,
@@ -1052,20 +1046,20 @@ class StickerEmojiPragmaticsServiceTest {
             int maxStickersPerChat,
             int maxEmojisPerChat,
             int maxReactionsPerChat) {
-        PolicyCatalog.Defaults.StyleCurator next = new PolicyCatalog.Defaults.StyleCurator(
-                model,
-                ReasoningEffort.LOW,
-                40,
-                Duration.ofMinutes(30),
-                8,
-                25,
-                Duration.ofDays(14),
-                source.defaults().styleCurator().instructions(),
-                6,
-                pragmaticsEnabled,
-                maxStickersPerChat,
-                maxEmojisPerChat,
-                maxReactionsPerChat);
+        PolicyCatalog.Defaults.StyleCurator next = PolicyFixtures.styleCuratorBuilder(source.defaults().styleCurator())
+                .model(model)
+                .reasoningEffort(ReasoningEffort.LOW)
+                .maxCandidateSnippets(40)
+                .maxPromptGap(Duration.ofMinutes(30))
+                .targetExcerpts(8)
+                .refreshMinNewTurns(25)
+                .refreshInterval(Duration.ofDays(14))
+                .maxExchangeTurns(6)
+                .pragmaticsEnabled(pragmaticsEnabled)
+                .maxStickersPerChat(maxStickersPerChat)
+                .maxEmojisPerChat(maxEmojisPerChat)
+                .maxReactionsPerChat(maxReactionsPerChat)
+                .build();
         return new PolicyCatalog(
                 source.defaults().withStyleCurator(next),
                 source.toolpacks(),

@@ -22,17 +22,6 @@ public record InboxStatusQuery(
         validateVolumeWindowDays(volumeWindowDays);
     }
 
-    public InboxStatusQuery(
-            Integer limit,
-            String cursor,
-            Boolean unreadOnly,
-            List<Long> chatIds,
-            Long since,
-            Boolean includePreview,
-            Integer previewChars) {
-        this(limit, cursor, unreadOnly, chatIds, since, includePreview, previewChars, null);
-    }
-
     public static InboxStatusQuery defaults() {
         return new InboxStatusQuery(null, null, null, null, null, null, null, null);
     }

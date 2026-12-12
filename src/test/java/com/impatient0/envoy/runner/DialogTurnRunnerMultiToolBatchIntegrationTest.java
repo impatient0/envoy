@@ -3,7 +3,6 @@ package com.impatient0.envoy.runner;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmContentPart;
 import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.llm.LlmPreset;
@@ -13,8 +12,7 @@ import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.llm.LlmToolCall;
 import com.impatient0.envoy.llm.LlmUsage;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
-import com.impatient0.envoy.llm.ResolvedLlmRoute;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.LeaveChatResponse;
@@ -43,6 +41,7 @@ import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.DirectiveRepository;
@@ -51,6 +50,7 @@ import com.impatient0.envoy.state.StickerVisualCacheRepository;
 import com.impatient0.envoy.state.StickerVisualEntry;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.zaxxer.hikari.HikariConfig;
@@ -126,25 +126,12 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         stateConfig = new StateConfiguration();
         jdbi = stateConfig.jdbi(dataSource);
         PolicyCatalog base = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        catalog = new PolicyCatalog(
-                base.defaults().withStyleCurator(new PolicyCatalog.Defaults.StyleCurator(
-                        "curator-model",
-                        ReasoningEffort.LOW,
-                        40,
-                        Duration.ofMinutes(30),
-                        8,
-                        25,
-                        Duration.ofDays(14),
-                        "",
-                        6,
-                        true,
-                        12,
-                        8)),
-                base.toolpacks(),
-                base.primaryProfiles(),
-                base.modifiers(),
-                base.chatOverrides());
-        policyResolver = new PolicyResolver(catalog);
+        catalog = PolicyFixtures.withDefaults(
+                base,
+                base.defaults().withStyleCurator(PolicyFixtures.styleCuratorBuilder()
+                        .model("curator-model")
+                        .build()));
+        policyResolver = PolicyResolver.forStaticCatalog(catalog);
         clock = Clock.fixed(NOW, ZoneOffset.UTC);
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
@@ -199,19 +186,19 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
                     null,
                     null,
                     List.of(
-                            new LlmToolCall("tc-dir", "record_directive_outcome", Map.of(
+                            LlmFixtures.toolCall("tc-dir", "record_directive_outcome", Map.of(
                                     "directive_id", "dir-9501",
                                     "status", "confirmed",
                                     "summary", "Confirmed 7pm",
                                     "evidence_msg_id", 100L)),
-                            new LlmToolCall("tc-react", "send_reaction", Map.of(
+                            LlmFixtures.toolCall("tc-react", "send_reaction", Map.of(
                                     "msg_id", 100L, "emoji", "🔥", "mark_read", true)),
-                            new LlmToolCall("tc-msg", "send_message", Map.of(
+                            LlmFixtures.toolCall("tc-msg", "send_message", Map.of(
                                     "bubbles", List.of(Map.of("text", "awesome!"), Map.of("text", "see you at 7")),
                                     "mark_read", true)),
-                            new LlmToolCall("tc-stk", "send_sticker", Map.of(
+                            LlmFixtures.toolCall("tc-stk", "send_sticker", Map.of(
                                     "sticker_id", "stk_smile", "mark_read", true)),
-                            new LlmToolCall("tc-noop", "noop", Map.of("reason", "trailing"))),
+                            LlmFixtures.toolCall("tc-noop", "noop", Map.of("reason", "trailing"))),
                     "tool_use",
                     new LlmUsage(120, 40, 0, 60, null, 0.0021, 5),
                     25L);
@@ -312,22 +299,22 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
             if (r == 1) {
                 // Round 0: P == 0 (invalid sticker first) -> commits nothing, retries.
                 return toolResp(req, List.of(
-                        new LlmToolCall("c1", "send_sticker", Map.of("sticker_id", "stk_hallucinated")),
-                        new LlmToolCall("c2", "send_message", Map.of("bubbles", List.of(Map.of("text", "hi"))))));
+                        LlmFixtures.toolCall("c1", "send_sticker", Map.of("sticker_id", "stk_hallucinated")),
+                        LlmFixtures.toolCall("c2", "send_message", Map.of("bubbles", List.of(Map.of("text", "hi"))))));
             }
             if (r == 2) {
                 // Round 1: 1 <= P < M (valid send_message + invalid sticker + skipped reaction)
                 return toolResp(req, List.of(
-                        new LlmToolCall("c3", "send_message", Map.of("bubbles", List.of(Map.of("text", "hey!")))),
-                        new LlmToolCall("c4", "send_sticker", Map.of("sticker_id", "stk_bad")),
-                        new LlmToolCall("c5", "send_reaction", Map.of("msg_id", 200L, "emoji", "👍"))));
+                        LlmFixtures.toolCall("c3", "send_message", Map.of("bubbles", List.of(Map.of("text", "hey!")))),
+                        LlmFixtures.toolCall("c4", "send_sticker", Map.of("sticker_id", "stk_bad")),
+                        LlmFixtures.toolCall("c5", "send_reaction", Map.of("msg_id", 200L, "emoji", "👍"))));
             }
             // Round 2: model repeats already-queued send_message (with explicit mark_read=true) + fixes tail!
             return toolResp(req, List.of(
-                    new LlmToolCall("c6", "send_message", Map.of(
+                    LlmFixtures.toolCall("c6", "send_message", Map.of(
                             "bubbles", List.of(Map.of("text", "hey!")), "mark_read", true)),
-                    new LlmToolCall("c7", "send_sticker", Map.of("sticker_id", "stk_ok")),
-                    new LlmToolCall("c8", "send_reaction", Map.of("msg_id", 200L, "emoji", "👍"))));
+                    LlmFixtures.toolCall("c7", "send_sticker", Map.of("sticker_id", "stk_ok")),
+                    LlmFixtures.toolCall("c8", "send_reaction", Map.of("msg_id", 200L, "emoji", "👍"))));
         });
 
         DialogTurnRunner runner = createRunner(
@@ -381,12 +368,12 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         LlmRouter router2 = stubRouter(req -> {
             if (r2Counter.incrementAndGet() == 1) {
                 return toolResp(req, List.of(
-                        new LlmToolCall("d1", "send_message", Map.of("bubbles", List.of(Map.of("text", "one sec")))),
-                        new LlmToolCall("d2", "send_sticker", Map.of("sticker_id", "stk_missing"))));
+                        LlmFixtures.toolCall("d1", "send_message", Map.of("bubbles", List.of(Map.of("text", "one sec")))),
+                        LlmFixtures.toolCall("d2", "send_sticker", Map.of("sticker_id", "stk_missing"))));
             }
             return toolResp(req, List.of(
-                    new LlmToolCall("d3", "send_message", Map.of("bubbles", List.of(Map.of("text", "one sec")))),
-                    new LlmToolCall("d4", "noop", Map.of("reason", "first message is enough"))));
+                    LlmFixtures.toolCall("d3", "send_message", Map.of("bubbles", List.of(Map.of("text", "one sec")))),
+                    LlmFixtures.toolCall("d4", "noop", Map.of("reason", "first message is enough"))));
         });
         DialogTurnRunner runner2 = createRunner(
                 client2, router2, TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()), id -> false, (req, c) -> {});
@@ -414,18 +401,18 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
             if (r == 1) {
                 // Mixing write with escalate_to_owner in the same round MUST reject before committing any write.
                 return toolResp(req, List.of(
-                        new LlmToolCall("e1", "send_message", Map.of("bubbles", List.of(Map.of("text", "wait")))),
-                        new LlmToolCall("e2", "escalate_to_owner", Map.of("reason", "owner_lookup_required", "summary", "Need owner"))));
+                        LlmFixtures.toolCall("e1", "send_message", Map.of("bubbles", List.of(Map.of("text", "wait")))),
+                        LlmFixtures.toolCall("e2", "escalate_to_owner", Map.of("reason", "owner_lookup_required", "summary", "Need owner"))));
             }
             if (r == 2) {
                 // Partial valid prefix followed by invalid sticker -> commits 1 write, enters retry round.
                 return toolResp(req, List.of(
-                        new LlmToolCall("e3", "send_message", Map.of("bubbles", List.of(Map.of("text", "checking")))),
-                        new LlmToolCall("e4", "send_sticker", Map.of("sticker_id", "ungrounded"))));
+                        LlmFixtures.toolCall("e3", "send_message", Map.of("bubbles", List.of(Map.of("text", "checking")))),
+                        LlmFixtures.toolCall("e4", "send_sticker", Map.of("sticker_id", "ungrounded"))));
             }
             // Retry round invokes escalate_to_owner cleanly after earlier write committed.
             return toolResp(req, List.of(
-                    new LlmToolCall("e5", "escalate_to_owner", Map.of(
+                    LlmFixtures.toolCall("e5", "escalate_to_owner", Map.of(
                             "reason", "owner_lookup_required",
                             "summary", "Envoy checked and needs the owner"))));
         });
@@ -456,12 +443,12 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
             if (capRound.incrementAndGet() == 1) {
                 List<LlmToolCall> twelveCalls = new ArrayList<>();
                 for (int i = 0; i < 12; i++) {
-                    twelveCalls.add(new LlmToolCall(
+                    twelveCalls.add(LlmFixtures.toolCall(
                             "w-" + i, "send_message", Map.of("bubbles", List.of(Map.of("text", "b" + i)))));
                 }
                 return toolResp(req, twelveCalls);
             }
-            return toolResp(req, List.of(new LlmToolCall("w-noop", "noop", Map.of("reason", "cap reached"))));
+            return toolResp(req, List.of(LlmFixtures.toolCall("w-noop", "noop", Map.of("reason", "cap reached"))));
         });
         DialogTurnRunner capRunner = createRunner(
                 capClient, capRouter, TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()), id -> false, (req, c) -> {});
@@ -490,15 +477,15 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         OutboundJobRecord activeReaction = new OutboundJobRecord(
                 "job-r1", chatId, "send_reaction", List.of(), Map.of("msg_id", 600L, "emoji", "🔥"),
                 null, false, 0.65, "in_progress", List.of(), null, NOW.getEpochSecond(), NOW.getEpochSecond());
-        client.readChatSequence.add(new ReadChatResponse(
+        client.readChatSequence.add(McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "online", null, true, 1, false, null,
                 activeSticker, null, List.of(peerMsg(chatId, 600L, "ping", NOW.getEpochSecond())),
                 false, null, null, false, null));
-        client.readChatSequence.add(new ReadChatResponse(
+        client.readChatSequence.add(McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "online", null, true, 1, false, null,
                 activeReaction, null, List.of(peerMsg(chatId, 600L, "ping", NOW.getEpochSecond())),
                 false, null, null, false, null));
-        client.readChatSequence.add(new ReadChatResponse(
+        client.readChatSequence.add(McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "online", null, true, 1, false, null,
                 null, null, List.of(peerMsg(chatId, 600L, "ping", NOW.getEpochSecond())),
                 false, null, null, false, null));
@@ -512,9 +499,9 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         LlmRouter router = stubRouter(req -> {
             // Emit 2 writes where the 2nd write throws [human_takeover_active] mid-batch.
             return toolResp(req, List.of(
-                    new LlmToolCall("t1", "send_reaction", Map.of("msg_id", 600L, "emoji", "👍")),
-                    new LlmToolCall("t2", "send_sticker", Map.of("sticker_id", "stk_ok")),
-                    new LlmToolCall("t3", "send_message", Map.of("bubbles", List.of(Map.of("text", "never sent"))))));
+                    LlmFixtures.toolCall("t1", "send_reaction", Map.of("msg_id", 600L, "emoji", "👍")),
+                    LlmFixtures.toolCall("t2", "send_sticker", Map.of("sticker_id", "stk_ok")),
+                    LlmFixtures.toolCall("t3", "send_message", Map.of("bubbles", List.of(Map.of("text", "never sent"))))));
         });
         client.nextSendStickerException = new TgCadenceToolException(
                 "send_sticker",
@@ -561,9 +548,9 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         LlmRouter router = stubRouter(req -> {
             currentNow.set(NOW.plusSeconds(5));
             return toolResp(req, List.of(
-                    new LlmToolCall("m1", "send_message", Map.of("bubbles", List.of(Map.of("text", "on it!")))),
-                    new LlmToolCall("s1", "send_sticker", Map.of("sticker_id", "stk_ok")),
-                    new LlmToolCall("m2", "send_message", Map.of("bubbles", List.of(Map.of("text", "done"))))));
+                    LlmFixtures.toolCall("m1", "send_message", Map.of("bubbles", List.of(Map.of("text", "on it!")))),
+                    LlmFixtures.toolCall("s1", "send_sticker", Map.of("sticker_id", "stk_ok")),
+                    LlmFixtures.toolCall("m2", "send_message", Map.of("bubbles", List.of(Map.of("text", "done"))))));
         });
 
         DialogTurnRunner runner = createRunner(
@@ -604,7 +591,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
                 llmRouter, policyResolver.catalogProvider(), sessionStore, JSON_MAPPER, clock);
         return new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> dialogClient,
                 llmRouter,
@@ -645,28 +632,11 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
     }
 
     private static LlmRouter stubRouter(Function<LlmRequest, LlmResponse> fn) {
-        LlmProperties props = new LlmProperties();
-        props.setDefaultProvider("openrouter");
         LlmProperties.ProviderConfig cfg = new LlmProperties.ProviderConfig();
         cfg.setPreset(LlmPreset.OPENROUTER);
         cfg.setBaseUrl("http://127.0.0.1:1/v1");
         cfg.setApiKey("k");
-        props.getProviders().put("openrouter", cfg);
-        var httpClient = java.net.http.HttpClient.newHttpClient();
-        return new LlmRouter(
-                props,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5))) {
-            @Override
-            public LlmResponse complete(LlmRequest request) {
-                return fn.apply(request);
-            }
-
-            @Override
-            public ResolvedLlmRoute resolveRoute(String model) {
-                return new ResolvedLlmRoute("openrouter", cfg, model, null, true);
-            }
-        };
+        return LlmFixtures.stubRouter("openrouter", cfg, true, fn::apply);
     }
 
     private static LlmResponse toolResp(LlmRequest req, List<LlmToolCall> calls) {
@@ -759,7 +729,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
             List<MessageRecord> filtered = afterMsgId == null
                     ? nextMessages
                     : nextMessages.stream().filter(m -> m.msgId() > afterMsgId).toList();
-            return new ReadChatResponse(
+            return McpFixtures.readChatResponse(
                     chatId, "Alice", "alice", nextDaemonInChat ? "online" : "offline",
                     null, false, filtered.isEmpty() ? 0 : nextUnreadCount,
                     false, null, null, null, filtered, false, null, null, nextDaemonInChat, null);

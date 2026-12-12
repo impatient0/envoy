@@ -437,7 +437,8 @@ class AdminPacingControllerMockMvcTest {
 
             @Bean
             TgCadenceReadOnlyClient tgCadenceReadOnlyClient(TgCadenceMcpProperties props) {
-                return new TgCadenceReadOnlyClient(props, tools.jackson.databind.json.JsonMapper.builder().build());
+                return TgCadenceReadOnlyClient.fromProperties(
+                        props, tools.jackson.databind.json.JsonMapper.builder().build());
             }
 
             @Bean

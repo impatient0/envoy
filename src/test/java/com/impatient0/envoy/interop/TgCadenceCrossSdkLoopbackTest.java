@@ -257,7 +257,7 @@ class TgCadenceCrossSdkLoopbackTest {
         assertThat(mintedRo.mode()).isEqualTo("ro");
         try (DialogMcpClient roDialog = dialogMcpClientFactory.open(mintedRo)) {
             assertThat(roDialog.readChat().chatId()).isEqualTo(101L);
-            assertThatThrownBy(() -> roDialog.sendMessage(List.of(new OutboundBubble("ro cannot send")), false, null))
+            assertThatThrownBy(() -> roDialog.sendMessage(List.of(OutboundBubble.plain("ro cannot send")), false, null))
                     .isInstanceOf(TgCadenceToolException.class);
         }
 
@@ -394,7 +394,7 @@ class TgCadenceCrossSdkLoopbackTest {
             // Static READ_ONLY_MODE fuse rejects write tools with [read_only_mode].
             harness.setReadOnlyMode(true);
             try {
-                assertThatThrownBy(() -> dialog.sendMessage(List.of(new OutboundBubble("blocked while read-only")), true, null))
+                assertThatThrownBy(() -> dialog.sendMessage(List.of(OutboundBubble.plain("blocked while read-only")), true, null))
                         .isInstanceOf(TgCadenceToolException.class)
                         .satisfies(ex -> {
                             TgCadenceToolException toolEx = (TgCadenceToolException) ex;
@@ -409,7 +409,7 @@ class TgCadenceCrossSdkLoopbackTest {
             Long humanTsBefore = roAlice.lastHumanMessageAt();
             harness.triggerTakeover(101L, "owner took over manually");
 
-            assertThatThrownBy(() -> dialog.sendMessage(List.of(new OutboundBubble("should abort silently")), true, null))
+            assertThatThrownBy(() -> dialog.sendMessage(List.of(OutboundBubble.plain("should abort silently")), true, null))
                     .isInstanceOf(TgCadenceToolException.class)
                     .satisfies(ex -> {
                         TgCadenceToolException toolEx = (TgCadenceToolException) ex;

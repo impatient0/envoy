@@ -2,6 +2,7 @@ package com.impatient0.envoy.policy;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -14,7 +15,7 @@ class PolicyResolverTest {
     @Test
     void fallsBackToFailClosedUntaggedWhenNoPrimaryTagMatches() {
         PolicyCatalog catalog = loader.load(Path.of("config/policies.yaml"));
-        PolicyResolver resolver = new PolicyResolver(catalog);
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
 
         ResolvedPolicy empty = resolver.resolve(1001L, List.of());
         ResolvedPolicy nullTags = resolver.resolve(1002L, null);
@@ -32,7 +33,7 @@ class PolicyResolverTest {
     @Test
     void selectsHighestPriorityPrimaryProfileRegardlessOfInputTagOrder() {
         PolicyCatalog catalog = loader.load(Path.of("config/policies.yaml"));
-        PolicyResolver resolver = new PolicyResolver(catalog);
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
 
         ResolvedPolicy orderA = resolver.resolve(2001L, List.of("friend", "colleague", "client", "friend"));
         ResolvedPolicy orderB = resolver.resolve(2001L, List.of("client", "friend", "colleague"));
@@ -119,7 +120,7 @@ class PolicyResolverTest {
                       sticker: { static_action: process, animated_action: process, max_size_bytes: 1000, exceed_action: ignore }
                       document: { action: ignore, max_size_bytes: 0, allowed_extensions: [], allowed_mime_types: [], exceed_action: ignore, disallowed_action: ignore }
                 """;
-        PolicyResolver resolver = new PolicyResolver(loader.loadYaml(yaml));
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(loader.loadYaml(yaml));
 
         ResolvedPolicy a = resolver.resolve(1L, List.of("beta", "alpha"));
         ResolvedPolicy b = resolver.resolve(1L, List.of("alpha", "beta"));
@@ -132,26 +133,16 @@ class PolicyResolverTest {
     @Test
     void appliesModifiersInAscendingPriorityOrderAndChatOverrideLast() {
         PolicyCatalog base = loader.load(Path.of("config/policies.yaml"));
-        PolicyCatalog withOverride = new PolicyCatalog(
-                base.toolpacks(),
-                base.primaryProfiles(),
-                base.modifiers(),
-                java.util.Map.of(
-                        555L,
-                        new PolicyCatalog.PolicyPatch(
-                                PolicyMode.SHADOW_DRAFT,
-                                null,
-                                null,
-                                null,
-                                "claude-opus-5-5",
-                                ReasoningEffort.HIGH,
-                                null,
-                                null,
-                                null,
-                                List.of("Client NDA: never discuss project Falcon timeline."),
-                                null,
-                                null)));
-        PolicyResolver resolver = new PolicyResolver(withOverride);
+        PolicyCatalog withOverride = PolicyFixtures.withChatOverride(
+                base,
+                555L,
+                PolicyFixtures.policyPatchBuilder()
+                        .mode(PolicyMode.SHADOW_DRAFT)
+                        .model("claude-opus-5-5")
+                        .reasoningEffort(ReasoningEffort.HIGH)
+                        .instructions(List.of("Client NDA: never discuss project Falcon timeline."))
+                        .build());
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(withOverride);
 
         ResolvedPolicy order1 = resolver.resolve(
                 555L, List.of("no_honcho", "instant_pickup", "1h_cache", "vip", "friend", "unknown_tag"));
@@ -247,7 +238,7 @@ class PolicyResolverTest {
                     instructions:
                       - "Chat-only secret context for Acme Corp"
                 """;
-        PolicyResolver resolver = new PolicyResolver(loader.loadYaml(yaml));
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(loader.loadYaml(yaml));
 
         ResolvedPolicy chat777 = resolver.resolve(777L, List.of("client", "vip"));
         assertThat(chat777.instructions()).containsExactly(
@@ -406,7 +397,7 @@ class PolicyResolverTest {
                       availability_windows: ["10:00-12:00", "15:00-17:00"]
                       allow_emergency_quiet_hours_bypass: false
                 """;
-        PolicyResolver resolver = new PolicyResolver(loader.loadYaml(yaml));
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(loader.loadYaml(yaml));
 
         // Tier 1: Global default fallback when matching tag does not specify windows or bypass.
         ResolvedPolicy shadowOnly = resolver.resolve(1L, List.of("shadow"));
@@ -443,7 +434,7 @@ class PolicyResolverTest {
     @Test
     void resolvesThreeTierSttAndVisionSummaryFieldsAcrossDefaultsProfilesModifiersAndOverrides() {
         PolicyCatalog seeded = loader.load(Path.of("config/policies.yaml"));
-        PolicyResolver seededResolver = new PolicyResolver(seeded);
+        PolicyResolver seededResolver = PolicyResolver.forStaticCatalog(seeded);
 
         ResolvedPolicy friend = seededResolver.resolve(1L, List.of("friend"));
         assertThat(friend.sttModel()).isEqualTo("google/gemini-3-flash-preview");
@@ -522,7 +513,7 @@ class PolicyResolverTest {
                     vision_summary_model: override/vision
                     initial_history_budget_tokens: 12000
                 """;
-        PolicyResolver resolver = new PolicyResolver(loader.loadYaml(yaml));
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(loader.loadYaml(yaml));
 
         ResolvedPolicy baseFriend = resolver.resolve(10L, List.of("friend"));
         assertThat(baseFriend.sttModel()).isEqualTo("default/stt");
@@ -549,7 +540,7 @@ class PolicyResolverTest {
     @Test
     void composesShadowModifierAndResolvesThreeTierTypingPatienceAndModeOverride() {
         PolicyCatalog seeded = loader.load(Path.of("config/policies.yaml"));
-        PolicyResolver seededResolver = new PolicyResolver(seeded);
+        PolicyResolver seededResolver = PolicyResolver.forStaticCatalog(seeded);
 
         ResolvedPolicy friendShadow = seededResolver.resolve(101L, List.of("friend", "shadow"));
         assertThat(friendShadow.primaryTag()).isEqualTo("friend");
@@ -627,7 +618,7 @@ class PolicyResolverTest {
                     mode: shadow_draft
                     typing_patience: 0.95
                 """;
-        PolicyResolver customResolver = new PolicyResolver(loader.loadYaml(yaml));
+        PolicyResolver customResolver = PolicyResolver.forStaticCatalog(loader.loadYaml(yaml));
 
         assertThat(customResolver.resolve(1L, List.of()).typingPatience()).isEqualTo(0.55);
         assertThat(customResolver.resolve(1L, List.of("friend")).typingPatience()).isEqualTo(0.70);
@@ -719,7 +710,7 @@ class PolicyResolverTest {
                     focus:
                       warm_min_delay: 12s
                 """;
-        PolicyResolver customResolver = new PolicyResolver(loader.loadYaml(yaml));
+        PolicyResolver customResolver = PolicyResolver.forStaticCatalog(loader.loadYaml(yaml));
 
         // Untagged inherits defaults.focus cleanly
         ResolvedPolicy untagged = customResolver.resolve(1L, List.of());
@@ -752,7 +743,7 @@ class PolicyResolverTest {
     @Test
     void resolvesThreeTierTakeoverCooldownAndSafeUnknownTriggerFallback() {
         PolicyCatalog repoCatalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyResolver repoResolver = new PolicyResolver(repoCatalog);
+        PolicyResolver repoResolver = PolicyResolver.forStaticCatalog(repoCatalog);
 
         ResolvedPolicy friend = repoResolver.resolve(101L, List.of("friend"));
         assertThat(friend.takeoverCooldownFor("outgoing_message")).isEqualTo(Duration.ofMinutes(15));
@@ -835,7 +826,7 @@ class PolicyResolverTest {
                     takeover_cooldown:
                       outgoing_message: 5m
                 """;
-        PolicyResolver customResolver = new PolicyResolver(loader.loadYaml(yaml));
+        PolicyResolver customResolver = PolicyResolver.forStaticCatalog(loader.loadYaml(yaml));
 
         ResolvedPolicy friendOnly = customResolver.resolve(1L, List.of("friend"));
         assertThat(friendOnly.takeoverCooldownFor("outgoing_message")).isEqualTo(Duration.ofMinutes(15));

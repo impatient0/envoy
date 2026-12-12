@@ -3,6 +3,7 @@ package com.impatient0.envoy.media;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.impatient0.envoy.testsupport.MediaFixtures;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,7 +24,7 @@ class JailedDocumentStoreTest {
 
         ToolsProperties.DocsJail missingCfg = new ToolsProperties.DocsJail();
         missingCfg.setRootDir(tempDir.resolve("does-not-exist").toString());
-        JailedDocumentStore missingStore = new JailedDocumentStore(missingCfg);
+        JailedDocumentStore missingStore = MediaFixtures.jailedDocumentStore(missingCfg);
         assertThat(missingStore.isAvailable()).isFalse();
         assertThatThrownBy(() -> missingStore.readDoc("notes.txt"))
                 .isInstanceOf(JailedDocumentException.class);
@@ -32,7 +33,7 @@ class JailedDocumentStoreTest {
         Files.writeString(regularFile, "hello");
         ToolsProperties.DocsJail fileCfg = new ToolsProperties.DocsJail();
         fileCfg.setRootDir(regularFile.toString());
-        assertThat(new JailedDocumentStore(fileCfg).isAvailable()).isFalse();
+        assertThat(MediaFixtures.jailedDocumentStore(fileCfg).isAvailable()).isFalse();
 
         Path realDir = tempDir.resolve("real-dir");
         Files.createDirectory(realDir);
@@ -40,7 +41,7 @@ class JailedDocumentStoreTest {
         Files.createSymbolicLink(symlinkRoot, realDir);
         ToolsProperties.DocsJail symlinkCfg = new ToolsProperties.DocsJail();
         symlinkCfg.setRootDir(symlinkRoot.toString());
-        assertThat(new JailedDocumentStore(symlinkCfg).isAvailable()).isFalse();
+        assertThat(MediaFixtures.jailedDocumentStore(symlinkCfg).isAvailable()).isFalse();
     }
 
     @Test
@@ -78,7 +79,7 @@ class JailedDocumentStoreTest {
         cfg.setMaxDepth(4);
         cfg.setMaxFiles(200);
 
-        JailedDocumentStore store = new JailedDocumentStore(cfg);
+        JailedDocumentStore store = MediaFixtures.jailedDocumentStore(cfg);
         assertThat(store.isAvailable()).isTrue();
 
         JailedDocumentStore.JailedDocListResult result = store.listDocs();
@@ -96,7 +97,7 @@ class JailedDocumentStoreTest {
 
         // Verify maxFiles deterministic cap
         cfg.setMaxFiles(3);
-        JailedDocumentStore cappedStore = new JailedDocumentStore(cfg);
+        JailedDocumentStore cappedStore = MediaFixtures.jailedDocumentStore(cfg);
         JailedDocumentStore.JailedDocListResult capped = cappedStore.listDocs();
         assertThat(capped.truncated()).isTrue();
         assertThat(capped.documents())
@@ -125,7 +126,7 @@ class JailedDocumentStoreTest {
 
         ToolsProperties.DocsJail cfg = new ToolsProperties.DocsJail();
         cfg.setRootDir(jail.toString());
-        JailedDocumentStore store = new JailedDocumentStore(cfg);
+        JailedDocumentStore store = MediaFixtures.jailedDocumentStore(cfg);
 
         List<String> rejectedPaths = List.of(
                 "",
@@ -172,7 +173,7 @@ class JailedDocumentStoreTest {
         ToolsProperties.DocsJail cfg = new ToolsProperties.DocsJail();
         cfg.setRootDir(jail.toString());
         cfg.setMaxReadBytes(5);
-        JailedDocumentStore store = new JailedDocumentStore(cfg);
+        JailedDocumentStore store = MediaFixtures.jailedDocumentStore(cfg);
 
         JailedDocumentStore.JailedDocReadResult read = store.readDoc("cyrillic.txt");
         assertThat(read.truncated()).isTrue();

@@ -9,11 +9,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.data.Offset.offset;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.LeaveChatResponse;
@@ -38,6 +37,7 @@ import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.runner.CacheSessionStore;
 import com.impatient0.envoy.runner.ContactMemoryProvider;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.runner.DialogToolCatalog;
 import com.impatient0.envoy.runner.DialogTurnContext;
@@ -126,7 +126,7 @@ class EnvoyMetricsAndTelemetryTest {
 
         clock = Clock.fixed(Instant.parse("2026-12-02T14:00:00Z"), ZoneOffset.UTC);
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
         contactSettingsService.updateSettings(7701L, List.of("friend"), null, true, null, true);
@@ -145,11 +145,7 @@ class EnvoyMetricsAndTelemetryTest {
         cfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", cfg);
 
-        HttpClient httpClient = HttpClient.newHttpClient();
-        llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)));
+        llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(5));
     }
 
     @AfterEach
@@ -178,8 +174,8 @@ class EnvoyMetricsAndTelemetryTest {
         runnerProps.setTimezone("+03:00");
 
         DialogTurnRunner runner = new DialogTurnRunner(
-                new PolicyResolver(catalog),
-                new ToolpackShaper(catalog),
+                PolicyResolver.forStaticCatalog(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> dialogClient,
                 llmRouter,
@@ -227,7 +223,7 @@ class EnvoyMetricsAndTelemetryTest {
                 .willReturn(openRouterToolResponse("send_message", "{\"bubbles\":[{\"text\":\"on it!\"}]}", 150, 22, 80, 11, 0.0027)));
 
         long ts = clock.instant().getEpochSecond();
-        dialogClient.nextReadChat = new ReadChatResponse(
+        dialogClient.nextReadChat = McpFixtures.readChatResponse(
                 7701L, "Alex", "alex", "online", null, false, 1, false, null,
                 null, null,
                 List.of(new MessageRecord(7701L, 10L, 7701L, false, "peer", "hey?", null, null, null, ts, null, null, List.of(), ts)),
@@ -257,7 +253,7 @@ class EnvoyMetricsAndTelemetryTest {
         wireMock.resetAll();
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(openRouterToolResponse("send_reaction", "{\"msg_id\":11,\"emoji\":\"👍\"}", 90, 10, 50, 0, 0.0005)));
-        dialogClient.nextReadChat = new ReadChatResponse(
+        dialogClient.nextReadChat = McpFixtures.readChatResponse(
                 7702L, "Sam", "sam", "online", null, false, 1, false, null,
                 null, null,
                 List.of(new MessageRecord(7702L, 11L, 7702L, false, "peer", "cool", null, null, null, ts, null, null, List.of(), ts)),
@@ -278,8 +274,8 @@ class EnvoyMetricsAndTelemetryTest {
         assertThat(reactRow.pacingLlmClassified()).isNull();
 
         // 3. Pre-LLM escalation short-circuit (oversized video): all V5 focus/pacing/cost fields stay null/0.
-        MediaMetadata bigVideo = new MediaMetadata(120.0, "big.mp4", "video/mp4", null, 99_000_000L);
-        dialogClient.nextReadChat = new ReadChatResponse(
+        MediaMetadata bigVideo = McpFixtures.mediaMetadata(120.0, "big.mp4", "video/mp4", null, 99_000_000L);
+        dialogClient.nextReadChat = McpFixtures.readChatResponse(
                 7703L, "Pat", "pat", "online", null, false, 1, false, null,
                 null, null,
                 List.of(new MessageRecord(7703L, 12L, 7703L, false, "peer", "", "video", bigVideo, null, ts, null, null, List.of(), ts)),
@@ -407,7 +403,7 @@ class EnvoyMetricsAndTelemetryTest {
         };
         try (ScheduledWakeService wakeService = new ScheduledWakeService(
                 schedProps,
-                new PolicyResolver(enabledCatalog),
+                PolicyResolver.forStaticCatalog(enabledCatalog),
                 new CacheSessionStore(),
                 wakeRepo,
                 coordinator,

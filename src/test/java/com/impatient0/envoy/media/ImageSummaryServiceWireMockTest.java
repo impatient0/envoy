@@ -8,7 +8,6 @@ import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMoc
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmContentPart;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
@@ -16,15 +15,17 @@ import com.impatient0.envoy.llm.LlmRequest;
 import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.llm.LlmUsage;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.MediaFixtures;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.http.HttpClient;
@@ -81,7 +82,7 @@ class ImageSummaryServiceWireMockTest {
         artifactRepo = stateConfig.mediaArtifactRepository(jdbi);
 
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        friendPolicy = new PolicyResolver(catalog).resolve(101L, List.of("friend"));
+        friendPolicy = PolicyResolver.forStaticCatalog(catalog).resolve(101L, List.of("friend"));
 
         llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
@@ -92,14 +93,10 @@ class ImageSummaryServiceWireMockTest {
         cfg.setMaxTokens(512);
         llmProps.getProviders().put("openrouter", cfg);
 
-        HttpClient http = HttpClient.newHttpClient();
-        LlmRouter router = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter router = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
         MediaProperties mediaProps = new MediaProperties();
         mediaProps.getVisionSummary().setContextMessageCount(6);
-        summaryService = new ImageSummaryService(
+        summaryService = MediaFixtures.imageSummaryService(
                 router, artifactRepo, mediaProps, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
@@ -136,10 +133,7 @@ class ImageSummaryServiceWireMockTest {
         AtomicBoolean ranOnVirtualThread = new AtomicBoolean(false);
         MediaProperties mediaProps = new MediaProperties();
         mediaProps.getVisionSummary().setContextMessageCount(6);
-        LlmRouter router = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter router = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
         ImageSummaryService vtCheckedService = new ImageSummaryService(
                 router,
                 artifactRepo,
@@ -197,26 +191,11 @@ class ImageSummaryServiceWireMockTest {
 
     @Test
     void handlesFailureGracefullyWithoutThrowingAndUsesExplicitVisionSummaryModel() {
-        ResolvedPolicy customSummaryPolicy = new ResolvedPolicy(
-                102L,
-                friendPolicy.primaryTag(),
-                friendPolicy.appliedModifiers(),
-                false,
-                friendPolicy.mode(),
-                friendPolicy.honchoSync(),
-                friendPolicy.allowedHonchoScopes(),
-                friendPolicy.toolpack(),
-                friendPolicy.model(),
-                friendPolicy.reasoningEffort(),
-                friendPolicy.cacheTtl(),
-                friendPolicy.sessionIdleTtl(),
-                friendPolicy.coldStartVoiceNotes(),
-                friendPolicy.instructions(),
-                friendPolicy.pickupCurve(),
-                friendPolicy.mediaRules(),
-                friendPolicy.sttModel(),
-                friendPolicy.sttExtractTone(),
-                "google/gemini-3-flash");
+        ResolvedPolicy customSummaryPolicy = PolicyFixtures.resolvedPolicyBuilder(friendPolicy)
+                .chatId(102L)
+                .chatOverrideApplied(false)
+                .visionSummaryModel("google/gemini-3-flash")
+                .build();
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(aResponse().withStatus(500).withBody("upstream error")));
@@ -245,17 +224,13 @@ class ImageSummaryServiceWireMockTest {
         mediaProps.getVisionSummary().setTimeout(Duration.ofMillis(80));
 
         AtomicReference<LlmRequest> captured = new AtomicReference<>();
-        HttpClient http = HttpClient.newHttpClient();
-        LlmRouter capturingRouter = new LlmRouter(
+        LlmRouter capturingRouter = LlmFixtures.interceptingRouter(
                 llmProps,
-                new OpenAiCompletionsLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10))) {
-            @Override
-            public LlmResponse complete(LlmRequest request) {
-                captured.set(request);
-                return new LlmResponse("sum-cap", request.model(), "Espresso cup on wood.", null, List.of(), "stop", LlmUsage.ZERO, 1L);
-            }
-        };
+                Duration.ofSeconds(10),
+                (request, delegate) -> {
+                    captured.set(request);
+                    return new LlmResponse("sum-cap", request.model(), "Espresso cup on wood.", null, List.of(), "stop", LlmUsage.ZERO, 1L);
+                });
 
         ImageSummaryService capturingService = new ImageSummaryService(
                 capturingRouter, artifactRepo, mediaProps, Clock.fixed(NOW, ZoneOffset.UTC), Runnable::run);
@@ -284,10 +259,7 @@ class ImageSummaryServiceWireMockTest {
                         .withHeader("Content-Type", "application/json")
                         .withBody("{\"id\":\"late\",\"model\":\"x\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"late\"}}]}")));
 
-        LlmRouter wireRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter wireRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
         ImageSummaryService wireService = new ImageSummaryService(
                 wireRouter, artifactRepo, mediaProps, Clock.fixed(NOW, ZoneOffset.UTC), Runnable::run);
 

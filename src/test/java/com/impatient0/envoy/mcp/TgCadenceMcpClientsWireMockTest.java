@@ -17,6 +17,7 @@ import com.github.tomakehurst.wiremock.extension.ResponseTransformerV2;
 import com.github.tomakehurst.wiremock.http.Response;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.ServeEvent;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -307,7 +308,7 @@ class TgCadenceMcpClientsWireMockTest {
             assertThat(chatV15.humanTakeoverUntil()).isEqualTo(1_732_560_015L);
 
             OutboundJobQueuedResponse queued = client.sendMessage(
-                    List.of(new OutboundBubble("hey!", 100L), new OutboundBubble("on my way")),
+                    List.of(new OutboundBubble("hey!", 100L), OutboundBubble.plain("on my way")),
                     true,
                     0.6);
             assertThat(queued.jobId()).isEqualTo("job-42");
@@ -335,7 +336,7 @@ class TgCadenceMcpClientsWireMockTest {
             assertThat(client.sendSticker("AgAD_cat_1").jobId()).isEqualTo("job-sticker-1");
             assertThat(client.sendSticker("AgAD_cat_1", 100L, true, 0.4, 25.0, 6.0).jobId())
                     .isEqualTo("job-sticker-1");
-            assertThat(client.sendMessage(List.of(new OutboundBubble("single")), true, 0.5, 20.0, 5.0).jobId())
+            assertThat(client.sendMessage(List.of(OutboundBubble.plain("single")), true, 0.5, 20.0, 5.0).jobId())
                     .isEqualTo("job-42");
             assertThat(client.editMessage(101L, "updated").jobId()).isEqualTo("job-edit-1");
             assertThat(client.deleteMessage(102L).jobId()).isEqualTo("job-del-1");
@@ -351,9 +352,9 @@ class TgCadenceMcpClientsWireMockTest {
 
             assertThatThrownBy(() -> client.sendMessage(List.of(), true, null))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> client.sendMessage(List.of(new OutboundBubble("bad")), true, null, -0.1, null))
+            assertThatThrownBy(() -> client.sendMessage(List.of(OutboundBubble.plain("bad")), true, null, -0.1, null))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> client.sendMessage(List.of(new OutboundBubble("bad")), true, null, Double.NaN, null))
+            assertThatThrownBy(() -> client.sendMessage(List.of(OutboundBubble.plain("bad")), true, null, Double.NaN, null))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> client.sendReaction(100L, "👍", true, null, null, Double.POSITIVE_INFINITY))
                     .isInstanceOf(IllegalArgumentException.class);
@@ -394,7 +395,7 @@ class TgCadenceMcpClientsWireMockTest {
                     "send_message",
                     "Error executing tool send_message: [human_takeover_active] Owner replied manually");
 
-            assertThatThrownBy(() -> client.sendMessage(List.of(new OutboundBubble("hello?")), true, null))
+            assertThatThrownBy(() -> client.sendMessage(List.of(OutboundBubble.plain("hello?")), true, null))
                     .isInstanceOf(TgCadenceToolException.class)
                     .satisfies(ex -> {
                         TgCadenceToolException toolEx = (TgCadenceToolException) ex;
@@ -510,8 +511,8 @@ class TgCadenceMcpClientsWireMockTest {
         TgCadenceMcpProperties props = new TgCadenceMcpProperties(
                 wireMock.baseUrl(), controlToken, roToken, Duration.ofSeconds(5), Duration.ofSeconds(5));
 
-        try (TgCadenceControlClient control = new TgCadenceControlClient(props, JSON_MAPPER);
-                TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(props, JSON_MAPPER)) {
+        try (TgCadenceControlClient control = TgCadenceControlClient.fromProperties(props, JSON_MAPPER);
+                TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(props, JSON_MAPPER)) {
             MintedDialogTokenResponse minted = control.mintDialogToken(88L, "rw", 3600);
             assertThat(minted.chatId()).isEqualTo(88L);
             assertThat(minted.mode()).isEqualTo("rw");
@@ -747,7 +748,7 @@ class TgCadenceMcpClientsWireMockTest {
 
         TgCadenceMcpProperties props = new TgCadenceMcpProperties(
                 wireMock.baseUrl(), "ctrl", roToken, Duration.ofSeconds(5), Duration.ofSeconds(5));
-        try (TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(props, JSON_MAPPER)) {
+        try (TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(props, JSON_MAPPER)) {
             StickerEmojiContextResponse resp = ro.getStickerEmojiContext(1001L, 180, 15, 10, 3, 4);
             assertThat(resp.chatId()).isEqualTo(1001L);
             assertThat(resp.sampleSizeStickerMsgs()).isEqualTo(18);
@@ -804,7 +805,7 @@ class TgCadenceMcpClientsWireMockTest {
         assertThat(meta.stickerId()).isEqualTo("AgAD_example_unique_id");
         assertThat(meta.stickerSetName()).isEqualTo("cat_memes_pack");
         assertThat(meta.stickerAnimated()).isFalse();
-        MediaMetadata legacyMeta = new MediaMetadata(null, "sticker.webp", "image/webp", "💀", 12345L);
+        MediaMetadata legacyMeta = McpFixtures.mediaMetadata(null, "sticker.webp", "image/webp", "💀", 12345L);
         assertThat(legacyMeta.stickerId()).isNull();
         assertThat(legacyMeta.stickerSetName()).isNull();
         assertThat(legacyMeta.stickerAnimated()).isNull();
@@ -848,7 +849,7 @@ class TgCadenceMcpClientsWireMockTest {
 
         TgCadenceMcpProperties props = new TgCadenceMcpProperties(
                 wireMock.baseUrl(), "ctrl", roToken, Duration.ofSeconds(5), Duration.ofSeconds(5));
-        try (TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(props, JSON_MAPPER)) {
+        try (TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(props, JSON_MAPPER)) {
             StickerEmojiContextResponse resp = ro.getStickerEmojiContext(1002L, 180, 15, 10, 18, 3, 4);
             assertThat(resp.chatId()).isEqualTo(1002L);
             assertThat(resp.sampleSizeStickerMsgs()).isEqualTo(4);
@@ -924,7 +925,7 @@ class TgCadenceMcpClientsWireMockTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("volumeWindowDays");
 
-        try (TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(props, JSON_MAPPER)) {
+        try (TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(props, JSON_MAPPER)) {
             InboxStatusResponse response = ro.getInboxStatus(
                     new InboxStatusQuery(50, null, null, null, null, false, null, 7));
             assertThat(response.dialogs()).hasSize(2);
@@ -946,8 +947,8 @@ class TgCadenceMcpClientsWireMockTest {
                 wireMock.baseUrl(), "  ", null, Duration.ofSeconds(2), Duration.ofSeconds(2));
 
         assertThat(blankProps.toString()).doesNotContain("controlToken=  ");
-        try (TgCadenceControlClient control = new TgCadenceControlClient(blankProps, JSON_MAPPER);
-                TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(blankProps, JSON_MAPPER)) {
+        try (TgCadenceControlClient control = TgCadenceControlClient.fromProperties(blankProps, JSON_MAPPER);
+                TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(blankProps, JSON_MAPPER)) {
             assertThatThrownBy(() -> control.mintDialogToken(42L))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("TG_CADENCE_CONTROL_TOKEN");

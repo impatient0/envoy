@@ -8,13 +8,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.ServeEvent;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
-import com.impatient0.envoy.llm.LlmRequest;
-import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
@@ -42,6 +39,7 @@ import com.impatient0.envoy.policy.MediaPolicyEvaluator;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ReasoningEffort;
 import com.impatient0.envoy.policy.ResolvedPolicy;
@@ -51,6 +49,7 @@ import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.zaxxer.hikari.HikariConfig;
@@ -120,20 +119,11 @@ class DialogTurnRunnerStyleCurationTest {
         ChatStyleProfileRepository styleRepo = stateConfig.chatStyleProfileRepository(jdbi);
 
         PolicyCatalog base = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyCatalog catalog = new PolicyCatalog(
-                base.defaults().withStyleCurator(new PolicyCatalog.Defaults.StyleCurator(
-                        "curator-model",
-                        ReasoningEffort.LOW,
-                        40,
-                        Duration.ofMinutes(30),
-                        8,
-                        25,
-                        Duration.ofDays(14),
-                        "")),
-                base.toolpacks(),
-                base.primaryProfiles(),
-                base.modifiers(),
-                base.chatOverrides());
+        PolicyCatalog catalog = PolicyFixtures.withDefaults(
+                base,
+                base.defaults().withStyleCurator(PolicyFixtures.styleCuratorBuilder()
+                        .model("curator-model")
+                        .build()));
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
@@ -143,23 +133,19 @@ class DialogTurnRunnerStyleCurationTest {
         orCfg.setApiKey("test-key");
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
-        HttpClient httpClient = HttpClient.newHttpClient();
         CountDownLatch releaseCuratorLlm = new CountDownLatch(1);
-        LlmRouter llmRouter = new LlmRouter(
+        LlmRouter llmRouter = LlmFixtures.interceptingRouter(
                 llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(20)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(20))) {
-            @Override
-            public LlmResponse complete(LlmRequest request) throws InterruptedException {
-                if ("curator-model".equals(request.model())) {
-                    assertThat(releaseCuratorLlm.await(15, TimeUnit.SECONDS)).isTrue();
-                }
-                return super.complete(request);
-            }
-        };
+                Duration.ofSeconds(20),
+                (request, delegate) -> {
+                    if ("curator-model".equals(request.model())) {
+                        assertThat(releaseCuratorLlm.await(15, TimeUnit.SECONDS)).isTrue();
+                    }
+                    return delegate.complete(request);
+                });
 
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         ContactSettingsService contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
         long chatId = 8101L;
@@ -175,8 +161,8 @@ class DialogTurnRunnerStyleCurationTest {
                         "s1",
                         "quote_reply",
                         List.of(
-                                new StyleCandidateMessage(201L, "peer", 1_764_320_000L, "still down for ramen?", null, null, null, List.of()),
-                                new StyleCandidateMessage(202L, "owner", 1_764_320_010L, "yessir!!", 201L, null, null, List.of(new MessageReaction("👍", 1, false)))))));
+                                McpFixtures.styleCandidateMessage(201L, "peer", 1_764_320_000L, "still down for ramen?", null, null, null, List.of()),
+                                McpFixtures.styleCandidateMessage(202L, "owner", 1_764_320_010L, "yessir!!", 201L, null, null, List.of(new MessageReaction("👍", 1, false)))))));
 
         AtomicInteger roStyleCalls = new AtomicInteger();
         TgCadenceReadOnlyOperations roOps = new TgCadenceReadOnlyOperations() {
@@ -220,7 +206,7 @@ class DialogTurnRunnerStyleCurationTest {
         RunnerProperties runnerProps = new RunnerProperties();
         DialogTurnRunner runner = new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> dialogClient,
                 llmRouter,
@@ -370,7 +356,7 @@ class DialogTurnRunnerStyleCurationTest {
 
         @Override
         public ReadChatResponse readChat(Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
-            return new ReadChatResponse(
+            return McpFixtures.readChatResponse(
                     chatId, "Alice", "alice", "offline", null, false, 1, false,
                     null, null, nextMessages, false, null, null);
         }

@@ -28,8 +28,9 @@ public final class PolicyResolver {
         this.catalogProvider = Objects.requireNonNull(catalogProvider, "catalogProvider must not be null");
     }
 
-    public PolicyResolver(PolicyCatalog catalog) {
-        this(PolicyCatalogProvider.staticCatalog(Objects.requireNonNull(catalog, "catalog must not be null")));
+    public static PolicyResolver forStaticCatalog(PolicyCatalog catalog) {
+        return new PolicyResolver(
+                PolicyCatalogProvider.staticCatalog(Objects.requireNonNull(catalog, "catalog must not be null")));
     }
 
     public PolicyCatalogProvider catalogProvider() {

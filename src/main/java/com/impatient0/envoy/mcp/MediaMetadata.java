@@ -16,14 +16,4 @@ public record MediaMetadata(
         @JsonProperty("size_bytes") Long sizeBytes,
         @JsonProperty("sticker_id") String stickerId,
         @JsonProperty("sticker_set_name") String stickerSetName,
-        @JsonProperty("sticker_animated") Boolean stickerAnimated) {
-
-    public MediaMetadata(
-            Double durationSec,
-            String fileName,
-            String mimeType,
-            String stickerEmoji,
-            Long sizeBytes) {
-        this(durationSec, fileName, mimeType, stickerEmoji, sizeBytes, null, null, null);
-    }
-}
+        @JsonProperty("sticker_animated") Boolean stickerAnimated) {}

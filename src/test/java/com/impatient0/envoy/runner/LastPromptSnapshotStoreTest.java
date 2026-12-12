@@ -19,6 +19,7 @@ import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.LastPromptSnapshot;
 import com.impatient0.envoy.state.PolicyOverrideRepository;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Path;
@@ -83,7 +84,7 @@ class LastPromptSnapshotStoreTest {
                         null),
                 new LlmMessage(
                         LlmMessage.Role.ASSISTANT,
-                        List.of(new LlmContentPart.ToolUsePart("call_1", "recall_memory", Map.of("query", "dinner"))),
+                        List.of(LlmFixtures.toolUse("call_1", "recall_memory", Map.of("query", "dinner"))),
                         false,
                         "Checking dinner plans first."),
                 new LlmMessage(
@@ -223,7 +224,7 @@ class LastPromptSnapshotStoreTest {
 
     private static ResolvedPolicy sampleFriendPolicy(long chatId) {
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        return new PolicyResolver(catalog).resolve(chatId, List.of("friend"));
+        return PolicyResolver.forStaticCatalog(catalog).resolve(chatId, List.of("friend"));
     }
 
     private static LastPromptSnapshot sampleSnapshot(

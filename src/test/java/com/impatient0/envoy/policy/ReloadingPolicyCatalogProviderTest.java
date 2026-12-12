@@ -29,7 +29,7 @@ class ReloadingPolicyCatalogProviderTest {
 
         Clock fixedClock = Clock.fixed(Instant.parse("2026-11-29T12:00:00Z"), ZoneOffset.UTC);
         ReloadingPolicyCatalogProvider provider =
-                new ReloadingPolicyCatalogProvider(policyFile, loader, fixedClock);
+                ReloadingPolicyCatalogProvider.fromPath(policyFile, loader, fixedClock);
         PolicyResolver resolver = new PolicyResolver(provider);
         ToolpackShaper shaper = new ToolpackShaper(provider);
 
@@ -99,7 +99,8 @@ class ReloadingPolicyCatalogProviderTest {
     void supportsSafeStaticModeForNonFileResources() throws Exception {
         byte[] bytes = Files.readAllBytes(Path.of("config/policies.yaml"));
         ByteArrayResource resource = new ByteArrayResource(bytes);
-        ReloadingPolicyCatalogProvider provider = new ReloadingPolicyCatalogProvider(resource, loader);
+        ReloadingPolicyCatalogProvider provider =
+                ReloadingPolicyCatalogProvider.fromResource(resource, loader, Clock.systemUTC());
 
         assertThat(provider.isAutoReloading()).isFalse();
         assertThat(provider.current().primaryProfiles()).containsKey("untagged");

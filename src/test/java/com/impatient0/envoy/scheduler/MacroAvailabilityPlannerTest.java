@@ -12,7 +12,9 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.ReasoningEffort;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.policy.TakeoverCooldown;
 import com.impatient0.envoy.runner.RunnerProperties;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -244,27 +246,14 @@ class MacroAvailabilityPlannerTest {
             Duration urgentMax,
             Duration emergencyMin,
             Duration emergencyMax) {
-        PolicyCatalog.Defaults d = base.defaults();
-        PolicyCatalog.Defaults updated = new PolicyCatalog.Defaults(
-                d.availabilityWindows(),
-                d.allowEmergencyQuietHoursBypass(),
-                jitter,
-                d.burstSettle(),
-                d.focus(),
-                urgentMin,
-                urgentMax,
-                emergencyMin,
-                emergencyMax,
-                d.semanticClassifier(),
-                d.recentInChatWindow(),
-                d.styleSampleTurns(),
-                d.sttModel(),
-                d.sttExtractTone(),
-                d.visionSummaryModel(),
-                d.initialHistoryBudgetTokens(),
-                d.dynamicContextBudgetTokens());
-        return new PolicyCatalog(
-                updated, base.toolpacks(), base.primaryProfiles(), base.modifiers(), base.chatOverrides());
+        PolicyCatalog.Defaults updated = PolicyFixtures.defaultsBuilder(base.defaults())
+                .availabilityJitter(jitter)
+                .urgentMinDelay(urgentMin)
+                .urgentMaxDelay(urgentMax)
+                .emergencyMinDelay(emergencyMin)
+                .emergencyMaxDelay(emergencyMax)
+                .build();
+        return PolicyFixtures.withDefaults(base, updated);
     }
 
     private static ResolvedPolicy policy(
@@ -291,6 +280,16 @@ class MacroAvailabilityPlannerTest {
                 List.of(),
                 List.of(),
                 new PickupCurve(minDelay, maxDelay, multiplier, windows, emergencyBypass),
-                mediaRules);
+                mediaRules,
+                com.impatient0.envoy.policy.EarlyReadMode.NEVER,
+                PolicyCatalog.Defaults.DEFAULT_STYLE_SAMPLE_TURNS,
+                PolicyCatalog.Defaults.DEFAULT_STT_MODEL,
+                PolicyCatalog.Defaults.DEFAULT_STT_EXTRACT_TONE,
+                PolicyCatalog.Defaults.DEFAULT_VISION_SUMMARY_MODEL,
+                PolicyCatalog.Defaults.DEFAULT_INITIAL_HISTORY_BUDGET_TOKENS,
+                PolicyCatalog.Defaults.DEFAULT_DYNAMIC_CONTEXT_BUDGET_TOKENS,
+                PolicyCatalog.Defaults.DEFAULT_TYPING_PATIENCE,
+                PolicyCatalog.Defaults.Focus.standard(),
+                TakeoverCooldown.standard());
     }
 }

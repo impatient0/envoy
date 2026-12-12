@@ -188,7 +188,7 @@ public final class LiveContactFixtures {
     }
 
     public static TgCadenceControlClient unconfiguredControlClient(JsonMapper jsonMapper) {
-        return new TgCadenceControlClient(
+        return TgCadenceControlClient.fromProperties(
                 new TgCadenceMcpProperties(
                         "http://127.0.0.1:1", "ro", "ctrl", Duration.ofMillis(200), Duration.ofMillis(200)),
                 jsonMapper);

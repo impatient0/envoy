@@ -22,6 +22,7 @@ import com.impatient0.envoy.state.CuratedStyleExcerpt;
 import com.impatient0.envoy.state.CuratedStyleProfile;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.MediaArtifact;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -97,7 +98,7 @@ class PromptAssemblerTest {
                 "job_abc",
                 101L,
                 "send_message",
-                List.of(new OutboundBubble("first bubble", 399L), new OutboundBubble("second bubble")),
+                List.of(new OutboundBubble("first bubble", 399L), OutboundBubble.plain("second bubble")),
                 null,
                 null,
                 true,
@@ -122,7 +123,7 @@ class PromptAssemblerTest {
                 "job_q",
                 101L,
                 "send_message",
-                List.of(new OutboundBubble("omw")),
+                List.of(OutboundBubble.plain("omw")),
                 null,
                 null,
                 true,
@@ -209,7 +210,7 @@ class PromptAssemblerTest {
 
     @Test
     void buildBlock2SurfacesOneShotMarkerOnlyForOneShotDirectives() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         Directive oneShot = new Directive(
                 "dir-os", null, 101L, "Alice", "Tell Alice 5pm", "Send update", true,
@@ -227,7 +228,7 @@ class PromptAssemblerTest {
 
     @Test
     void buildBlock2FramesOwnerStyleAndContactMemoryAndOmitsUnactionableStickerHabits() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         StyleProfile styleProfile = new StyleProfile(
                 18,
@@ -240,20 +241,20 @@ class PromptAssemblerTest {
                                 "s1",
                                 "reply",
                                 List.of(
-                                        new StyleCandidateMessage(100L, "peer", 1_764_320_000L, "yo free tonight?", null, null, null, List.of()),
-                                        new StyleCandidateMessage(101L, "owner", 1_764_320_010L, "yeah", null, null, null, List.of()),
-                                        new StyleCandidateMessage(102L, "owner", 1_764_320_012L, "around 8?", null, null, null, List.of(new MessageReaction("🔥", 1, false))))),
+                                        McpFixtures.styleCandidateMessage(100L, "peer", 1_764_320_000L, "yo free tonight?", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(101L, "owner", 1_764_320_010L, "yeah", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(102L, "owner", 1_764_320_012L, "around 8?", null, null, null, List.of(new MessageReaction("🔥", 1, false))))),
                         new StyleCandidateSnippet(
                                 "s2",
                                 "owner_initiated",
                                 List.of(
-                                        new StyleCandidateMessage(201L, "owner", 1_764_321_000L, "btw check this out", null, null, null, List.of()))),
+                                        McpFixtures.styleCandidateMessage(201L, "owner", 1_764_321_000L, "btw check this out", null, null, null, List.of()))),
                         new StyleCandidateSnippet(
                                 "s3",
                                 "quote_reply",
                                 List.of(
-                                        new StyleCandidateMessage(301L, "peer", 1_764_322_000L, "still good for friday?", null, null, null, List.of()),
-                                        new StyleCandidateMessage(303L, "owner", 1_764_322_015L, "100%", 301L, null, null, List.of())))));
+                                        McpFixtures.styleCandidateMessage(301L, "peer", 1_764_322_000L, "still good for friday?", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(303L, "owner", 1_764_322_015L, "100%", 301L, null, null, List.of())))));
         ContactMemorySnapshot memory = new ContactMemorySnapshot("Lives in Berlin.", "Close college friend.");
 
         String withoutStickerTool = assembler.buildBlock2(
@@ -353,7 +354,7 @@ class PromptAssemblerTest {
 
     @Test
     void buildBlock2ResolvedRendersCuratedNotesAndGroupedVerbatimExcerpts() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         CuratedStyleProfile curated = new CuratedStyleProfile(
                 List.of(
@@ -365,15 +366,15 @@ class PromptAssemblerTest {
                                 "quote_reply",
                                 "direct reply",
                                 List.of(
-                                        new StyleCandidateMessage(201L, "peer", 1_764_320_000L, "you free?", null, null, null, List.of()),
-                                        new StyleCandidateMessage(202L, "owner", 1_764_320_010L, "Impossiburu", 201L, null, null, List.of(new MessageReaction("👍", 1, false))))),
+                                        McpFixtures.styleCandidateMessage(201L, "peer", 1_764_320_000L, "you free?", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(202L, "owner", 1_764_320_010L, "Impossiburu", 201L, null, null, List.of(new MessageReaction("👍", 1, false))))),
                         new CuratedStyleExcerpt(
                                 "s1",
                                 "owner_opener",
                                 "casual opener",
                                 List.of(
-                                        new StyleCandidateMessage(105L, "owner", 1_764_310_000L, "yo", null, null, null, List.of()),
-                                        new StyleCandidateMessage(106L, "owner", 1_764_310_002L, "coffee?", null, null, null, List.of())))),
+                                        McpFixtures.styleCandidateMessage(105L, "owner", 1_764_310_000L, "yo", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(106L, "owner", 1_764_310_002L, "coffee?", null, null, null, List.of())))),
                 List.of("😂"),
                 List.of("👍"));
         ResolvedStyleProfile resolved = ResolvedStyleProfile.fromCurated(
@@ -414,7 +415,7 @@ class PromptAssemblerTest {
 
     @Test
     void buildBlock2GatesCapabilityNotesWithWordBoundaryGuards() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         CuratedStyleProfile curated = new CuratedStyleProfile(
                 List.of(
@@ -429,7 +430,7 @@ class PromptAssemblerTest {
                         "s1",
                         "owner_opener",
                         "secret rationale why must not render in block 2",
-                        List.of(new StyleCandidateMessage(105L, "owner", 1_764_310_000L, "yo", null, null, null, List.of())))),
+                        List.of(McpFixtures.styleCandidateMessage(105L, "owner", 1_764_310_000L, "yo", null, null, null, List.of())))),
                 List.of("😂"),
                 List.of("👍", "🔥"));
         ResolvedStyleProfile resolved = ResolvedStyleProfile.fromCurated(
@@ -465,7 +466,7 @@ class PromptAssemblerTest {
 
     @Test
     void buildBlock2ResolvedRendersEmojiPragmaticsAndStickerLibraryAndRetiresBareTopEmojis() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         CuratedStyleProfile curatedStyle = new CuratedStyleProfile(
                 List.of("Keeps banter punchy"),
@@ -473,7 +474,7 @@ class PromptAssemblerTest {
                         "s1",
                         "owner_opener",
                         null,
-                        List.of(new StyleCandidateMessage(105L, "owner", 1_764_310_000L, "yo", null, null, null, List.of())))),
+                        List.of(McpFixtures.styleCandidateMessage(105L, "owner", 1_764_310_000L, "yo", null, null, null, List.of())))),
                 List.of("✨", "💀"),
                 List.of("👍"));
         ResolvedStyleProfile resolvedStyle = ResolvedStyleProfile.fromCurated(
@@ -703,7 +704,7 @@ class PromptAssemblerTest {
 
     @Test
     void buildBlock2ResolvedRendersReactionPragmaticsRetiresBareTopReactionsCleanlyAndOrdersReactionSlot() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         CuratedStyleProfile curatedStyle = new CuratedStyleProfile(
                 List.of("Reacts quickly with fire or thumbs up"),
@@ -713,14 +714,14 @@ class PromptAssemblerTest {
                                 "concise_or_reaction",
                                 null,
                                 List.of(
-                                        new StyleCandidateMessage(100L, "peer", 1_764_310_000L, "bet", null, null, null, List.of()),
-                                        new StyleCandidateMessage(101L, "owner", 1_764_310_005L, "bet", null, null, null, List.of()))),
+                                        McpFixtures.styleCandidateMessage(100L, "peer", 1_764_310_000L, "bet", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(101L, "owner", 1_764_310_005L, "bet", null, null, null, List.of()))),
                         new CuratedStyleExcerpt(
                                 "s_reaction",
                                 "reaction",
                                 null,
                                 List.of(
-                                        new StyleCandidateMessage(
+                                        McpFixtures.styleCandidateMessage(
                                                 102L,
                                                 "peer",
                                                 1_764_310_010L,
@@ -734,8 +735,8 @@ class PromptAssemblerTest {
                                 "quote_reply",
                                 null,
                                 List.of(
-                                        new StyleCandidateMessage(103L, "peer", 1_764_310_020L, "where?", null, null, null, List.of()),
-                                        new StyleCandidateMessage(104L, "owner", 1_764_310_025L, "downtown", 103L, null, null, List.of())))),
+                                        McpFixtures.styleCandidateMessage(103L, "peer", 1_764_310_020L, "where?", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(104L, "owner", 1_764_310_025L, "downtown", 103L, null, null, List.of())))),
                 List.of("✨"),
                 List.of("👍", "🔥"));
         ResolvedStyleProfile resolvedStyle = ResolvedStyleProfile.fromCurated(
@@ -861,7 +862,7 @@ class PromptAssemblerTest {
 
     @Test
     void block2ExcerptGatesSendStickerOnGroundedCatalogMembershipEvenWithoutVisualSummary() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         CuratedStyleProfile curatedStyle = new CuratedStyleProfile(
                 List.of("Uses stickers occasionally"),
@@ -870,7 +871,7 @@ class PromptAssemblerTest {
                         "reply",
                         "sticker reply",
                         List.of(
-                                new StyleCandidateMessage(10L, "peer", 1_764_320_000L, "oh no", null, null, null, List.of()),
+                                McpFixtures.styleCandidateMessage(10L, "peer", 1_764_320_000L, "oh no", null, null, null, List.of()),
                                 new StyleCandidateMessage(11L, "owner", 1_764_320_010L, null, 10L, "sticker", "😅", "stk_no_vision", "pack_a", false, List.of()),
                                 new StyleCandidateMessage(12L, "owner", 1_764_320_012L, null, null, "sticker", "🙈", "stk_ungrounded", "pack_b", false, List.of())))),
                 List.of(),
@@ -1148,7 +1149,7 @@ class PromptAssemblerTest {
 
     @Test
     void buildBlock2ResolvedPreservesChronologicalOrderAcrossTextAndStickersInExcerpts() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         CuratedStyleProfile curatedStyle = new CuratedStyleProfile(
                 List.of("Mixes stickers and short bubbles"),
@@ -1158,20 +1159,20 @@ class PromptAssemblerTest {
                                 "reply",
                                 null,
                                 List.of(
-                                        new StyleCandidateMessage(10L, "peer", 1_764_320_000L, "morning", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(10L, "peer", 1_764_320_000L, "morning", null, null, null, List.of()),
                                         new StyleCandidateMessage(11L, "owner", 1_764_320_005L, null, null, "sticker", "☀️", "stk_sun", "pack_a", false, List.of()),
-                                        new StyleCandidateMessage(12L, "owner", 1_764_320_006L, "rise and shine", null, null, null, List.of()))),
+                                        McpFixtures.styleCandidateMessage(12L, "owner", 1_764_320_006L, "rise and shine", null, null, null, List.of()))),
                         new CuratedStyleExcerpt(
                                 "s_sandwiched",
                                 "multi_bubble_reply",
                                 null,
                                 List.of(
-                                        new StyleCandidateMessage(
+                                        McpFixtures.styleCandidateMessage(
                                                 20L, "peer", 1_764_320_100L, "we won!", null, null, null,
                                                 List.of(new MessageReaction("🔥", 1, true))),
-                                        new StyleCandidateMessage(21L, "owner", 1_764_320_105L, "wait fr?", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(21L, "owner", 1_764_320_105L, "wait fr?", null, null, null, List.of()),
                                         new StyleCandidateMessage(22L, "owner", 1_764_320_106L, null, null, "sticker", "🎉", "stk_party", "pack_a", false, List.of()),
-                                        new StyleCandidateMessage(23L, "owner", 1_764_320_107L, "lets gooo", null, null, null, List.of())))),
+                                        McpFixtures.styleCandidateMessage(23L, "owner", 1_764_320_107L, "lets gooo", null, null, null, List.of())))),
                 List.of(),
                 List.of());
         ResolvedStyleProfile resolvedStyle = ResolvedStyleProfile.fromCurated(

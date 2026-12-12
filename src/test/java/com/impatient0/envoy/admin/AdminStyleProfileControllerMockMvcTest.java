@@ -34,6 +34,7 @@ import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationOutcome;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationResult;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.ExcerptSelection;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
 import com.impatient0.envoy.state.ChatStyleProfile;
@@ -197,8 +198,8 @@ class AdminStyleProfileControllerMockMvcTest {
                         "multi_bubble_reply",
                         "classic cadence",
                         List.of(
-                                new StyleCandidateMessage(10L, "peer", 1_764_320_000L, "coffee?", null, null, null, List.of()),
-                                new StyleCandidateMessage(11L, "owner", 1_764_320_010L, "yess", null, null, null, List.of(new MessageReaction("🔥", 1, false)))))),
+                                McpFixtures.styleCandidateMessage(10L, "peer", 1_764_320_000L, "coffee?", null, null, null, List.of()),
+                                McpFixtures.styleCandidateMessage(11L, "owner", 1_764_320_010L, "yess", null, null, null, List.of(new MessageReaction("🔥", 1, false)))))),
                 List.of(),
                 List.of("🔥"));
         StyleMetrics metrics = new StyleMetrics(2.1, 18, 0.9, 0.05, 0.04, 0.0, 0.15);

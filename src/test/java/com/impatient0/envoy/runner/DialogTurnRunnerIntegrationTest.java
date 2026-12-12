@@ -8,11 +8,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
@@ -43,6 +42,7 @@ import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.policy.MediaPolicyEvaluator;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
@@ -56,6 +56,8 @@ import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.testsupport.MediaFixtures;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.zaxxer.hikari.HikariConfig;
@@ -132,8 +134,8 @@ class DialogTurnRunnerIntegrationTest {
         telemetryRepo = stateConfig.turnTelemetryRepository(jdbi);
 
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
-        ToolpackShaper shaper = new ToolpackShaper(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
@@ -145,10 +147,7 @@ class DialogTurnRunnerIntegrationTest {
         llmProps.getProviders().put("openrouter", orCfg);
 
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
         clock = new MutableClock(Instant.parse("2026-11-28T10:00:00Z"));
         sessionStore = new CacheSessionStore();
@@ -272,9 +271,9 @@ class DialogTurnRunnerIntegrationTest {
                         "s1",
                         "reply",
                         List.of(
-                                new StyleCandidateMessage(50L, "peer", 1_764_310_000L, "u free?", null, null, null, List.of()),
-                                new StyleCandidateMessage(51L, "owner", 1_764_310_010L, "yeah", null, null, null, List.of()),
-                                new StyleCandidateMessage(52L, "owner", 1_764_310_012L, "wbu", null, null, null, List.of())))));
+                                McpFixtures.styleCandidateMessage(50L, "peer", 1_764_310_000L, "u free?", null, null, null, List.of()),
+                                McpFixtures.styleCandidateMessage(51L, "owner", 1_764_310_010L, "yeah", null, null, null, List.of()),
+                                McpFixtures.styleCandidateMessage(52L, "owner", 1_764_310_012L, "wbu", null, null, null, List.of())))));
         StyleProfile styleV2ShouldBeIgnored = new StyleProfile(
                 20,
                 99L,
@@ -284,7 +283,7 @@ class DialogTurnRunnerIntegrationTest {
                 List.of(new StyleCandidateSnippet(
                         "s2",
                         "owner_initiated",
-                        List.of(new StyleCandidateMessage(99L, "owner", 1_764_315_000L, "FORMAL UPPERCASE", null, null, null, List.of())))));
+                        List.of(McpFixtures.styleCandidateMessage(99L, "owner", 1_764_315_000L, "FORMAL UPPERCASE", null, null, null, List.of())))));
         stubbedStyles.put(chatId, styleV1);
 
         AbortedDraftSummary abort = new AbortedDraftSummary(
@@ -507,7 +506,7 @@ class DialogTurnRunnerIntegrationTest {
 
         ToolsProperties.DocsJail docsCfg = new ToolsProperties.DocsJail();
         docsCfg.setRootDir(jail.toString());
-        JailedDocumentStore docStore = new JailedDocumentStore(docsCfg);
+        JailedDocumentStore docStore = MediaFixtures.jailedDocumentStore(docsCfg);
 
         ToolsProperties.WebSearch searchCfg = new ToolsProperties.WebSearch();
         searchCfg.setEnabled(true);
@@ -525,14 +524,11 @@ class DialogTurnRunnerIntegrationTest {
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
         DialogTurnRunner enabledRunner = new DialogTurnRunner(
-                new PolicyResolver(catalog),
-                new ToolpackShaper(catalog),
+                PolicyResolver.forStaticCatalog(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 llmRouter,
@@ -660,10 +656,7 @@ class DialogTurnRunnerIntegrationTest {
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
         // 1. Unavailable memory provider omits recall_memory from schema and blocks hallucinated recall_memory calls.
         AtomicInteger unavailableRecallCalls = new AtomicInteger();
@@ -688,8 +681,8 @@ class DialogTurnRunnerIntegrationTest {
         };
 
         DialogTurnRunner unavailableRunner = new DialogTurnRunner(
-                new PolicyResolver(catalog),
-                new ToolpackShaper(catalog),
+                PolicyResolver.forStaticCatalog(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 llmRouter,
@@ -777,8 +770,8 @@ class DialogTurnRunnerIntegrationTest {
         };
 
         DialogTurnRunner availableRunner = new DialogTurnRunner(
-                new PolicyResolver(catalog),
-                new ToolpackShaper(catalog),
+                PolicyResolver.forStaticCatalog(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 llmRouter,
@@ -873,14 +866,11 @@ class DialogTurnRunnerIntegrationTest {
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
         DialogTurnRunner wiredRunner = new DialogTurnRunner(
-                new PolicyResolver(catalog),
-                new ToolpackShaper(catalog),
+                PolicyResolver.forStaticCatalog(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 llmRouter,
@@ -981,16 +971,13 @@ class DialogTurnRunnerIntegrationTest {
     void trimsColdStartHistoryToTokenBudgetPreservingActiveTurnAndLatchesTurn1Baseline() throws Exception {
         long chatId = 9601L;
         PolicyCatalog base = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyCatalog customCatalog = new PolicyCatalog(
-                base.defaults(),
-                base.toolpacks(),
-                base.primaryProfiles(),
-                base.modifiers(),
-                java.util.Map.of(
-                        chatId,
-                        new PolicyCatalog.PolicyPatch(
-                                null, null, null, null, null, null, null, null, null, null, null, null,
-                                null, null, null, 500, 2_000)));
+        PolicyCatalog customCatalog = PolicyFixtures.withChatOverride(
+                base,
+                chatId,
+                PolicyFixtures.policyPatchBuilder()
+                        .initialHistoryBudgetTokens(500)
+                        .dynamicContextBudgetTokens(2_000)
+                        .build());
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
@@ -1001,17 +988,14 @@ class DialogTurnRunnerIntegrationTest {
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
         CacheSessionStore budgetStore = new CacheSessionStore();
         RunnerProperties budgetRunnerProps = new RunnerProperties();
         budgetRunnerProps.setTimezone("+03:00");
         DialogTurnRunner budgetRunner = new DialogTurnRunner(
-                new PolicyResolver(customCatalog),
-                new ToolpackShaper(customCatalog),
+                PolicyResolver.forStaticCatalog(customCatalog),
+                ToolpackShaper.forStaticCatalog(customCatalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 llmRouter,
@@ -1141,16 +1125,13 @@ class DialogTurnRunnerIntegrationTest {
     void preservesAllActiveUnreadMessagesEvenWhenTheyExceedInitialHistoryBudget() throws Exception {
         long chatId = 9602L;
         PolicyCatalog base = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyCatalog customCatalog = new PolicyCatalog(
-                base.defaults(),
-                base.toolpacks(),
-                base.primaryProfiles(),
-                base.modifiers(),
-                java.util.Map.of(
-                        chatId,
-                        new PolicyCatalog.PolicyPatch(
-                                null, null, null, null, null, null, null, null, null, null, null, null,
-                                null, null, null, 500, 2_000)));
+        PolicyCatalog customCatalog = PolicyFixtures.withChatOverride(
+                base,
+                chatId,
+                PolicyFixtures.policyPatchBuilder()
+                        .initialHistoryBudgetTokens(500)
+                        .dynamicContextBudgetTokens(2_000)
+                        .build());
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
@@ -1161,17 +1142,14 @@ class DialogTurnRunnerIntegrationTest {
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
         CacheSessionStore budgetStore = new CacheSessionStore();
         RunnerProperties budgetRunnerProps = new RunnerProperties();
         budgetRunnerProps.setTimezone("+03:00");
         DialogTurnRunner budgetRunner = new DialogTurnRunner(
-                new PolicyResolver(customCatalog),
-                new ToolpackShaper(customCatalog),
+                PolicyResolver.forStaticCatalog(customCatalog),
+                ToolpackShaper.forStaticCatalog(customCatalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 llmRouter,
@@ -1399,7 +1377,7 @@ class DialogTurnRunnerIntegrationTest {
 
     private static ReadChatResponse readChat(
             long chatId, int unreadCount, AbortedDraftSummary abort, List<MessageRecord> messages) {
-        return new ReadChatResponse(
+        return McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "online", null, false, unreadCount, false, null,
                 abort, messages, false, null, null);
     }

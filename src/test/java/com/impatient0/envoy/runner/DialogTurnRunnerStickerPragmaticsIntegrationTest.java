@@ -10,13 +10,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import com.github.tomakehurst.wiremock.stubbing.ServeEvent;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
-import com.impatient0.envoy.llm.LlmRequest;
-import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
@@ -43,6 +40,7 @@ import com.impatient0.envoy.mcp.TgCadenceToolException;
 import com.impatient0.envoy.mcp.WritePolicyReason;
 import com.impatient0.envoy.media.InboundMediaPipeline;
 import com.impatient0.envoy.media.JailedDocumentStore;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.media.MediaProperties;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.WebSearchClient;
@@ -63,6 +61,7 @@ import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.CuratedEmojiEntry;
 import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.state.StickerVisualCacheRepository;
 import com.impatient0.envoy.state.StickerVisualEntry;
 import com.impatient0.envoy.state.TurnTelemetry;
@@ -163,25 +162,12 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
         PolicyCatalog base = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        catalog = new PolicyCatalog(
-                base.defaults().withStyleCurator(new PolicyCatalog.Defaults.StyleCurator(
-                        "curator-model",
-                        ReasoningEffort.LOW,
-                        40,
-                        Duration.ofMinutes(30),
-                        8,
-                        25,
-                        Duration.ofDays(14),
-                        "",
-                        6,
-                        true,
-                        12,
-                        8)),
-                base.toolpacks(),
-                base.primaryProfiles(),
-                base.modifiers(),
-                base.chatOverrides());
-        policyResolver = new PolicyResolver(catalog);
+        catalog = PolicyFixtures.withDefaults(
+                base,
+                base.defaults().withStyleCurator(PolicyFixtures.styleCuratorBuilder()
+                        .model("curator-model")
+                        .build()));
+        policyResolver = PolicyResolver.forStaticCatalog(catalog);
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
         sessionStore = new CacheSessionStore();
@@ -199,20 +185,16 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         orCfg.setApiKey("test-key");
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
-        HttpClient httpClient = HttpClient.newHttpClient();
-        llmRouter = new LlmRouter(
+        llmRouter = LlmFixtures.interceptingRouter(
                 llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(20)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(20))) {
-            @Override
-            public LlmResponse complete(LlmRequest request) throws InterruptedException {
-                CountDownLatch gate = curatorReleaseLatch;
-                if (gate != null && "curator-model".equals(request.model())) {
-                    assertThat(gate.await(15, TimeUnit.SECONDS)).isTrue();
-                }
-                return super.complete(request);
-            }
-        };
+                Duration.ofSeconds(20),
+                (request, delegate) -> {
+                    CountDownLatch gate = curatorReleaseLatch;
+                    if (gate != null && "curator-model".equals(request.model())) {
+                        assertThat(gate.await(15, TimeUnit.SECONDS)).isTrue();
+                    }
+                    return delegate.complete(request);
+                });
     }
 
     @AfterEach
@@ -249,10 +231,10 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                         "s1",
                         "quote_reply",
                         List.of(
-                                new StyleCandidateMessage(201L, "peer", 1_764_320_000L, "prod broke?", null, null, null, List.of()),
-                                new StyleCandidateMessage(202L, "owner", 1_764_320_010L, "love that for us ✨", 201L, null, null, List.of())))));
+                                McpFixtures.styleCandidateMessage(201L, "peer", 1_764_320_000L, "prod broke?", null, null, null, List.of()),
+                                McpFixtures.styleCandidateMessage(202L, "owner", 1_764_320_010L, "love that for us ✨", 201L, null, null, List.of())))));
 
-        StickerEmojiContextResponse stickerContext = new StickerEmojiContextResponse(
+        StickerEmojiContextResponse stickerContext = McpFixtures.stickerEmojiContext(
                 chatId,
                 5,
                 205L,
@@ -264,13 +246,13 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                         5,
                         204L,
                         List.of(new ContextWindow(List.of(
-                                new StyleCandidateMessage(203L, "peer", 1_764_320_100L, "build failed again", null, null, null, List.of()),
+                                McpFixtures.styleCandidateMessage(203L, "peer", 1_764_320_100L, "build failed again", null, null, null, List.of()),
                                 new StyleCandidateMessage(204L, "owner", 1_764_320_110L, null, null, "sticker", "💀", "AgAD_cat_1", "cat_memes", true, List.of())))))),
                 List.of(new EmojiContextEntry(
                         "✨",
                         7,
                         List.of(new ContextWindow(List.of(
-                                new StyleCandidateMessage(205L, "owner", 1_764_320_200L, "love that for us ✨", null, null, null, List.of())))))));
+                                McpFixtures.styleCandidateMessage(205L, "owner", 1_764_320_200L, "love that for us ✨", null, null, null, List.of())))))));
 
         AtomicInteger roPragmaticsCalls = new AtomicInteger();
         TgCadenceReadOnlyOperations roOps = new TgCadenceReadOnlyOperations() {
@@ -733,7 +715,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         };
         return new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> dialogClient,
                 llmRouter,
@@ -906,7 +888,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
             if (afterMsgId != null) {
                 filtered = nextMessages.stream().filter(m -> m.msgId() > afterMsgId).toList();
             }
-            return new ReadChatResponse(
+            return McpFixtures.readChatResponse(
                     chatId, "Alice", "alice", "offline", null, false,
                     filtered.isEmpty() ? 0 : 1, false, null, null, filtered, false, null, null);
         }

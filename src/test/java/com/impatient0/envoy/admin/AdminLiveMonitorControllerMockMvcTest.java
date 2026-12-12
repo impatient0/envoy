@@ -286,7 +286,7 @@ class AdminLiveMonitorControllerMockMvcTest {
                         .human(false, 1796550000L, null)
                         .outbound(
                                 new OutboundJobRecord(
-                                        "job-9", 201L, "send_message", List.of(new OutboundBubble("hi")), Map.of(),
+                                        "job-9", 201L, "send_message", List.of(OutboundBubble.plain("hi")), Map.of(),
                                         50L, true, 0.7, "sending", List.of(), null, 1796558340L, 1796558350L),
                                 new AbortedDraftSummary("job-8", "aborted", List.of("wait"), List.of("nvm")))
                         .build());
@@ -345,7 +345,7 @@ class AdminLiveMonitorControllerMockMvcTest {
                 40L,
                 55L,
                 new OutboundJobRecord(
-                        "job-1", 301L, "send_message", List.of(new OutboundBubble("on my way")), Map.of(),
+                        "job-1", 301L, "send_message", List.of(OutboundBubble.plain("on my way")), Map.of(),
                         55L, true, 0.5, "queued", List.of(), null, 1796558300L, 1796558300L),
                 null,
                 List.of(new LiveChatMessage(

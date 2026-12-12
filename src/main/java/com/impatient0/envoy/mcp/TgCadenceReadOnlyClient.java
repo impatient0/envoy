@@ -18,16 +18,15 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
     private final JsonMapper jsonMapper;
     private final McpTransportSupport.ManagedMcpSession session;
 
-    public TgCadenceReadOnlyClient(TgCadenceMcpProperties properties, JsonMapper jsonMapper) {
-        Objects.requireNonNull(properties, "properties must not be null");
-        this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
-        this.session = new McpTransportSupport.ManagedMcpSession(
-                "TgCadenceReadOnlyClient", () -> openReadOnlyClient(properties, this.jsonMapper));
-    }
-
-    TgCadenceReadOnlyClient(JsonMapper jsonMapper, Supplier<McpSyncClient> clientOpener) {
+    public TgCadenceReadOnlyClient(JsonMapper jsonMapper, Supplier<McpSyncClient> clientOpener) {
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.session = new McpTransportSupport.ManagedMcpSession("TgCadenceReadOnlyClient", clientOpener);
+    }
+
+    public static TgCadenceReadOnlyClient fromProperties(TgCadenceMcpProperties properties, JsonMapper jsonMapper) {
+        Objects.requireNonNull(properties, "properties must not be null");
+        Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
+        return new TgCadenceReadOnlyClient(jsonMapper, () -> openReadOnlyClient(properties, jsonMapper));
     }
 
     @Override

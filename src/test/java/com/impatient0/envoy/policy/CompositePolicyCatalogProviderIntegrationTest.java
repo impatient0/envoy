@@ -89,7 +89,7 @@ class CompositePolicyCatalogProviderIntegrationTest {
         overrideRepo = stateConfig.policyOverrideRepository(jdbi);
         policyLoader = new PolicyLoader();
         clock = new MutableClock(Instant.parse("2026-12-02T10:00:00Z"));
-        reloadingProvider = new ReloadingPolicyCatalogProvider(policyFile, policyLoader, clock);
+        reloadingProvider = ReloadingPolicyCatalogProvider.fromPath(policyFile, policyLoader, clock);
         compositeProvider = new CompositePolicyCatalogProvider(
                 reloadingProvider, overrideRepo, policyLoader, JSON_MAPPER, clock);
         recordedEvents = new ArrayList<>();
@@ -287,7 +287,7 @@ class CompositePolicyCatalogProviderIntegrationTest {
 
         // Cold restart against drifted YAML + existing SQLite rows must boot cleanly and quarantine only offending rows.
         ReloadingPolicyCatalogProvider restartedBase =
-                new ReloadingPolicyCatalogProvider(policyFile, policyLoader, clock);
+                ReloadingPolicyCatalogProvider.fromPath(policyFile, policyLoader, clock);
         CompositePolicyCatalogProvider restartedComposite = new CompositePolicyCatalogProvider(
                 restartedBase, overrideRepo, policyLoader, JSON_MAPPER, clock);
         PolicyOverrideService restartedService = new PolicyOverrideService(
@@ -520,7 +520,7 @@ class CompositePolicyCatalogProviderIntegrationTest {
         Files.setLastModifiedTime(policyFile, FileTime.fromMillis(5_000_000L));
 
         ReloadingPolicyCatalogProvider restartedBase =
-                new ReloadingPolicyCatalogProvider(policyFile, policyLoader, clock);
+                ReloadingPolicyCatalogProvider.fromPath(policyFile, policyLoader, clock);
         CompositePolicyCatalogProvider restartedComposite = new CompositePolicyCatalogProvider(
                 restartedBase, overrideRepo, policyLoader, JSON_MAPPER, clock);
         PolicyOverrideService restartedService = new PolicyOverrideService(

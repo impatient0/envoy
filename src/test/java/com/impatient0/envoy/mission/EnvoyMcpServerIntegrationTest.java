@@ -14,6 +14,7 @@ import com.github.tomakehurst.wiremock.extension.ResponseTransformerV2;
 import com.github.tomakehurst.wiremock.http.Response;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.ServeEvent;
+import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.InboxDialogSummary;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
 import com.impatient0.envoy.mcp.InboxStatusResponse;
@@ -35,6 +36,7 @@ import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.ShadowDraft;
 import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.webhook.PeerMessageWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import io.modelcontextprotocol.client.McpClient;
@@ -132,10 +134,10 @@ class EnvoyMcpServerIntegrationTest {
     private IncomingBurstSettler incomingBurstSettler;
 
     private static final AtomicReference<List<InboxDialogSummary>> INBOX_DIALOGS_REF = new AtomicReference<>(List.of(
-            new InboxDialogSummary(
+            McpFixtures.inboxDialogSummary(
                     201L, "Alice", "alice", "offline", null, false, 0,
                     false, false, null, null, null, null, null),
-            new InboxDialogSummary(
+            McpFixtures.inboxDialogSummary(
                     202L, "Bob", "bob", "offline", null, false, 0,
                     false, false, null, null, null, null, null)));
 
@@ -162,7 +164,10 @@ class EnvoyMcpServerIntegrationTest {
         @Bean
         @Primary
         TgCadenceControlClient stubControlClient(TgCadenceMcpProperties props, JsonMapper mapper) {
-            return new TgCadenceControlClient(props, mapper) {
+            TgCadenceControlClient realClient = TgCadenceControlClient.fromProperties(props, mapper);
+            return new TgCadenceControlClient(mapper, () -> {
+                throw new UnsupportedOperationException();
+            }) {
                 @Override
                 public MintedDialogTokenResponse mintDialogToken(long chatId, String mode, Integer ttlSec) {
                     return new MintedDialogTokenResponse(
@@ -171,6 +176,17 @@ class EnvoyMcpServerIntegrationTest {
                             Instant.now().plusSeconds(ttlSec == null ? 900 : ttlSec).getEpochSecond(),
                             props.baseUrl() + "/mcp/dialog",
                             "dialog-tok-" + chatId + "-" + (mode == null ? "ro" : mode));
+                }
+
+                @Override
+                public CancelOutboundJobsResponse cancelOutboundJobs(long chatId, String reason) {
+                    return realClient.cancelOutboundJobs(chatId, reason);
+                }
+
+                @Override
+                public void close() {
+                    realClient.close();
+                    super.close();
                 }
             };
         }
@@ -584,13 +600,13 @@ class EnvoyMcpServerIntegrationTest {
             // and reconciles last_human_message_at > paused_at to auto-unpause 201.
             long futureHumanMsgSec = Instant.now().plusSeconds(60).getEpochSecond();
             INBOX_DIALOGS_REF.set(List.of(
-                    new InboxDialogSummary(
+                    McpFixtures.inboxDialogSummary(
                             201L, "Alice", "alice", "offline", null, false, 2,
                             false, false, futureHumanMsgSec, futureHumanMsgSec, true, "human", null),
-                    new InboxDialogSummary(
+                    McpFixtures.inboxDialogSummary(
                             202L, "Bob", "bob", "offline", null, false, 1,
                             false, false, null, null, null, null, null),
-                    new InboxDialogSummary(
+                    McpFixtures.inboxDialogSummary(
                             203L, "Charlie", "charlie", "online", null, false, 3,
                             false, false, null, null, null, null, null)));
 
