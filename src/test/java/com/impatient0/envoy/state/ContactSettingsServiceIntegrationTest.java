@@ -11,6 +11,7 @@ import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Path;
@@ -196,7 +197,7 @@ class ContactSettingsServiceIntegrationTest {
         assertThat(service.findByChatId(304L).orElseThrow().tags()).containsExactly("friend");
 
         // Rejects custom catalog profile with uppercase/mixed-case "NONE" model in OBSERVE_ONLY promoted via mode_override
-        PolicyCatalog customCatalog = new PolicyLoader().loadYaml("""
+        PolicyCatalog customCatalog = new PolicyLoader().loadYaml(PolicyFixtures.baselineDefaultsYaml() + """
                 toolpacks:
                   none: { tools: [] }
                 primary_profiles:

@@ -372,43 +372,6 @@ public final class StyleTellAnalyzer {
                     shortBackchannelRate == null ? 0.0 : shortBackchannelRate);
         }
 
-        public StyleMetrics(
-                int totalTurns,
-                int replyTurns,
-                int totalBubbles,
-                int emDashCount,
-                int guillemetCount,
-                int markdownTellCount,
-                double trailingPeriodRate,
-                double trailingQuestionRate,
-                double avgBubblesPerTurn,
-                double avgCharsPerBubble,
-                int noopCount,
-                double noopRate,
-                int replyToMsgIdCount,
-                int sendReactionCount) {
-            this(
-                    totalTurns,
-                    replyTurns,
-                    totalBubbles,
-                    emDashCount,
-                    guillemetCount,
-                    markdownTellCount,
-                    trailingPeriodRate,
-                    trailingQuestionRate,
-                    avgBubblesPerTurn,
-                    avgCharsPerBubble,
-                    noopCount,
-                    noopRate,
-                    replyToMsgIdCount,
-                    sendReactionCount,
-                    0,
-                    0,
-                    0.0,
-                    0.0,
-                    0.0);
-        }
-
         public static StyleMetrics empty() {
             return new StyleMetrics(
                     0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0, 0, 0, 0, 0.0, 0.0, 0.0);

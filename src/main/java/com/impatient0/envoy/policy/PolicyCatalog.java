@@ -16,8 +16,6 @@ public record PolicyCatalog(
         Map<Long, PolicyPatch> chatOverrides) {
 
     public static final String UNTAGGED_PROFILE = "untagged";
-    public static final List<AvailabilityWindow> FALLBACK_AVAILABILITY_WINDOWS =
-            List.of(AvailabilityWindow.parse("08:00-23:30"));
 
     public PolicyCatalog {
         Objects.requireNonNull(defaults, "defaults must not be null");
@@ -70,27 +68,12 @@ public record PolicyCatalog(
             StyleCurator styleCurator,
             int coldStartMultiturnOwnerTurns) {
 
-        public static final Duration DEFAULT_AVAILABILITY_JITTER = Duration.ofMinutes(20);
-        public static final Duration DEFAULT_URGENT_MIN_DELAY = Duration.ofSeconds(1);
-        public static final Duration DEFAULT_URGENT_MAX_DELAY = Duration.ofSeconds(60);
-        // ADR 0004 §1, §3: dedicated near-zero delay window for EMERGENCY urgency classifications.
-        public static final Duration DEFAULT_EMERGENCY_MIN_DELAY = Duration.ZERO;
-        public static final Duration DEFAULT_EMERGENCY_MAX_DELAY = Duration.ofSeconds(5);
-        public static final Duration DEFAULT_RECENT_IN_CHAT_WINDOW = Duration.ofSeconds(10);
         public static final int DEFAULT_STYLE_SAMPLE_TURNS = 8;
-        public static final String DEFAULT_STT_MODEL = "google/gemini-3-flash-preview";
-        public static final boolean DEFAULT_STT_EXTRACT_TONE = false;
-        public static final String DEFAULT_VISION_SUMMARY_MODEL = "same";
         public static final int MIN_INITIAL_HISTORY_BUDGET_TOKENS = 500;
-        public static final int DEFAULT_INITIAL_HISTORY_BUDGET_TOKENS = 20_000;
         public static final int MIN_DYNAMIC_CONTEXT_BUDGET_TOKENS = 2_000;
-        public static final int DEFAULT_DYNAMIC_CONTEXT_BUDGET_TOKENS = 35_000;
         // ADR 0014 §6: bounded-tail cold-start synthetic multi-turn owner turns (0 disables splitting).
         public static final int MIN_COLD_START_MULTITURN_OWNER_TURNS = 0;
         public static final int MAX_COLD_START_MULTITURN_OWNER_TURNS = 50;
-        public static final int DEFAULT_COLD_START_MULTITURN_OWNER_TURNS = 12;
-        public static final boolean DEFAULT_ALLOW_UNTAGGED_ACTIVE_MODE = false;
-        public static final double DEFAULT_TYPING_PATIENCE = 0.65;
 
         public Defaults {
             Objects.requireNonNull(availabilityWindows, "defaults.availability_windows must not be null");
@@ -158,32 +141,6 @@ public record PolicyCatalog(
                                 + MAX_COLD_START_MULTITURN_OWNER_TURNS
                                 + "]");
             }
-        }
-
-        public static Defaults standard() {
-            return new Defaults(
-                    FALLBACK_AVAILABILITY_WINDOWS,
-                    false,
-                    DEFAULT_AVAILABILITY_JITTER,
-                    BurstSettle.standard(),
-                    Focus.standard(),
-                    DEFAULT_URGENT_MIN_DELAY,
-                    DEFAULT_URGENT_MAX_DELAY,
-                    DEFAULT_EMERGENCY_MIN_DELAY,
-                    DEFAULT_EMERGENCY_MAX_DELAY,
-                    SemanticClassifier.standard(),
-                    DEFAULT_RECENT_IN_CHAT_WINDOW,
-                    DEFAULT_STYLE_SAMPLE_TURNS,
-                    DEFAULT_STT_MODEL,
-                    DEFAULT_STT_EXTRACT_TONE,
-                    DEFAULT_VISION_SUMMARY_MODEL,
-                    DEFAULT_INITIAL_HISTORY_BUDGET_TOKENS,
-                    DEFAULT_DYNAMIC_CONTEXT_BUDGET_TOKENS,
-                    DEFAULT_ALLOW_UNTAGGED_ACTIVE_MODE,
-                    DEFAULT_TYPING_PATIENCE,
-                    TakeoverCooldown.standard(),
-                    StyleCurator.standard(),
-                    DEFAULT_COLD_START_MULTITURN_OWNER_TURNS);
         }
 
         public Defaults withAvailabilityDefaults(
@@ -379,13 +336,6 @@ public record PolicyCatalog(
                 Duration maxWait,
                 Duration mediaGrace) {
 
-            public static final Duration DEFAULT_BASE_MIN = Duration.ofSeconds(2);
-            public static final Duration DEFAULT_BASE_MAX = Duration.ofSeconds(4);
-            public static final Duration DEFAULT_TYPING_EXTEND = Duration.ofSeconds(4);
-            public static final Duration DEFAULT_MAX_WAIT = Duration.ofSeconds(20);
-            // ADR 0005 §1: Extra settle grace added for caption-prone media (photo/video/document) before turn dispatch.
-            public static final Duration DEFAULT_MEDIA_GRACE = Duration.ofMillis(2500);
-
             public BurstSettle {
                 Objects.requireNonNull(baseMin, "defaults.burst_settle.base_min must not be null");
                 Objects.requireNonNull(baseMax, "defaults.burst_settle.base_max must not be null");
@@ -407,15 +357,6 @@ public record PolicyCatalog(
                 if (mediaGrace.isNegative()) {
                     throw new PolicyValidationException("defaults.burst_settle.media_grace must not be negative");
                 }
-            }
-
-            public static BurstSettle standard() {
-                return new BurstSettle(
-                        DEFAULT_BASE_MIN,
-                        DEFAULT_BASE_MAX,
-                        DEFAULT_TYPING_EXTEND,
-                        DEFAULT_MAX_WAIT,
-                        DEFAULT_MEDIA_GRACE);
             }
         }
 
@@ -443,27 +384,6 @@ public record PolicyCatalog(
                 Duration readBeatMin,
                 Duration readBeatMax,
                 double readBeatCps) {
-
-            public static final Duration DEFAULT_HALF_LIFE = Duration.ofMinutes(4);
-            public static final double DEFAULT_PEER_MESSAGE_BOOST = 0.25;
-            public static final double DEFAULT_ACK_BOOST = 0.15;
-            public static final double DEFAULT_IN_CHAT_RECONCILE_FOCUS = 0.75;
-            public static final double DEFAULT_PICKUP_EXPONENT = 1.5;
-            public static final Duration DEFAULT_WARM_MIN_DELAY = Duration.ofSeconds(1);
-            public static final Duration DEFAULT_WARM_MAX_DELAY = Duration.ofSeconds(4);
-            public static final Duration DEFAULT_HIGH_FOCUS_MEAN_HOLD = Duration.ofSeconds(75);
-            public static final Duration DEFAULT_LOW_FOCUS_MEAN_HOLD = Duration.ofSeconds(8);
-            public static final Duration DEFAULT_MAX_HOLD = Duration.ofSeconds(240);
-            // ADR 0005 §2, §3: Weibull survival shape and char-scaled in-chat read/think beat bounds.
-            public static final double DEFAULT_HOLD_SHAPE = 1.8;
-            public static final Duration DEFAULT_LOW_FOCUS_MEAN_OFFLINE = Duration.ofSeconds(10);
-            public static final Duration DEFAULT_HIGH_FOCUS_MEAN_OFFLINE = Duration.ofSeconds(30);
-            public static final Duration DEFAULT_MIN_OFFLINE = Duration.ofSeconds(5);
-            public static final Duration DEFAULT_MAX_OFFLINE = Duration.ofSeconds(60);
-            public static final Duration DEFAULT_EARLY_READ_HEADROOM = Duration.ofSeconds(45);
-            public static final Duration DEFAULT_READ_BEAT_MIN = Duration.ofMillis(1200);
-            public static final Duration DEFAULT_READ_BEAT_MAX = Duration.ofMillis(4500);
-            public static final double DEFAULT_READ_BEAT_CPS = 35.0;
 
             public Focus {
                 requirePositive(halfLife, "defaults.focus.half_life");
@@ -513,29 +433,6 @@ public record PolicyCatalog(
                 if (!Double.isFinite(readBeatCps) || readBeatCps <= 0.0) {
                     throw new PolicyValidationException("defaults.focus.read_beat_cps must be positive");
                 }
-            }
-
-            public static Focus standard() {
-                return new Focus(
-                        DEFAULT_HALF_LIFE,
-                        DEFAULT_PEER_MESSAGE_BOOST,
-                        DEFAULT_ACK_BOOST,
-                        DEFAULT_IN_CHAT_RECONCILE_FOCUS,
-                        DEFAULT_PICKUP_EXPONENT,
-                        DEFAULT_WARM_MIN_DELAY,
-                        DEFAULT_WARM_MAX_DELAY,
-                        DEFAULT_HIGH_FOCUS_MEAN_HOLD,
-                        DEFAULT_LOW_FOCUS_MEAN_HOLD,
-                        DEFAULT_MAX_HOLD,
-                        DEFAULT_LOW_FOCUS_MEAN_OFFLINE,
-                        DEFAULT_HIGH_FOCUS_MEAN_OFFLINE,
-                        DEFAULT_MIN_OFFLINE,
-                        DEFAULT_MAX_OFFLINE,
-                        DEFAULT_EARLY_READ_HEADROOM,
-                        DEFAULT_HOLD_SHAPE,
-                        DEFAULT_READ_BEAT_MIN,
-                        DEFAULT_READ_BEAT_MAX,
-                        DEFAULT_READ_BEAT_CPS);
             }
 
             /**
@@ -603,12 +500,6 @@ public record PolicyCatalog(
                 LabelWeights dwellBoosts,
                 LabelWeights patienceValues) {
 
-            public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(5);
-            public static final int DEFAULT_MAX_TOKENS = 48;
-            public static final Duration DEFAULT_PACING_TIMEOUT = Duration.ofSeconds(2);
-            public static final LabelWeights DEFAULT_DWELL_BOOSTS = new LabelWeights(0.05, 0.30, 0.60);
-            public static final LabelWeights DEFAULT_PATIENCE_VALUES = new LabelWeights(0.25, 0.65, 0.90);
-
             public SemanticClassifier {
                 model = model == null ? "" : model.trim();
                 Objects.requireNonNull(timeout, "defaults.semantic_classifier.timeout must not be null");
@@ -624,18 +515,6 @@ public record PolicyCatalog(
                 }
                 Objects.requireNonNull(dwellBoosts, "defaults.semantic_classifier.dwell_boosts must not be null");
                 Objects.requireNonNull(patienceValues, "defaults.semantic_classifier.patience_values must not be null");
-            }
-
-            public static SemanticClassifier standard() {
-                return new SemanticClassifier(
-                        "",
-                        DEFAULT_TIMEOUT,
-                        DEFAULT_MAX_TOKENS,
-                        false,
-                        false,
-                        DEFAULT_PACING_TIMEOUT,
-                        DEFAULT_DWELL_BOOSTS,
-                        DEFAULT_PATIENCE_VALUES);
             }
 
             public record LabelWeights(double low, double normal, double high) {
@@ -674,16 +553,8 @@ public record PolicyCatalog(
                 int maxEmojisPerChat,
                 int maxReactionsPerChat) {
 
-            public static final ReasoningEffort DEFAULT_REASONING_EFFORT = ReasoningEffort.LOW;
-            public static final int DEFAULT_MAX_CANDIDATE_SNIPPETS = 40;
             public static final Duration MIN_PROMPT_GAP = Duration.ofSeconds(60);
             public static final Duration MAX_PROMPT_GAP = Duration.ofHours(24);
-            public static final Duration DEFAULT_MAX_PROMPT_GAP = Duration.ofMinutes(30);
-            public static final int DEFAULT_TARGET_EXCERPTS = 8;
-            public static final int DEFAULT_REFRESH_MIN_NEW_TURNS = 25;
-            public static final Duration DEFAULT_REFRESH_INTERVAL = Duration.ofDays(14);
-            public static final int DEFAULT_MAX_EXCHANGE_TURNS = 6;
-            public static final boolean DEFAULT_PRAGMATICS_ENABLED = true;
             public static final int DEFAULT_MAX_STICKERS_PER_CHAT = 12;
             public static final int DEFAULT_MAX_EMOJIS_PER_CHAT = 8;
             public static final int DEFAULT_MAX_REACTIONS_PER_CHAT = 8;
@@ -739,23 +610,6 @@ public record PolicyCatalog(
 
             public int maxPromptGapSec() {
                 return (int) maxPromptGap.toSeconds();
-            }
-
-            public static StyleCurator standard() {
-                return new StyleCurator(
-                        "",
-                        DEFAULT_REASONING_EFFORT,
-                        DEFAULT_MAX_CANDIDATE_SNIPPETS,
-                        DEFAULT_MAX_PROMPT_GAP,
-                        DEFAULT_TARGET_EXCERPTS,
-                        DEFAULT_REFRESH_MIN_NEW_TURNS,
-                        DEFAULT_REFRESH_INTERVAL,
-                        "",
-                        DEFAULT_MAX_EXCHANGE_TURNS,
-                        DEFAULT_PRAGMATICS_ENABLED,
-                        DEFAULT_MAX_STICKERS_PER_CHAT,
-                        DEFAULT_MAX_EMOJIS_PER_CHAT,
-                        DEFAULT_MAX_REACTIONS_PER_CHAT);
             }
         }
     }

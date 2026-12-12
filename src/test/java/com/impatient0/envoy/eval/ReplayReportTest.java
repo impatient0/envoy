@@ -9,6 +9,7 @@ import com.impatient0.envoy.eval.ReplayReport.PriorMessageSummary;
 import com.impatient0.envoy.eval.ReplayReport.TokenSummary;
 import com.impatient0.envoy.eval.ReplayReport.TurnResult;
 import com.impatient0.envoy.eval.ReplayReport.WindowSummary;
+import com.impatient0.envoy.testsupport.EvalFixtures;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -20,7 +21,7 @@ class ReplayReportTest {
 
     @Test
     void formatMarkdownDistinguishesCuratedJsonAndColdStartStyleSources() {
-        ReplayReport report = new ReplayReport(
+        ReplayReport report = EvalFixtures.replayReport(
                 "messages.db",
                 "envoy.db",
                 "style.json",
@@ -60,7 +61,7 @@ class ReplayReportTest {
 
     @Test
     void preservesUsedFrozenStyleProfileJsonFieldAndLegacyConstructorCompatibility() throws Exception {
-        WindowSummary legacyTrue = new WindowSummary(
+        WindowSummary legacyTrue = EvalFixtures.windowSummary(
                 101L,
                 "Alice",
                 0,
@@ -75,7 +76,7 @@ class ReplayReportTest {
                 5,
                 1_764_310_000L,
                 1_764_310_100L);
-        WindowSummary legacyFalse = new WindowSummary(
+        WindowSummary legacyFalse = EvalFixtures.windowSummary(
                 102L,
                 "Bob",
                 1,
@@ -97,7 +98,7 @@ class ReplayReportTest {
         assertThat(legacyFalse.usedFrozenStyleProfile()).isFalse();
         assertThat(legacyFalse.styleProfileSource()).isEqualTo(ReplayReport.STYLE_SOURCE_COLD_START);
 
-        ReplayReport report = new ReplayReport(
+        ReplayReport report = EvalFixtures.replayReport(
                 "messages.db",
                 "envoy.db",
                 null,
@@ -230,7 +231,7 @@ class ReplayReportTest {
                 List.of(new PriorMessageSummary(1L, 1_764_309_900L, false, "peer", "earlier", null, null)),
                 1_764_310_000L,
                 1_764_310_200L);
-        TurnResult turn = new TurnResult(
+        TurnResult turn = EvalFixtures.turnResult(
                 101L,
                 0,
                 0,
@@ -256,7 +257,7 @@ class ReplayReportTest {
                 null,
                 180L,
                 140);
-        ReplayReport report = new ReplayReport(
+        ReplayReport report = EvalFixtures.replayReport(
                 "messages.db",
                 "envoy.db",
                 null,
@@ -382,7 +383,7 @@ class ReplayReportTest {
                 180L,
                 95);
 
-        ReplayReport report = new ReplayReport(
+        ReplayReport report = EvalFixtures.replayReport(
                 "messages.db",
                 "envoy.db",
                 null,
@@ -450,7 +451,7 @@ class ReplayReportTest {
 
     private static WindowSummary window(
             long chatId, String displayName, int index, boolean usedFrozen, String source) {
-        return new WindowSummary(
+        return EvalFixtures.windowSummary(
                 chatId,
                 displayName,
                 index,

@@ -36,6 +36,7 @@ import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.MediaArtifact;
+import com.impatient0.envoy.testsupport.EvalFixtures;
 import com.impatient0.envoy.testsupport.McpFixtures;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
@@ -127,7 +128,7 @@ class HistoricalReplayEvaluatorWireMockTest {
                 null,
                 messages,
                 Map.of(1L, voiceArtifact));
-        ReplayDataset dataset = new ReplayDataset(List.of(contact), messages.size());
+        ReplayDataset dataset = EvalFixtures.replayDataset(List.of(contact), messages.size());
 
         // Turn 0 Round 1 -> calls search_chat_history("FUTURE_LEAK_TOKEN") + read_chat(after_msg_id=1)
         wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
@@ -271,7 +272,7 @@ class HistoricalReplayEvaluatorWireMockTest {
 
         HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
                 catalog, toolCatalog, new PromptAssembler(), promptResources, router, runnerProperties, JSON_MAPPER);
-        EvalConfig config = new EvalConfig(
+        EvalConfig config = EvalFixtures.evalConfig(
                 ZoneId.of("+03:00"),
                 1,
                 2,
@@ -415,11 +416,11 @@ class HistoricalReplayEvaluatorWireMockTest {
 
         ContactHistory contact = new ContactHistory(
                 202L, "Bob", null, List.of("friend"), null, msgs, Map.of());
-        ReplayDataset dataset = new ReplayDataset(List.of(contact), msgs.size());
+        ReplayDataset dataset = EvalFixtures.replayDataset(List.of(contact), msgs.size());
 
         HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
                 catalog, toolCatalog, new PromptAssembler(), promptResources, router, runnerProperties, JSON_MAPPER);
-        EvalConfig dryRunConfig = new EvalConfig(
+        EvalConfig dryRunConfig = EvalFixtures.evalConfig(
                 ZoneId.of("+03:00"),
                 3,
                 2,
@@ -498,7 +499,7 @@ class HistoricalReplayEvaluatorWireMockTest {
 
         ContactHistory contact = new ContactHistory(
                 404L, "Dan", "dan", List.of("friend"), null, messages, Map.of());
-        ReplayDataset dataset = new ReplayDataset(List.of(contact), messages.size());
+        ReplayDataset dataset = EvalFixtures.replayDataset(List.of(contact), messages.size());
 
         String sendResp = """
                 {
@@ -532,7 +533,7 @@ class HistoricalReplayEvaluatorWireMockTest {
                 router,
                 new RunnerProperties(),
                 JSON_MAPPER);
-        EvalConfig config = new EvalConfig(
+        EvalConfig config = EvalFixtures.evalConfig(
                 ZoneId.of("+03:00"), 1, 3, 60, 42L, null, null, false,
                 StyleProfileSource.empty(), "messages.db", null, null, "config/policies.yaml");
 
@@ -773,7 +774,7 @@ class HistoricalReplayEvaluatorWireMockTest {
 
         HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
                 catalog, toolCatalog, new PromptAssembler(), promptResources, router, runnerProperties, JSON_MAPPER);
-        EvalConfig config = new EvalConfig(
+        EvalConfig config = EvalFixtures.evalConfig(
                 ZoneId.of("+03:00"),
                 1,
                 2,
@@ -1001,7 +1002,7 @@ class HistoricalReplayEvaluatorWireMockTest {
 
         HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
                 catalog, toolCatalog, new PromptAssembler(), promptResources, router, runnerProperties, JSON_MAPPER);
-        EvalConfig config = new EvalConfig(
+        EvalConfig config = EvalFixtures.evalConfig(
                 ZoneId.of("+03:00"),
                 1,
                 2,

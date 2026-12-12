@@ -152,7 +152,7 @@ class ToolpackShaperTest {
 
     @Test
     void shapesToEmptyWhenToolpacksAndProfileToolpackAreOmitted() {
-        String yaml = """
+        String yaml = PolicyFixtures.baselineDefaultsYaml() + """
                 primary_profiles:
                   untagged:
                     priority: 0

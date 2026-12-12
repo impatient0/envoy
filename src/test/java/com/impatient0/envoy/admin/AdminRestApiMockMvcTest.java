@@ -42,6 +42,7 @@ import com.impatient0.envoy.policy.PolicyValidationException;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import java.nio.file.Path;
 import jakarta.servlet.http.Cookie;
 import java.time.Clock;
@@ -449,7 +450,7 @@ class AdminRestApiMockMvcTest {
                 .andExpect(jsonPath("$.error").value("Invalid duration"));
 
         PolicyCatalog emptyCatalog = new PolicyCatalog(
-                PolicyCatalog.Defaults.standard(),
+                PolicyFixtures.standardDefaults(),
                 Map.of(), Map.of(), Map.of(), Map.of());
         when(policyCatalogProvider.reload()).thenReturn(
                 PolicyCatalogProvider.ReloadResult.success(true, emptyCatalog, START));

@@ -7,6 +7,7 @@ import com.impatient0.envoy.eval.ReplayReport.PeerMessageSummary;
 import com.impatient0.envoy.eval.ReplayReport.TurnResult;
 import com.impatient0.envoy.eval.StyleTellAnalyzer.StyleComparison;
 import com.impatient0.envoy.eval.StyleTellAnalyzer.StyleMetrics;
+import com.impatient0.envoy.testsupport.EvalFixtures;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -15,7 +16,7 @@ class StyleTellAnalyzerTest {
     @Test
     void computesAllStyleTellLintCountersAndBaselineComparison() {
         List<TurnResult> turns = List.of(
-                new TurnResult(
+                EvalFixtures.turnResult(
                         101L,
                         0,
                         0,
@@ -36,7 +37,7 @@ class StyleTellAnalyzerTest {
                         null,
                         250L,
                         90),
-                new TurnResult(
+                EvalFixtures.turnResult(
                         101L,
                         0,
                         1,
@@ -57,7 +58,7 @@ class StyleTellAnalyzerTest {
                         null,
                         200L,
                         110),
-                new TurnResult(
+                EvalFixtures.turnResult(
                         101L,
                         0,
                         2,
@@ -78,7 +79,7 @@ class StyleTellAnalyzerTest {
                         null,
                         150L,
                         130),
-                new TurnResult(
+                EvalFixtures.turnResult(
                         101L,
                         0,
                         3,
@@ -149,7 +150,7 @@ class StyleTellAnalyzerTest {
     void tracksPerBubbleQuoteRepliesStickersInvalidStickerIdsEmojisLowercaseAndShortBackchannels() {
         List<TurnResult> turns = List.of(
                 // Turn 0: Envoy sends 2 bubbles both with reply_to_msg_id (+2), emoji in 1 bubble, 1 invalid sticker attempt recovered
-                new TurnResult(
+                EvalFixtures.turnResult(
                         101L, 0, 0,
                         List.of(new PeerMessageSummary(1L, 1000L, "ping", null), new PeerMessageSummary(2L, 1001L, "coffee?", null)),
                         List.of("супер 🔥", "в 18 на тверской?"),
@@ -165,7 +166,7 @@ class StyleTellAnalyzerTest {
                         1,
                         2, 100, 20, 0, 0, 0, null, null, 200L, 90),
                 // Turn 1: Envoy sends grounded sticker with reply_to_msg_id (+1); historical owner sent sticker-only reply (+1)
-                new TurnResult(
+                EvalFixtures.turnResult(
                         101L, 0, 1,
                         List.of(new PeerMessageSummary(3L, 1100L, "lol", null)),
                         List.of(),
@@ -182,7 +183,7 @@ class StyleTellAnalyzerTest {
                         1, 100, 10, 0, 0, 0, null, null, 150L, 95),
                 // Turn 2: Envoy sends 2-word >12-char reply ("хорошо, договорились" -> 2 words -> short backchannel!);
                 // Historical owner sends long multi-word non-backchannel ("давай тогда созвонимся вечером после шести")
-                new TurnResult(
+                EvalFixtures.turnResult(
                         101L, 0, 2,
                         List.of(new PeerMessageSummary(4L, 1200L, "ок?", null)),
                         List.of("давай тогда созвонимся вечером после шести"),

@@ -12,18 +12,10 @@ public record TakeoverCooldown(
         Duration readReceipt,
         Duration draft) {
 
-    public static final Duration DEFAULT_OUTGOING_MESSAGE = Duration.ofMinutes(15);
-    public static final Duration DEFAULT_READ_RECEIPT = Duration.ofMinutes(2);
-    public static final Duration DEFAULT_DRAFT = Duration.ofMinutes(3);
-
     public TakeoverCooldown {
         requireNonNegative(outgoingMessage, "takeover_cooldown.outgoing_message");
         requireNonNegative(readReceipt, "takeover_cooldown.read_receipt");
         requireNonNegative(draft, "takeover_cooldown.draft");
-    }
-
-    public static TakeoverCooldown standard() {
-        return new TakeoverCooldown(DEFAULT_OUTGOING_MESSAGE, DEFAULT_READ_RECEIPT, DEFAULT_DRAFT);
     }
 
     public TakeoverCooldown applyPatch(Patch patch) {
