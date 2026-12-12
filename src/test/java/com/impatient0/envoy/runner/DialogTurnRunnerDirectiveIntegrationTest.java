@@ -206,40 +206,35 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 JSON_MAPPER,
                 clock);
 
-        runner = new DialogTurnRunner(
-                policyResolver,
-                shaper,
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> fakeDialog,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Runtime rules.", "Name: Ivan"),
-                sessionStore,
-                ContactMemoryProvider.noop(),
-                (req, client) -> {},
-                (draft, policy, displayName) -> {},
-                directiveRepo,
-                abortRepo,
-                draftRepo,
-                telemetryRepo,
-                runnerProps,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (cid, mode, ttl) -> new MintedDialogTokenResponse(
-                        cid, mode, clock.instant().plusSeconds(ttl).getEpochSecond(),
-                        "http://127.0.0.1:8765/mcp/dialog", "tok-" + cid + "-" + mode),
-                roOps,
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                missionService,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                null,
-                null,
-                null,
-                contactSettingsService,
-                JSON_MAPPER,
-                clock);
+        runner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        policyResolver,
+                        shaper,
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> fakeDialog,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Runtime rules.", "Name: Ivan"),
+                        sessionStore,
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> {},
+                        (draft, policy, displayName) -> {},
+                        directiveRepo,
+                        abortRepo,
+                        draftRepo,
+                        telemetryRepo,
+                        runnerProps,
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter((cid, mode, ttl) -> new MintedDialogTokenResponse(
+                        cid,
+                        mode,
+                        clock.instant().plusSeconds(ttl).getEpochSecond(),
+                        "http://127.0.0.1:8765/mcp/dialog",
+                        "tok-" + cid + "-" + mode))
+                .tgCadenceReadOnly(roOps)
+                .directiveOutcomeRecorder(missionService)
+                .contactSettingsService(contactSettingsService)
+                .build();
     }
 
     @AfterEach
@@ -355,7 +350,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 List.of(new WebhookBurstMessage(
                         101L, "yes!! count me in for 7pm", null, null, null, "2026-11-28T10:01:00Z", false, null)),
                 null);
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         Directive resolved = directiveRepo.findById("dir-d1").orElseThrow();
         assertThat(resolved.status()).isEqualTo("confirmed");
@@ -433,7 +428,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 List.of(new WebhookBurstMessage(
                         200L, "can you clarify which quarter?", null, null, null, "2026-11-28T10:00:10Z", false, null)),
                 null);
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         Directive resolved = directiveRepo.findById("dir-standalone").orElseThrow();
         assertThat(resolved.status()).isEqualTo("needs_owner_input");
@@ -483,7 +478,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         var proactiveTrigger = RunnerFixtures.proactiveWakeTrigger(
                 1L, chatId, "mission:mission-os1", "{\"mission_id\":\"mission-os1\",\"one_shot\":true}",
                 "http://127.0.0.1:8765/mcp/dialog", "tok-proactive-os1", t0.plusSeconds(900));
-        runner.handle(new DialogTurnContext(proactiveTrigger, List.of(), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(proactiveTrigger, List.of(), () -> false));
 
         // 1. Resolved deterministically without requiring record_directive_outcome or peer reply
         Directive resolved = directiveRepo.findById("dir-os1").orElseThrow();
@@ -520,7 +515,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 List.of(new WebhookBurstMessage(
                         302L, "got it thanks!", null, null, null, "2026-11-28T10:00:25Z", false, null)),
                 null);
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         var llmEvents = wireMock.getAllServeEvents().stream()
                 .filter(e -> "/v1/chat/completions".equals(e.getRequest().getUrl()))
@@ -557,13 +552,13 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 List.of(new WebhookBurstMessage(
                         400L, "hey", null, null, null, "2026-11-28T10:00:01Z", false, null)),
                 null);
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
         assertThat(directiveRepo.findById("dir-os-guard").orElseThrow().status()).isEqualTo("active");
 
         // 2. escalate_to_owner must not resolve
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("escalate_to_owner", "{\"reason\":\"conflict\",\"summary\":\"Bob upset\"}")));
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
         assertThat(directiveRepo.findById("dir-os-guard").orElseThrow().status()).isEqualTo("active");
 
         // 3. [human_takeover_active] during send_message must not resolve
@@ -571,13 +566,13 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"schedule updated!\"}]}")));
         fakeDialog.nextSendError = TgCadenceToolException.fromToolErrorText(
                 "send_message", "[human_takeover_active] owner replied");
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
         assertThat(directiveRepo.findById("dir-os-guard").orElseThrow().status()).isEqualTo("active");
 
         // 4. [read_only_mode] during send_message must not resolve
         fakeDialog.nextSendError = TgCadenceToolException.fromToolErrorText(
                 "send_message", "[read_only_mode] connector READ_ONLY_MODE active");
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
         assertThat(directiveRepo.findById("dir-os-guard").orElseThrow().status()).isEqualTo("active");
 
         // 5. save_shadow_draft (shadow mode) must not resolve
@@ -590,7 +585,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 List.of(new WebhookBurstMessage(
                         400L, "hey", null, null, null, "2026-11-28T10:00:01Z", false, null)),
                 null);
-        runner.handle(new DialogTurnContext(chatId, readOnlyBurst, List.of(readOnlyBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, readOnlyBurst, List.of(readOnlyBurst), () -> false));
         assertThat(directiveRepo.findById("dir-os-guard").orElseThrow().status()).isEqualTo("active");
 
         // 6. Standard one_shot=false directive remains active after send_message succeeds (peer evidence still required)
@@ -608,7 +603,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         var normalWake = RunnerFixtures.proactiveWakeTrigger(
                 2L, normalChatId, "directive:dir-normal", "{\"directive_id\":\"dir-normal\"}",
                 "http://127.0.0.1:8765/mcp/dialog", "tok-proactive-normal", t0.plusSeconds(900));
-        runner.handle(new DialogTurnContext(normalWake, List.of(), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(normalWake, List.of(), () -> false));
         assertThat(directiveRepo.findById("dir-normal").orElseThrow().status()).isEqualTo("active");
     }
 
@@ -644,7 +639,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         var proactiveTrigger = RunnerFixtures.proactiveWakeTrigger(
                 10L, chatId, "directive:dir-defer-1", "{\"directive_id\":\"dir-defer-1\"}",
                 "http://127.0.0.1:8765/mcp/dialog", "tok-defer-1", t0.plusSeconds(900));
-        DialogTurnContext proactiveCtx = new DialogTurnContext(proactiveTrigger, List.of(), () -> false);
+        DialogTurnContext proactiveCtx = RunnerFixtures.dialogTurnContext(proactiveTrigger, List.of(), () -> false);
         runner.handle(proactiveCtx);
         assertThat(proactiveCtx.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.DEFERRED);
         assertThat(wireMock.getAllServeEvents()).isEmpty();
@@ -655,14 +650,14 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 List.of(new WebhookBurstMessage(
                         601L, "ping", null, null, null, t0.toString(), false, null)),
                 null);
-        DialogTurnContext burstCtx = new DialogTurnContext(burstTrigger, List.of(), () -> false);
+        DialogTurnContext burstCtx = RunnerFixtures.dialogTurnContext(burstTrigger, List.of(), () -> false);
         runner.handle(burstCtx);
         assertThat(burstCtx.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
 
         // 3. Proactive wake when no active directives remain + humanActiveInChatRecently -> CANCELLED.
         directiveRepo.resolveWithEvidence(
                 "dir-defer-1", "cancelled", "Cleared by owner", null, null, t0, t0);
-        DialogTurnContext orphanCtx = new DialogTurnContext(proactiveTrigger, List.of(), () -> false);
+        DialogTurnContext orphanCtx = RunnerFixtures.dialogTurnContext(proactiveTrigger, List.of(), () -> false);
         runner.handle(orphanCtx);
         assertThat(orphanCtx.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
     }

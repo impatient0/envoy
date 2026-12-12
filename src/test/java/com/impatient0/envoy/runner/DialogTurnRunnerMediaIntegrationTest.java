@@ -50,6 +50,7 @@ import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.testsupport.MediaFixtures;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
@@ -217,40 +218,37 @@ class DialogTurnRunnerMediaIntegrationTest {
                 mediaProps,
                 clock);
 
-        runner = new DialogTurnRunner(
-                policyResolver,
-                shaper,
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> fakeDialog,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Runtime rules.", "Name: Ivan"),
-                sessionStore,
-                ContactMemoryProvider.noop(),
-                new StealthEscalationHandler(hermesClient, runnerProps, contactSettingsService, id -> {}, clock, ms -> {}),
-                new HermesShadowDraftNotifier(hermesClient, JSON_MAPPER, clock),
-                directiveRepo,
-                abortRepo,
-                draftRepo,
-                telemetryRepo,
-                runnerProps,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (cid, mode, ttl) -> new MintedDialogTokenResponse(
-                        cid, mode, clock.instant().plusSeconds(ttl).getEpochSecond(),
-                        wireMock.baseUrl() + "/mcp/dialog", "tok-" + cid + "-" + mode),
-                null,
-                wireMock.baseUrl(),
-                Duration.ofSeconds(60),
-                900,
-                null,
-                pipeline,
-                mediaArtifactRepo,
-                null,
-                null,
-                contactSettingsService,
-                JSON_MAPPER,
-                clock);
+        runner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        policyResolver,
+                        shaper,
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> fakeDialog,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Runtime rules.", "Name: Ivan"),
+                        sessionStore,
+                        ContactMemoryProvider.noop(),
+                        new StealthEscalationHandler(
+                                hermesClient, runnerProps, contactSettingsService, id -> {}, clock, ms -> {}),
+                        new HermesShadowDraftNotifier(hermesClient, JSON_MAPPER, clock),
+                        directiveRepo,
+                        abortRepo,
+                        draftRepo,
+                        telemetryRepo,
+                        runnerProps,
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter((cid, mode, ttl) -> new MintedDialogTokenResponse(
+                        cid,
+                        mode,
+                        clock.instant().plusSeconds(ttl).getEpochSecond(),
+                        wireMock.baseUrl() + "/mcp/dialog",
+                        "tok-" + cid + "-" + mode))
+                .defaultDialogMcpBaseUrl(wireMock.baseUrl())
+                .inboundMediaPipeline(pipeline)
+                .mediaArtifactRepository(mediaArtifactRepo)
+                .contactSettingsService(contactSettingsService)
+                .build();
     }
 
     @AfterEach
@@ -315,7 +313,7 @@ class DialogTurnRunnerMediaIntegrationTest {
                         burstMsg(10L, "voice", msgs.get(0).mediaMeta(), null),
                         burstMsg(11L, "video_note", msgs.get(1).mediaMeta(), null),
                         burstMsg(12L, "document", msgs.get(2).mediaMeta(), "agenda")));
-        runner.handle(new DialogTurnContext(chatId, burst1, List.of(burst1), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst1, List.of(burst1), () -> false));
 
         assertThat(fakeDialog.sentBubbles).containsExactly(List.of("gotcha, see u at 18:00"));
         assertThat(fakeVideoProcessor.extractAudioCalls).isEqualTo(1);
@@ -351,7 +349,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         IncomingBurstWebhookPayload burst2 = webhook(
                 chatId, List.of("friend"), true, 0, false, null,
                 List.of(burstMsg(10L, "voice", msgs.get(0).mediaMeta(), null)));
-        runner.handle(new DialogTurnContext(chatId, burst2, List.of(burst2), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst2, List.of(burst2), () -> false));
 
         wireMock.verify(0, getRequestedFor(urlPathMatching("/media/dialog/.*")));
         var llmCallsTurn2 = wireMock.findAll(postRequestedFor(urlEqualTo("/v1/chat/completions")));
@@ -409,7 +407,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         IncomingBurstWebhookPayload burst1 = webhook(
                 chatId, List.of("friend"), true, 1, false, null,
                 List.of(burstMsg(20L, "photo", turn1Msgs.get(1).mediaMeta(), "look")));
-        runner.handle(new DialogTurnContext(chatId, burst1, List.of(burst1), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst1, List.of(burst1), () -> false));
 
         // Wait for async virtual-thread summary to finish persisting in SQLite.
         assertThat(summaryLatches).hasSize(1);
@@ -425,7 +423,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         IncomingBurstWebhookPayload burst2 = webhook(
                 chatId, List.of("friend"), true, 1, false, null,
                 List.of(new WebhookBurstMessage(22L, "right??", null, null, null, "2026-11-29T12:00:30Z", false, null)));
-        runner.handle(new DialogTurnContext(chatId, burst2, List.of(burst2), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst2, List.of(burst2), () -> false));
 
         List<JsonNode> dialogRequests = wireMock.findAll(postRequestedFor(urlEqualTo("/v1/chat/completions"))
                         .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.containing("Runtime rules.")))
@@ -454,7 +452,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         IncomingBurstWebhookPayload burst3 = webhook(
                 chatId, List.of("friend"), true, 1, false, null,
                 List.of(new WebhookBurstMessage(23L, "anyway heading out", null, null, null, "2026-11-29T12:01:00Z", false, null)));
-        runner.handle(new DialogTurnContext(chatId, burst3, List.of(burst3), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst3, List.of(burst3), () -> false));
 
         wireMock.verify(0, getRequestedFor(urlPathMatching("/media/dialog/.*")));
         JsonNode turn3Req = JSON_MAPPER.readTree(
@@ -504,7 +502,7 @@ class DialogTurnRunnerMediaIntegrationTest {
                         burstMsg(30L, "video", msgs.get(0).mediaMeta(), null),
                         burstMsg(31L, "sticker", msgs.get(1).mediaMeta(), null),
                         burstMsg(32L, "photo", msgs.get(2).mediaMeta(), null)));
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         assertThat(summaryLatches).hasSize(1);
         assertThat(summaryLatches.getFirst().await(5, TimeUnit.SECONDS)).isTrue();
@@ -542,7 +540,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         IncomingBurstWebhookPayload exeBurst = webhook(
                 chatIdDanger, List.of("client"), true, 0, true, clock.instant().getEpochSecond(),
                 List.of(burstMsg(40L, "document", exeMsg.mediaMeta(), "open this")));
-        runner.handle(new DialogTurnContext(chatIdDanger, exeBurst, List.of(exeBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatIdDanger, exeBurst, List.of(exeBurst), () -> false));
 
         wireMock.verify(0, getRequestedFor(urlPathMatching("/media/dialog/.*")));
         wireMock.verify(0, postRequestedFor(urlEqualTo("/v1/chat/completions")));
@@ -590,7 +588,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         IncomingBurstWebhookPayload nonVisionBurst = webhook(
                 nonVisionChatId, List.of("client"), true, 1, true, clock.instant().getEpochSecond(),
                 List.of(burstMsg(50L, "photo", photoMsg.mediaMeta(), "see attached")));
-        customRunner.handle(new DialogTurnContext(nonVisionChatId, nonVisionBurst, List.of(nonVisionBurst), () -> false));
+        customRunner.handle(RunnerFixtures.dialogTurnContext(nonVisionChatId, nonVisionBurst, List.of(nonVisionBurst), () -> false));
 
         wireMock.verify(0, getRequestedFor(urlEqualTo("/media/dialog/50")));
         wireMock.verify(1, getRequestedFor(urlEqualTo("/media/dialog/50?thumb_only=true")));
@@ -637,7 +635,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         IncomingBurstWebhookPayload fallbackBurst = webhook(
                 nonVisionChatId, List.of("client"), true, 0, false, null,
                 List.of(burstMsg(51L, "photo", photoMsg2.mediaMeta(), "another one")));
-        customRunner.handle(new DialogTurnContext(nonVisionChatId, fallbackBurst, List.of(fallbackBurst), () -> false));
+        customRunner.handle(RunnerFixtures.dialogTurnContext(nonVisionChatId, fallbackBurst, List.of(fallbackBurst), () -> false));
 
         assertThat(fakeDialog.sentBubbles).isEmpty();
         assertThat(fakeDialog.pausedReasons).containsExactly("vision_unsupported");
@@ -668,7 +666,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         IncomingBurstWebhookPayload noopBurst = webhook(
                 chatId, List.of("client"), true, 0, false, null,
                 List.of(new WebhookBurstMessage(60L, "brb", null, null, null, "2026-11-29T12:00:00Z", false, null)));
-        runner.handle(new DialogTurnContext(chatId, noopBurst, List.of(noopBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, noopBurst, List.of(noopBurst), () -> false));
 
         clock.advance(Duration.ofSeconds(3));
         MessageRecord largeVideo = mediaMsg(
@@ -677,7 +675,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         IncomingBurstWebhookPayload bigVidBurst = webhook(
                 chatId, List.of("client"), true, 1, false, null,
                 List.of(burstMsg(61L, "video", largeVideo.mediaMeta(), null)));
-        runner.handle(new DialogTurnContext(chatId, bigVidBurst, List.of(bigVidBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, bigVidBurst, List.of(bigVidBurst), () -> false));
 
         assertThat(fakeDialog.pausedReasons).containsExactly("large_video");
         assertThat(fakeDialog.sentBubbles).isEmpty();
@@ -712,7 +710,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         IncomingBurstWebhookPayload sendBurst = webhook(
                 chatB, List.of("client"), true, 1, false, null,
                 List.of(new WebhookBurstMessage(70L, "hi", null, null, null, "2026-11-29T12:00:03Z", false, null)));
-        runner.handle(new DialogTurnContext(chatB, sendBurst, List.of(sendBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatB, sendBurst, List.of(sendBurst), () -> false));
         assertThat(fakeDialog.sentBubbles).hasSize(1);
 
         // B1: 5s later, authoritative lastDaemonInChatAt is 30s ago -> Mode 1 silent pre-LLM!
@@ -724,7 +722,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         IncomingBurstWebhookPayload staleBurst = webhook(
                 chatB, List.of("client"), true, 1, false, staleViewportTs,
                 List.of(burstMsg(71L, "video", vid71.mediaMeta(), null)));
-        runner.handle(new DialogTurnContext(chatB, staleBurst, List.of(staleBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatB, staleBurst, List.of(staleBurst), () -> false));
 
         assertThat(fakeDialog.sentBubbles).hasSize(1); // No new stall bubble sent!
         assertThat(fakeDialog.pausedReasons).containsExactly("large_video");
@@ -738,7 +736,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         IncomingBurstWebhookPayload fallbackBurst = webhook(
                 chatB, List.of("client"), true, 1, false, null,
                 List.of(burstMsg(72L, "video", vid72.mediaMeta(), null)));
-        runner.handle(new DialogTurnContext(chatB, fallbackBurst, List.of(fallbackBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatB, fallbackBurst, List.of(fallbackBurst), () -> false));
 
         assertThat(fakeDialog.sentBubbles).containsExactly(List.of("sure"), List.of("sec, pc"));
         assertThat(fakeDialog.lastSendMarkRead).isTrue();
@@ -784,40 +782,37 @@ class DialogTurnRunnerMediaIntegrationTest {
                 mediaArtifactRepo,
                 mediaProps,
                 clock);
-        return new DialogTurnRunner(
-                PolicyResolver.forStaticCatalog(customCatalog),
-                ToolpackShaper.forStaticCatalog(customCatalog),
-                DialogToolCatalog.loadDefault(),
-                (u, t) -> fakeDialog,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Runtime rules.", "Name: Ivan"),
-                new CacheSessionStore(),
-                ContactMemoryProvider.noop(),
-                new StealthEscalationHandler(hermesClient, runnerProps, contactSettingsService, id -> {}, clock, ms -> {}),
-                new HermesShadowDraftNotifier(hermesClient, JSON_MAPPER, clock),
-                new StateConfiguration().directiveRepository(new StateConfiguration().jdbi(dataSource)),
-                new StateConfiguration().surfacedAbortRepository(new StateConfiguration().jdbi(dataSource)),
-                new StateConfiguration().shadowDraftRepository(new StateConfiguration().jdbi(dataSource)),
-                telemetryRepo,
-                runnerProps,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (cid, mode, ttl) -> new MintedDialogTokenResponse(
-                        cid, mode, clock.instant().plusSeconds(ttl).getEpochSecond(),
-                        wireMock.baseUrl() + "/mcp/dialog", "tok-" + cid + "-" + mode),
-                null,
-                wireMock.baseUrl(),
-                Duration.ofSeconds(60),
-                900,
-                null,
-                pipeline,
-                mediaArtifactRepo,
-                null,
-                null,
-                contactSettingsService,
-                JSON_MAPPER,
-                clock);
+        return RunnerFixtures.dialogTurnRunnerBuilder(
+                        PolicyResolver.forStaticCatalog(customCatalog),
+                        ToolpackShaper.forStaticCatalog(customCatalog),
+                        DialogToolCatalog.loadDefault(),
+                        (u, t) -> fakeDialog,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Runtime rules.", "Name: Ivan"),
+                        new CacheSessionStore(),
+                        ContactMemoryProvider.noop(),
+                        new StealthEscalationHandler(
+                                hermesClient, runnerProps, contactSettingsService, id -> {}, clock, ms -> {}),
+                        new HermesShadowDraftNotifier(hermesClient, JSON_MAPPER, clock),
+                        new StateConfiguration().directiveRepository(new StateConfiguration().jdbi(dataSource)),
+                        new StateConfiguration().surfacedAbortRepository(new StateConfiguration().jdbi(dataSource)),
+                        new StateConfiguration().shadowDraftRepository(new StateConfiguration().jdbi(dataSource)),
+                        telemetryRepo,
+                        runnerProps,
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter((cid, mode, ttl) -> new MintedDialogTokenResponse(
+                        cid,
+                        mode,
+                        clock.instant().plusSeconds(ttl).getEpochSecond(),
+                        wireMock.baseUrl() + "/mcp/dialog",
+                        "tok-" + cid + "-" + mode))
+                .defaultDialogMcpBaseUrl(wireMock.baseUrl())
+                .inboundMediaPipeline(pipeline)
+                .mediaArtifactRepository(mediaArtifactRepo)
+                .contactSettingsService(contactSettingsService)
+                .build();
     }
 
     private static com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder textResponse(String content) {

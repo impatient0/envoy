@@ -50,6 +50,7 @@ import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
@@ -216,45 +217,35 @@ class DialogTurnRunnerStyleCurationTest {
 
         FakeDialogClient dialogClient = new FakeDialogClient(chatId);
         RunnerProperties runnerProps = new RunnerProperties();
-        DialogTurnRunner runner = new DialogTurnRunner(
-                policyResolver,
-                ToolpackShaper.forStaticCatalog(catalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> dialogClient,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Baked rules", null),
-                sessionStore,
-                ContactMemoryProvider.noop(),
-                (req, client) -> client.cancelOutboundJobs(req.reason()),
-                (draft, policy, displayName) -> {},
-                stateConfig.directiveRepository(jdbi),
-                stateConfig.surfacedAbortRepository(jdbi),
-                stateConfig.shadowDraftRepository(jdbi),
-                stateConfig.turnTelemetryRepository(jdbi),
-                runnerProps,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (id, mode, ttl) -> new MintedDialogTokenResponse(
-                        id, mode, NOW.plusSeconds(ttl).getEpochSecond(), "http://localhost/mcp/dialog", "tok"),
-                roOps,
-                "http://localhost",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                stateConfig.mediaArtifactRepository(jdbi),
-                SchedulerFixtures.focusPacingEngine(catalog),
-                TurnPacingClassifier.deterministicOnly(catalogProvider),
-                contactSettingsService,
-                EnvoyMetrics.noop(),
-                null,
-                null,
-                null,
-                ignored -> false,
-                curatorService,
-                JSON_MAPPER,
-                clock);
+        DialogTurnRunner runner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        policyResolver,
+                        ToolpackShaper.forStaticCatalog(catalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> dialogClient,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Baked rules", null),
+                        sessionStore,
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> client.cancelOutboundJobs(req.reason()),
+                        (draft, policy, displayName) -> {},
+                        stateConfig.directiveRepository(jdbi),
+                        stateConfig.surfacedAbortRepository(jdbi),
+                        stateConfig.shadowDraftRepository(jdbi),
+                        stateConfig.turnTelemetryRepository(jdbi),
+                        runnerProps,
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter((id, mode, ttl) -> new MintedDialogTokenResponse(
+                        id, mode, NOW.plusSeconds(ttl).getEpochSecond(), "http://localhost/mcp/dialog", "tok"))
+                .tgCadenceReadOnly(roOps)
+                .defaultDialogMcpBaseUrl("http://localhost")
+                .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
+                .focusPacingEngine(SchedulerFixtures.focusPacingEngine(catalog))
+                .turnPacingClassifier(TurnPacingClassifier.deterministicOnly(catalogProvider))
+                .contactSettingsService(contactSettingsService)
+                .styleCuratorService(curatorService)
+                .build();
 
         // Dialog LLM stub returns noop; curator LLM stub returns curated JSON (gated on releaseCuratorLlm).
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
@@ -306,7 +297,7 @@ class DialogTurnRunnerStyleCurationTest {
                 "incoming_burst", chatId, "Alice", "alice", 1,
                 List.of(new WebhookBurstMessage(300L, "yo", null, null, null, "2026-12-08T14:00:00Z", false, null)),
                 null, false, null);
-        runner.handle(new DialogTurnContext(chatId, burst1, List.of(burst1), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst1, List.of(burst1), () -> false));
 
         // Background curation must have been triggered strictly after sessionStore.put(session),
         // and Turn 1 completed without blocking while curator LLM remained gated.
@@ -334,7 +325,7 @@ class DialogTurnRunnerStyleCurationTest {
                 "incoming_burst", chatId, "Alice", "alice", 1,
                 List.of(new WebhookBurstMessage(301L, "hello?", null, null, null, "2026-12-08T14:00:30Z", false, null)),
                 null, false, null);
-        runner.handle(new DialogTurnContext(chatId, burst2, List.of(burst2), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst2, List.of(burst2), () -> false));
 
         assertThat(roStyleCalls.get()).isEqualTo(1);
         List<JsonNode> dialogRequests = wireMock.getAllServeEvents().stream()

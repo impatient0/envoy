@@ -52,8 +52,7 @@ class SpringWiringAndRecordConstructorRatchetTest {
      * Pre-existing {@code src/main} Spring-managed classes with more than one constructor.
      * Shrink-only: remove entries as cleanup slices fix them; never add new entries.
      */
-    private static final Set<String> ALLOWED_MULTI_CTOR_SPRING_CLASSES = Set.of(
-            "com.impatient0.envoy.runner.DialogTurnRunner");
+    private static final Set<String> ALLOWED_MULTI_CTOR_SPRING_CLASSES = Set.of();
 
     @Test
     void mainRecordsDeclareOnlyCanonicalConstructor() throws Exception {

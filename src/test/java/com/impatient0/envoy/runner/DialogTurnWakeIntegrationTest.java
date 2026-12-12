@@ -178,45 +178,37 @@ class DialogTurnWakeIntegrationTest {
 
         RunnerProperties runnerProps = new RunnerProperties();
         runnerProps.setOutboundSendWaitPollInterval(Duration.ofMillis(10));
-        runner = new DialogTurnRunner(
-                policyResolver,
-                ToolpackShaper.forStaticCatalog(catalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> {
-                    openedTokens.add(token);
-                    return fakeDialog;
-                },
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Baked runtime rules.", "Name: Ivan"),
-                new CacheSessionStore(),
-                ContactMemoryProvider.noop(),
-                (req, client) -> client.cancelOutboundJobs(req.reason()),
-                (draft, policy, displayName) -> {},
-                directiveRepo,
-                abortRepo,
-                draftRepo,
-                telemetryRepo,
-                runnerProps,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                minter,
-                roOps,
-                "http://tg-cadence:8765",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                com.impatient0.envoy.media.InboundMediaPipeline.metadataOnly(
-                        new com.impatient0.envoy.policy.MediaPolicyEvaluator(),
-                        new com.impatient0.envoy.media.MediaProperties(),
-                        fixedClock),
-                stateConfig.mediaArtifactRepository(jdbi),
-                com.impatient0.envoy.testsupport.SchedulerFixtures.focusPacingEngine(catalog),
-                com.impatient0.envoy.scheduler.TurnPacingClassifier.deterministicOnly(
-                        com.impatient0.envoy.policy.PolicyCatalogProvider.staticCatalog(catalog)),
-                contactSettingsService,
-                JSON_MAPPER,
-                fixedClock);
+        runner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        policyResolver,
+                        ToolpackShaper.forStaticCatalog(catalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> {
+                            openedTokens.add(token);
+                            return fakeDialog;
+                        },
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Baked runtime rules.", "Name: Ivan"),
+                        new CacheSessionStore(),
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> client.cancelOutboundJobs(req.reason()),
+                        (draft, policy, displayName) -> {},
+                        directiveRepo,
+                        abortRepo,
+                        draftRepo,
+                        telemetryRepo,
+                        runnerProps,
+                        JSON_MAPPER,
+                        fixedClock)
+                .tokenMinter(minter)
+                .tgCadenceReadOnly(roOps)
+                .defaultDialogMcpBaseUrl("http://tg-cadence:8765")
+                .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
+                .focusPacingEngine(com.impatient0.envoy.testsupport.SchedulerFixtures.focusPacingEngine(catalog))
+                .turnPacingClassifier(com.impatient0.envoy.scheduler.TurnPacingClassifier.deterministicOnly(
+                        com.impatient0.envoy.policy.PolicyCatalogProvider.staticCatalog(catalog)))
+                .contactSettingsService(contactSettingsService)
+                .build();
     }
 
     @AfterEach
@@ -274,7 +266,7 @@ class DialogTurnWakeIntegrationTest {
                 List.of(new WebhookBurstMessage(
                         100L, "morning! still good for coffee?", null, null, null, "2026-11-28T09:50:00Z", false, null)),
                 null);
-        DialogTurnContext ctx = new DialogTurnContext(trigger, List.of(), () -> false);
+        DialogTurnContext ctx = RunnerFixtures.dialogTurnContext(trigger, List.of(), () -> false);
         runner.handle(ctx);
 
         assertThat(mintCalls.get()).isEqualTo(1);
@@ -305,7 +297,7 @@ class DialogTurnWakeIntegrationTest {
         var humanActiveTrigger = RunnerFixtures.delayedBurstTrigger(
                 2L, chatId, "http://tg-cadence:8765/mcp/dialog", "cached-valid-token", validExpiry,
                 List.of(), null);
-        DialogTurnContext ctx1 = new DialogTurnContext(humanActiveTrigger, List.of(), () -> false);
+        DialogTurnContext ctx1 = RunnerFixtures.dialogTurnContext(humanActiveTrigger, List.of(), () -> false);
         runner.handle(ctx1);
 
         assertThat(mintCalls.get()).isZero();
@@ -318,7 +310,7 @@ class DialogTurnWakeIntegrationTest {
         fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId, "Bob", "bob", "offline", null, false, 0, false,
                 null, null, List.of(), false, null, null);
-        DialogTurnContext ctx2 = new DialogTurnContext(humanActiveTrigger, List.of(), () -> false);
+        DialogTurnContext ctx2 = RunnerFixtures.dialogTurnContext(humanActiveTrigger, List.of(), () -> false);
         runner.handle(ctx2);
 
         assertThat(ctx2.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
@@ -341,7 +333,7 @@ class DialogTurnWakeIntegrationTest {
         var pausedTrigger = RunnerFixtures.proactiveWakeTrigger(
                 10L, chatId, "mission_outreach", "{\"mission_id\":\"m1\"}",
                 null, null, null);
-        DialogTurnContext pausedCtx = new DialogTurnContext(pausedTrigger, List.of(), () -> false);
+        DialogTurnContext pausedCtx = RunnerFixtures.dialogTurnContext(pausedTrigger, List.of(), () -> false);
         runner.handle(pausedCtx);
 
         assertThat(pausedCtx.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
@@ -356,7 +348,7 @@ class DialogTurnWakeIntegrationTest {
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"hey! u free sat for dinner?\"}]}")));
 
-        DialogTurnContext activeCtx = new DialogTurnContext(pausedTrigger, List.of(), () -> false);
+        DialogTurnContext activeCtx = RunnerFixtures.dialogTurnContext(pausedTrigger, List.of(), () -> false);
         runner.handle(activeCtx);
 
         assertThat(activeCtx.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
@@ -380,7 +372,7 @@ class DialogTurnWakeIntegrationTest {
         long ignoredChat = 4301L;
         var ignoredTrigger = RunnerFixtures.delayedBurstTrigger(
                 20L, ignoredChat, "http://tg-cadence:8765/mcp/dialog", null, null, List.of(), null);
-        DialogTurnContext ctx1 = new DialogTurnContext(ignoredTrigger, List.of(), () -> false);
+        DialogTurnContext ctx1 = RunnerFixtures.dialogTurnContext(ignoredTrigger, List.of(), () -> false);
         runner.handle(ctx1);
 
         assertThat(ctx1.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
@@ -391,7 +383,7 @@ class DialogTurnWakeIntegrationTest {
         long untaggedChat = 4302L;
         var legacyTrigger = RunnerFixtures.delayedBurstTrigger(
                 21L, untaggedChat, "http://tg-cadence:8765/mcp/dialog", null, null, List.of(), null);
-        DialogTurnContext ctx2 = new DialogTurnContext(legacyTrigger, List.of(), () -> false);
+        DialogTurnContext ctx2 = RunnerFixtures.dialogTurnContext(legacyTrigger, List.of(), () -> false);
         runner.handle(ctx2);
 
         assertThat(ctx2.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
@@ -401,7 +393,7 @@ class DialogTurnWakeIntegrationTest {
         long proactiveIgnoredChat = 4303L;
         var proactiveIgnored = RunnerFixtures.proactiveWakeTrigger(
                 22L, proactiveIgnoredChat, "mission_outreach", "{\"mission_id\":\"m1\"}", null, null, null);
-        DialogTurnContext ctx3 = new DialogTurnContext(proactiveIgnored, List.of(), () -> false);
+        DialogTurnContext ctx3 = RunnerFixtures.dialogTurnContext(proactiveIgnored, List.of(), () -> false);
         runner.handle(ctx3);
 
         assertThat(ctx3.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
@@ -421,7 +413,7 @@ class DialogTurnWakeIntegrationTest {
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"back now!\"}]}")));
         var reconciledTrigger = RunnerFixtures.delayedBurstTrigger(
                 23L, reconciledChat, "http://tg-cadence:8765/mcp/dialog", null, null, List.of(), null);
-        DialogTurnContext ctx4 = new DialogTurnContext(reconciledTrigger, List.of(), () -> false);
+        DialogTurnContext ctx4 = RunnerFixtures.dialogTurnContext(reconciledTrigger, List.of(), () -> false);
         runner.handle(ctx4);
 
         assertThat(ctx4.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
@@ -474,7 +466,7 @@ class DialogTurnWakeIntegrationTest {
                 List.of(new WebhookBurstMessage(
                         100L, "hey u there?", null, null, null, NOW.minusSeconds(20).toString(), false, null)),
                 null);
-        DialogTurnContext ctx = new DialogTurnContext(trigger, List.of(), () -> false);
+        DialogTurnContext ctx = RunnerFixtures.dialogTurnContext(trigger, List.of(), () -> false);
         runner.handle(ctx);
 
         assertThat(fakeDialog.readChatCalls).isEqualTo(2);
@@ -509,7 +501,7 @@ class DialogTurnWakeIntegrationTest {
                 List.of(new WebhookBurstMessage(
                         200L, "quick question", null, null, null, NOW.minusSeconds(10).toString(), false, null)),
                 null);
-        DialogTurnContext ctxInChat = new DialogTurnContext(inChatTrigger, List.of(), () -> false);
+        DialogTurnContext ctxInChat = RunnerFixtures.dialogTurnContext(inChatTrigger, List.of(), () -> false);
         runner.handle(ctxInChat);
 
         assertThat(ctxInChat.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
@@ -540,7 +532,7 @@ class DialogTurnWakeIntegrationTest {
                         new WebhookBurstMessage(
                                 301L, "part 2", null, null, null, NOW.minusSeconds(10).toString(), false, null)),
                 null);
-        DialogTurnContext ctxRecentViewport = new DialogTurnContext(recentViewportTrigger, List.of(), () -> false);
+        DialogTurnContext ctxRecentViewport = RunnerFixtures.dialogTurnContext(recentViewportTrigger, List.of(), () -> false);
         runner.handle(ctxRecentViewport);
 
         assertThat(ctxRecentViewport.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
@@ -564,7 +556,7 @@ class DialogTurnWakeIntegrationTest {
                 List.of(new WebhookBurstMessage(
                         302L, "you saw this?", null, null, null, NOW.minusSeconds(10).toString(), false, null)),
                 null);
-        DialogTurnContext ctxStaleViewport = new DialogTurnContext(staleViewportTrigger, List.of(), () -> false);
+        DialogTurnContext ctxStaleViewport = RunnerFixtures.dialogTurnContext(staleViewportTrigger, List.of(), () -> false);
         runner.handle(ctxStaleViewport);
 
         assertThat(ctxStaleViewport.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
@@ -595,7 +587,7 @@ class DialogTurnWakeIntegrationTest {
                 List.of(new WebhookBurstMessage(
                         400L, "still on for 5?", null, null, null, NOW.minusSeconds(20).toString(), false, null)),
                 null);
-        DialogTurnContext ctxViewport = new DialogTurnContext(viewportTrigger, List.of(), () -> false);
+        DialogTurnContext ctxViewport = RunnerFixtures.dialogTurnContext(viewportTrigger, List.of(), () -> false);
         runner.handle(ctxViewport);
 
         assertThat(ctxViewport.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
@@ -635,7 +627,7 @@ class DialogTurnWakeIntegrationTest {
                 List.of(new WebhookBurstMessage(
                         410L, "nvm figured it out?", null, null, null, NOW.minusSeconds(20).toString(), false, null)),
                 null);
-        DialogTurnContext ctxOutbound = new DialogTurnContext(outboundTrigger, List.of(), () -> false);
+        DialogTurnContext ctxOutbound = RunnerFixtures.dialogTurnContext(outboundTrigger, List.of(), () -> false);
         runner.handle(ctxOutbound);
 
         assertThat(fakeDialog.readChatCalls).isEqualTo(3);
@@ -664,7 +656,7 @@ class DialogTurnWakeIntegrationTest {
 
         var proactiveTrigger = RunnerFixtures.proactiveWakeTrigger(
                 40L, idleSyntheticChat, "mission_followup", "{\"mission_id\":\"m1\"}", null, null, null);
-        DialogTurnContext idleCtx = new DialogTurnContext(proactiveTrigger, List.of(), () -> false);
+        DialogTurnContext idleCtx = RunnerFixtures.dialogTurnContext(proactiveTrigger, List.of(), () -> false);
         runner.handle(idleCtx);
         assertThat(idleCtx.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
 
@@ -679,7 +671,7 @@ class DialogTurnWakeIntegrationTest {
         fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 idleSyntheticChat, "Ivy", "ivy", "offline", null, false, 0, false,
                 null, null, List.of(), false, null, null);
-        DialogTurnContext warmIdleCtx = new DialogTurnContext(
+        DialogTurnContext warmIdleCtx = RunnerFixtures.dialogTurnContext(
                 RunnerFixtures.proactiveWakeTrigger(
                         41L, idleSyntheticChat, "mission_followup", "{\"mission_id\":\"m1\"}", null, null, null),
                 List.of(),
@@ -700,7 +692,7 @@ class DialogTurnWakeIntegrationTest {
                 recentChat, "Jay", "jay", "offline", null, false, 0, false,
                 null, null, List.of(msg(recentChat, 10L, false, "peer", "ping", recentTs)),
                 false, null, null);
-        DialogTurnContext recentCtx = new DialogTurnContext(
+        DialogTurnContext recentCtx = RunnerFixtures.dialogTurnContext(
                 RunnerFixtures.proactiveWakeTrigger(
                         42L, recentChat, "mission_followup", "{\"mission_id\":\"m1\"}", null, null, null),
                 List.of(),
@@ -721,7 +713,7 @@ class DialogTurnWakeIntegrationTest {
                 burstChat, "Kim", "kim", "offline", null, false, 1, false,
                 null, null, List.of(msg(burstChat, 20L, false, "peer", "are you around?", delayedBurstTs)),
                 false, null, null);
-        DialogTurnContext burstCtx = new DialogTurnContext(
+        DialogTurnContext burstCtx = RunnerFixtures.dialogTurnContext(
                 RunnerFixtures.delayedBurstTrigger(
                         43L,
                         burstChat,

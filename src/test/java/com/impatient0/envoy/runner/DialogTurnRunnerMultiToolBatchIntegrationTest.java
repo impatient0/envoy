@@ -213,7 +213,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
 
         DialogTurnRunner runner = createRunner(client, router, classifier, id -> pendingBurstMidBatch.get(), (req, c) -> {});
         IncomingBurstWebhookPayload burst = webhook(chatId, 100L, "sounds good for 7pm!");
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         // 1. Ordered execution: send_reaction -> send_message -> send_sticker (trailing noop ignored).
         assertThat(client.callOrder).containsExactly("send_reaction", "send_message", "send_sticker");
@@ -322,7 +322,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         DialogTurnRunner runner = createRunner(
                 client, router, TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()), id -> false, (req, c) -> {});
         IncomingBurstWebhookPayload burst = webhook(chatId, 200L, "yo");
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         // Round 0 sent nothing; Round 1 sent send_message ONCE (with 5.0s bridge hold + typing credit);
         // Round 2 deduplicated send_message and executed ONLY send_sticker + send_reaction.
@@ -380,7 +380,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         DialogTurnRunner runner2 = createRunner(
                 client2, router2, TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()), id -> false, (req, c) -> {});
         IncomingBurstWebhookPayload burst2 = webhook(chatId2, 300L, "yo");
-        runner2.handle(new DialogTurnContext(chatId2, burst2, List.of(burst2), () -> false));
+        runner2.handle(RunnerFixtures.dialogTurnContext(chatId2, burst2, List.of(burst2), () -> false));
 
         assertThat(client2.sendMessageCalls).hasSize(1);
         assertThat(client2.leaveChatCalls).isZero();
@@ -426,7 +426,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
                 id -> false,
                 (req, c) -> escalations.add(req));
         IncomingBurstWebhookPayload burst = webhook(chatId, 400L, "hey");
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         assertThat(client.sendMessageCalls).hasSize(1);
         assertThat(client.sendMessageCalls.getFirst().bubbles().getFirst().text()).isEqualTo("checking");
@@ -455,7 +455,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         DialogTurnRunner capRunner = createRunner(
                 capClient, capRouter, TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()), id -> false, (req, c) -> {});
         IncomingBurstWebhookPayload capBurst = webhook(capChat, 500L, "spam test");
-        capRunner.handle(new DialogTurnContext(capChat, capBurst, List.of(capBurst), () -> false));
+        capRunner.handle(RunnerFixtures.dialogTurnContext(capChat, capBurst, List.of(capBurst), () -> false));
 
         assertThat(capClient.sendMessageCalls).hasSize(10);
         TurnTelemetry capRow = telemetryRepo.findRecentByChatId(capChat, 5).getFirst();
@@ -515,7 +515,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         DialogTurnRunner runner = createRunner(
                 client, router, TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()), id -> false, (req, c) -> {});
         IncomingBurstWebhookPayload burst = webhook(chatId, 600L, "ping");
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         assertThat(client.polledJobIds).containsExactly("job-s1", "job-r1");
         assertThat(client.readChatCount).isEqualTo(3);
@@ -558,7 +558,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         DialogTurnRunner runner = createRunner(
                 client, router, TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()), id -> false, (req, c) -> {});
         IncomingBurstWebhookPayload burst = webhook(chatId, 700L, "yo");
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         assertThat(client.callOrder).containsExactly("send_message", "send_sticker", "send_message");
         assertThat(client.sendMessageCalls).hasSize(2);
@@ -591,46 +591,37 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         StickerEmojiPragmaticsService pragmaticsService = RunnerFixtures.stickerEmojiPragmaticsService(
                 visualRepo, pragmaticsRepo, null, null, null, null,
                 llmRouter, policyResolver.catalogProvider(), sessionStore, JSON_MAPPER, clock);
-        return new DialogTurnRunner(
-                policyResolver,
-                ToolpackShaper.forStaticCatalog(catalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> dialogClient,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Baked rules", null),
-                sessionStore,
-                ContactMemoryProvider.noop(),
-                escalationHandler,
-                (draft, policy, displayName) -> {},
-                directiveRepo,
-                stateConfig.surfacedAbortRepository(jdbi),
-                stateConfig.shadowDraftRepository(jdbi),
-                telemetryRepo,
-                runnerProps,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (id, mode, ttl) -> new MintedDialogTokenResponse(
-                        id, mode, NOW.plusSeconds(ttl).getEpochSecond(), "http://localhost/mcp/dialog", "tok"),
-                null,
-                "http://localhost",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                stateConfig.mediaArtifactRepository(jdbi),
-                focusEngine,
-                classifier,
-                contactSettingsService,
-                envoyMetrics,
-                snapshotStore,
-                null,
-                null,
-                pendingBurstChecker,
-                null,
-                pragmaticsService,
-                JSON_MAPPER,
-                clock);
+        return RunnerFixtures.dialogTurnRunnerBuilder(
+                        policyResolver,
+                        ToolpackShaper.forStaticCatalog(catalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> dialogClient,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Baked rules", null),
+                        sessionStore,
+                        ContactMemoryProvider.noop(),
+                        escalationHandler,
+                        (draft, policy, displayName) -> {},
+                        directiveRepo,
+                        stateConfig.surfacedAbortRepository(jdbi),
+                        stateConfig.shadowDraftRepository(jdbi),
+                        telemetryRepo,
+                        runnerProps,
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter((id, mode, ttl) -> new MintedDialogTokenResponse(
+                        id, mode, NOW.plusSeconds(ttl).getEpochSecond(), "http://localhost/mcp/dialog", "tok"))
+                .defaultDialogMcpBaseUrl("http://localhost")
+                .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
+                .focusPacingEngine(focusEngine)
+                .turnPacingClassifier(classifier)
+                .contactSettingsService(contactSettingsService)
+                .metrics(envoyMetrics)
+                .promptSnapshotStore(snapshotStore)
+                .pendingBurstChecker(pendingBurstChecker)
+                .pragmaticsService(pragmaticsService)
+                .build();
     }
 
     private static LlmRouter stubRouter(Function<LlmRequest, LlmResponse> fn) {

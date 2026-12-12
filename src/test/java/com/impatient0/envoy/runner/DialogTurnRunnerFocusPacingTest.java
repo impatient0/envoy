@@ -42,6 +42,7 @@ import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.policy.MediaPolicyEvaluator;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ToolpackShaper;
@@ -159,40 +160,37 @@ class DialogTurnRunnerFocusPacingTest {
         RunnerProperties runnerProps = new RunnerProperties();
         runnerProps.setTimezone("+03:00");
 
-        runner = new DialogTurnRunner(
-                policyResolver,
-                ToolpackShaper.forStaticCatalog(catalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> fakeDialog,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Runtime rules.", ""),
-                new CacheSessionStore(),
-                ContactMemoryProvider.noop(),
-                (req, client) -> client.cancelOutboundJobs(req.reason()),
-                (draft, policy, name) -> {},
-                stateConfig.directiveRepository(jdbi),
-                stateConfig.surfacedAbortRepository(jdbi),
-                stateConfig.shadowDraftRepository(jdbi),
-                stateConfig.turnTelemetryRepository(jdbi),
-                runnerProps,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
-                        chatId, mode, clock.instant().plusSeconds(ttlSec).getEpochSecond(),
-                        "http://127.0.0.1:8765/mcp/dialog", "tok-" + chatId + "-" + mode),
-                fakeRo,
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                stateConfig.mediaArtifactRepository(jdbi),
-                focusEngine,
-                recordingClassifier,
-                contactSettingsService,
-                JSON_MAPPER,
-                clock);
+        runner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        policyResolver,
+                        ToolpackShaper.forStaticCatalog(catalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> fakeDialog,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Runtime rules.", ""),
+                        new CacheSessionStore(),
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> client.cancelOutboundJobs(req.reason()),
+                        (draft, policy, name) -> {},
+                        stateConfig.directiveRepository(jdbi),
+                        stateConfig.surfacedAbortRepository(jdbi),
+                        stateConfig.shadowDraftRepository(jdbi),
+                        stateConfig.turnTelemetryRepository(jdbi),
+                        runnerProps,
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter((chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
+                        chatId,
+                        mode,
+                        clock.instant().plusSeconds(ttlSec).getEpochSecond(),
+                        "http://127.0.0.1:8765/mcp/dialog",
+                        "tok-" + chatId + "-" + mode))
+                .tgCadenceReadOnly(fakeRo)
+                .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
+                .focusPacingEngine(focusEngine)
+                .turnPacingClassifier(recordingClassifier)
+                .contactSettingsService(contactSettingsService)
+                .build();
     }
 
     @AfterEach
@@ -213,7 +211,7 @@ class DialogTurnRunnerFocusPacingTest {
         IncomingBurstWebhookPayload burst = webhook(chatId, List.of("friend"), 1, false,
                 List.of(new WebhookBurstMessage(10L, "haha nice", null, null, null, "2026-12-01T12:00:00Z", false, null)));
 
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         // 1. Pre-LLM mark_as_read fired with headroom=45s, positive offline_delay_sec, and startTyping=null (cold start)
         assertThat(fakeDialog.markAsReadCalls).hasSize(1);
@@ -273,40 +271,38 @@ class DialogTurnRunnerFocusPacingTest {
                     virtualNow.updateAndGet(t -> t.plus(simulatedLlmLatency.get()));
                     return resp;
                 });
-        DialogTurnRunner liveClockRunner = new DialogTurnRunner(
-                PolicyResolver.forStaticCatalog(catalog),
-                ToolpackShaper.forStaticCatalog(catalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> fakeDialog,
-                timingRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Runtime rules.", ""),
-                new CacheSessionStore(),
-                ContactMemoryProvider.noop(),
-                (req, client) -> client.cancelOutboundJobs(req.reason()),
-                (draft, policy, name) -> {},
-                stateConfig.directiveRepository(jdbi),
-                stateConfig.surfacedAbortRepository(jdbi),
-                stateConfig.shadowDraftRepository(jdbi),
-                stateConfig.turnTelemetryRepository(jdbi),
-                new RunnerProperties(),
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (cid, mode, ttlSec) -> new MintedDialogTokenResponse(
-                        cid, mode, liveClock.instant().plusSeconds(ttlSec).getEpochSecond(),
-                        "http://127.0.0.1:8765/mcp/dialog", "tok-" + cid + "-" + mode),
-                fakeRo,
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), liveClock),
-                stateConfig.mediaArtifactRepository(jdbi),
-                focusEngine,
-                TurnPacingClassifier.deterministicOnly(com.impatient0.envoy.policy.PolicyCatalogProvider.staticCatalog(catalog)),
-                contactSettingsService,
-                JSON_MAPPER,
-                liveClock);
+        DialogTurnRunner liveClockRunner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        PolicyResolver.forStaticCatalog(catalog),
+                        ToolpackShaper.forStaticCatalog(catalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> fakeDialog,
+                        timingRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Runtime rules.", ""),
+                        new CacheSessionStore(),
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> client.cancelOutboundJobs(req.reason()),
+                        (draft, policy, name) -> {},
+                        stateConfig.directiveRepository(jdbi),
+                        stateConfig.surfacedAbortRepository(jdbi),
+                        stateConfig.shadowDraftRepository(jdbi),
+                        stateConfig.turnTelemetryRepository(jdbi),
+                        new RunnerProperties(),
+                        JSON_MAPPER,
+                        liveClock)
+                .tokenMinter((cid, mode, ttlSec) -> new MintedDialogTokenResponse(
+                        cid,
+                        mode,
+                        liveClock.instant().plusSeconds(ttlSec).getEpochSecond(),
+                        "http://127.0.0.1:8765/mcp/dialog",
+                        "tok-" + cid + "-" + mode))
+                .tgCadenceReadOnly(fakeRo)
+                .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
+                .focusPacingEngine(focusEngine)
+                .turnPacingClassifier(TurnPacingClassifier.deterministicOnly(
+                        com.impatient0.envoy.policy.PolicyCatalogProvider.staticCatalog(catalog)))
+                .contactSettingsService(contactSettingsService)
+                .build();
 
         double expectedShortBeat = 1.2 + "you coming?".length() / 35.0;
         fakeDialog.nextReadChat = readChat(chatShortDelay, List.of("friend"), 1, true,
@@ -314,7 +310,7 @@ class DialogTurnRunnerFocusPacingTest {
         IncomingBurstWebhookPayload burstShort = webhook(chatShortDelay, List.of("friend"), 1, true,
                 List.of(new WebhookBurstMessage(77L, "you coming?", null, null, null, "2026-12-01T12:00:00Z", false, null)));
 
-        liveClockRunner.handle(new DialogTurnContext(chatShortDelay, burstShort, List.of(burstShort), () -> false));
+        liveClockRunner.handle(RunnerFixtures.dialogTurnContext(chatShortDelay, burstShort, List.of(burstShort), () -> false));
 
         assertThat(fakeDialog.markAsReadCalls).hasSize(1);
         assertThat(fakeDialog.markAsReadCalls.getFirst().startTyping()).isTrue();
@@ -333,7 +329,7 @@ class DialogTurnRunnerFocusPacingTest {
         IncomingBurstWebhookPayload burstLong = webhook(chatLongDelay, List.of("friend"), 1, true,
                 List.of(new WebhookBurstMessage(78L, "you coming?", null, null, null, "2026-12-01T12:00:00Z", false, null)));
 
-        liveClockRunner.handle(new DialogTurnContext(chatLongDelay, burstLong, List.of(burstLong), () -> false));
+        liveClockRunner.handle(RunnerFixtures.dialogTurnContext(chatLongDelay, burstLong, List.of(burstLong), () -> false));
 
         assertThat(fakeDialog.markAsReadCalls).hasSize(2);
         assertThat(fakeDialog.markAsReadCalls.get(1).typingDelaySec()).isCloseTo(expectedShortBeat, within(1e-6));
@@ -352,7 +348,7 @@ class DialogTurnRunnerFocusPacingTest {
         IncomingBurstWebhookPayload burstClamped = webhook(chatClampedBeat, List.of("friend"), 1, true,
                 List.of(new WebhookBurstMessage(79L, longText, null, null, null, "2026-12-01T12:00:00Z", false, null)));
 
-        liveClockRunner.handle(new DialogTurnContext(chatClampedBeat, burstClamped, List.of(burstClamped), () -> false));
+        liveClockRunner.handle(RunnerFixtures.dialogTurnContext(chatClampedBeat, burstClamped, List.of(burstClamped), () -> false));
 
         assertThat(fakeDialog.markAsReadCalls).hasSize(3);
         assertThat(fakeDialog.markAsReadCalls.get(2).typingDelaySec()).isCloseTo(4.5, within(1e-6));
@@ -396,7 +392,7 @@ class DialogTurnRunnerFocusPacingTest {
         IncomingBurstWebhookPayload burstActiveJob = webhook(chatActiveJob, List.of("friend"), 1, true,
                 List.of(new WebhookBurstMessage(80L, "ping", null, null, null, "2026-12-01T12:00:00Z", false, null)));
 
-        liveClockRunner.handle(new DialogTurnContext(chatActiveJob, burstActiveJob, List.of(burstActiveJob), () -> false));
+        liveClockRunner.handle(RunnerFixtures.dialogTurnContext(chatActiveJob, burstActiveJob, List.of(burstActiveJob), () -> false));
 
         assertThat(fakeDialog.markAsReadCalls).hasSize(3);
         wireMock.verify(postRequestedFor(urlEqualTo("/v1/chat/completions"))
@@ -420,7 +416,7 @@ class DialogTurnRunnerFocusPacingTest {
                 "peer_message", chatCredited, "Peer", "peer", 1,
                 List.of(new WebhookBurstMessage(80L, seventyChars, null, null, null, "2026-12-01T12:00:00Z", false, null)),
                 null, true, null, 1.5);
-        liveClockRunner.handle(new DialogTurnContext(chatCredited, burstCredited, List.of(burstCredited), () -> false));
+        liveClockRunner.handle(RunnerFixtures.dialogTurnContext(chatCredited, burstCredited, List.of(burstCredited), () -> false));
 
         assertThat(fakeDialog.markAsReadCalls).hasSize(4);
         assertThat(fakeDialog.markAsReadCalls.get(3).typingDelaySec()).isCloseTo(1.7, within(1e-6));
@@ -435,7 +431,7 @@ class DialogTurnRunnerFocusPacingTest {
                 "peer_message", chatFloored, "Peer", "peer", 1,
                 List.of(new WebhookBurstMessage(81L, "you coming?", null, null, null, "2026-12-01T12:00:00Z", false, null)),
                 null, true, null, 4.5);
-        liveClockRunner.handle(new DialogTurnContext(chatFloored, burstFloored, List.of(burstFloored), () -> false));
+        liveClockRunner.handle(RunnerFixtures.dialogTurnContext(chatFloored, burstFloored, List.of(burstFloored), () -> false));
 
         assertThat(fakeDialog.markAsReadCalls).hasSize(5);
         assertThat(fakeDialog.markAsReadCalls.get(4).typingDelaySec()).isCloseTo(0.5, within(1e-6));
@@ -465,7 +461,7 @@ class DialogTurnRunnerFocusPacingTest {
         IncomingBurstWebhookPayload exeBurst = webhook(chatDanger, List.of("friend"), 1, false,
                 List.of(new WebhookBurstMessage(20L, "run this", null, "document", exe.mediaMeta(), "2026-12-01T12:00:00Z", false, null)));
 
-        runner.handle(new DialogTurnContext(chatDanger, exeBurst, List.of(exeBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatDanger, exeBurst, List.of(exeBurst), () -> false));
 
         assertThat(fakeDialog.markAsReadCalls).isEmpty();
         wireMock.verify(0, postRequestedFor(urlEqualTo("/v1/chat/completions")));
@@ -481,7 +477,7 @@ class DialogTurnRunnerFocusPacingTest {
         IncomingBurstWebhookPayload takeoverBurst = webhook(chatTakeover, List.of("friend"), 1, false,
                 List.of(new WebhookBurstMessage(21L, "hey", null, null, null, "2026-12-01T12:00:00Z", false, null)));
 
-        runner.handle(new DialogTurnContext(chatTakeover, takeoverBurst, List.of(takeoverBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatTakeover, takeoverBurst, List.of(takeoverBurst), () -> false));
 
         wireMock.verify(0, postRequestedFor(urlEqualTo("/v1/chat/completions")));
         assertThat(focusEngine.currentFocus(chatTakeover, clock.instant())).isZero();
@@ -499,7 +495,7 @@ class DialogTurnRunnerFocusPacingTest {
         IncomingBurstWebhookPayload coldBurst = webhook(chatClient, List.of("client"), 1, false,
                 List.of(new WebhookBurstMessage(30L, "can we meet tomorrow?", null, null, null, "2026-12-01T12:00:00Z", false, null)));
 
-        runner.handle(new DialogTurnContext(chatClient, coldBurst, List.of(coldBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatClient, coldBurst, List.of(coldBurst), () -> false));
 
         assertThat(fakeDialog.markAsReadCalls).isEmpty();
         assertThat(fakeDialog.leaveChatCalls).isEmpty();

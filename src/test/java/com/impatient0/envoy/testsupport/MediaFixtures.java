@@ -1,15 +1,26 @@
 package com.impatient0.envoy.testsupport;
 
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.media.ImageSummaryService;
+import com.impatient0.envoy.media.InboundMediaPipeline;
 import com.impatient0.envoy.media.JailedDocumentStore;
 import com.impatient0.envoy.media.MediaProperties;
 import com.impatient0.envoy.media.OfficeJailedDocExtractor;
 import com.impatient0.envoy.media.PdfJailedDocExtractor;
 import com.impatient0.envoy.media.PeerDocumentExtractor;
 import com.impatient0.envoy.media.PlainTextJailedDocExtractor;
+import com.impatient0.envoy.media.SpeechToTextClient;
 import com.impatient0.envoy.media.TavilyWebSearchClient;
+import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.ToolsProperties;
+import com.impatient0.envoy.media.VideoMediaProcessor;
+import com.impatient0.envoy.policy.MediaPolicyEvaluator;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import java.net.http.HttpClient;
 import java.time.Clock;
@@ -66,5 +77,31 @@ public final class MediaFixtures {
         config.setRequestTimeout(requestTimeout);
         config.setMaxOutputBytes(maxOutputBytes);
         return new TavilyWebSearchClient(httpClient, jsonMapper, config);
+    }
+
+    public static InboundMediaPipeline stubInboundMediaPipeline(Clock clock) {
+        return stubInboundMediaPipeline(new MediaPolicyEvaluator(), new MediaProperties(), clock);
+    }
+
+    public static InboundMediaPipeline stubInboundMediaPipeline(
+            MediaPolicyEvaluator evaluator, MediaProperties properties, Clock clock) {
+        TgCadenceMediaClient mediaClient = mock(TgCadenceMediaClient.class);
+        try {
+            when(mediaClient.download(anyString(), anyString(), anyLong(), anyBoolean()))
+                    .thenReturn(new TgCadenceMediaClient.DownloadedMedia(new byte[0], "image/jpeg", null, null, false));
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(ex);
+        }
+        return new InboundMediaPipeline(
+                evaluator,
+                mediaClient,
+                mock(SpeechToTextClient.class),
+                mock(VideoMediaProcessor.class),
+                peerDocumentExtractor(),
+                mock(ImageSummaryService.class),
+                mock(MediaArtifactRepository.class),
+                properties,
+                clock);
     }
 }

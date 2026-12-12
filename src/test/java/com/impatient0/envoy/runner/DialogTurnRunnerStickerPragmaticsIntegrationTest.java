@@ -348,7 +348,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         curatorReleaseLatch = new CountDownLatch(1);
         dialogClient.nextMessages = List.of(peerTextMsg(chatId, 300L, "yo"));
         IncomingBurstWebhookPayload burst1 = webhook(chatId, 300L, "yo");
-        runner.handle(new DialogTurnContext(chatId, burst1, List.of(burst1), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst1, List.of(burst1), () -> false));
 
         // Background pragmatics curation must have been triggered strictly after sessionStore.put(session),
         // and Turn 1 completed without blocking while curator LLM calls remained gated.
@@ -396,7 +396,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                         1_764_330_020L),
                 peerTextMsg(chatId, 302L, "staging also died"));
         IncomingBurstWebhookPayload burst2 = webhook(chatId, 302L, "staging also died");
-        runner.handle(new DialogTurnContext(chatId, burst2, List.of(burst2), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst2, List.of(burst2), () -> false));
 
         List<JsonNode> dialogRequests = wireMock.getAllServeEvents().stream()
                 .map(ServeEvent::getRequest)
@@ -496,7 +496,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         DialogTurnRunner runner = createRunner(noOpReadOnly(), dialogClient);
 
         IncomingBurstWebhookPayload burst = webhook(chatId, 400L, "ready?");
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         // Only Round 4 reached dialogClient.sendSticker; Rounds 1-3 were rejected fail-closed!
         assertThat(dialogClient.sendStickerCalls).hasSize(1);
@@ -552,7 +552,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         assertThat(focusEngine.currentFocus(takeoverChat, NOW)).isPositive();
 
         IncomingBurstWebhookPayload burst1 = webhook(takeoverChat, 500L, "ping");
-        takeoverRunner.handle(new DialogTurnContext(takeoverChat, burst1, List.of(burst1), () -> false));
+        takeoverRunner.handle(RunnerFixtures.dialogTurnContext(takeoverChat, burst1, List.of(burst1), () -> false));
 
         assertThat(focusEngine.currentFocus(takeoverChat, NOW)).isZero();
         assertThat(telemetryRepo.findRecentByChatId(takeoverChat, 5).getFirst().terminalAction())
@@ -576,7 +576,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
 
         DialogTurnRunner missingRunner = createRunner(noOpReadOnly(), missingDialog);
         IncomingBurstWebhookPayload burst2 = webhook(missingStickerChat, 501L, "ping");
-        missingRunner.handle(new DialogTurnContext(missingStickerChat, burst2, List.of(burst2), () -> false));
+        missingRunner.handle(RunnerFixtures.dialogTurnContext(missingStickerChat, burst2, List.of(burst2), () -> false));
 
         assertThat(telemetryRepo.findRecentByChatId(missingStickerChat, 5).getFirst().terminalAction())
                 .isEqualTo("aborted_sticker_not_found");
@@ -640,7 +640,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                 NOW.plusSeconds(600),
                 delayedMsgs,
                 null);
-        DialogTurnContext delayedContext = new DialogTurnContext(delayedTrigger, List.of(), () -> false);
+        DialogTurnContext delayedContext = RunnerFixtures.dialogTurnContext(delayedTrigger, List.of(), () -> false);
         friendRunner.handle(delayedContext);
 
         assertThat(delayedContext.wakeOutcome()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
@@ -652,7 +652,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         colleagueDialog.nextMessages = List.of(peerTextMsg(colleagueChat, 701L, "meeting at 3?"));
         DialogTurnRunner colleagueRunner = createRunner(noOpReadOnly(), colleagueDialog);
         IncomingBurstWebhookPayload colleagueBurst = webhook(colleagueChat, 701L, "meeting at 3?");
-        colleagueRunner.handle(new DialogTurnContext(colleagueChat, colleagueBurst, List.of(colleagueBurst), () -> false));
+        colleagueRunner.handle(RunnerFixtures.dialogTurnContext(colleagueChat, colleagueBurst, List.of(colleagueBurst), () -> false));
 
         List<ServeEvent> events = wireMock.getAllServeEvents();
         assertThat(events).hasSize(2);
@@ -726,46 +726,39 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                 return triggered;
             }
         };
-        return new DialogTurnRunner(
-                policyResolver,
-                ToolpackShaper.forStaticCatalog(catalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> dialogClient,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Baked rules", null),
-                sessionStore,
-                ContactMemoryProvider.noop(),
-                (req, client) -> client.cancelOutboundJobs(req.reason()),
-                (draft, policy, displayName) -> {},
-                stateConfig.directiveRepository(jdbi),
-                stateConfig.surfacedAbortRepository(jdbi),
-                stateConfig.shadowDraftRepository(jdbi),
-                telemetryRepo,
-                new RunnerProperties(),
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (id, mode, ttl) -> new MintedDialogTokenResponse(
-                        id, mode, NOW.plusSeconds(ttl).getEpochSecond(), "http://localhost/mcp/dialog", "tok"),
-                roOps,
-                "http://localhost",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                stateConfig.mediaArtifactRepository(jdbi),
-                focusEngine,
-                TurnPacingClassifier.deterministicOnly(catalogProvider),
-                contactSettingsService,
-                envoyMetrics,
-                snapshotStore,
-                null,
-                activityTracker,
-                ignored -> false,
-                styleCuratorService,
-                pragmaticsService,
-                JSON_MAPPER,
-                clock);
+        return RunnerFixtures.dialogTurnRunnerBuilder(
+                        policyResolver,
+                        ToolpackShaper.forStaticCatalog(catalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> dialogClient,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Baked rules", null),
+                        sessionStore,
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> client.cancelOutboundJobs(req.reason()),
+                        (draft, policy, displayName) -> {},
+                        stateConfig.directiveRepository(jdbi),
+                        stateConfig.surfacedAbortRepository(jdbi),
+                        stateConfig.shadowDraftRepository(jdbi),
+                        telemetryRepo,
+                        new RunnerProperties(),
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter((id, mode, ttl) -> new MintedDialogTokenResponse(
+                        id, mode, NOW.plusSeconds(ttl).getEpochSecond(), "http://localhost/mcp/dialog", "tok"))
+                .tgCadenceReadOnly(roOps)
+                .defaultDialogMcpBaseUrl("http://localhost")
+                .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
+                .focusPacingEngine(focusEngine)
+                .turnPacingClassifier(TurnPacingClassifier.deterministicOnly(catalogProvider))
+                .contactSettingsService(contactSettingsService)
+                .metrics(envoyMetrics)
+                .promptSnapshotStore(snapshotStore)
+                .activityTracker(activityTracker)
+                .styleCuratorService(styleCuratorService)
+                .pragmaticsService(pragmaticsService)
+                .build();
     }
 
     private static List<String> toolNames(JsonNode requestBody) {

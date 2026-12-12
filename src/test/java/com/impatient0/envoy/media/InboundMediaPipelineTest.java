@@ -10,6 +10,7 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.MediaFixtures;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -23,7 +24,7 @@ class InboundMediaPipelineTest {
 
     private final PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
     private final PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
-    private final InboundMediaPipeline pipeline = InboundMediaPipeline.metadataOnly(
+    private final InboundMediaPipeline pipeline = MediaFixtures.stubInboundMediaPipeline(
             new MediaPolicyEvaluator(), new MediaProperties(), Clock.fixed(NOW, ZoneOffset.UTC));
 
     @Test
