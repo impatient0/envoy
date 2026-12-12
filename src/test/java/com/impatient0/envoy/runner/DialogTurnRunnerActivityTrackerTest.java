@@ -209,43 +209,38 @@ class DialogTurnRunnerActivityTrackerTest {
             public void close() {}
         };
 
-        DialogTurnRunner runner = new DialogTurnRunner(
-                policyResolver,
-                ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> stubDialogClient,
-                stubRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("rules", "owner"),
-                sessionStore,
-                ContactMemoryProvider.noop(),
-                (req, client) -> {},
-                (draft, pol, name) -> {},
-                stateConfig.directiveRepository(jdbi),
-                stateConfig.surfacedAbortRepository(jdbi),
-                stateConfig.shadowDraftRepository(jdbi),
-                stateConfig.turnTelemetryRepository(jdbi),
-                new RunnerProperties(),
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
-                        chatId, mode, T0.plusSeconds(300).getEpochSecond(), "http://127.0.0.1:8765/mcp/dialog", "tok"),
-                null,
-                "http://127.0.0.1:8765",
-                java.time.Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                stateConfig.mediaArtifactRepository(jdbi),
-                SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()),
-                TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
-                contactSettingsService,
-                EnvoyMetrics.noop(),
-                promptSnapshotStore,
-                null,
-                activityTracker,
-                JSON_MAPPER,
-                clock);
+        DialogTurnRunner runner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        policyResolver,
+                        ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> stubDialogClient,
+                        stubRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("rules", "owner"),
+                        sessionStore,
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> {},
+                        (draft, pol, name) -> {},
+                        stateConfig.directiveRepository(jdbi),
+                        stateConfig.surfacedAbortRepository(jdbi),
+                        stateConfig.shadowDraftRepository(jdbi),
+                        stateConfig.turnTelemetryRepository(jdbi),
+                        new RunnerProperties(),
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter((chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
+                        chatId,
+                        mode,
+                        T0.plusSeconds(300).getEpochSecond(),
+                        "http://127.0.0.1:8765/mcp/dialog",
+                        "tok"))
+                .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
+                .focusPacingEngine(SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()))
+                .turnPacingClassifier(TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()))
+                .contactSettingsService(contactSettingsService)
+                .promptSnapshotStore(promptSnapshotStore)
+                .activityTracker(activityTracker)
+                .build();
 
         // Turn 1: DelayedBurstTrigger with Block 4 steering hint -> resolves to noop
         DialogTurnTrigger trigger1 = new DialogTurnTrigger.DelayedBurstTrigger(
@@ -258,7 +253,7 @@ class DialogTurnRunnerActivityTrackerTest {
                 null,
                 "{\"operator_steering_hint\":\"keep it short\"}",
                 status -> {});
-        runner.handle(new DialogTurnContext(trigger1, List.of(), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(trigger1, List.of(), () -> false));
 
         assertThat(observedPhases).containsExactly(
                 ChatActivityTracker.TurnPhaseKind.READING_CHAT,
@@ -287,7 +282,7 @@ class DialogTurnRunnerActivityTrackerTest {
                 "http://127.0.0.1:8765/mcp/dialog",
                 "tok-1",
                 T0.plusSeconds(300));
-        assertThatThrownBy(() -> runner.handle(new DialogTurnContext(trigger2, List.of(), () -> false)))
+        assertThatThrownBy(() -> runner.handle(RunnerFixtures.dialogTurnContext(trigger2, List.of(), () -> false)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("upstream 500");
 
@@ -308,7 +303,7 @@ class DialogTurnRunnerActivityTrackerTest {
         int telemetryBefore = stateConfig.turnTelemetryRepository(jdbi).findRecentByChatId(701L, 20).size();
         DialogTurnTrigger trigger3 = RunnerFixtures.proactiveWakeTrigger(
                 0L, 701L, "admin_force_wake", null, "http://127.0.0.1:8765/mcp/dialog", "tok-1", T0.plusSeconds(300));
-        runner.handle(new DialogTurnContext(
+        runner.handle(RunnerFixtures.dialogTurnContext(
                 trigger3,
                 List.of(),
                 () -> true,
@@ -329,7 +324,7 @@ class DialogTurnRunnerActivityTrackerTest {
 
         // Turn 4: Subsequent clean completion clears both unresolved banners while preserving recent_events.
         throwInLlm.set(false);
-        runner.handle(new DialogTurnContext(trigger1, List.of(), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(trigger1, List.of(), () -> false));
         ChatActivityTracker.ChatActivity afterTurn4 = activityTracker.findByChatId(701L).orElseThrow();
         assertThat(afterTurn4.lastError()).isNull();
         assertThat(afterTurn4.lastErrorAt()).isNull();
@@ -426,48 +421,43 @@ class DialogTurnRunnerActivityTrackerTest {
             public void close() {}
         };
 
-        DialogTurnRunner runner = new DialogTurnRunner(
-                policyResolver,
-                ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> stubDialogClient,
-                stubRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("rules", "owner"),
-                sessionStore,
-                ContactMemoryProvider.noop(),
-                (req, client) -> {},
-                (draft, pol, name) -> {},
-                stateConfig.directiveRepository(jdbi),
-                stateConfig.surfacedAbortRepository(jdbi),
-                stateConfig.shadowDraftRepository(jdbi),
-                stateConfig.turnTelemetryRepository(jdbi),
-                new RunnerProperties(),
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
-                        chatId, mode, T0.plusSeconds(300).getEpochSecond(), "http://127.0.0.1:8765/mcp/dialog", "tok"),
-                null,
-                "http://127.0.0.1:8765",
-                java.time.Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                stateConfig.mediaArtifactRepository(jdbi),
-                SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()),
-                TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
-                contactSettingsService,
-                EnvoyMetrics.noop(),
-                promptSnapshotStore,
-                null,
-                activityTracker,
-                JSON_MAPPER,
-                clock);
+        DialogTurnRunner runner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        policyResolver,
+                        ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> stubDialogClient,
+                        stubRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("rules", "owner"),
+                        sessionStore,
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> {},
+                        (draft, pol, name) -> {},
+                        stateConfig.directiveRepository(jdbi),
+                        stateConfig.surfacedAbortRepository(jdbi),
+                        stateConfig.shadowDraftRepository(jdbi),
+                        stateConfig.turnTelemetryRepository(jdbi),
+                        new RunnerProperties(),
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter((chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
+                        chatId,
+                        mode,
+                        T0.plusSeconds(300).getEpochSecond(),
+                        "http://127.0.0.1:8765/mcp/dialog",
+                        "tok"))
+                .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
+                .focusPacingEngine(SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()))
+                .turnPacingClassifier(TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()))
+                .contactSettingsService(contactSettingsService)
+                .promptSnapshotStore(promptSnapshotStore)
+                .activityTracker(activityTracker)
+                .build();
 
         DialogTurnTrigger trigger = RunnerFixtures.proactiveWakeTrigger(
                 0L, 701L, "admin_force_wake", null, "http://127.0.0.1:8765/mcp/dialog", "tok-1", T0.plusSeconds(300));
 
-        assertThatThrownBy(() -> runner.handle(new DialogTurnContext(
+        assertThatThrownBy(() -> runner.handle(RunnerFixtures.dialogTurnContext(
                 trigger,
                 List.of(),
                 operatorCancelled::get,
@@ -477,7 +467,7 @@ class DialogTurnRunnerActivityTrackerTest {
                 .isInstanceOf(InterruptedException.class);
 
         // Pre-start HUMAN_TAKEOVER cancellation also routes to interruption, never error (ADR 0011 §3).
-        runner.handle(new DialogTurnContext(
+        runner.handle(RunnerFixtures.dialogTurnContext(
                 trigger,
                 List.of(),
                 () -> true,
@@ -486,7 +476,7 @@ class DialogTurnRunnerActivityTrackerTest {
                 () -> DialogTurnContext.CancelReason.HUMAN_TAKEOVER));
 
         // Pre-start SHUTDOWN cancellation also routes to interruption, never error.
-        runner.handle(new DialogTurnContext(
+        runner.handle(RunnerFixtures.dialogTurnContext(
                 trigger,
                 List.of(),
                 () -> true,
@@ -592,47 +582,42 @@ class DialogTurnRunnerActivityTrackerTest {
             public void close() {}
         };
 
-        DialogTurnRunner runner = new DialogTurnRunner(
-                policyResolver,
-                ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> stubDialogClient,
-                stubRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("rules", "owner"),
-                sessionStore,
-                ContactMemoryProvider.noop(),
-                (req, client) -> {},
-                (draft, pol, name) -> {},
-                stateConfig.directiveRepository(jdbi),
-                stateConfig.surfacedAbortRepository(jdbi),
-                stateConfig.shadowDraftRepository(jdbi),
-                stateConfig.turnTelemetryRepository(jdbi),
-                new RunnerProperties(),
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
-                        chatId, mode, T0.plusSeconds(300).getEpochSecond(), "http://127.0.0.1:8765/mcp/dialog", "tok"),
-                null,
-                "http://127.0.0.1:8765",
-                java.time.Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                stateConfig.mediaArtifactRepository(jdbi),
-                SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()),
-                TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
-                contactSettingsService,
-                EnvoyMetrics.noop(),
-                promptSnapshotStore,
-                null,
-                activityTracker,
-                JSON_MAPPER,
-                clock);
+        DialogTurnRunner runner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        policyResolver,
+                        ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> stubDialogClient,
+                        stubRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("rules", "owner"),
+                        sessionStore,
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> {},
+                        (draft, pol, name) -> {},
+                        stateConfig.directiveRepository(jdbi),
+                        stateConfig.surfacedAbortRepository(jdbi),
+                        stateConfig.shadowDraftRepository(jdbi),
+                        stateConfig.turnTelemetryRepository(jdbi),
+                        new RunnerProperties(),
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter((chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
+                        chatId,
+                        mode,
+                        T0.plusSeconds(300).getEpochSecond(),
+                        "http://127.0.0.1:8765/mcp/dialog",
+                        "tok"))
+                .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
+                .focusPacingEngine(SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()))
+                .turnPacingClassifier(TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()))
+                .contactSettingsService(contactSettingsService)
+                .promptSnapshotStore(promptSnapshotStore)
+                .activityTracker(activityTracker)
+                .build();
 
         DialogTurnTrigger trigger = RunnerFixtures.proactiveWakeTrigger(
                 0L, 701L, "admin_force_wake", null, "http://127.0.0.1:8765/mcp/dialog", "tok-1", T0.plusSeconds(300));
-        runner.handle(new DialogTurnContext(trigger, List.of(), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(trigger, List.of(), () -> false));
 
         ChatActivityTracker.ChatActivity afterTakeover = activityTracker.findByChatId(701L).orElseThrow();
         assertThat(afterTakeover.lastError()).isNull();
@@ -643,7 +628,7 @@ class DialogTurnRunnerActivityTrackerTest {
 
         // Subsequent clean send clears the interruption banner while keeping recent_events intact.
         triggerTakeover.set(false);
-        runner.handle(new DialogTurnContext(trigger, List.of(), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(trigger, List.of(), () -> false));
 
         ChatActivityTracker.ChatActivity afterSend = activityTracker.findByChatId(701L).orElseThrow();
         assertThat(afterSend.lastError()).isNull();

@@ -158,7 +158,7 @@ class DialogTurnRunnerOutboundSerializationTest {
 
         IncomingBurstWebhookPayload burst = webhook(chatId, 1, true,
                 List.of(new WebhookBurstMessage(12L, "and second?", null, null, null, "2026-12-01T12:00:00Z", false, null)));
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         assertThat(dialog.readChatCallCount).isEqualTo(2);
         assertThat(dialog.polledJobIds).containsExactly("job-send-1", "job-send-1", "job-send-1");
@@ -195,7 +195,7 @@ class DialogTurnRunnerOutboundSerializationTest {
                 T0.plusSeconds(300),
                 List.of(new WebhookBurstMessage(22L, "ty", null, null, null, "2026-12-01T12:00:00Z", false, null)),
                 null);
-        DialogTurnContext wakeCtx = new DialogTurnContext(wakeTrigger, List.of(), () -> false);
+        DialogTurnContext wakeCtx = RunnerFixtures.dialogTurnContext(wakeTrigger, List.of(), () -> false);
         wakeRunner.handle(wakeCtx);
 
         assertThat(wakeDialog.readChatCallCount).isEqualTo(2);
@@ -233,7 +233,7 @@ class DialogTurnRunnerOutboundSerializationTest {
 
         IncomingBurstWebhookPayload burst = webhook(chatId, 1, false,
                 List.of(new WebhookBurstMessage(31L, "actually change plans", null, null, null, "2026-12-01T12:00:00Z", false, null)));
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         assertThat(dialog.readChatCallCount).isEqualTo(2);
         assertThat(dialog.polledJobIds).containsExactly("job-abort-1");
@@ -263,7 +263,7 @@ class DialogTurnRunnerOutboundSerializationTest {
                 statusDialog, fastPollingProperties(), Clock.fixed(T0, ZoneOffset.UTC), null, id -> false);
         IncomingBurstWebhookPayload burst1 = webhook(chatStatusAbort, 1, false,
                 List.of(new WebhookBurstMessage(40L, "yo", null, null, null, "2026-12-01T12:00:00Z", false, null)));
-        runner.handle(new DialogTurnContext(chatStatusAbort, burst1, List.of(burst1), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatStatusAbort, burst1, List.of(burst1), () -> false));
 
         assertThat(statusDialog.readChatCallCount).isEqualTo(1);
         assertThat(statusDialog.markAsReadCalls).isEmpty();
@@ -288,7 +288,7 @@ class DialogTurnRunnerOutboundSerializationTest {
                 exceptionDialog, fastPollingProperties(), Clock.fixed(T0, ZoneOffset.UTC), null, id -> false);
         IncomingBurstWebhookPayload burst2 = webhook(chatExceptionAbort, 1, false,
                 List.of(new WebhookBurstMessage(41L, "yo", null, null, null, "2026-12-01T12:00:00Z", false, null)));
-        exceptionRunner.handle(new DialogTurnContext(chatExceptionAbort, burst2, List.of(burst2), () -> false));
+        exceptionRunner.handle(RunnerFixtures.dialogTurnContext(chatExceptionAbort, burst2, List.of(burst2), () -> false));
 
         assertThat(exceptionDialog.readChatCallCount).isEqualTo(1);
         assertThat(exceptionDialog.markAsReadCalls).isEmpty();
@@ -319,7 +319,7 @@ class DialogTurnRunnerOutboundSerializationTest {
                 cancelDialog, props, Clock.fixed(T0, ZoneOffset.UTC), null, id -> false);
         IncomingBurstWebhookPayload burstCancel = webhook(chatCancel, 1, false,
                 List.of(new WebhookBurstMessage(50L, "hi", null, null, null, "2026-12-01T12:00:00Z", false, null)));
-        cancelRunner.handle(new DialogTurnContext(chatCancel, burstCancel, List.of(burstCancel), cancelled::get));
+        cancelRunner.handle(RunnerFixtures.dialogTurnContext(chatCancel, burstCancel, List.of(burstCancel), cancelled::get));
 
         assertThat(cancelDialog.polledJobIds).containsExactly("job-cancel-1");
         assertThat(cancelDialog.readChatCallCount).isEqualTo(1);
@@ -345,7 +345,7 @@ class DialogTurnRunnerOutboundSerializationTest {
                 burstDialog, props, Clock.fixed(T0, ZoneOffset.UTC), null, id -> pendingBurst.get());
         IncomingBurstWebhookPayload burst2 = webhook(chatBurst, 1, false,
                 List.of(new WebhookBurstMessage(51L, "hi", null, null, null, "2026-12-01T12:00:00Z", false, null)));
-        burstRunner.handle(new DialogTurnContext(chatBurst, burst2, List.of(burst2), () -> false));
+        burstRunner.handle(RunnerFixtures.dialogTurnContext(chatBurst, burst2, List.of(burst2), () -> false));
 
         assertThat(burstDialog.polledJobIds).containsExactly("job-burst-1");
         assertThat(burstDialog.readChatCallCount).isEqualTo(1);
@@ -375,7 +375,7 @@ class DialogTurnRunnerOutboundSerializationTest {
         DialogTurnRunner runner = createRunner(dialog, props, Clock.fixed(T0, ZoneOffset.UTC), null, id -> false);
         IncomingBurstWebhookPayload burst = webhook(chatId, 1, true,
                 List.of(new WebhookBurstMessage(60L, "hello?", null, null, null, "2026-12-01T12:00:00Z", false, null)));
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         assertThat(dialog.polledJobIds).isNotEmpty();
         assertThat(dialog.readChatCallCount).isEqualTo(2);
@@ -408,7 +408,7 @@ class DialogTurnRunnerOutboundSerializationTest {
                 dialog, fastPollingProperties(), liveClock, timingRouter, id -> false);
         IncomingBurstWebhookPayload burst = webhook(chatId, 0, true,
                 List.of(new WebhookBurstMessage(70L, "you still coming tonight?", null, null, null, "2026-12-01T12:00:00Z", false, null)));
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         assertThat(dialog.markAsReadCalls).hasSize(1);
         MarkAsReadCall readCall = dialog.markAsReadCalls.getFirst();
@@ -441,51 +441,44 @@ class DialogTurnRunnerOutboundSerializationTest {
                 List.of(daemonMsg(chatLowBeat, 72L, "hey"), peerMsg(chatLowBeat, 73L, "k"))));
         lowBeatDialog.jobStatusQueue.add(jobStatus("job-prev-1", chatLowBeat, "sent", List.of(72L)));
 
-        DialogTurnRunner lowBeatRunner = new DialogTurnRunner(
-                PolicyResolver.forStaticCatalog(shortBeatCatalog),
-                ToolpackShaper.forStaticCatalog(shortBeatCatalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> lowBeatDialog,
-                timingRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Runtime rules.", ""),
-                new CacheSessionStore(),
-                ContactMemoryProvider.noop(),
-                (req, client) -> {},
-                (draft, policy, name) -> {},
-                stateConfig.directiveRepository(jdbi),
-                stateConfig.surfacedAbortRepository(jdbi),
-                stateConfig.shadowDraftRepository(jdbi),
-                stateConfig.turnTelemetryRepository(jdbi),
-                fastPollingProperties(),
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (cid, mode, ttl) -> new MintedDialogTokenResponse(
-                        cid, mode, liveClock.instant().plusSeconds(ttl).getEpochSecond(),
-                        "http://127.0.0.1:8765/mcp/dialog", "tok"),
-                new NoopReadOnlyClient(),
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), liveClock),
-                stateConfig.mediaArtifactRepository(jdbi),
-                shortBeatFocus,
-                TurnPacingClassifier.deterministicOnly(PolicyCatalogProvider.staticCatalog(shortBeatCatalog)),
-                contactSettingsService,
-                EnvoyMetrics.noop(),
-                null,
-                null,
-                null,
-                id -> false,
-                JSON_MAPPER,
-                liveClock);
+        DialogTurnRunner lowBeatRunner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        PolicyResolver.forStaticCatalog(shortBeatCatalog),
+                        ToolpackShaper.forStaticCatalog(shortBeatCatalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> lowBeatDialog,
+                        timingRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Runtime rules.", ""),
+                        new CacheSessionStore(),
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> {},
+                        (draft, policy, name) -> {},
+                        stateConfig.directiveRepository(jdbi),
+                        stateConfig.surfacedAbortRepository(jdbi),
+                        stateConfig.shadowDraftRepository(jdbi),
+                        stateConfig.turnTelemetryRepository(jdbi),
+                        fastPollingProperties(),
+                        JSON_MAPPER,
+                        liveClock)
+                .tokenMinter((cid, mode, ttl) -> new MintedDialogTokenResponse(
+                        cid,
+                        mode,
+                        liveClock.instant().plusSeconds(ttl).getEpochSecond(),
+                        "http://127.0.0.1:8765/mcp/dialog",
+                        "tok"))
+                .tgCadenceReadOnly(new NoopReadOnlyClient())
+                .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
+                .focusPacingEngine(shortBeatFocus)
+                .turnPacingClassifier(
+                        TurnPacingClassifier.deterministicOnly(PolicyCatalogProvider.staticCatalog(shortBeatCatalog)))
+                .contactSettingsService(contactSettingsService)
+                .build();
 
         virtualNow.set(T0);
         // Stale webhook had unread=1, refreshed read_chat after wait has unread=0 & daemon_in_chat=true.
         IncomingBurstWebhookPayload burstLow = webhook(chatLowBeat, 1, true,
                 List.of(new WebhookBurstMessage(73L, "k", null, null, null, "2026-12-01T12:00:00Z", false, null)));
-        lowBeatRunner.handle(new DialogTurnContext(chatLowBeat, burstLow, List.of(burstLow), () -> false));
+        lowBeatRunner.handle(RunnerFixtures.dialogTurnContext(chatLowBeat, burstLow, List.of(burstLow), () -> false));
 
         assertThat(lowBeatDialog.markAsReadCalls).hasSize(1);
         assertThat(lowBeatDialog.markAsReadCalls.getFirst().startTyping()).isTrue();
@@ -512,7 +505,7 @@ class DialogTurnRunnerOutboundSerializationTest {
                 dialog, fastPollingProperties(), Clock.fixed(T0, ZoneOffset.UTC), null, id -> false);
         IncomingBurstWebhookPayload burst = webhook(chatAlreadyReadNoop, 0, true,
                 List.of(new WebhookBurstMessage(80L, "haha ok", null, null, null, "2026-12-01T12:00:00Z", false, null)));
-        runner.handle(new DialogTurnContext(chatAlreadyReadNoop, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatAlreadyReadNoop, burst, List.of(burst), () -> false));
 
         assertThat(dialog.markAsReadCalls).hasSize(1);
         assertThat(dialog.markAsReadCalls.getFirst().startTyping()).isTrue();
@@ -532,7 +525,7 @@ class DialogTurnRunnerOutboundSerializationTest {
                 unreadDialog, fastPollingProperties(), Clock.fixed(T0, ZoneOffset.UTC), null, id -> false);
         IncomingBurstWebhookPayload unreadBurst = webhook(chatUnreadNoop, 1, true,
                 List.of(new WebhookBurstMessage(81L, "haha ok", null, null, null, "2026-12-01T12:00:00Z", false, null)));
-        unreadRunner.handle(new DialogTurnContext(chatUnreadNoop, unreadBurst, List.of(unreadBurst), () -> false));
+        unreadRunner.handle(RunnerFixtures.dialogTurnContext(chatUnreadNoop, unreadBurst, List.of(unreadBurst), () -> false));
 
         assertThat(unreadDialog.leaveChatCalls).hasSize(1);
         assertThat(unreadDialog.leaveChatCalls.getFirst().afterSec()).isEqualTo(0.0);
@@ -554,45 +547,39 @@ class DialogTurnRunnerOutboundSerializationTest {
             LongPredicate pendingBurstChecker) {
         PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         LlmRouter llmRouter = customLlmRouter != null ? customLlmRouter : buildWireMockLlmRouter();
-        return new DialogTurnRunner(
-                policyResolver,
-                ToolpackShaper.forStaticCatalog(catalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> dialog,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Runtime rules.", ""),
-                sessionStore,
-                ContactMemoryProvider.noop(),
-                (req, client) -> client.cancelOutboundJobs(req.reason()),
-                (draft, policy, name) -> {},
-                stateConfig.directiveRepository(jdbi),
-                stateConfig.surfacedAbortRepository(jdbi),
-                stateConfig.shadowDraftRepository(jdbi),
-                stateConfig.turnTelemetryRepository(jdbi),
-                props,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (cid, mode, ttl) -> new MintedDialogTokenResponse(
-                        cid, mode, clock.instant().plusSeconds(ttl).getEpochSecond(),
-                        "http://127.0.0.1:8765/mcp/dialog", "tok-" + cid + "-" + mode),
-                new NoopReadOnlyClient(),
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                stateConfig.mediaArtifactRepository(jdbi),
-                focusEngine,
-                TurnPacingClassifier.deterministicOnly(PolicyCatalogProvider.staticCatalog(catalog)),
-                contactSettingsService,
-                EnvoyMetrics.noop(),
-                null,
-                null,
-                null,
-                pendingBurstChecker,
-                JSON_MAPPER,
-                clock);
+        return RunnerFixtures.dialogTurnRunnerBuilder(
+                        policyResolver,
+                        ToolpackShaper.forStaticCatalog(catalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> dialog,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Runtime rules.", ""),
+                        sessionStore,
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> client.cancelOutboundJobs(req.reason()),
+                        (draft, policy, name) -> {},
+                        stateConfig.directiveRepository(jdbi),
+                        stateConfig.surfacedAbortRepository(jdbi),
+                        stateConfig.shadowDraftRepository(jdbi),
+                        stateConfig.turnTelemetryRepository(jdbi),
+                        props,
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter((cid, mode, ttl) -> new MintedDialogTokenResponse(
+                        cid,
+                        mode,
+                        clock.instant().plusSeconds(ttl).getEpochSecond(),
+                        "http://127.0.0.1:8765/mcp/dialog",
+                        "tok-" + cid + "-" + mode))
+                .tgCadenceReadOnly(new NoopReadOnlyClient())
+                .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
+                .focusPacingEngine(focusEngine)
+                .turnPacingClassifier(
+                        TurnPacingClassifier.deterministicOnly(PolicyCatalogProvider.staticCatalog(catalog)))
+                .contactSettingsService(contactSettingsService)
+                .pendingBurstChecker(pendingBurstChecker)
+                .build();
     }
 
     private LlmRouter buildWireMockLlmRouter() {

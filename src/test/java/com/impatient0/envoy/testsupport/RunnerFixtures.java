@@ -1,45 +1,80 @@
 package com.impatient0.envoy.testsupport;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
 import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.StyleProfile;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
+import com.impatient0.envoy.media.InboundMediaPipeline;
+import com.impatient0.envoy.media.JailedDocumentStore;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.VideoMediaProcessor;
+import com.impatient0.envoy.media.WebSearchClient;
+import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
+import com.impatient0.envoy.policy.PolicyOverrideService;
+import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.runner.CacheSession;
 import com.impatient0.envoy.runner.CacheSessionStore;
 import com.impatient0.envoy.runner.ChatActivityTracker;
+import com.impatient0.envoy.runner.ContactMemoryProvider;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
+import com.impatient0.envoy.runner.DialogClientOpener;
+import com.impatient0.envoy.runner.DialogToolCatalog;
+import com.impatient0.envoy.runner.DialogTurnContext;
 import com.impatient0.envoy.runner.DialogTurnRunner;
 import com.impatient0.envoy.runner.DialogTurnTrigger;
+import com.impatient0.envoy.runner.DirectiveOutcomeRecorder;
+import com.impatient0.envoy.runner.EscalationHandler;
 import com.impatient0.envoy.runner.EscalationRequest;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
+import com.impatient0.envoy.runner.PromptAssembler;
+import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.runner.ResolvedPragmaticsProfile;
 import com.impatient0.envoy.runner.RunnerProperties;
+import com.impatient0.envoy.runner.ShadowDraftNotifier;
 import com.impatient0.envoy.runner.StealthEscalationHandler;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService;
 import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.runner.TurnHandler;
+import com.impatient0.envoy.scheduler.FocusPacingEngine;
+import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.CuratedEmojiEntry;
+import com.impatient0.envoy.state.Directive;
+import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
+import com.impatient0.envoy.state.MediaArtifactRepository;
+import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.StickerVisualCacheRepository;
+import com.impatient0.envoy.state.SurfacedAbortRepository;
+import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookEvent;
+import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
+import java.util.function.LongPredicate;
+import java.util.function.Supplier;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -331,5 +366,375 @@ public final class RunnerFixtures {
                 seenSnapshots,
                 initialHistory,
                 createdAt);
+    }
+
+    public static DialogTurnContext dialogTurnContext(
+            long chatId,
+            IncomingBurstWebhookPayload latestBurst,
+            List<IncomingBurstWebhookPayload> coalescedBursts,
+            BooleanSupplier cancelledSignal) {
+        Objects.requireNonNull(latestBurst, "latestBurst must not be null");
+        if (chatId != latestBurst.chatId()) {
+            throw new IllegalArgumentException("chatId must match latestBurst.chatId()");
+        }
+        return dialogTurnContext(
+                new DialogTurnTrigger.IncomingBurstTrigger(latestBurst), coalescedBursts, cancelledSignal);
+    }
+
+    public static DialogTurnContext dialogTurnContext(
+            DialogTurnTrigger trigger,
+            List<IncomingBurstWebhookPayload> coalescedBursts,
+            BooleanSupplier cancelledSignal) {
+        AtomicBoolean committed = new AtomicBoolean(false);
+        BooleanSupplier markCommitted = () -> {
+            synchronized (committed) {
+                if (cancelledSignal.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                    return false;
+                }
+                committed.set(true);
+                return true;
+            }
+        };
+        return new DialogTurnContext(
+                trigger, coalescedBursts, cancelledSignal, markCommitted, committed::get, () -> null);
+    }
+
+    public static DialogTurnContext dialogTurnContext(
+            DialogTurnTrigger trigger,
+            List<IncomingBurstWebhookPayload> coalescedBursts,
+            BooleanSupplier cancelledSignal,
+            BooleanSupplier markCommittedSignal,
+            BooleanSupplier committedSignal) {
+        return dialogTurnContext(
+                trigger, coalescedBursts, cancelledSignal, markCommittedSignal, committedSignal, () -> null);
+    }
+
+    public static DialogTurnContext dialogTurnContext(
+            DialogTurnTrigger trigger,
+            List<IncomingBurstWebhookPayload> coalescedBursts,
+            BooleanSupplier cancelledSignal,
+            BooleanSupplier markCommittedSignal,
+            BooleanSupplier committedSignal,
+            Supplier<DialogTurnContext.CancelReason> cancelReasonSignal) {
+        AtomicBoolean committed = new AtomicBoolean(false);
+        BooleanSupplier effectiveMark = markCommittedSignal != null
+                ? markCommittedSignal
+                : () -> {
+                    synchronized (committed) {
+                        if (cancelledSignal.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                            return false;
+                        }
+                        committed.set(true);
+                        return true;
+                    }
+                };
+        BooleanSupplier effectiveCommitted = committedSignal != null ? committedSignal : committed::get;
+        Supplier<DialogTurnContext.CancelReason> effectiveCancelReason =
+                cancelReasonSignal != null ? cancelReasonSignal : () -> null;
+        return new DialogTurnContext(
+                trigger, coalescedBursts, cancelledSignal, effectiveMark, effectiveCommitted, effectiveCancelReason);
+    }
+
+    public static DialogTurnRunnerBuilder dialogTurnRunnerBuilder(
+            PolicyResolver policyResolver,
+            ToolpackShaper toolpackShaper,
+            DialogToolCatalog toolCatalog,
+            DialogClientOpener dialogClientOpener,
+            LlmRouter llmRouter,
+            PromptAssembler promptAssembler,
+            PromptResourceLoader promptResources,
+            CacheSessionStore sessionStore,
+            ContactMemoryProvider memoryProvider,
+            EscalationHandler escalationHandler,
+            ShadowDraftNotifier shadowDraftNotifier,
+            DirectiveRepository directiveRepository,
+            SurfacedAbortRepository surfacedAbortRepository,
+            ShadowDraftRepository shadowDraftRepository,
+            TurnTelemetryRepository turnTelemetryRepository,
+            RunnerProperties runnerProperties,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        return new DialogTurnRunnerBuilder(
+                policyResolver,
+                toolpackShaper,
+                toolCatalog,
+                dialogClientOpener,
+                llmRouter,
+                promptAssembler,
+                promptResources,
+                sessionStore,
+                memoryProvider,
+                escalationHandler,
+                shadowDraftNotifier,
+                directiveRepository,
+                surfacedAbortRepository,
+                shadowDraftRepository,
+                turnTelemetryRepository,
+                runnerProperties,
+                jsonMapper,
+                clock);
+    }
+
+    public static final class DialogTurnRunnerBuilder {
+        private final PolicyResolver policyResolver;
+        private final ToolpackShaper toolpackShaper;
+        private final DialogToolCatalog toolCatalog;
+        private final DialogClientOpener dialogClientOpener;
+        private final LlmRouter llmRouter;
+        private final PromptAssembler promptAssembler;
+        private final PromptResourceLoader promptResources;
+        private final CacheSessionStore sessionStore;
+        private final ContactMemoryProvider memoryProvider;
+        private final EscalationHandler escalationHandler;
+        private final ShadowDraftNotifier shadowDraftNotifier;
+        private final DirectiveRepository directiveRepository;
+        private final SurfacedAbortRepository surfacedAbortRepository;
+        private final ShadowDraftRepository shadowDraftRepository;
+        private final TurnTelemetryRepository turnTelemetryRepository;
+        private final RunnerProperties runnerProperties;
+        private final JsonMapper jsonMapper;
+        private final Clock clock;
+
+        private JailedDocumentStore jailedDocumentStore = JailedDocumentStore.disabled();
+        private WebSearchClient webSearchClient = WebSearchClient.disabled();
+        private DialogTurnRunner.DialogTokenMinter tokenMinter;
+        private TgCadenceReadOnlyOperations tgCadenceReadOnly;
+        private String defaultDialogMcpBaseUrl = "http://127.0.0.1:8765";
+        private Duration tokenRefreshMargin = Duration.ofSeconds(60);
+        private int tokenTtlSec = 900;
+        private DirectiveOutcomeRecorder directiveOutcomeRecorder;
+        private InboundMediaPipeline inboundMediaPipeline;
+        private MediaArtifactRepository mediaArtifactRepository;
+        private FocusPacingEngine focusPacingEngine;
+        private TurnPacingClassifier turnPacingClassifier;
+        private ContactSettingsService contactSettingsService;
+        private EnvoyMetrics metrics = EnvoyMetrics.noop();
+        private LastPromptSnapshotStore promptSnapshotStore;
+        private PolicyOverrideService policyOverrideService;
+        private ChatActivityTracker activityTracker;
+        private LongPredicate pendingBurstChecker = ignored -> false;
+        private StyleProfileCuratorService styleCuratorService;
+        private StickerEmojiPragmaticsService pragmaticsService;
+
+        private DialogTurnRunnerBuilder(
+                PolicyResolver policyResolver,
+                ToolpackShaper toolpackShaper,
+                DialogToolCatalog toolCatalog,
+                DialogClientOpener dialogClientOpener,
+                LlmRouter llmRouter,
+                PromptAssembler promptAssembler,
+                PromptResourceLoader promptResources,
+                CacheSessionStore sessionStore,
+                ContactMemoryProvider memoryProvider,
+                EscalationHandler escalationHandler,
+                ShadowDraftNotifier shadowDraftNotifier,
+                DirectiveRepository directiveRepository,
+                SurfacedAbortRepository surfacedAbortRepository,
+                ShadowDraftRepository shadowDraftRepository,
+                TurnTelemetryRepository turnTelemetryRepository,
+                RunnerProperties runnerProperties,
+                JsonMapper jsonMapper,
+                Clock clock) {
+            this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
+            this.toolpackShaper = Objects.requireNonNull(toolpackShaper, "toolpackShaper must not be null");
+            this.toolCatalog = Objects.requireNonNull(toolCatalog, "toolCatalog must not be null");
+            this.dialogClientOpener = Objects.requireNonNull(dialogClientOpener, "dialogClientOpener must not be null");
+            this.llmRouter = Objects.requireNonNull(llmRouter, "llmRouter must not be null");
+            this.promptAssembler = Objects.requireNonNull(promptAssembler, "promptAssembler must not be null");
+            this.promptResources = Objects.requireNonNull(promptResources, "promptResources must not be null");
+            this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore must not be null");
+            this.memoryProvider = Objects.requireNonNull(memoryProvider, "memoryProvider must not be null");
+            this.escalationHandler = Objects.requireNonNull(escalationHandler, "escalationHandler must not be null");
+            this.shadowDraftNotifier = Objects.requireNonNull(shadowDraftNotifier, "shadowDraftNotifier must not be null");
+            this.directiveRepository = Objects.requireNonNull(directiveRepository, "directiveRepository must not be null");
+            this.surfacedAbortRepository =
+                    Objects.requireNonNull(surfacedAbortRepository, "surfacedAbortRepository must not be null");
+            this.shadowDraftRepository =
+                    Objects.requireNonNull(shadowDraftRepository, "shadowDraftRepository must not be null");
+            this.turnTelemetryRepository =
+                    Objects.requireNonNull(turnTelemetryRepository, "turnTelemetryRepository must not be null");
+            this.runnerProperties = Objects.requireNonNull(runnerProperties, "runnerProperties must not be null");
+            this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
+            this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        }
+
+        public DialogTurnRunnerBuilder jailedDocumentStore(JailedDocumentStore jailedDocumentStore) {
+            this.jailedDocumentStore = jailedDocumentStore;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder webSearchClient(WebSearchClient webSearchClient) {
+            this.webSearchClient = webSearchClient;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder tokenMinter(DialogTurnRunner.DialogTokenMinter tokenMinter) {
+            this.tokenMinter = tokenMinter;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder tgCadenceReadOnly(TgCadenceReadOnlyOperations tgCadenceReadOnly) {
+            this.tgCadenceReadOnly = tgCadenceReadOnly;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder defaultDialogMcpBaseUrl(String defaultDialogMcpBaseUrl) {
+            this.defaultDialogMcpBaseUrl = defaultDialogMcpBaseUrl;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder tokenRefreshMargin(Duration tokenRefreshMargin) {
+            this.tokenRefreshMargin = tokenRefreshMargin;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder tokenTtlSec(int tokenTtlSec) {
+            this.tokenTtlSec = tokenTtlSec;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder directiveOutcomeRecorder(DirectiveOutcomeRecorder directiveOutcomeRecorder) {
+            this.directiveOutcomeRecorder = directiveOutcomeRecorder;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder inboundMediaPipeline(InboundMediaPipeline inboundMediaPipeline) {
+            this.inboundMediaPipeline = inboundMediaPipeline;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder mediaArtifactRepository(MediaArtifactRepository mediaArtifactRepository) {
+            this.mediaArtifactRepository = mediaArtifactRepository;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder focusPacingEngine(FocusPacingEngine focusPacingEngine) {
+            this.focusPacingEngine = focusPacingEngine;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder turnPacingClassifier(TurnPacingClassifier turnPacingClassifier) {
+            this.turnPacingClassifier = turnPacingClassifier;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder contactSettingsService(ContactSettingsService contactSettingsService) {
+            this.contactSettingsService = contactSettingsService;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder metrics(EnvoyMetrics metrics) {
+            this.metrics = metrics;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder promptSnapshotStore(LastPromptSnapshotStore promptSnapshotStore) {
+            this.promptSnapshotStore = promptSnapshotStore;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder policyOverrideService(PolicyOverrideService policyOverrideService) {
+            this.policyOverrideService = policyOverrideService;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder activityTracker(ChatActivityTracker activityTracker) {
+            this.activityTracker = activityTracker;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder pendingBurstChecker(LongPredicate pendingBurstChecker) {
+            this.pendingBurstChecker = pendingBurstChecker;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder styleCuratorService(StyleProfileCuratorService styleCuratorService) {
+            this.styleCuratorService = styleCuratorService;
+            return this;
+        }
+
+        public DialogTurnRunnerBuilder pragmaticsService(StickerEmojiPragmaticsService pragmaticsService) {
+            this.pragmaticsService = pragmaticsService;
+            return this;
+        }
+
+        public DialogTurnRunner build() {
+            DialogTurnRunner.DialogTokenMinter effectiveMinter = tokenMinter != null
+                    ? tokenMinter
+                    : (chatId, mode, ttlSec) -> {
+                        throw new IllegalStateException(
+                                "DialogTokenMinter is required to mint or refresh "
+                                        + mode
+                                        + " dialog token for chat_id="
+                                        + chatId);
+                    };
+            DirectiveOutcomeRecorder effectiveRecorder = directiveOutcomeRecorder != null
+                    ? directiveOutcomeRecorder
+                    : (directiveId, status, summary, evidenceMsgId, evidenceQuote) -> {
+                        Instant now = clock.instant();
+                        directiveRepository.resolveWithEvidence(
+                                directiveId, status, summary, evidenceMsgId, evidenceQuote, now, now);
+                        String missionId = directiveRepository
+                                .findById(directiveId)
+                                .map(Directive::missionId)
+                                .orElse(null);
+                        return new DirectiveOutcomeRecorder.Result(directiveId, missionId, status, null, false);
+                    };
+            PolicyOverrideService effectiveOverrideService = policyOverrideService;
+            if (effectiveOverrideService == null) {
+                effectiveOverrideService = mock(PolicyOverrideService.class);
+                when(effectiveOverrideService.resolvePromptPolicyOrigins(anyLong(), any()))
+                        .thenReturn(new PolicyOverrideService.PromptPolicyOrigins(Map.of(), List.of()));
+            }
+            return new DialogTurnRunner(
+                    policyResolver,
+                    toolpackShaper,
+                    toolCatalog,
+                    dialogClientOpener,
+                    llmRouter,
+                    promptAssembler,
+                    promptResources,
+                    sessionStore,
+                    memoryProvider,
+                    escalationHandler,
+                    shadowDraftNotifier,
+                    directiveRepository,
+                    surfacedAbortRepository,
+                    shadowDraftRepository,
+                    turnTelemetryRepository,
+                    runnerProperties,
+                    jailedDocumentStore != null ? jailedDocumentStore : JailedDocumentStore.disabled(),
+                    webSearchClient != null ? webSearchClient : WebSearchClient.disabled(),
+                    effectiveMinter,
+                    tgCadenceReadOnly != null ? tgCadenceReadOnly : mock(TgCadenceReadOnlyOperations.class),
+                    defaultDialogMcpBaseUrl,
+                    tokenRefreshMargin,
+                    tokenTtlSec,
+                    effectiveRecorder,
+                    inboundMediaPipeline != null
+                            ? inboundMediaPipeline
+                            : MediaFixtures.stubInboundMediaPipeline(clock),
+                    mediaArtifactRepository != null
+                            ? mediaArtifactRepository
+                            : mock(MediaArtifactRepository.class),
+                    focusPacingEngine != null
+                            ? focusPacingEngine
+                            : SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()),
+                    turnPacingClassifier != null
+                            ? turnPacingClassifier
+                            : TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
+                    contactSettingsService != null
+                            ? contactSettingsService
+                            : StateWebhookFixtures.permissiveContactSettingsService(),
+                    metrics != null ? metrics : EnvoyMetrics.noop(),
+                    promptSnapshotStore != null ? promptSnapshotStore : lastPromptSnapshotStore(),
+                    effectiveOverrideService,
+                    activityTracker != null ? activityTracker : chatActivityTracker(clock),
+                    pendingBurstChecker != null ? pendingBurstChecker : ignored -> false,
+                    styleCuratorService != null ? styleCuratorService : mock(StyleProfileCuratorService.class),
+                    pragmaticsService != null ? pragmaticsService : mock(StickerEmojiPragmaticsService.class),
+                    jsonMapper,
+                    clock);
+        }
     }
 }

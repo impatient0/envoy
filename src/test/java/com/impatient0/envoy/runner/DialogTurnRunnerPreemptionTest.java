@@ -597,7 +597,7 @@ class DialogTurnRunnerPreemptionTest {
                             501L, "hey there", null, null, null, "2026-12-01T11:59:50Z", false, null)),
                     null,
                     wakeStatus::set);
-            DialogTurnContext ctx = new DialogTurnContext(delayedTrigger, List.of(), () -> false);
+            DialogTurnContext ctx = RunnerFixtures.dialogTurnContext(delayedTrigger, List.of(), () -> false);
 
             runner.handle(ctx);
             if (ctx.wakeOutcome() != null) {
@@ -702,45 +702,37 @@ class DialogTurnRunnerPreemptionTest {
                     draftSaved.set(true);
                 }
             };
-            DialogTurnRunner runner = new DialogTurnRunner(
-                    policyResolver,
-                    ToolpackShaper.forStaticCatalog(catalog),
-                    DialogToolCatalog.loadDefault(),
-                    (url, token) -> client,
-                    router,
-                    new PromptAssembler(),
-                    new PromptResourceLoader("Runtime rules.", ""),
-                    sessionStore,
-                    ContactMemoryProvider.noop(),
-                    (req, c) -> {},
-                    draftNotifier,
-                    stateConfig.directiveRepository(jdbi),
-                    stateConfig.surfacedAbortRepository(jdbi),
-                    stateConfig.shadowDraftRepository(jdbi),
-                    stateConfig.turnTelemetryRepository(jdbi),
-                    runnerProps,
-                    JailedDocumentStore.disabled(),
-                    WebSearchClient.disabled(),
-                    (id, mode, ttlSec) -> new MintedDialogTokenResponse(
-                            id, mode, T0.plusSeconds(ttlSec).getEpochSecond(),
-                            "http://127.0.0.1:8765/mcp/dialog", "tok-" + id + "-" + mode),
-                    null,
-                    "http://127.0.0.1:8765",
-                    Duration.ofSeconds(60),
-                    900,
-                    null,
-                    InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                    stateConfig.mediaArtifactRepository(jdbi),
-                    SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()),
-                    TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
-                    contactSettingsService,
-                    EnvoyMetrics.noop(),
-                    null,
-                    null,
-                    null,
-                    id -> settlerRef.get() != null && settlerRef.get().hasPendingBurst(id),
-                    JSON_MAPPER,
-                    clock);
+            DialogTurnRunner runner = RunnerFixtures.dialogTurnRunnerBuilder(
+                            policyResolver,
+                            ToolpackShaper.forStaticCatalog(catalog),
+                            DialogToolCatalog.loadDefault(),
+                            (url, token) -> client,
+                            router,
+                            new PromptAssembler(),
+                            new PromptResourceLoader("Runtime rules.", ""),
+                            sessionStore,
+                            ContactMemoryProvider.noop(),
+                            (req, c) -> {},
+                            draftNotifier,
+                            stateConfig.directiveRepository(jdbi),
+                            stateConfig.surfacedAbortRepository(jdbi),
+                            stateConfig.shadowDraftRepository(jdbi),
+                            stateConfig.turnTelemetryRepository(jdbi),
+                            runnerProps,
+                            JSON_MAPPER,
+                            clock)
+                    .tokenMinter((id, mode, ttlSec) -> new MintedDialogTokenResponse(
+                            id,
+                            mode,
+                            T0.plusSeconds(ttlSec).getEpochSecond(),
+                            "http://127.0.0.1:8765/mcp/dialog",
+                            "tok-" + id + "-" + mode))
+                    .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
+                    .focusPacingEngine(SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()))
+                    .turnPacingClassifier(TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()))
+                    .contactSettingsService(contactSettingsService)
+                    .pendingBurstChecker(id -> settlerRef.get() != null && settlerRef.get().hasPendingBurst(id))
+                    .build();
 
             try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {
                         if (ctx.latestBurst().burstMessages().getFirst().msgId() == 601L) {
@@ -799,45 +791,37 @@ class DialogTurnRunnerPreemptionTest {
             java.util.function.LongPredicate pendingBurstChecker) {
         RunnerProperties runnerProps = new RunnerProperties();
         runnerProps.setTimezone("+03:00");
-        return new DialogTurnRunner(
-                policyResolver,
-                ToolpackShaper.forStaticCatalog(catalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> dialogClient,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Runtime rules.", ""),
-                sessionStore,
-                ContactMemoryProvider.noop(),
-                escalationHandler,
-                (draft, policy, name) -> {},
-                stateConfig.directiveRepository(jdbi),
-                stateConfig.surfacedAbortRepository(jdbi),
-                stateConfig.shadowDraftRepository(jdbi),
-                stateConfig.turnTelemetryRepository(jdbi),
-                runnerProps,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
-                        chatId, mode, T0.plusSeconds(ttlSec).getEpochSecond(),
-                        "http://127.0.0.1:8765/mcp/dialog", "tok-" + chatId + "-" + mode),
-                null,
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                stateConfig.mediaArtifactRepository(jdbi),
-                SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()),
-                TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
-                contactSettingsService,
-                EnvoyMetrics.noop(),
-                null,
-                null,
-                null,
-                pendingBurstChecker,
-                JSON_MAPPER,
-                clock);
+        return RunnerFixtures.dialogTurnRunnerBuilder(
+                        policyResolver,
+                        ToolpackShaper.forStaticCatalog(catalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> dialogClient,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Runtime rules.", ""),
+                        sessionStore,
+                        ContactMemoryProvider.noop(),
+                        escalationHandler,
+                        (draft, policy, name) -> {},
+                        stateConfig.directiveRepository(jdbi),
+                        stateConfig.surfacedAbortRepository(jdbi),
+                        stateConfig.shadowDraftRepository(jdbi),
+                        stateConfig.turnTelemetryRepository(jdbi),
+                        runnerProps,
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter((chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
+                        chatId,
+                        mode,
+                        T0.plusSeconds(ttlSec).getEpochSecond(),
+                        "http://127.0.0.1:8765/mcp/dialog",
+                        "tok-" + chatId + "-" + mode))
+                .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
+                .focusPacingEngine(SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()))
+                .turnPacingClassifier(TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()))
+                .contactSettingsService(contactSettingsService)
+                .pendingBurstChecker(pendingBurstChecker)
+                .build();
     }
 
     @FunctionalInterface

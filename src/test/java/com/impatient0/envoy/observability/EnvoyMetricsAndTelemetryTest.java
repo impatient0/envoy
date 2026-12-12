@@ -175,41 +175,36 @@ class EnvoyMetricsAndTelemetryTest {
         RunnerProperties runnerProps = new RunnerProperties();
         runnerProps.setTimezone("+03:00");
 
-        DialogTurnRunner runner = new DialogTurnRunner(
-                PolicyResolver.forStaticCatalog(catalog),
-                ToolpackShaper.forStaticCatalog(catalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> dialogClient,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Runtime rules.", ""),
-                new CacheSessionStore(),
-                ContactMemoryProvider.noop(),
-                (req, client) -> client.cancelOutboundJobs(req.reason()),
-                (draft, policy, name) -> {},
-                new StateConfiguration().directiveRepository(new StateConfiguration().jdbi(dataSource)),
-                new StateConfiguration().surfacedAbortRepository(new StateConfiguration().jdbi(dataSource)),
-                new StateConfiguration().shadowDraftRepository(new StateConfiguration().jdbi(dataSource)),
-                telemetryRepo,
-                runnerProps,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                (chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
-                        chatId, mode, clock.instant().plusSeconds(ttlSec).getEpochSecond(),
-                        "http://127.0.0.1:8765/mcp/dialog", "tok-" + chatId),
-                null,
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                null,
-                focusEngine,
-                pacingClassifier,
-                contactSettingsService,
-                envoyMetrics,
-                JSON_MAPPER,
-                clock);
+        DialogTurnRunner runner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        PolicyResolver.forStaticCatalog(catalog),
+                        ToolpackShaper.forStaticCatalog(catalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> dialogClient,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Runtime rules.", ""),
+                        new CacheSessionStore(),
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> client.cancelOutboundJobs(req.reason()),
+                        (draft, policy, name) -> {},
+                        new StateConfiguration().directiveRepository(new StateConfiguration().jdbi(dataSource)),
+                        new StateConfiguration().surfacedAbortRepository(new StateConfiguration().jdbi(dataSource)),
+                        new StateConfiguration().shadowDraftRepository(new StateConfiguration().jdbi(dataSource)),
+                        telemetryRepo,
+                        runnerProps,
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter((chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
+                        chatId,
+                        mode,
+                        clock.instant().plusSeconds(ttlSec).getEpochSecond(),
+                        "http://127.0.0.1:8765/mcp/dialog",
+                        "tok-" + chatId))
+                .focusPacingEngine(focusEngine)
+                .turnPacingClassifier(pacingClassifier)
+                .contactSettingsService(contactSettingsService)
+                .metrics(envoyMetrics)
+                .build();
 
         // 1. Multi-round send_message turn (read_chat -> send_message = 2 rounds) with OpenRouter cost + reasoning tokens.
         AtomicInteger callSeq = new AtomicInteger();
@@ -235,7 +230,7 @@ class EnvoyMetricsAndTelemetryTest {
                 List.of(new WebhookBurstMessage(10L, "hey?", null, null, null, "2026-12-02T14:00:00Z", false, null)),
                 null, false, null);
 
-        runner.handle(new DialogTurnContext(7701L, sendBurst, List.of(sendBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(7701L, sendBurst, List.of(sendBurst), () -> false));
 
         List<TurnTelemetry> sendRows = telemetryRepo.findRecentByChatId(7701L, 5);
         assertThat(sendRows).hasSize(1);
@@ -264,7 +259,7 @@ class EnvoyMetricsAndTelemetryTest {
                 "peer_message", 7702L, "Sam", "sam", 1,
                 List.of(new WebhookBurstMessage(11L, "cool", null, null, null, "2026-12-02T14:00:00Z", false, null)),
                 null, false, null);
-        runner.handle(new DialogTurnContext(7702L, reactBurst, List.of(reactBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(7702L, reactBurst, List.of(reactBurst), () -> false));
 
         TurnTelemetry reactRow = telemetryRepo.findRecentByChatId(7702L, 5).getFirst();
         assertThat(reactRow.terminalAction()).isEqualTo("send_reaction");
@@ -286,7 +281,7 @@ class EnvoyMetricsAndTelemetryTest {
                 "peer_message", 7703L, "Pat", "pat", 1,
                 List.of(new WebhookBurstMessage(12L, "", null, "video", bigVideo, "2026-12-02T14:00:00Z", false, null)),
                 null, false, null);
-        runner.handle(new DialogTurnContext(7703L, mediaBurst, List.of(mediaBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(7703L, mediaBurst, List.of(mediaBurst), () -> false));
 
         TurnTelemetry escRow = telemetryRepo.findRecentByChatId(7703L, 5).getFirst();
         assertThat(escRow.terminalAction()).isEqualTo("escalate_to_owner");

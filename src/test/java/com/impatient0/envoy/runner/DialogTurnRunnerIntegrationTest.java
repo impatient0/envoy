@@ -196,40 +196,31 @@ class DialogTurnRunnerIntegrationTest {
             }
         };
 
-        runner = new DialogTurnRunner(
-                policyResolver,
-                shaper,
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> fakeDialog,
-                llmRouter,
-                new PromptAssembler(),
-                resources,
-                sessionStore,
-                ContactMemoryProvider.noop(),
-                escalationHandler,
-                (draft, policy, displayName) -> notifiedDrafts.add(draft),
-                directiveRepo,
-                surfacedAbortRepo,
-                shadowDraftRepo,
-                telemetryRepo,
-                runnerProps,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                tokenMinter,
-                stubbedRoOps,
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                stateConfig.mediaArtifactRepository(jdbi),
-                null,
-                null,
-                contactSettingsService,
-                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
-                promptSnapshotStore,
-                JSON_MAPPER,
-                clock);
+        runner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        policyResolver,
+                        shaper,
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> fakeDialog,
+                        llmRouter,
+                        new PromptAssembler(),
+                        resources,
+                        sessionStore,
+                        ContactMemoryProvider.noop(),
+                        escalationHandler,
+                        (draft, policy, displayName) -> notifiedDrafts.add(draft),
+                        directiveRepo,
+                        surfacedAbortRepo,
+                        shadowDraftRepo,
+                        telemetryRepo,
+                        runnerProps,
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter(tokenMinter)
+                .tgCadenceReadOnly(stubbedRoOps)
+                .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
+                .contactSettingsService(contactSettingsService)
+                .promptSnapshotStore(promptSnapshotStore)
+                .build();
     }
 
     private void seedDefaultContacts() {
@@ -305,7 +296,7 @@ class DialogTurnRunnerIntegrationTest {
         IncomingBurstWebhookPayload burst1 = webhook(
                 chatId, List.of("friend"), true, 1, styleV1, abort,
                 List.of(new WebhookBurstMessage(101L, "still on for tonight?", null, null, null, "2026-11-28T10:00:00Z", true, "still on?")));
-        runner.handle(new DialogTurnContext(chatId, burst1, List.of(burst1), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst1, List.of(burst1), () -> false));
 
         assertThat(fakeDialog.sentBubbles).containsExactly(List.of("yep!", "around 7 works?"));
         assertThat(fakeDialog.lastReadAfterMsgId).isNull();
@@ -337,7 +328,7 @@ class DialogTurnRunnerIntegrationTest {
         IncomingBurstWebhookPayload burst2 = webhook(
                 chatId, List.of("friend"), true, 1, styleV2ShouldBeIgnored, abort,
                 List.of(new WebhookBurstMessage(104L, "cool 7:30 it is", null, null, null, "2026-11-28T10:02:00Z", false, null)));
-        runner.handle(new DialogTurnContext(chatId, burst2, List.of(burst2), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst2, List.of(burst2), () -> false));
 
         assertThat(fakeDialog.lastReadAfterMsgId).isEqualTo(101L);
         assertThat(fakeDialog.sentReactions).containsExactly("104:👍");
@@ -406,7 +397,7 @@ class DialogTurnRunnerIntegrationTest {
         IncomingBurstWebhookPayload shadowBurst = webhook(
                 shadowChatId, List.of("friend", "1h_cache", "shadow"), false, 1, null, null,
                 List.of(new WebhookBurstMessage(200L, "can you review this doc?", null, null, null, "2026-11-28T10:00:00Z", false, null)));
-        runner.handle(new DialogTurnContext(shadowChatId, shadowBurst, List.of(shadowBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(shadowChatId, shadowBurst, List.of(shadowBurst), () -> false));
 
         List<ShadowDraft> drafts = shadowDraftRepo.findPendingByChatId(shadowChatId);
         assertThat(drafts).hasSize(1);
@@ -424,7 +415,7 @@ class DialogTurnRunnerIntegrationTest {
         wireMock.resetAll();
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("noop", "{\"reason\":\"already handled\"}", 800, 10, 700, 0, null)));
-        runner.handle(new DialogTurnContext(shadowChatId, shadowBurst, List.of(shadowBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(shadowChatId, shadowBurst, List.of(shadowBurst), () -> false));
         String secondSessionKey = telemetryRepo.findRecentByChatId(shadowChatId, 1).getFirst().sessionKey();
         assertThat(secondSessionKey).isNotEqualTo(firstSessionKey);
 
@@ -440,7 +431,7 @@ class DialogTurnRunnerIntegrationTest {
                         900, 25, 800, 0, null)));
         IncomingBurstWebhookPayload clientBurst = webhook(
                 clientChatId, List.of("client"), true, 1, null, null, List.of());
-        runner.handle(new DialogTurnContext(clientChatId, clientBurst, List.of(clientBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(clientChatId, clientBurst, List.of(clientBurst), () -> false));
         assertThat(fakeDialog.cancelledReasons).containsExactly("financial_request");
         assertThat(contactSettingsService.getOrDefault(clientChatId).autonomyPaused()).isTrue();
         assertThat(telemetryRepo.findRecentByChatId(clientChatId, 1).getFirst().terminalAction())
@@ -456,7 +447,7 @@ class DialogTurnRunnerIntegrationTest {
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"hi!\"}]}", 500, 10, 400, 0, null)));
         IncomingBurstWebhookPayload takeoverBurst = webhook(
                 takeoverChatId, List.of("friend"), true, 1, null, null, List.of());
-        runner.handle(new DialogTurnContext(takeoverChatId, takeoverBurst, List.of(takeoverBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(takeoverChatId, takeoverBurst, List.of(takeoverBurst), () -> false));
         assertThat(wireMock.getAllServeEvents()).hasSize(1);
         assertThat(telemetryRepo.findRecentByChatId(takeoverChatId, 1).getFirst().terminalAction())
                 .isEqualTo("aborted_human_takeover");
@@ -464,7 +455,7 @@ class DialogTurnRunnerIntegrationTest {
         // Untagged (IGNORE) skips LLM completely.
         wireMock.resetAll();
         IncomingBurstWebhookPayload untagged = webhook(9001L, List.of(), false, 1, null, null, List.of());
-        runner.handle(new DialogTurnContext(9001L, untagged, List.of(untagged), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(9001L, untagged, List.of(untagged), () -> false));
         assertThat(wireMock.getAllServeEvents()).isEmpty();
     }
 
@@ -486,7 +477,7 @@ class DialogTurnRunnerIntegrationTest {
 
         IncomingBurstWebhookPayload disabledBurst = webhook(
                 disabledChatId, List.of("client"), true, 1, null, null, List.of());
-        runner.handle(new DialogTurnContext(disabledChatId, disabledBurst, List.of(disabledBurst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(disabledChatId, disabledBurst, List.of(disabledBurst), () -> false));
 
         var disabledEvents = wireMock.getAllServeEvents();
         assertThat(disabledEvents).hasSize(2);
@@ -527,40 +518,32 @@ class DialogTurnRunnerIntegrationTest {
         HttpClient httpClient = HttpClient.newHttpClient();
         LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
-        DialogTurnRunner enabledRunner = new DialogTurnRunner(
-                PolicyResolver.forStaticCatalog(catalog),
-                ToolpackShaper.forStaticCatalog(catalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> fakeDialog,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Rules.", "Owner."),
-                new CacheSessionStore(),
-                ContactMemoryProvider.noop(),
-                (req, client) -> {},
-                (draft, policy, displayName) -> {},
-                directiveRepo,
-                surfacedAbortRepo,
-                shadowDraftRepo,
-                telemetryRepo,
-                new RunnerProperties(),
-                docStore,
-                searchClient,
-                tokenMinter,
-                stubbedRoOps,
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                null,
-                null,
-                null,
-                contactSettingsService,
-                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
-                promptSnapshotStore,
-                JSON_MAPPER,
-                clock);
+        DialogTurnRunner enabledRunner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        PolicyResolver.forStaticCatalog(catalog),
+                        ToolpackShaper.forStaticCatalog(catalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> fakeDialog,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Rules.", "Owner."),
+                        new CacheSessionStore(),
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> {},
+                        (draft, policy, displayName) -> {},
+                        directiveRepo,
+                        surfacedAbortRepo,
+                        shadowDraftRepo,
+                        telemetryRepo,
+                        new RunnerProperties(),
+                        JSON_MAPPER,
+                        clock)
+                .jailedDocumentStore(docStore)
+                .webSearchClient(searchClient)
+                .tokenMinter(tokenMinter)
+                .tgCadenceReadOnly(stubbedRoOps)
+                .contactSettingsService(contactSettingsService)
+                .promptSnapshotStore(promptSnapshotStore)
+                .build();
 
         long enabledChatId = 9102L;
         fakeDialog.sentBubbles.clear();
@@ -610,7 +593,7 @@ class DialogTurnRunnerIntegrationTest {
 
         IncomingBurstWebhookPayload enabledBurst = webhook(
                 enabledChatId, List.of("client"), true, 1, null, null, List.of());
-        enabledRunner.handle(new DialogTurnContext(enabledChatId, enabledBurst, List.of(enabledBurst), () -> false));
+        enabledRunner.handle(RunnerFixtures.dialogTurnContext(enabledChatId, enabledBurst, List.of(enabledBurst), () -> false));
 
         assertThat(fakeDialog.sentBubbles)
                 .containsExactly(List.of("Plan is $100/mo and Java 25 is LTS."));
@@ -681,40 +664,30 @@ class DialogTurnRunnerIntegrationTest {
             }
         };
 
-        DialogTurnRunner unavailableRunner = new DialogTurnRunner(
-                PolicyResolver.forStaticCatalog(catalog),
-                ToolpackShaper.forStaticCatalog(catalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> fakeDialog,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Rules.", "Owner."),
-                new CacheSessionStore(),
-                unavailableMemory,
-                (req, client) -> {},
-                (draft, policy, displayName) -> {},
-                directiveRepo,
-                surfacedAbortRepo,
-                shadowDraftRepo,
-                telemetryRepo,
-                new RunnerProperties(),
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                tokenMinter,
-                stubbedRoOps,
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                null,
-                null,
-                null,
-                contactSettingsService,
-                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
-                promptSnapshotStore,
-                JSON_MAPPER,
-                clock);
+        DialogTurnRunner unavailableRunner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        PolicyResolver.forStaticCatalog(catalog),
+                        ToolpackShaper.forStaticCatalog(catalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> fakeDialog,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Rules.", "Owner."),
+                        new CacheSessionStore(),
+                        unavailableMemory,
+                        (req, client) -> {},
+                        (draft, policy, displayName) -> {},
+                        directiveRepo,
+                        surfacedAbortRepo,
+                        shadowDraftRepo,
+                        telemetryRepo,
+                        new RunnerProperties(),
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter(tokenMinter)
+                .tgCadenceReadOnly(stubbedRoOps)
+                .contactSettingsService(contactSettingsService)
+                .promptSnapshotStore(promptSnapshotStore)
+                .build();
 
         long unavailableChatId = 9201L;
         fakeDialog.nextReadChat = readChat(unavailableChatId, 1, null, List.of(
@@ -731,7 +704,7 @@ class DialogTurnRunnerIntegrationTest {
 
         IncomingBurstWebhookPayload unavailableBurst = webhook(
                 unavailableChatId, List.of("friend"), true, 1, null, null, List.of());
-        unavailableRunner.handle(new DialogTurnContext(
+        unavailableRunner.handle(RunnerFixtures.dialogTurnContext(
                 unavailableChatId, unavailableBurst, List.of(unavailableBurst), () -> false));
 
         assertThat(unavailableRecallCalls).hasValue(0);
@@ -770,40 +743,30 @@ class DialogTurnRunnerIntegrationTest {
             }
         };
 
-        DialogTurnRunner availableRunner = new DialogTurnRunner(
-                PolicyResolver.forStaticCatalog(catalog),
-                ToolpackShaper.forStaticCatalog(catalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> fakeDialog,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Rules.", "Owner."),
-                new CacheSessionStore(),
-                availableMemory,
-                (req, client) -> {},
-                (draft, policy, displayName) -> {},
-                directiveRepo,
-                surfacedAbortRepo,
-                shadowDraftRepo,
-                telemetryRepo,
-                new RunnerProperties(),
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                tokenMinter,
-                stubbedRoOps,
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                null,
-                null,
-                null,
-                contactSettingsService,
-                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
-                promptSnapshotStore,
-                JSON_MAPPER,
-                clock);
+        DialogTurnRunner availableRunner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        PolicyResolver.forStaticCatalog(catalog),
+                        ToolpackShaper.forStaticCatalog(catalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> fakeDialog,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Rules.", "Owner."),
+                        new CacheSessionStore(),
+                        availableMemory,
+                        (req, client) -> {},
+                        (draft, policy, displayName) -> {},
+                        directiveRepo,
+                        surfacedAbortRepo,
+                        shadowDraftRepo,
+                        telemetryRepo,
+                        new RunnerProperties(),
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter(tokenMinter)
+                .tgCadenceReadOnly(stubbedRoOps)
+                .contactSettingsService(contactSettingsService)
+                .promptSnapshotStore(promptSnapshotStore)
+                .build();
 
         long availableChatId = 9202L;
         fakeDialog.sentBubbles.clear();
@@ -821,7 +784,7 @@ class DialogTurnRunnerIntegrationTest {
 
         IncomingBurstWebhookPayload availableBurst = webhook(
                 availableChatId, List.of("friend"), true, 1, null, null, List.of());
-        availableRunner.handle(new DialogTurnContext(
+        availableRunner.handle(RunnerFixtures.dialogTurnContext(
                 availableChatId, availableBurst, List.of(availableBurst), () -> false));
 
         assertThat(availableRecallCalls).hasValue(1);
@@ -869,40 +832,31 @@ class DialogTurnRunnerIntegrationTest {
         HttpClient httpClient = HttpClient.newHttpClient();
         LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
-        DialogTurnRunner wiredRunner = new DialogTurnRunner(
-                PolicyResolver.forStaticCatalog(catalog),
-                ToolpackShaper.forStaticCatalog(catalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> fakeDialog,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Baked runtime rules.", "Name: Ivan"),
-                new CacheSessionStore(),
-                ContactMemoryProvider.noop(),
-                new StealthEscalationHandler(hermesClient, runnerProps, contactSettingsService, id -> {}, clock, ms -> {}),
-                new HermesShadowDraftNotifier(hermesClient, JSON_MAPPER, clock),
-                directiveRepo,
-                surfacedAbortRepo,
-                shadowDraftRepo,
-                telemetryRepo,
-                runnerProps,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                tokenMinter,
-                stubbedRoOps,
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                null,
-                null,
-                null,
-                contactSettingsService,
-                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
-                promptSnapshotStore,
-                JSON_MAPPER,
-                clock);
+        DialogTurnRunner wiredRunner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        PolicyResolver.forStaticCatalog(catalog),
+                        ToolpackShaper.forStaticCatalog(catalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> fakeDialog,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Baked runtime rules.", "Name: Ivan"),
+                        new CacheSessionStore(),
+                        ContactMemoryProvider.noop(),
+                        new StealthEscalationHandler(
+                                hermesClient, runnerProps, contactSettingsService, id -> {}, clock, ms -> {}),
+                        new HermesShadowDraftNotifier(hermesClient, JSON_MAPPER, clock),
+                        directiveRepo,
+                        surfacedAbortRepo,
+                        shadowDraftRepo,
+                        telemetryRepo,
+                        runnerProps,
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter(tokenMinter)
+                .tgCadenceReadOnly(stubbedRoOps)
+                .contactSettingsService(contactSettingsService)
+                .promptSnapshotStore(promptSnapshotStore)
+                .build();
 
         // 1. Soft-Stall escalation (unread=0, large_video) propagates policy.typingPatience() and emits Hermes EscalationEvent.
         long chatId = 9501L;
@@ -926,7 +880,7 @@ class DialogTurnRunnerIntegrationTest {
                 0,
                 List.of(),
                 null);
-        wiredRunner.handle(new DialogTurnContext(chatId, stallBurst, List.of(stallBurst), () -> false));
+        wiredRunner.handle(RunnerFixtures.dialogTurnContext(chatId, stallBurst, List.of(stallBurst), () -> false));
 
         assertThat(fakeDialog.sentBubbles).containsExactly(List.of("sec, pc"));
         assertThat(fakeDialog.lastSendPatience).isEqualTo(0.65);
@@ -956,7 +910,7 @@ class DialogTurnRunnerIntegrationTest {
         IncomingBurstWebhookPayload shadowBurst = webhook(
                 shadowChatId, List.of("friend", "shadow"), false, 1, null, null,
                 List.of(new WebhookBurstMessage(501L, "ping?", null, null, null, "2026-11-28T10:00:00Z", false, null)));
-        wiredRunner.handle(new DialogTurnContext(shadowChatId, shadowBurst, List.of(shadowBurst), () -> false));
+        wiredRunner.handle(RunnerFixtures.dialogTurnContext(shadowChatId, shadowBurst, List.of(shadowBurst), () -> false));
 
         var draftEvents = wireMock.findAll(com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor(
                 urlEqualTo("/webhooks/envoy")));
@@ -994,40 +948,30 @@ class DialogTurnRunnerIntegrationTest {
         CacheSessionStore budgetStore = new CacheSessionStore();
         RunnerProperties budgetRunnerProps = new RunnerProperties();
         budgetRunnerProps.setTimezone("+03:00");
-        DialogTurnRunner budgetRunner = new DialogTurnRunner(
-                PolicyResolver.forStaticCatalog(customCatalog),
-                ToolpackShaper.forStaticCatalog(customCatalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> fakeDialog,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Baked runtime rules.", "Name: Ivan"),
-                budgetStore,
-                ContactMemoryProvider.noop(),
-                (req, client) -> {},
-                (draft, policy, displayName) -> {},
-                directiveRepo,
-                surfacedAbortRepo,
-                shadowDraftRepo,
-                telemetryRepo,
-                budgetRunnerProps,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                tokenMinter,
-                stubbedRoOps,
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                null,
-                null,
-                null,
-                contactSettingsService,
-                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
-                promptSnapshotStore,
-                JSON_MAPPER,
-                clock);
+        DialogTurnRunner budgetRunner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        PolicyResolver.forStaticCatalog(customCatalog),
+                        ToolpackShaper.forStaticCatalog(customCatalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> fakeDialog,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Baked runtime rules.", "Name: Ivan"),
+                        budgetStore,
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> {},
+                        (draft, policy, displayName) -> {},
+                        directiveRepo,
+                        surfacedAbortRepo,
+                        shadowDraftRepo,
+                        telemetryRepo,
+                        budgetRunnerProps,
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter(tokenMinter)
+                .tgCadenceReadOnly(stubbedRoOps)
+                .contactSettingsService(contactSettingsService)
+                .promptSnapshotStore(promptSnapshotStore)
+                .build();
 
         // 20 Cyrillic messages (~120 tokens each -> ~2400 tokens total, well over 500-token initial budget)
         List<MessageRecord> history = new ArrayList<>();
@@ -1058,7 +1002,7 @@ class DialogTurnRunnerIntegrationTest {
                 List.of(
                         new WebhookBurstMessage(19L, "Активный вопрос первый: во сколько встреча?", null, null, null, "2026-11-28T10:00:00Z", false, null),
                         new WebhookBurstMessage(20L, "Активный вопрос второй: подтверди адрес", null, null, null, "2026-11-28T10:00:10Z", false, null)));
-        budgetRunner.handle(new DialogTurnContext(chatId, burst1, List.of(burst1), () -> false));
+        budgetRunner.handle(RunnerFixtures.dialogTurnContext(chatId, burst1, List.of(burst1), () -> false));
 
         // 1. readChat used max-initial-history-messages safety cap (250)
         assertThat(fakeDialog.lastReadLimit).isEqualTo(250);
@@ -1097,7 +1041,7 @@ class DialogTurnRunnerIntegrationTest {
         IncomingBurstWebhookPayload burst2 = webhook(
                 chatId, List.of("friend"), true, 1, null, null,
                 List.of(new WebhookBurstMessage(22L, "ок супер", null, null, null, "2026-11-28T10:00:40Z", false, null)));
-        budgetRunner.handle(new DialogTurnContext(chatId, burst2, List.of(burst2), () -> false));
+        budgetRunner.handle(RunnerFixtures.dialogTurnContext(chatId, burst2, List.of(burst2), () -> false));
 
         assertThat(fakeDialog.lastReadAfterMsgId).isEqualTo(20L);
         assertThat(session.wakeBaselineTokens()).isEqualTo(10_000);
@@ -1116,7 +1060,7 @@ class DialogTurnRunnerIntegrationTest {
         IncomingBurstWebhookPayload burst3 = webhook(
                 chatId, List.of("friend"), true, 1, null, null,
                 List.of(new WebhookBurstMessage(23L, "ещё вопрос", null, null, null, "2026-11-28T10:01:10Z", false, null)));
-        budgetRunner.handle(new DialogTurnContext(chatId, burst3, List.of(burst3), () -> false));
+        budgetRunner.handle(RunnerFixtures.dialogTurnContext(chatId, burst3, List.of(burst3), () -> false));
 
         assertThat(fakeDialog.lastReadAfterMsgId).isNull();
         assertThat(fakeDialog.lastReadLimit).isEqualTo(250);
@@ -1148,40 +1092,30 @@ class DialogTurnRunnerIntegrationTest {
         CacheSessionStore budgetStore = new CacheSessionStore();
         RunnerProperties budgetRunnerProps = new RunnerProperties();
         budgetRunnerProps.setTimezone("+03:00");
-        DialogTurnRunner budgetRunner = new DialogTurnRunner(
-                PolicyResolver.forStaticCatalog(customCatalog),
-                ToolpackShaper.forStaticCatalog(customCatalog),
-                DialogToolCatalog.loadDefault(),
-                (url, token) -> fakeDialog,
-                llmRouter,
-                new PromptAssembler(),
-                new PromptResourceLoader("Baked runtime rules.", "Name: Ivan"),
-                budgetStore,
-                ContactMemoryProvider.noop(),
-                (req, client) -> {},
-                (draft, policy, displayName) -> {},
-                directiveRepo,
-                surfacedAbortRepo,
-                shadowDraftRepo,
-                telemetryRepo,
-                budgetRunnerProps,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                tokenMinter,
-                stubbedRoOps,
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                null,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                null,
-                null,
-                null,
-                contactSettingsService,
-                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
-                promptSnapshotStore,
-                JSON_MAPPER,
-                clock);
+        DialogTurnRunner budgetRunner = RunnerFixtures.dialogTurnRunnerBuilder(
+                        PolicyResolver.forStaticCatalog(customCatalog),
+                        ToolpackShaper.forStaticCatalog(customCatalog),
+                        DialogToolCatalog.loadDefault(),
+                        (url, token) -> fakeDialog,
+                        llmRouter,
+                        new PromptAssembler(),
+                        new PromptResourceLoader("Baked runtime rules.", "Name: Ivan"),
+                        budgetStore,
+                        ContactMemoryProvider.noop(),
+                        (req, client) -> {},
+                        (draft, policy, displayName) -> {},
+                        directiveRepo,
+                        surfacedAbortRepo,
+                        shadowDraftRepo,
+                        telemetryRepo,
+                        budgetRunnerProps,
+                        JSON_MAPPER,
+                        clock)
+                .tokenMinter(tokenMinter)
+                .tgCadenceReadOnly(stubbedRoOps)
+                .contactSettingsService(contactSettingsService)
+                .promptSnapshotStore(promptSnapshotStore)
+                .build();
 
         String longCyrillic = "Очень длинное непрочитанное сообщение ".repeat(25); // ~450 tokens each
         List<MessageRecord> history = List.of(
@@ -1198,7 +1132,7 @@ class DialogTurnRunnerIntegrationTest {
                 List.of(
                         new WebhookBurstMessage(2L, "Первый активный: " + longCyrillic, null, null, null, "2026-11-28T10:00:00Z", false, null),
                         new WebhookBurstMessage(3L, "Второй активный: " + longCyrillic, null, null, null, "2026-11-28T10:00:10Z", false, null)));
-        budgetRunner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        budgetRunner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         CacheSession session = budgetStore.peek(chatId).orElseThrow();
         String block3Text = session.appendOnlyHistory().getFirst().parts().stream()
@@ -1254,7 +1188,7 @@ class DialogTurnRunnerIntegrationTest {
                 List.of(
                         new WebhookBurstMessage(100L, "earlier question", null, null, null, "2026-11-28T10:00:00Z", false, null),
                         new WebhookBurstMessage(101L, "unrelated follow-up", null, null, null, "2026-11-28T10:00:10Z", false, null)));
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         assertThat(fakeDialog.sentBubbles).containsExactly(List.of("answering earlier question", "also answering second"));
         assertThat(fakeDialog.sentStructuredBubbles).containsExactly(List.of(
@@ -1314,7 +1248,7 @@ class DialogTurnRunnerIntegrationTest {
         IncomingBurstWebhookPayload burst = webhook(
                 chatId, List.of("friend"), true, 1, null, null,
                 List.of(new WebhookBurstMessage(100L, "where is the link?", null, null, null, "2026-11-28T10:00:00Z", false, null)));
-        runner.handle(new DialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
 
         assertThat(fakeDialog.sentBubbles).containsExactly(List.of("found it"));
         var events = wireMock.getAllServeEvents();

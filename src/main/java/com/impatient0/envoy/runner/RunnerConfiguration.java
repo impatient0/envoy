@@ -212,53 +212,36 @@ public class RunnerConfiguration {
             ShadowDraftRepository shadowDraftRepository,
             TurnTelemetryRepository turnTelemetryRepository,
             RunnerProperties runnerProperties,
-            ObjectProvider<JailedDocumentStore> jailedDocumentStoreProvider,
-            ObjectProvider<WebSearchClient> webSearchClientProvider,
-            ObjectProvider<TgCadenceControlClient> controlClientProvider,
-            ObjectProvider<TgCadenceReadOnlyOperations> readOnlyClientProvider,
-            ObjectProvider<TgCadenceMcpProperties> mcpPropertiesProvider,
+            JailedDocumentStore jailedDocumentStore,
+            WebSearchClient webSearchClient,
+            TgCadenceControlClient controlClient,
+            TgCadenceReadOnlyOperations readOnlyClient,
+            TgCadenceMcpProperties mcpProperties,
             ObjectProvider<DirectiveOutcomeRecorder> directiveOutcomeRecorderProvider,
-            ObjectProvider<InboundMediaPipeline> inboundMediaPipelineProvider,
-            ObjectProvider<MediaArtifactRepository> mediaArtifactRepositoryProvider,
-            ObjectProvider<FocusPacingEngine> focusPacingEngineProvider,
-            ObjectProvider<TurnPacingClassifier> turnPacingClassifierProvider,
-            ObjectProvider<ContactSettingsService> contactSettingsServiceProvider,
-            ObjectProvider<EnvoyMetrics> envoyMetricsProvider,
-            ObjectProvider<LastPromptSnapshotStore> promptSnapshotStoreProvider,
-            ObjectProvider<PolicyOverrideService> policyOverrideServiceProvider,
-            ObjectProvider<ChatActivityTracker> activityTrackerProvider,
+            InboundMediaPipeline inboundMediaPipeline,
+            MediaArtifactRepository mediaArtifactRepository,
+            FocusPacingEngine focusPacingEngine,
+            TurnPacingClassifier turnPacingClassifier,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics envoyMetrics,
+            LastPromptSnapshotStore promptSnapshotStore,
+            PolicyOverrideService policyOverrideService,
+            ChatActivityTracker activityTracker,
             ObjectProvider<IncomingBurstSettler> burstSettlerProvider,
-            ObjectProvider<StyleProfileCuratorService> styleCuratorServiceProvider,
-            ObjectProvider<StickerEmojiPragmaticsService> pragmaticsServiceProvider,
+            StyleProfileCuratorService styleCuratorService,
+            StickerEmojiPragmaticsService pragmaticsService,
             @Value("${envoy.scheduler.token-refresh-margin:60s}") Duration tokenRefreshMargin,
             @Value("${envoy.scheduler.token-ttl-sec:900}") int tokenTtlSec,
             JsonMapper jsonMapper,
             Clock clock) {
-        TgCadenceControlClient controlClient = controlClientProvider.getIfAvailable();
-        DialogTurnRunner.DialogTokenMinter tokenMinter = controlClient == null
-                ? null
-                : (chatId, mode, ttlSec) -> controlClient.mintDialogToken(chatId, mode, ttlSec);
-        String defaultBaseUrl = mcpPropertiesProvider.getIfAvailable() != null
-                ? mcpPropertiesProvider.getIfAvailable().baseUrl()
-                : "http://127.0.0.1:8765";
-        DirectiveOutcomeRecorder lazyOutcomeRecorder = (directiveId, status, summary, evidenceMsgId, evidenceQuote) -> {
-            DirectiveOutcomeRecorder delegate = directiveOutcomeRecorderProvider.getIfAvailable();
-            if (delegate != null) {
-                return delegate.recordOutcome(directiveId, status, summary, evidenceMsgId, evidenceQuote);
-            }
-            java.time.Instant now = clock.instant();
-            directiveRepository.resolveWithEvidence(
-                    directiveId, status, summary, evidenceMsgId, evidenceQuote, now, now);
-            String missionId = directiveRepository.findById(directiveId).map(com.impatient0.envoy.state.Directive::missionId).orElse(null);
-            return new DirectiveOutcomeRecorder.Result(directiveId, missionId, status, null, false);
-        };
-        InboundMediaPipeline mediaPipeline = inboundMediaPipelineProvider.getIfAvailable(
-                () -> InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock));
-        // Resolve IncomingBurstSettler lazily during pre-commit freshness checks to avoid Spring constructor cycles.
-        LongPredicate pendingBurstChecker = chatId -> {
-            IncomingBurstSettler settler = burstSettlerProvider.getIfAvailable();
-            return settler != null && settler.hasPendingBurst(chatId);
-        };
+        DialogTurnRunner.DialogTokenMinter tokenMinter = controlClient::mintDialogToken;
+        // Resolve DirectiveOutcomeRecorder and IncomingBurstSettler lazily to break Spring constructor cycles.
+        DirectiveOutcomeRecorder lazyOutcomeRecorder = (directiveId, status, summary, evidenceMsgId, evidenceQuote) ->
+                directiveOutcomeRecorderProvider
+                        .getObject()
+                        .recordOutcome(directiveId, status, summary, evidenceMsgId, evidenceQuote);
+        LongPredicate pendingBurstChecker =
+                chatId -> burstSettlerProvider.getObject().hasPendingBurst(chatId);
         return new DialogTurnRunner(
                 policyResolver,
                 toolpackShaper,
@@ -276,26 +259,26 @@ public class RunnerConfiguration {
                 shadowDraftRepository,
                 turnTelemetryRepository,
                 runnerProperties,
-                jailedDocumentStoreProvider.getIfAvailable(JailedDocumentStore::disabled),
-                webSearchClientProvider.getIfAvailable(WebSearchClient::disabled),
+                jailedDocumentStore,
+                webSearchClient,
                 tokenMinter,
-                readOnlyClientProvider.getIfAvailable(),
-                defaultBaseUrl,
+                readOnlyClient,
+                mcpProperties.baseUrl(),
                 tokenRefreshMargin,
                 tokenTtlSec,
                 lazyOutcomeRecorder,
-                mediaPipeline,
-                mediaArtifactRepositoryProvider.getIfAvailable(),
-                focusPacingEngineProvider.getIfAvailable(),
-                turnPacingClassifierProvider.getIfAvailable(),
-                contactSettingsServiceProvider.getIfAvailable(),
-                envoyMetricsProvider.getIfAvailable(EnvoyMetrics::noop),
-                promptSnapshotStoreProvider.getIfAvailable(),
-                policyOverrideServiceProvider.getIfAvailable(),
-                activityTrackerProvider.getIfAvailable(),
+                inboundMediaPipeline,
+                mediaArtifactRepository,
+                focusPacingEngine,
+                turnPacingClassifier,
+                contactSettingsService,
+                envoyMetrics,
+                promptSnapshotStore,
+                policyOverrideService,
+                activityTracker,
                 pendingBurstChecker,
-                styleCuratorServiceProvider.getIfAvailable(),
-                pragmaticsServiceProvider.getIfAvailable(),
+                styleCuratorService,
+                pragmaticsService,
                 jsonMapper,
                 clock);
     }

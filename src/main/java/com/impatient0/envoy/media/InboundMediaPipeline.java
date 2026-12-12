@@ -61,24 +61,16 @@ public class InboundMediaPipeline {
             Clock clock) {
         this.mediaPolicyEvaluator =
                 Objects.requireNonNull(mediaPolicyEvaluator, "mediaPolicyEvaluator must not be null");
-        this.mediaClient = mediaClient;
-        this.speechToTextClient = speechToTextClient;
-        this.videoMediaProcessor = videoMediaProcessor;
-        this.peerDocumentExtractor = peerDocumentExtractor;
-        this.imageSummaryService = imageSummaryService;
-        this.mediaArtifactRepository = mediaArtifactRepository;
+        this.mediaClient = Objects.requireNonNull(mediaClient, "mediaClient must not be null");
+        this.speechToTextClient = Objects.requireNonNull(speechToTextClient, "speechToTextClient must not be null");
+        this.videoMediaProcessor = Objects.requireNonNull(videoMediaProcessor, "videoMediaProcessor must not be null");
+        this.peerDocumentExtractor =
+                Objects.requireNonNull(peerDocumentExtractor, "peerDocumentExtractor must not be null");
+        this.imageSummaryService = Objects.requireNonNull(imageSummaryService, "imageSummaryService must not be null");
+        this.mediaArtifactRepository =
+                Objects.requireNonNull(mediaArtifactRepository, "mediaArtifactRepository must not be null");
         this.mediaProperties = Objects.requireNonNull(mediaProperties, "mediaProperties must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
-    }
-
-    /**
-     * Metadata-only fallback instance used when legacy {@code DialogTurnRunner} constructors omit
-     * binary media dependencies.
-     */
-    public static InboundMediaPipeline metadataOnly(
-            MediaPolicyEvaluator evaluator, MediaProperties properties, Clock clock) {
-        return new InboundMediaPipeline(
-                evaluator, null, null, null, null, null, null, properties, clock);
     }
 
     public TurnMediaPlan processTurnMedia(TurnMediaInput input) throws InterruptedException {
@@ -204,9 +196,6 @@ public class InboundMediaPipeline {
                     turnArtifacts.put(msgId, cached.get());
                     return null;
                 }
-                if (mediaClient == null || speechToTextClient == null) {
-                    return null;
-                }
                 TgCadenceMediaClient.DownloadedMedia downloaded;
                 try {
                     downloaded = mediaClient.download(input.dialogMcpUrl(), input.dialogMcpToken(), msgId, false);
@@ -217,10 +206,6 @@ public class InboundMediaPipeline {
                 byte[] audioBytes;
                 String audioFormat;
                 if ("video_note".equalsIgnoreCase(msg.mediaType())) {
-                    if (videoMediaProcessor == null) {
-                        mediaGateNotices.add("[media_note: msg_id=" + msgId + " video_note processor unavailable]");
-                        return null;
-                    }
                     String ext = inferExtension(
                             firstNonBlank(downloaded.fileName(), metaFileName(msg)),
                             firstNonBlank(downloaded.mimeType(), metaMimeType(msg)),
@@ -247,9 +232,6 @@ public class InboundMediaPipeline {
                 Optional<MediaArtifact> cached = findCachedArtifact(chatId, msgId);
                 if (cached.isPresent() && isNonBlank(cached.get().extractedText())) {
                     turnArtifacts.put(msgId, cached.get());
-                    return null;
-                }
-                if (mediaClient == null || peerDocumentExtractor == null) {
                     return null;
                 }
                 TgCadenceMediaClient.DownloadedMedia downloaded;
@@ -293,9 +275,6 @@ public class InboundMediaPipeline {
                 return null;
             }
             case STATIC_IMAGE_VISION -> {
-                if (mediaClient == null) {
-                    return null;
-                }
                 TgCadenceMediaClient.DownloadedMedia downloaded;
                 try {
                     downloaded = mediaClient.download(input.dialogMcpUrl(), input.dialogMcpToken(), msgId, false);
@@ -316,9 +295,6 @@ public class InboundMediaPipeline {
                 return null;
             }
             case VIDEO_KEYFRAMES -> {
-                if (mediaClient == null || videoMediaProcessor == null) {
-                    return null;
-                }
                 TgCadenceMediaClient.DownloadedMedia downloaded;
                 try {
                     downloaded = mediaClient.download(input.dialogMcpUrl(), input.dialogMcpToken(), msgId, false);
@@ -331,7 +307,7 @@ public class InboundMediaPipeline {
                         ".mp4");
 
                 // Extract and transcribe audio track for videos (skipping gracefully on silent clips/gifs).
-                if ("video".equalsIgnoreCase(msg.mediaType()) && speechToTextClient != null) {
+                if ("video".equalsIgnoreCase(msg.mediaType())) {
                     Optional<MediaArtifact> cached = findCachedArtifact(chatId, msgId);
                     if (cached.isPresent() && isNonBlank(cached.get().transcript())) {
                         turnArtifacts.put(msgId, cached.get());
@@ -430,7 +406,7 @@ public class InboundMediaPipeline {
             MessageRecord msg,
             String mimeType,
             List<LlmContentPart.ImagePart> images) {
-        if (imageSummaryService == null || images.isEmpty()) {
+        if (images.isEmpty()) {
             return;
         }
         int contextLimit = Math.max(1, mediaProperties.getVisionSummary().getContextMessageCount());
@@ -498,9 +474,6 @@ public class InboundMediaPipeline {
 
     private HermesWebhookEvent.MediaThumbnail fetchThumbnailSafely(
             String dialogMcpUrl, String dialogMcpToken, long msgId) throws InterruptedException {
-        if (mediaClient == null) {
-            return null;
-        }
         try {
             TgCadenceMediaClient.DownloadedMedia thumb =
                     mediaClient.download(dialogMcpUrl, dialogMcpToken, msgId, true);
@@ -517,9 +490,6 @@ public class InboundMediaPipeline {
     }
 
     private Optional<MediaArtifact> findCachedArtifact(long chatId, long msgId) {
-        if (mediaArtifactRepository == null) {
-            return Optional.empty();
-        }
         return mediaArtifactRepository.findByChatIdAndMsgId(chatId, msgId);
     }
 
@@ -548,11 +518,8 @@ public class InboundMediaPipeline {
                 provider,
                 now,
                 now);
-        if (mediaArtifactRepository != null) {
-            mediaArtifactRepository.upsert(artifact);
-            return mediaArtifactRepository.findByChatIdAndMsgId(chatId, msg.msgId()).orElse(artifact);
-        }
-        return artifact;
+        mediaArtifactRepository.upsert(artifact);
+        return mediaArtifactRepository.findByChatIdAndMsgId(chatId, msg.msgId()).orElse(artifact);
     }
 
     private MediaEvaluation evaluateWithVisionGate(

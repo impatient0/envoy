@@ -12,6 +12,7 @@ import com.impatient0.envoy.llm.PromptBlock;
 import com.impatient0.envoy.llm.ResolvedLlmRoute;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.DialogClient;
+import com.impatient0.envoy.mcp.McpTransportSupport;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
 import com.impatient0.envoy.mcp.OutboundBubble;
@@ -26,12 +27,10 @@ import com.impatient0.envoy.mcp.WritePolicyReason;
 import com.impatient0.envoy.media.InboundMediaPipeline;
 import com.impatient0.envoy.media.JailedDocumentException;
 import com.impatient0.envoy.media.JailedDocumentStore;
-import com.impatient0.envoy.media.MediaProperties;
 import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.media.WebSearchException;
 import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.EarlyReadMode;
-import com.impatient0.envoy.policy.MediaPolicyEvaluator;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideService;
@@ -75,7 +74,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.LongPredicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -174,848 +172,6 @@ public final class DialogTurnRunner implements TurnHandler {
             ShadowDraftRepository shadowDraftRepository,
             TurnTelemetryRepository turnTelemetryRepository,
             RunnerProperties runnerProperties,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                policyResolver,
-                toolpackShaper,
-                toolCatalog,
-                dialogClientOpener,
-                llmRouter,
-                promptAssembler,
-                promptResources,
-                sessionStore,
-                memoryProvider,
-                escalationHandler,
-                shadowDraftNotifier,
-                directiveRepository,
-                surfacedAbortRepository,
-                shadowDraftRepository,
-                turnTelemetryRepository,
-                runnerProperties,
-                JailedDocumentStore.disabled(),
-                WebSearchClient.disabled(),
-                jsonMapper,
-                clock);
-    }
-
-    public DialogTurnRunner(
-            PolicyResolver policyResolver,
-            ToolpackShaper toolpackShaper,
-            DialogToolCatalog toolCatalog,
-            DialogClientOpener dialogClientOpener,
-            LlmRouter llmRouter,
-            PromptAssembler promptAssembler,
-            PromptResourceLoader promptResources,
-            CacheSessionStore sessionStore,
-            ContactMemoryProvider memoryProvider,
-            EscalationHandler escalationHandler,
-            ShadowDraftNotifier shadowDraftNotifier,
-            DirectiveRepository directiveRepository,
-            SurfacedAbortRepository surfacedAbortRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            RunnerProperties runnerProperties,
-            JailedDocumentStore jailedDocumentStore,
-            WebSearchClient webSearchClient,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                policyResolver,
-                toolpackShaper,
-                toolCatalog,
-                dialogClientOpener,
-                llmRouter,
-                promptAssembler,
-                promptResources,
-                sessionStore,
-                memoryProvider,
-                escalationHandler,
-                shadowDraftNotifier,
-                directiveRepository,
-                surfacedAbortRepository,
-                shadowDraftRepository,
-                turnTelemetryRepository,
-                runnerProperties,
-                jailedDocumentStore,
-                webSearchClient,
-                null,
-                null,
-                "http://127.0.0.1:8765",
-                Duration.ofSeconds(60),
-                900,
-                jsonMapper,
-                clock);
-    }
-
-    public DialogTurnRunner(
-            PolicyResolver policyResolver,
-            ToolpackShaper toolpackShaper,
-            DialogToolCatalog toolCatalog,
-            DialogClientOpener dialogClientOpener,
-            LlmRouter llmRouter,
-            PromptAssembler promptAssembler,
-            PromptResourceLoader promptResources,
-            CacheSessionStore sessionStore,
-            ContactMemoryProvider memoryProvider,
-            EscalationHandler escalationHandler,
-            ShadowDraftNotifier shadowDraftNotifier,
-            DirectiveRepository directiveRepository,
-            SurfacedAbortRepository surfacedAbortRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            RunnerProperties runnerProperties,
-            JailedDocumentStore jailedDocumentStore,
-            WebSearchClient webSearchClient,
-            DialogTokenMinter tokenMinter,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            String defaultDialogMcpBaseUrl,
-            Duration tokenRefreshMargin,
-            int tokenTtlSec,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                policyResolver,
-                toolpackShaper,
-                toolCatalog,
-                dialogClientOpener,
-                llmRouter,
-                promptAssembler,
-                promptResources,
-                sessionStore,
-                memoryProvider,
-                escalationHandler,
-                shadowDraftNotifier,
-                directiveRepository,
-                surfacedAbortRepository,
-                shadowDraftRepository,
-                turnTelemetryRepository,
-                runnerProperties,
-                jailedDocumentStore,
-                webSearchClient,
-                tokenMinter,
-                tgCadenceReadOnly,
-                defaultDialogMcpBaseUrl,
-                tokenRefreshMargin,
-                tokenTtlSec,
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public DialogTurnRunner(
-            PolicyResolver policyResolver,
-            ToolpackShaper toolpackShaper,
-            DialogToolCatalog toolCatalog,
-            DialogClientOpener dialogClientOpener,
-            LlmRouter llmRouter,
-            PromptAssembler promptAssembler,
-            PromptResourceLoader promptResources,
-            CacheSessionStore sessionStore,
-            ContactMemoryProvider memoryProvider,
-            EscalationHandler escalationHandler,
-            ShadowDraftNotifier shadowDraftNotifier,
-            DirectiveRepository directiveRepository,
-            SurfacedAbortRepository surfacedAbortRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            RunnerProperties runnerProperties,
-            JailedDocumentStore jailedDocumentStore,
-            WebSearchClient webSearchClient,
-            DialogTokenMinter tokenMinter,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            String defaultDialogMcpBaseUrl,
-            Duration tokenRefreshMargin,
-            int tokenTtlSec,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                policyResolver,
-                toolpackShaper,
-                toolCatalog,
-                dialogClientOpener,
-                llmRouter,
-                promptAssembler,
-                promptResources,
-                sessionStore,
-                memoryProvider,
-                escalationHandler,
-                shadowDraftNotifier,
-                directiveRepository,
-                surfacedAbortRepository,
-                shadowDraftRepository,
-                turnTelemetryRepository,
-                runnerProperties,
-                jailedDocumentStore,
-                webSearchClient,
-                tokenMinter,
-                tgCadenceReadOnly,
-                defaultDialogMcpBaseUrl,
-                tokenRefreshMargin,
-                tokenTtlSec,
-                directiveOutcomeRecorder,
-                InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public DialogTurnRunner(
-            PolicyResolver policyResolver,
-            ToolpackShaper toolpackShaper,
-            DialogToolCatalog toolCatalog,
-            DialogClientOpener dialogClientOpener,
-            LlmRouter llmRouter,
-            PromptAssembler promptAssembler,
-            PromptResourceLoader promptResources,
-            CacheSessionStore sessionStore,
-            ContactMemoryProvider memoryProvider,
-            EscalationHandler escalationHandler,
-            ShadowDraftNotifier shadowDraftNotifier,
-            DirectiveRepository directiveRepository,
-            SurfacedAbortRepository surfacedAbortRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            RunnerProperties runnerProperties,
-            JailedDocumentStore jailedDocumentStore,
-            WebSearchClient webSearchClient,
-            DialogTokenMinter tokenMinter,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            String defaultDialogMcpBaseUrl,
-            Duration tokenRefreshMargin,
-            int tokenTtlSec,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
-            InboundMediaPipeline inboundMediaPipeline,
-            MediaArtifactRepository mediaArtifactRepository,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                policyResolver,
-                toolpackShaper,
-                toolCatalog,
-                dialogClientOpener,
-                llmRouter,
-                promptAssembler,
-                promptResources,
-                sessionStore,
-                memoryProvider,
-                escalationHandler,
-                shadowDraftNotifier,
-                directiveRepository,
-                surfacedAbortRepository,
-                shadowDraftRepository,
-                turnTelemetryRepository,
-                runnerProperties,
-                jailedDocumentStore,
-                webSearchClient,
-                tokenMinter,
-                tgCadenceReadOnly,
-                defaultDialogMcpBaseUrl,
-                tokenRefreshMargin,
-                tokenTtlSec,
-                directiveOutcomeRecorder,
-                inboundMediaPipeline,
-                mediaArtifactRepository,
-                null,
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public DialogTurnRunner(
-            PolicyResolver policyResolver,
-            ToolpackShaper toolpackShaper,
-            DialogToolCatalog toolCatalog,
-            DialogClientOpener dialogClientOpener,
-            LlmRouter llmRouter,
-            PromptAssembler promptAssembler,
-            PromptResourceLoader promptResources,
-            CacheSessionStore sessionStore,
-            ContactMemoryProvider memoryProvider,
-            EscalationHandler escalationHandler,
-            ShadowDraftNotifier shadowDraftNotifier,
-            DirectiveRepository directiveRepository,
-            SurfacedAbortRepository surfacedAbortRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            RunnerProperties runnerProperties,
-            JailedDocumentStore jailedDocumentStore,
-            WebSearchClient webSearchClient,
-            DialogTokenMinter tokenMinter,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            String defaultDialogMcpBaseUrl,
-            Duration tokenRefreshMargin,
-            int tokenTtlSec,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
-            InboundMediaPipeline inboundMediaPipeline,
-            MediaArtifactRepository mediaArtifactRepository,
-            FocusPacingEngine focusPacingEngine,
-            TurnPacingClassifier turnPacingClassifier,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                policyResolver,
-                toolpackShaper,
-                toolCatalog,
-                dialogClientOpener,
-                llmRouter,
-                promptAssembler,
-                promptResources,
-                sessionStore,
-                memoryProvider,
-                escalationHandler,
-                shadowDraftNotifier,
-                directiveRepository,
-                surfacedAbortRepository,
-                shadowDraftRepository,
-                turnTelemetryRepository,
-                runnerProperties,
-                jailedDocumentStore,
-                webSearchClient,
-                tokenMinter,
-                tgCadenceReadOnly,
-                defaultDialogMcpBaseUrl,
-                tokenRefreshMargin,
-                tokenTtlSec,
-                directiveOutcomeRecorder,
-                inboundMediaPipeline,
-                mediaArtifactRepository,
-                focusPacingEngine,
-                turnPacingClassifier,
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public DialogTurnRunner(
-            PolicyResolver policyResolver,
-            ToolpackShaper toolpackShaper,
-            DialogToolCatalog toolCatalog,
-            DialogClientOpener dialogClientOpener,
-            LlmRouter llmRouter,
-            PromptAssembler promptAssembler,
-            PromptResourceLoader promptResources,
-            CacheSessionStore sessionStore,
-            ContactMemoryProvider memoryProvider,
-            EscalationHandler escalationHandler,
-            ShadowDraftNotifier shadowDraftNotifier,
-            DirectiveRepository directiveRepository,
-            SurfacedAbortRepository surfacedAbortRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            RunnerProperties runnerProperties,
-            JailedDocumentStore jailedDocumentStore,
-            WebSearchClient webSearchClient,
-            DialogTokenMinter tokenMinter,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            String defaultDialogMcpBaseUrl,
-            Duration tokenRefreshMargin,
-            int tokenTtlSec,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
-            InboundMediaPipeline inboundMediaPipeline,
-            MediaArtifactRepository mediaArtifactRepository,
-            FocusPacingEngine focusPacingEngine,
-            TurnPacingClassifier turnPacingClassifier,
-            ContactSettingsService contactSettingsService,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                policyResolver,
-                toolpackShaper,
-                toolCatalog,
-                dialogClientOpener,
-                llmRouter,
-                promptAssembler,
-                promptResources,
-                sessionStore,
-                memoryProvider,
-                escalationHandler,
-                shadowDraftNotifier,
-                directiveRepository,
-                surfacedAbortRepository,
-                shadowDraftRepository,
-                turnTelemetryRepository,
-                runnerProperties,
-                jailedDocumentStore,
-                webSearchClient,
-                tokenMinter,
-                tgCadenceReadOnly,
-                defaultDialogMcpBaseUrl,
-                tokenRefreshMargin,
-                tokenTtlSec,
-                directiveOutcomeRecorder,
-                inboundMediaPipeline,
-                mediaArtifactRepository,
-                focusPacingEngine,
-                turnPacingClassifier,
-                contactSettingsService,
-                EnvoyMetrics.noop(),
-                jsonMapper,
-                clock);
-    }
-
-    public DialogTurnRunner(
-            PolicyResolver policyResolver,
-            ToolpackShaper toolpackShaper,
-            DialogToolCatalog toolCatalog,
-            DialogClientOpener dialogClientOpener,
-            LlmRouter llmRouter,
-            PromptAssembler promptAssembler,
-            PromptResourceLoader promptResources,
-            CacheSessionStore sessionStore,
-            ContactMemoryProvider memoryProvider,
-            EscalationHandler escalationHandler,
-            ShadowDraftNotifier shadowDraftNotifier,
-            DirectiveRepository directiveRepository,
-            SurfacedAbortRepository surfacedAbortRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            RunnerProperties runnerProperties,
-            JailedDocumentStore jailedDocumentStore,
-            WebSearchClient webSearchClient,
-            DialogTokenMinter tokenMinter,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            String defaultDialogMcpBaseUrl,
-            Duration tokenRefreshMargin,
-            int tokenTtlSec,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
-            InboundMediaPipeline inboundMediaPipeline,
-            MediaArtifactRepository mediaArtifactRepository,
-            FocusPacingEngine focusPacingEngine,
-            TurnPacingClassifier turnPacingClassifier,
-            ContactSettingsService contactSettingsService,
-            EnvoyMetrics metrics,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                policyResolver,
-                toolpackShaper,
-                toolCatalog,
-                dialogClientOpener,
-                llmRouter,
-                promptAssembler,
-                promptResources,
-                sessionStore,
-                memoryProvider,
-                escalationHandler,
-                shadowDraftNotifier,
-                directiveRepository,
-                surfacedAbortRepository,
-                shadowDraftRepository,
-                turnTelemetryRepository,
-                runnerProperties,
-                jailedDocumentStore,
-                webSearchClient,
-                tokenMinter,
-                tgCadenceReadOnly,
-                defaultDialogMcpBaseUrl,
-                tokenRefreshMargin,
-                tokenTtlSec,
-                directiveOutcomeRecorder,
-                inboundMediaPipeline,
-                mediaArtifactRepository,
-                focusPacingEngine,
-                turnPacingClassifier,
-                contactSettingsService,
-                metrics,
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public DialogTurnRunner(
-            PolicyResolver policyResolver,
-            ToolpackShaper toolpackShaper,
-            DialogToolCatalog toolCatalog,
-            DialogClientOpener dialogClientOpener,
-            LlmRouter llmRouter,
-            PromptAssembler promptAssembler,
-            PromptResourceLoader promptResources,
-            CacheSessionStore sessionStore,
-            ContactMemoryProvider memoryProvider,
-            EscalationHandler escalationHandler,
-            ShadowDraftNotifier shadowDraftNotifier,
-            DirectiveRepository directiveRepository,
-            SurfacedAbortRepository surfacedAbortRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            RunnerProperties runnerProperties,
-            JailedDocumentStore jailedDocumentStore,
-            WebSearchClient webSearchClient,
-            DialogTokenMinter tokenMinter,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            String defaultDialogMcpBaseUrl,
-            Duration tokenRefreshMargin,
-            int tokenTtlSec,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
-            InboundMediaPipeline inboundMediaPipeline,
-            MediaArtifactRepository mediaArtifactRepository,
-            FocusPacingEngine focusPacingEngine,
-            TurnPacingClassifier turnPacingClassifier,
-            ContactSettingsService contactSettingsService,
-            EnvoyMetrics metrics,
-            LastPromptSnapshotStore promptSnapshotStore,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                policyResolver,
-                toolpackShaper,
-                toolCatalog,
-                dialogClientOpener,
-                llmRouter,
-                promptAssembler,
-                promptResources,
-                sessionStore,
-                memoryProvider,
-                escalationHandler,
-                shadowDraftNotifier,
-                directiveRepository,
-                surfacedAbortRepository,
-                shadowDraftRepository,
-                turnTelemetryRepository,
-                runnerProperties,
-                jailedDocumentStore,
-                webSearchClient,
-                tokenMinter,
-                tgCadenceReadOnly,
-                defaultDialogMcpBaseUrl,
-                tokenRefreshMargin,
-                tokenTtlSec,
-                directiveOutcomeRecorder,
-                inboundMediaPipeline,
-                mediaArtifactRepository,
-                focusPacingEngine,
-                turnPacingClassifier,
-                contactSettingsService,
-                metrics,
-                promptSnapshotStore,
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public DialogTurnRunner(
-            PolicyResolver policyResolver,
-            ToolpackShaper toolpackShaper,
-            DialogToolCatalog toolCatalog,
-            DialogClientOpener dialogClientOpener,
-            LlmRouter llmRouter,
-            PromptAssembler promptAssembler,
-            PromptResourceLoader promptResources,
-            CacheSessionStore sessionStore,
-            ContactMemoryProvider memoryProvider,
-            EscalationHandler escalationHandler,
-            ShadowDraftNotifier shadowDraftNotifier,
-            DirectiveRepository directiveRepository,
-            SurfacedAbortRepository surfacedAbortRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            RunnerProperties runnerProperties,
-            JailedDocumentStore jailedDocumentStore,
-            WebSearchClient webSearchClient,
-            DialogTokenMinter tokenMinter,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            String defaultDialogMcpBaseUrl,
-            Duration tokenRefreshMargin,
-            int tokenTtlSec,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
-            InboundMediaPipeline inboundMediaPipeline,
-            MediaArtifactRepository mediaArtifactRepository,
-            FocusPacingEngine focusPacingEngine,
-            TurnPacingClassifier turnPacingClassifier,
-            ContactSettingsService contactSettingsService,
-            EnvoyMetrics metrics,
-            LastPromptSnapshotStore promptSnapshotStore,
-            PolicyOverrideService policyOverrideService,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                policyResolver,
-                toolpackShaper,
-                toolCatalog,
-                dialogClientOpener,
-                llmRouter,
-                promptAssembler,
-                promptResources,
-                sessionStore,
-                memoryProvider,
-                escalationHandler,
-                shadowDraftNotifier,
-                directiveRepository,
-                surfacedAbortRepository,
-                shadowDraftRepository,
-                turnTelemetryRepository,
-                runnerProperties,
-                jailedDocumentStore,
-                webSearchClient,
-                tokenMinter,
-                tgCadenceReadOnly,
-                defaultDialogMcpBaseUrl,
-                tokenRefreshMargin,
-                tokenTtlSec,
-                directiveOutcomeRecorder,
-                inboundMediaPipeline,
-                mediaArtifactRepository,
-                focusPacingEngine,
-                turnPacingClassifier,
-                contactSettingsService,
-                metrics,
-                promptSnapshotStore,
-                policyOverrideService,
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public DialogTurnRunner(
-            PolicyResolver policyResolver,
-            ToolpackShaper toolpackShaper,
-            DialogToolCatalog toolCatalog,
-            DialogClientOpener dialogClientOpener,
-            LlmRouter llmRouter,
-            PromptAssembler promptAssembler,
-            PromptResourceLoader promptResources,
-            CacheSessionStore sessionStore,
-            ContactMemoryProvider memoryProvider,
-            EscalationHandler escalationHandler,
-            ShadowDraftNotifier shadowDraftNotifier,
-            DirectiveRepository directiveRepository,
-            SurfacedAbortRepository surfacedAbortRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            RunnerProperties runnerProperties,
-            JailedDocumentStore jailedDocumentStore,
-            WebSearchClient webSearchClient,
-            DialogTokenMinter tokenMinter,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            String defaultDialogMcpBaseUrl,
-            Duration tokenRefreshMargin,
-            int tokenTtlSec,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
-            InboundMediaPipeline inboundMediaPipeline,
-            MediaArtifactRepository mediaArtifactRepository,
-            FocusPacingEngine focusPacingEngine,
-            TurnPacingClassifier turnPacingClassifier,
-            ContactSettingsService contactSettingsService,
-            EnvoyMetrics metrics,
-            LastPromptSnapshotStore promptSnapshotStore,
-            PolicyOverrideService policyOverrideService,
-            ChatActivityTracker activityTracker,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                policyResolver,
-                toolpackShaper,
-                toolCatalog,
-                dialogClientOpener,
-                llmRouter,
-                promptAssembler,
-                promptResources,
-                sessionStore,
-                memoryProvider,
-                escalationHandler,
-                shadowDraftNotifier,
-                directiveRepository,
-                surfacedAbortRepository,
-                shadowDraftRepository,
-                turnTelemetryRepository,
-                runnerProperties,
-                jailedDocumentStore,
-                webSearchClient,
-                tokenMinter,
-                tgCadenceReadOnly,
-                defaultDialogMcpBaseUrl,
-                tokenRefreshMargin,
-                tokenTtlSec,
-                directiveOutcomeRecorder,
-                inboundMediaPipeline,
-                mediaArtifactRepository,
-                focusPacingEngine,
-                turnPacingClassifier,
-                contactSettingsService,
-                metrics,
-                promptSnapshotStore,
-                policyOverrideService,
-                activityTracker,
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public DialogTurnRunner(
-            PolicyResolver policyResolver,
-            ToolpackShaper toolpackShaper,
-            DialogToolCatalog toolCatalog,
-            DialogClientOpener dialogClientOpener,
-            LlmRouter llmRouter,
-            PromptAssembler promptAssembler,
-            PromptResourceLoader promptResources,
-            CacheSessionStore sessionStore,
-            ContactMemoryProvider memoryProvider,
-            EscalationHandler escalationHandler,
-            ShadowDraftNotifier shadowDraftNotifier,
-            DirectiveRepository directiveRepository,
-            SurfacedAbortRepository surfacedAbortRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            RunnerProperties runnerProperties,
-            JailedDocumentStore jailedDocumentStore,
-            WebSearchClient webSearchClient,
-            DialogTokenMinter tokenMinter,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            String defaultDialogMcpBaseUrl,
-            Duration tokenRefreshMargin,
-            int tokenTtlSec,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
-            InboundMediaPipeline inboundMediaPipeline,
-            MediaArtifactRepository mediaArtifactRepository,
-            FocusPacingEngine focusPacingEngine,
-            TurnPacingClassifier turnPacingClassifier,
-            ContactSettingsService contactSettingsService,
-            EnvoyMetrics metrics,
-            LastPromptSnapshotStore promptSnapshotStore,
-            PolicyOverrideService policyOverrideService,
-            ChatActivityTracker activityTracker,
-            LongPredicate pendingBurstChecker,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                policyResolver,
-                toolpackShaper,
-                toolCatalog,
-                dialogClientOpener,
-                llmRouter,
-                promptAssembler,
-                promptResources,
-                sessionStore,
-                memoryProvider,
-                escalationHandler,
-                shadowDraftNotifier,
-                directiveRepository,
-                surfacedAbortRepository,
-                shadowDraftRepository,
-                turnTelemetryRepository,
-                runnerProperties,
-                jailedDocumentStore,
-                webSearchClient,
-                tokenMinter,
-                tgCadenceReadOnly,
-                defaultDialogMcpBaseUrl,
-                tokenRefreshMargin,
-                tokenTtlSec,
-                directiveOutcomeRecorder,
-                inboundMediaPipeline,
-                mediaArtifactRepository,
-                focusPacingEngine,
-                turnPacingClassifier,
-                contactSettingsService,
-                metrics,
-                promptSnapshotStore,
-                policyOverrideService,
-                activityTracker,
-                pendingBurstChecker,
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public DialogTurnRunner(
-            PolicyResolver policyResolver,
-            ToolpackShaper toolpackShaper,
-            DialogToolCatalog toolCatalog,
-            DialogClientOpener dialogClientOpener,
-            LlmRouter llmRouter,
-            PromptAssembler promptAssembler,
-            PromptResourceLoader promptResources,
-            CacheSessionStore sessionStore,
-            ContactMemoryProvider memoryProvider,
-            EscalationHandler escalationHandler,
-            ShadowDraftNotifier shadowDraftNotifier,
-            DirectiveRepository directiveRepository,
-            SurfacedAbortRepository surfacedAbortRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            RunnerProperties runnerProperties,
-            JailedDocumentStore jailedDocumentStore,
-            WebSearchClient webSearchClient,
-            DialogTokenMinter tokenMinter,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            String defaultDialogMcpBaseUrl,
-            Duration tokenRefreshMargin,
-            int tokenTtlSec,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
-            InboundMediaPipeline inboundMediaPipeline,
-            MediaArtifactRepository mediaArtifactRepository,
-            FocusPacingEngine focusPacingEngine,
-            TurnPacingClassifier turnPacingClassifier,
-            ContactSettingsService contactSettingsService,
-            EnvoyMetrics metrics,
-            LastPromptSnapshotStore promptSnapshotStore,
-            PolicyOverrideService policyOverrideService,
-            ChatActivityTracker activityTracker,
-            LongPredicate pendingBurstChecker,
-            StyleProfileCuratorService styleCuratorService,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                policyResolver,
-                toolpackShaper,
-                toolCatalog,
-                dialogClientOpener,
-                llmRouter,
-                promptAssembler,
-                promptResources,
-                sessionStore,
-                memoryProvider,
-                escalationHandler,
-                shadowDraftNotifier,
-                directiveRepository,
-                surfacedAbortRepository,
-                shadowDraftRepository,
-                turnTelemetryRepository,
-                runnerProperties,
-                jailedDocumentStore,
-                webSearchClient,
-                tokenMinter,
-                tgCadenceReadOnly,
-                defaultDialogMcpBaseUrl,
-                tokenRefreshMargin,
-                tokenTtlSec,
-                directiveOutcomeRecorder,
-                inboundMediaPipeline,
-                mediaArtifactRepository,
-                focusPacingEngine,
-                turnPacingClassifier,
-                contactSettingsService,
-                metrics,
-                promptSnapshotStore,
-                policyOverrideService,
-                activityTracker,
-                pendingBurstChecker,
-                styleCuratorService,
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public DialogTurnRunner(
-            PolicyResolver policyResolver,
-            ToolpackShaper toolpackShaper,
-            DialogToolCatalog toolCatalog,
-            DialogClientOpener dialogClientOpener,
-            LlmRouter llmRouter,
-            PromptAssembler promptAssembler,
-            PromptResourceLoader promptResources,
-            CacheSessionStore sessionStore,
-            ContactMemoryProvider memoryProvider,
-            EscalationHandler escalationHandler,
-            ShadowDraftNotifier shadowDraftNotifier,
-            DirectiveRepository directiveRepository,
-            SurfacedAbortRepository surfacedAbortRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            RunnerProperties runnerProperties,
             JailedDocumentStore jailedDocumentStore,
             WebSearchClient webSearchClient,
             DialogTokenMinter tokenMinter,
@@ -1056,8 +212,8 @@ public final class DialogTurnRunner implements TurnHandler {
         this.runnerProperties = Objects.requireNonNull(runnerProperties, "runnerProperties must not be null");
         this.jailedDocumentStore = Objects.requireNonNull(jailedDocumentStore, "jailedDocumentStore must not be null");
         this.webSearchClient = Objects.requireNonNull(webSearchClient, "webSearchClient must not be null");
-        this.tokenMinter = tokenMinter;
-        this.tgCadenceReadOnly = tgCadenceReadOnly;
+        this.tokenMinter = Objects.requireNonNull(tokenMinter, "tokenMinter must not be null");
+        this.tgCadenceReadOnly = Objects.requireNonNull(tgCadenceReadOnly, "tgCadenceReadOnly must not be null");
         this.defaultDialogMcpBaseUrl = (defaultDialogMcpBaseUrl == null || defaultDialogMcpBaseUrl.isBlank())
                 ? "http://127.0.0.1:8765"
                 : defaultDialogMcpBaseUrl.strip();
@@ -1067,36 +223,28 @@ public final class DialogTurnRunner implements TurnHandler {
         this.tokenTtlSec = tokenTtlSec > 0 ? tokenTtlSec : 900;
         this.inboundMediaPipeline = Objects.requireNonNull(
                 inboundMediaPipeline, "inboundMediaPipeline must not be null");
-        this.mediaArtifactRepository = mediaArtifactRepository;
-        this.focusPacingEngine = focusPacingEngine != null
-                ? focusPacingEngine
-                : new FocusPacingEngine(
-                        this.policyResolver.catalogProvider(), () -> ThreadLocalRandom.current().nextDouble());
-        this.turnPacingClassifier = turnPacingClassifier != null
-                ? turnPacingClassifier
-                : TurnPacingClassifier.deterministicOnly(this.policyResolver.catalogProvider());
-        this.contactSettingsService = contactSettingsService;
-        this.metrics = metrics == null ? EnvoyMetrics.noop() : metrics;
-        this.promptSnapshotStore = promptSnapshotStore;
-        this.policyOverrideService = policyOverrideService;
-        this.activityTracker = activityTracker;
-        this.pendingBurstChecker = pendingBurstChecker != null ? pendingBurstChecker : ignored -> false;
-        this.styleCuratorService = styleCuratorService;
-        this.pragmaticsService = pragmaticsService;
+        this.mediaArtifactRepository =
+                Objects.requireNonNull(mediaArtifactRepository, "mediaArtifactRepository must not be null");
+        this.focusPacingEngine = Objects.requireNonNull(focusPacingEngine, "focusPacingEngine must not be null");
+        this.turnPacingClassifier =
+                Objects.requireNonNull(turnPacingClassifier, "turnPacingClassifier must not be null");
+        this.contactSettingsService =
+                Objects.requireNonNull(contactSettingsService, "contactSettingsService must not be null");
+        this.metrics = Objects.requireNonNull(metrics, "metrics must not be null");
+        this.promptSnapshotStore =
+                Objects.requireNonNull(promptSnapshotStore, "promptSnapshotStore must not be null");
+        this.policyOverrideService =
+                Objects.requireNonNull(policyOverrideService, "policyOverrideService must not be null");
+        this.activityTracker = Objects.requireNonNull(activityTracker, "activityTracker must not be null");
+        this.pendingBurstChecker =
+                Objects.requireNonNull(pendingBurstChecker, "pendingBurstChecker must not be null");
+        this.styleCuratorService =
+                Objects.requireNonNull(styleCuratorService, "styleCuratorService must not be null");
+        this.pragmaticsService = Objects.requireNonNull(pragmaticsService, "pragmaticsService must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
-        this.directiveOutcomeRecorder = directiveOutcomeRecorder != null
-                ? directiveOutcomeRecorder
-                : defaultDirectiveRecorder(this.directiveRepository, this.clock);
-    }
-
-    private static DirectiveOutcomeRecorder defaultDirectiveRecorder(DirectiveRepository repo, Clock clock) {
-        return (directiveId, status, summary, evidenceMsgId, evidenceQuote) -> {
-            Instant now = clock.instant();
-            repo.resolveWithEvidence(directiveId, status, summary, evidenceMsgId, evidenceQuote, now, now);
-            String missionId = repo.findById(directiveId).map(Directive::missionId).orElse(null);
-            return new DirectiveOutcomeRecorder.Result(directiveId, missionId, status, null, false);
-        };
+        this.directiveOutcomeRecorder =
+                Objects.requireNonNull(directiveOutcomeRecorder, "directiveOutcomeRecorder must not be null");
     }
 
     @Override
@@ -1160,9 +308,7 @@ public final class DialogTurnRunner implements TurnHandler {
             throw ex;
         } finally {
             // ADR 0009 §3: Always clear live active phase when turn exits.
-            if (activityTracker != null) {
-                activityTracker.clearPhase(chatId);
-            }
+            activityTracker.clearPhase(chatId);
         }
     }
 
@@ -1798,9 +944,7 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private ContactSettings resolveSettings(long chatId) {
-        return contactSettingsService != null
-                ? contactSettingsService.getOrDefault(chatId)
-                : ContactSettings.defaultFor(chatId);
+        return contactSettingsService.getOrDefault(chatId);
     }
 
     private ResolvedPolicy resolvePolicy(long chatId, ContactSettings settings) {
@@ -1812,7 +956,7 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private void reconcileHumanMessageSafely(long chatId, Long lastHumanMessageAt) {
-        if (contactSettingsService == null || lastHumanMessageAt == null) {
+        if (lastHumanMessageAt == null) {
             return;
         }
         contactSettingsService.reconcileHumanMessage(chatId, Instant.ofEpochSecond(lastHumanMessageAt));
@@ -1841,31 +985,19 @@ public final class DialogTurnRunner implements TurnHandler {
         if (triggerTokenValid) {
             String url = (dialogMcpUrl != null && !dialogMcpUrl.isBlank())
                     ? dialogMcpUrl
-                    : joinDialogEndpoint(defaultDialogMcpBaseUrl);
+                    : McpTransportSupport.joinEndpointUrl(defaultDialogMcpBaseUrl, "/mcp/dialog");
             return new DialogEndpoint(url, cachedDialogToken, requiredMode);
-        }
-        if (tokenMinter == null) {
-            throw new IllegalStateException(
-                    "DialogTokenMinter is required to mint or refresh " + requiredMode + " dialog token for chat_id=" + chatId);
         }
         MintedDialogTokenResponse minted = tokenMinter.mintDialogToken(chatId, requiredMode, tokenTtlSec);
         String url = (minted.dialogMcpUrl() != null && !minted.dialogMcpUrl().isBlank())
                 ? minted.dialogMcpUrl()
-                : joinDialogEndpoint(defaultDialogMcpBaseUrl);
+                : McpTransportSupport.joinEndpointUrl(defaultDialogMcpBaseUrl, "/mcp/dialog");
         String mintedMode = (minted.mode() != null && !minted.mode().isBlank())
                 ? minted.mode().strip().toLowerCase(Locale.ROOT)
                 : requiredMode;
         Instant exp = minted.exp() > 0 ? Instant.ofEpochSecond(minted.exp()) : now.plusSeconds(tokenTtlSec);
         cachedEndpointsByChat.put(chatId, new CachedDialogEndpoint(url, minted.dialogMcpToken(), mintedMode, exp));
         return new DialogEndpoint(url, minted.dialogMcpToken(), mintedMode);
-    }
-
-    private static String joinDialogEndpoint(String baseUrl) {
-        String trimmed = baseUrl.strip();
-        while (trimmed.endsWith("/")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
-        }
-        return trimmed + "/mcp/dialog";
     }
 
     private List<String> shapeTools(
@@ -1880,9 +1012,6 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private ResolvedPragmaticsProfile resolvePragmaticsForColdWake(long chatId, ResolvedPolicy policy) {
-        if (pragmaticsService == null) {
-            return null;
-        }
         try {
             return pragmaticsService.resolvePragmaticsForBlock2(chatId).orElse(null);
         } catch (RuntimeException ex) {
@@ -1895,9 +1024,7 @@ public final class DialogTurnRunner implements TurnHandler {
             long chatId, ResolvedPolicy policy, WakeStyleResolution effectiveStyle) {
         // ADR 0012 §3.5 / ADR 0013 §3: trigger async style & pragmatics curation strictly after
         // sessionStore.put(session) so fast completions cannot evict before the cold-wake session is stored.
-        if (effectiveStyle != null
-                && effectiveStyle.triggerBackgroundCuration()
-                && styleCuratorService != null) {
+        if (effectiveStyle != null && effectiveStyle.triggerBackgroundCuration()) {
             try {
                 styleCuratorService.maybeTriggerBackgroundCurationOnColdWake(
                         chatId, policy, effectiveStyle.rawStyleProfile());
@@ -1905,17 +1032,15 @@ public final class DialogTurnRunner implements TurnHandler {
                 log.debug("Failed to trigger background style curation for chat_id={}: {}", chatId, ex.getMessage());
             }
         }
-        if (pragmaticsService != null) {
-            try {
-                pragmaticsService.maybeTriggerBackgroundCurationOnColdWake(chatId, policy);
-            } catch (RuntimeException ex) {
-                log.debug("Failed to trigger background pragmatics curation for chat_id={}: {}", chatId, ex.getMessage());
-            }
+        try {
+            pragmaticsService.maybeTriggerBackgroundCurationOnColdWake(chatId, policy);
+        } catch (RuntimeException ex) {
+            log.debug("Failed to trigger background pragmatics curation for chat_id={}: {}", chatId, ex.getMessage());
         }
     }
 
     private boolean isPragmaticsCurationActive(ResolvedPolicy policy) {
-        return pragmaticsService != null && pragmaticsService.isEnabledFor(policy);
+        return pragmaticsService.isEnabledFor(policy);
     }
 
     private static Set<String> extractGroundedStickerIds(ResolvedPragmaticsProfile pragmatics) {
@@ -1932,7 +1057,7 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private Map<String, String> loadStickerVisualSummaries(List<MessageRecord> messages) {
-        if (pragmaticsService == null || messages == null || messages.isEmpty()) {
+        if (messages == null || messages.isEmpty()) {
             return Map.of();
         }
         Set<String> stickerIds = new LinkedHashSet<>();
@@ -1954,7 +1079,7 @@ public final class DialogTurnRunner implements TurnHandler {
     private WakeStyleResolution resolveStyleForColdWake(long chatId, ResolvedPolicy policy) {
         PolicyCatalog.Defaults.StyleCurator curatorConfig =
                 policyResolver.catalogProvider().current().defaults().styleCurator();
-        if (styleCuratorService != null && styleCuratorService.isEnabledFor(policy)) {
+        if (styleCuratorService.isEnabledFor(policy)) {
             Optional<ResolvedStyleProfile> curated = styleCuratorService.resolveCuratedForBlock2(chatId);
             if (curated.isPresent()) {
                 return new WakeStyleResolution(null, curated.get(), true);
@@ -1976,9 +1101,6 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private StyleProfile fetchStyleProfileSafely(long chatId, Integer maxCandidates, Integer maxPromptGapSec) {
-        if (tgCadenceReadOnly == null) {
-            return null;
-        }
         try {
             return tgCadenceReadOnly
                     .getStyleProfile(chatId, null, maxCandidates, maxPromptGapSec)
@@ -2597,7 +1719,7 @@ public final class DialogTurnRunner implements TurnHandler {
     private Map<Long, MediaArtifact> loadHistoricalAndTurnArtifacts(
             long chatId, List<MessageRecord> messages, Map<Long, MediaArtifact> turnArtifacts) {
         Map<Long, MediaArtifact> merged = new LinkedHashMap<>(turnArtifacts);
-        if (mediaArtifactRepository != null && messages != null) {
+        if (messages != null) {
             for (MessageRecord m : messages) {
                 if (m != null
                         && m.deletedAt() == null
@@ -2917,9 +2039,6 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private PolicyOverrideService.PromptPolicyOrigins resolvePolicyOriginsForWake(long chatId, ResolvedPolicy policy) {
-        if (policyOverrideService == null) {
-            return PolicyOverrideService.PromptPolicyOrigins.fromBaseline(policy);
-        }
         List<String> effectiveTags = new ArrayList<>();
         if (policy.primaryTag() != null && !"untagged".equals(policy.primaryTag())) {
             effectiveTags.add(policy.primaryTag());
@@ -3506,7 +2625,7 @@ public final class DialogTurnRunner implements TurnHandler {
             session.appendHistoryMessage(deltaMsg);
         }
         Instant completedAt = clock.instant();
-        if (promptSnapshotStore != null && lastRoundBlock3History != null && toolRounds > 0) {
+        if (lastRoundBlock3History != null && toolRounds > 0) {
             // ADR 0007 §7, ADR 0016 §4: Record bounded in-memory final-round 4-block snapshot with executed_actions.
             promptSnapshotStore.put(LastPromptSnapshotStore.capture(
                     context.chatId(),
@@ -4053,7 +3172,7 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private Map<String, String> findVisualSummariesSafely(Collection<String> stickerIds) {
-        if (pragmaticsService == null || stickerIds == null || stickerIds.isEmpty()) {
+        if (stickerIds == null || stickerIds.isEmpty()) {
             return Map.of();
         }
         try {
@@ -4571,39 +3690,27 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private void startPhaseReadingChat(long chatId) {
-        if (activityTracker != null) {
-            activityTracker.startReadingChat(chatId);
-        }
+        activityTracker.startReadingChat(chatId);
     }
 
     private void startPhaseProcessingMedia(long chatId) {
-        if (activityTracker != null) {
-            activityTracker.startProcessingMedia(chatId);
-        }
+        activityTracker.startProcessingMedia(chatId);
     }
 
     private void startPhaseCallingLlm(long chatId, int round) {
-        if (activityTracker != null) {
-            activityTracker.startCallingLlm(chatId, round);
-        }
+        activityTracker.startCallingLlm(chatId, round);
     }
 
     private void startPhaseExecutingTool(long chatId, String toolName) {
-        if (activityTracker != null) {
-            activityTracker.startExecutingTool(chatId, toolName);
-        }
+        activityTracker.startExecutingTool(chatId, toolName);
     }
 
     private void startPhaseEscalating(long chatId) {
-        if (activityTracker != null) {
-            activityTracker.startEscalating(chatId);
-        }
+        activityTracker.startEscalating(chatId);
     }
 
     private void recordTurnNoop(long chatId, String reason, Instant at) {
-        if (activityTracker != null) {
-            activityTracker.recordNoop(chatId, reason, at);
-        }
+        activityTracker.recordNoop(chatId, reason, at);
     }
 
     private boolean hasPendingBurst(long chatId) {
@@ -4611,28 +3718,19 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private void recordTurnError(long chatId, String code, String message, Instant at) {
-        if (activityTracker != null) {
-            activityTracker.recordError(chatId, code, message, at);
-        }
+        activityTracker.recordError(chatId, code, message, at);
     }
 
     private void recordTurnInterruption(long chatId, String code, String message, Instant at) {
-        if (activityTracker != null) {
-            activityTracker.recordInterruption(chatId, code, message, at);
-        }
+        activityTracker.recordInterruption(chatId, code, message, at);
     }
 
     private void clearUnresolvedAlerts(long chatId) {
-        if (activityTracker != null) {
-            activityTracker.clearUnresolvedAlerts(chatId);
-        }
+        activityTracker.clearUnresolvedAlerts(chatId);
     }
 
     private void recordContextCancellation(
             DialogTurnContext context, Instant at, String fallbackMessage) {
-        if (activityTracker == null) {
-            return;
-        }
         DialogTurnContext.CancelReason reason = context.cancelReason();
         if (reason == null && hasPendingBurst(context.chatId())) {
             reason = DialogTurnContext.CancelReason.PEER_PREEMPTED;
