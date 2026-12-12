@@ -367,7 +367,7 @@ class OfflinePacingSimulatorTest {
         }
 
         PolicyCatalog catalog = new PolicyLoader().load(DEFAULT_POLICIES);
-        TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, new Filter(Set.of(), "friend"));
+        TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, null, new Filter(Set.of(), "friend"));
         SimulationConfig config = SimulatorFixtures.simulationConfig(
                 3.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC);
         OfflinePacingSimulator simulator = new OfflinePacingSimulator();
@@ -455,7 +455,7 @@ class OfflinePacingSimulatorTest {
         PolicyCatalog shape1 = new PolicyLoader().loadYaml(baseYaml.replace("hold_shape: 1.8", "hold_shape: 1.0"));
         PolicyCatalog shape3 = new PolicyLoader().loadYaml(baseYaml.replace("hold_shape: 1.8", "hold_shape: 3.0"));
 
-        TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, new Filter(Set.of(), "friend"));
+        TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, null, new Filter(Set.of(), "friend"));
         SimulationConfig config = SimulatorFixtures.simulationConfig(
                 2.0, 77L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC);
         OfflinePacingSimulator simulator = new OfflinePacingSimulator();
@@ -491,8 +491,8 @@ class OfflinePacingSimulatorTest {
                 .replace("read_beat_cps: 35.0", "read_beat_cps: 50.0"));
 
         MessagesDbTraceReader reader = new MessagesDbTraceReader(JSON_MAPPER);
-        TraceDataset shortDataset = reader.load(shortDb, new Filter(Set.of(), "friend"));
-        TraceDataset longDataset = reader.load(longDb, new Filter(Set.of(), "friend"));
+        TraceDataset shortDataset = reader.load(shortDb, null, new Filter(Set.of(), "friend"));
+        TraceDataset longDataset = reader.load(longDb, null, new Filter(Set.of(), "friend"));
         SimulationConfig config = SimulatorFixtures.simulationConfig(
                 6.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC, true);
         OfflinePacingSimulator simulator = new OfflinePacingSimulator();
@@ -772,7 +772,7 @@ class OfflinePacingSimulatorTest {
                 .replace("media_grace: 2500ms", "media_grace: 3s")
                 .replace("max_wait: 10s", "max_wait: 4s"));
 
-        TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, new Filter(Set.of(), "friend"));
+        TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, null, new Filter(Set.of(), "friend"));
         SimulationConfig config = SimulatorFixtures.simulationConfig(
                 2.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC);
         OfflinePacingSimulator simulator = new OfflinePacingSimulator();
@@ -828,8 +828,8 @@ class OfflinePacingSimulatorTest {
         PolicyCatalog catalog = new PolicyLoader().loadYaml(yaml);
 
         MessagesDbTraceReader reader = new MessagesDbTraceReader(JSON_MAPPER);
-        TraceDataset creditedDataset = reader.load(creditedDb, new Filter(Set.of(), "friend"));
-        TraceDataset flooredDataset = reader.load(flooredDb, new Filter(Set.of(), "friend"));
+        TraceDataset creditedDataset = reader.load(creditedDb, null, new Filter(Set.of(), "friend"));
+        TraceDataset flooredDataset = reader.load(flooredDb, null, new Filter(Set.of(), "friend"));
         SimulationConfig config = SimulatorFixtures.simulationConfig(
                 6.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC, true);
         OfflinePacingSimulator simulator = new OfflinePacingSimulator();

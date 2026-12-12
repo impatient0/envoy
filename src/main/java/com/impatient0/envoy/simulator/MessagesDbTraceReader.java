@@ -35,20 +35,8 @@ public final class MessagesDbTraceReader {
 
     private final JsonMapper jsonMapper;
 
-    public MessagesDbTraceReader() {
-        this(JsonMapper.builder().build());
-    }
-
     public MessagesDbTraceReader(JsonMapper jsonMapper) {
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
-    }
-
-    public TraceDataset load(Path dbPath) throws SQLException {
-        return load(dbPath, null, Filter.none());
-    }
-
-    public TraceDataset load(Path dbPath, Filter filter) throws SQLException {
-        return load(dbPath, null, filter);
     }
 
     public TraceDataset load(Path dbPath, Path envoyDbPath, Filter filter) throws SQLException {
