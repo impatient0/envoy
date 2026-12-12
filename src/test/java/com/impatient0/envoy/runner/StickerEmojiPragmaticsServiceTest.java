@@ -528,7 +528,14 @@ class StickerEmojiPragmaticsServiceTest {
                 }
                 """;
         CuratedPragmaticsProfile validated = StickerEmojiPragmaticsService
-                .validateAndBuild(llmJson, rawContext, Map.of("stk_b", true), 2, 1, JSON_MAPPER)
+                .validateAndBuild(
+                        llmJson,
+                        rawContext,
+                        Map.of("stk_b", true),
+                        2,
+                        1,
+                        PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_REACTIONS_PER_CHAT,
+                        JSON_MAPPER)
                 .orElseThrow();
         assertThat(validated.stickers()).extracting(CuratedStickerEntry::stickerId)
                 .containsExactly("stk_a", "stk_b");
@@ -596,7 +603,7 @@ class StickerEmojiPragmaticsServiceTest {
 
         // Pinning does NOT evict active session and skips background cold-wake refresh.
         sessionStore.put(dummySession(chatId, friendPolicy));
-        ChatPragmaticsProfile pinned = service.setPinned(chatId, true);
+        ChatPragmaticsProfile pinned = service.updatePersistedProfile(chatId, null, null, null, true);
         assertThat(pinned.pinned()).isTrue();
         assertThat(sessionStore.peek(chatId)).isPresent();
         clock.advance(Duration.ofDays(30));

@@ -605,7 +605,10 @@ class HistoricalReplayEvaluatorWireMockTest {
                         "call_s1", "send_sticker", Map.of("sticker_id", "AgAD_cat_1", "reply_to_msg_id", 10L)),
                 contact,
                 10L,
-                Set.of("AgAD_cat_1"));
+                Set.of("AgAD_cat_1"),
+                PromptFormatVariant.BASELINE,
+                ZoneId.of("+03:00"),
+                Map.of());
         assertThat(ok.terminal()).isTrue();
         assertThat(ok.isError()).isFalse();
         assertThat(ok.invalidStickerId()).isFalse();
@@ -619,7 +622,10 @@ class HistoricalReplayEvaluatorWireMockTest {
                         "call_s_bad", "send_sticker", Map.of("sticker_id", "hallucinated_id")),
                 contact,
                 10L,
-                Set.of("AgAD_cat_1"));
+                Set.of("AgAD_cat_1"),
+                PromptFormatVariant.BASELINE,
+                ZoneId.of("+03:00"),
+                Map.of());
         assertThat(ungrounded.terminal()).isFalse();
         assertThat(ungrounded.isError()).isTrue();
         assertThat(ungrounded.invalidStickerId()).isTrue();
@@ -629,7 +635,10 @@ class HistoricalReplayEvaluatorWireMockTest {
                 LlmFixtures.toolCall("call_s2", "send_sticker", Map.of("sticker_id", "  ")),
                 contact,
                 10L,
-                Set.of("AgAD_cat_1"));
+                Set.of("AgAD_cat_1"),
+                PromptFormatVariant.BASELINE,
+                ZoneId.of("+03:00"),
+                Map.of());
         assertThat(missingId.terminal()).isFalse();
         assertThat(missingId.isError()).isTrue();
         assertThat(missingId.invalidStickerId()).isTrue();
@@ -640,7 +649,10 @@ class HistoricalReplayEvaluatorWireMockTest {
                         "call_s3", "send_sticker", Map.of("sticker_id", "AgAD_cat_1", "reply_to_msg_id", 0)),
                 contact,
                 10L,
-                Set.of("AgAD_cat_1"));
+                Set.of("AgAD_cat_1"),
+                PromptFormatVariant.BASELINE,
+                ZoneId.of("+03:00"),
+                Map.of());
         assertThat(badReply.terminal()).isFalse();
         assertThat(badReply.isError()).isTrue();
         assertThat(badReply.invalidStickerId()).isFalse();

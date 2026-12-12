@@ -1041,26 +1041,6 @@ public final class HistoricalReplayEvaluator {
     }
 
     ToolEvalOutcome executeInMemoryTool(
-            LlmToolCall call, ContactHistory contact, long maxAllowedMsgId) {
-        return executeInMemoryTool(call, contact, maxAllowedMsgId, Set.of());
-    }
-
-    ToolEvalOutcome executeInMemoryTool(
-            LlmToolCall call,
-            ContactHistory contact,
-            long maxAllowedMsgId,
-            Set<String> groundedStickerIds) {
-        return executeInMemoryTool(
-                call,
-                contact,
-                maxAllowedMsgId,
-                groundedStickerIds,
-                PromptFormatVariant.BASELINE,
-                ZoneId.of("+03:00"),
-                Map.of());
-    }
-
-    ToolEvalOutcome executeInMemoryTool(
             LlmToolCall call,
             ContactHistory contact,
             long maxAllowedMsgId,
