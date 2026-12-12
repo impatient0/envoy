@@ -39,25 +39,7 @@ public class ContactSettingsService {
     private final JsonMapper jsonMapper;
     private final Clock clock;
     private final ConcurrentHashMap<Long, Object> chatLocks = new ConcurrentHashMap<>();
-    private volatile LongConsumer tagsChangedListener;
-
-    public ContactSettingsService(
-            ChatSettingsRepository repository,
-            PolicyResolver policyResolver,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(repository, policyResolver, null, null, jsonMapper, clock, null);
-    }
-
-    public ContactSettingsService(
-            ChatSettingsRepository repository,
-            PolicyResolver policyResolver,
-            PolicyOverrideService policyOverrideService,
-            Jdbi jdbi,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(repository, policyResolver, policyOverrideService, jdbi, jsonMapper, clock, null);
-    }
+    private final LongConsumer tagsChangedListener;
 
     public ContactSettingsService(
             ChatSettingsRepository repository,
@@ -69,15 +51,13 @@ public class ContactSettingsService {
             LongConsumer tagsChangedListener) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
-        this.policyOverrideService = policyOverrideService;
-        this.jdbi = jdbi;
+        this.policyOverrideService = Objects.requireNonNull(
+                policyOverrideService, "policyOverrideService must not be null");
+        this.jdbi = Objects.requireNonNull(jdbi, "jdbi must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
-        this.tagsChangedListener = tagsChangedListener;
-    }
-
-    public void setTagsChangedListener(LongConsumer tagsChangedListener) {
-        this.tagsChangedListener = tagsChangedListener;
+        this.tagsChangedListener = Objects.requireNonNull(
+                tagsChangedListener, "tagsChangedListener must not be null");
     }
 
     public Optional<ContactSettings> findByChatId(long chatId) {
@@ -182,52 +162,31 @@ public class ContactSettingsService {
                     ? null
                     : (externalPeerId != null ? externalPeerId.strip() : current.externalPeerId());
 
-            if (policyOverrideService == null) {
-                if (modeOverride != null || !extraSetFields.isEmpty() || !extraClearFields.isEmpty()) {
-                    throw new IllegalStateException(
-                            "PolicyOverrideService is required to mutate per-chat policy_overrides");
-                }
-                validateRunnableModel(policyResolver.catalogProvider().current(), chatId, nextTags);
-                Instant now = clock.instant();
-                repository.upsertConfiguration(
-                        chatId,
-                        serializeTags(nextTags),
-                        nextExternalPeerId,
-                        now);
-                updated = repository.findByChatId(chatId)
-                        .map(this::toDomain)
-                        .orElseThrow(() -> new IllegalStateException(
-                                "Missing persisted chat_settings for chat " + chatId));
-            } else {
-                updated = policyOverrideService.executeChatSettingsMutation(
-                        chatId,
-                        modeOverride,
-                        clearModeOverride,
-                        extraSetFields,
-                        extraClearFields,
-                        allowedPolicyFields,
-                        actor,
-                        candidateCatalog -> validateRunnableModel(candidateCatalog, chatId, nextTags),
-                        handle -> {
-                            Instant now = clock.instant();
-                            ChatSettingsRepository txRepo = handle.attach(ChatSettingsRepository.class);
-                            txRepo.upsertConfiguration(
-                                    chatId,
-                                    serializeTags(nextTags),
-                                    nextExternalPeerId,
-                                    now);
-                            return txRepo.findByChatId(chatId)
-                                    .map(this::toDomain)
-                                    .orElseThrow(() -> new IllegalStateException(
-                                            "Missing persisted chat_settings for chat " + chatId));
-                        });
-            }
+            updated = policyOverrideService.executeChatSettingsMutation(
+                    chatId,
+                    modeOverride,
+                    clearModeOverride,
+                    extraSetFields,
+                    extraClearFields,
+                    allowedPolicyFields,
+                    actor,
+                    candidateCatalog -> validateRunnableModel(candidateCatalog, chatId, nextTags),
+                    handle -> {
+                        Instant now = clock.instant();
+                        ChatSettingsRepository txRepo = handle.attach(ChatSettingsRepository.class);
+                        txRepo.upsertConfiguration(
+                                chatId,
+                                serializeTags(nextTags),
+                                nextExternalPeerId,
+                                now);
+                        return txRepo.findByChatId(chatId)
+                                .map(this::toDomain)
+                                .orElseThrow(() -> new IllegalStateException(
+                                        "Missing persisted chat_settings for chat " + chatId));
+                    });
         }
         if (tagsChanged) {
-            LongConsumer listener = this.tagsChangedListener;
-            if (listener != null) {
-                listener.accept(chatId);
-            }
+            tagsChangedListener.accept(chatId);
         }
         return updated;
     }

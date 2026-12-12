@@ -50,6 +50,7 @@ import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.zaxxer.hikari.HikariConfig;
@@ -146,8 +147,8 @@ class DialogTurnRunnerStyleCurationTest {
 
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
-        ContactSettingsService contactSettingsService = new ContactSettingsService(
-                stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
+        ContactSettingsService contactSettingsService = StateWebhookFixtures.contactSettingsService(
+                jdbi, catalog, JSON_MAPPER, clock);
         long chatId = 8101L;
         contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
 
@@ -290,7 +291,7 @@ class DialogTurnRunnerStyleCurationTest {
         // Turn 1 cold wake: renders mechanical fallback immediately without waiting for gated curation.
         dialogClient.nextMessages = List.of(new MessageRecord(
                 chatId, 300L, chatId, false, "peer", "yo", null, null, null, 1_764_330_000L, null, null, List.of(), 1_764_330_000L));
-        IncomingBurstWebhookPayload burst1 = new IncomingBurstWebhookPayload(
+        IncomingBurstWebhookPayload burst1 = StateWebhookFixtures.incomingBurst(
                 "incoming_burst", chatId, "Alice", "alice", 1,
                 List.of(new WebhookBurstMessage(300L, "yo", null, null, null, "2026-12-08T14:00:00Z", false, null)),
                 null, false, null);
@@ -318,7 +319,7 @@ class DialogTurnRunnerStyleCurationTest {
         // Turn 2 wakes with curated Block 2 directly from SQLite without another /mcp/ro get_style_profile RPC!
         dialogClient.nextMessages = List.of(new MessageRecord(
                 chatId, 301L, chatId, false, "peer", "hello?", null, null, null, 1_764_330_030L, null, null, List.of(), 1_764_330_030L));
-        IncomingBurstWebhookPayload burst2 = new IncomingBurstWebhookPayload(
+        IncomingBurstWebhookPayload burst2 = StateWebhookFixtures.incomingBurst(
                 "incoming_burst", chatId, "Alice", "alice", 1,
                 List.of(new WebhookBurstMessage(301L, "hello?", null, null, null, "2026-12-08T14:00:30Z", false, null)),
                 null, false, null);

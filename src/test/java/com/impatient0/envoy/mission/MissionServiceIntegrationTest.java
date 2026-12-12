@@ -41,6 +41,7 @@ import com.impatient0.envoy.state.ScheduledWake;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
 import com.zaxxer.hikari.HikariConfig;
@@ -124,7 +125,7 @@ class MissionServiceIntegrationTest {
         PolicyResolver policyResolver = new PolicyResolver(catalogProvider);
         PolicyOverrideService overrideService = new PolicyOverrideService(
                 catalogProvider, stateConfig.policyOverrideRepository(jdbi), policyLoader, jdbi, JSON_MAPPER, clock);
-        contactSettingsService = new ContactSettingsService(
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi),
                 policyResolver,
                 overrideService,
@@ -157,7 +158,7 @@ class MissionServiceIntegrationTest {
                 clock,
                 contactSettingsService);
 
-        HermesWebhookClient hermesClient = new HermesWebhookClient(
+        HermesWebhookClient hermesClient = StateWebhookFixtures.hermesWebhookClient(
                 new HermesWebhookProperties(
                         wireMock.baseUrl() + "/webhooks/envoy",
                         "hermes-mission-secret",

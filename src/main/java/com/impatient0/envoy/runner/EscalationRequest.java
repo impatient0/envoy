@@ -1,6 +1,7 @@
 package com.impatient0.envoy.runner;
 
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.webhook.HermesWebhookEvent;
 import java.util.List;
 import java.util.Objects;
 
@@ -17,7 +18,7 @@ public record EscalationRequest(
         String suggestedReply,
         List<String> softStallBubbles,
         double typingPatience,
-        MediaThumbnail mediaThumbnail,
+        HermesWebhookEvent.MediaThumbnail mediaThumbnail,
         boolean recentlyInChat) {
 
     public EscalationRequest {
@@ -59,7 +60,7 @@ public record EscalationRequest(
             String suggestedReply,
             List<String> softStallBubbles,
             double typingPatience,
-            MediaThumbnail mediaThumbnail) {
+            HermesWebhookEvent.MediaThumbnail mediaThumbnail) {
         this(
                 chatId,
                 displayName,
@@ -72,16 +73,5 @@ public record EscalationRequest(
                 typingPatience,
                 mediaThumbnail,
                 false);
-    }
-
-    /**
-     * Optional inline thumbnail preview ({@code ?thumb_only=true}) for M4.1 oversized-media escalations.
-     */
-    public record MediaThumbnail(String mimeType, String base64Data) {
-
-        public MediaThumbnail {
-            Objects.requireNonNull(mimeType, "mimeType must not be null");
-            Objects.requireNonNull(base64Data, "base64Data must not be null");
-        }
     }
 }

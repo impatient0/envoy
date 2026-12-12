@@ -20,7 +20,9 @@ import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
+import com.impatient0.envoy.webhook.HermesWebhookEvent;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
@@ -74,7 +76,7 @@ class StealthEscalationHandlerTest {
                 Duration.ofSeconds(10),
                 1,
                 Duration.ZERO);
-        hermesClient = new HermesWebhookClient(
+        hermesClient = StateWebhookFixtures.hermesWebhookClient(
                 hermesProps, HttpClient.newHttpClient(), JSON_MAPPER, clock);
 
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
@@ -100,7 +102,7 @@ class StealthEscalationHandlerTest {
                 "Wait a sec",
                 List.of("sec, checking on pc"),
                 0.75,
-                new EscalationRequest.MediaThumbnail("image/jpeg", "dGh1bWI="));
+                new HermesWebhookEvent.MediaThumbnail("image/jpeg", "dGh1bWI="));
         handler.handle(unreadReq, dialog);
 
         // Unallowlisted reason (financial_commitment) even with unread == 0 -> Mode 1 silent.
@@ -238,7 +240,7 @@ class StealthEscalationHandlerTest {
                 null,
                 List.of("сек, гляну с телефона"),
                 0.6,
-                new EscalationRequest.MediaThumbnail("image/jpeg", "dGh1bWI="),
+                new HermesWebhookEvent.MediaThumbnail("image/jpeg", "dGh1bWI="),
                 true);
         handler.handle(recentUnreadReq, dialog);
 

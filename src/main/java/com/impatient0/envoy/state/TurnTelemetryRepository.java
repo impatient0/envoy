@@ -88,23 +88,5 @@ public interface TurnTelemetryRepository {
 
         @JdbiConstructor
         public TurnTelemetrySummary {}
-
-        public TurnTelemetrySummary(
-                long turnCount,
-                long inputTokens,
-                long outputTokens,
-                long cacheCreationInputTokens,
-                long cacheReadInputTokens,
-                double costRub) {
-            this(
-                    turnCount,
-                    inputTokens,
-                    outputTokens,
-                    cacheCreationInputTokens,
-                    cacheReadInputTokens,
-                    0L,
-                    costRub,
-                    0.0);
-        }
     }
 }

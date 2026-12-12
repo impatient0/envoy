@@ -35,6 +35,7 @@ import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import com.impatient0.envoy.webhook.HumanTakeoverWebhookPayload;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
@@ -162,8 +163,7 @@ class ScheduledWakeServiceIntegrationTest {
         llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(20));
         urgencyClassifier = new LlmUrgencyClassifier(llmRouter, catalogProvider);
         focusPacingEngine = new FocusPacingEngine(catalogProvider, () -> 1.0);
-        contactSettingsService = new ContactSettingsService(
-                stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, base, JSON_MAPPER, clock);
 
         wakeService = new ScheduledWakeService(
                 schedulerProps,
@@ -299,7 +299,7 @@ class ScheduledWakeServiceIntegrationTest {
         RunnerProperties localRunnerProps = new RunnerProperties();
         localRunnerProps.setTimezone("+03:00");
         WebhookSignatureVerifier verifier = new WebhookSignatureVerifier(
-                new WebhookProperties(WEBHOOK_SECRET, Duration.ofSeconds(300)), clock);
+                StateWebhookFixtures.webhookProperties(WEBHOOK_SECRET, Duration.ofSeconds(300)), clock);
         contactSettingsService.updateSettings(3003L, List.of("friend"), null, true, null, true);
         try (ScheduledWakeService localWakeService = new ScheduledWakeService(
                      schedulerProps,
@@ -326,15 +326,16 @@ class ScheduledWakeServiceIntegrationTest {
                      }
                  }
              };
-             IncomingBurstSettler settler = new IncomingBurstSettler(
-                     localWakeService,
-                     () -> new WebhookProperties.BurstSettleConfig(
-                             Duration.ZERO,
-                             Duration.ZERO,
-                             Duration.ofMillis(20),
-                             Duration.ofMillis(50)),
-                     clock,
-                     contactSettingsService)) {
+             IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                             localWakeService,
+                             () -> StateWebhookFixtures.burstSettleConfig(
+                                     Duration.ZERO,
+                                     Duration.ZERO,
+                                     Duration.ofMillis(20),
+                                     Duration.ofMillis(50)),
+                             clock)
+                     .contactSettingsService(contactSettingsService)
+                     .build()) {
             TgCadenceWebhookController controller = new TgCadenceWebhookController(verifier, JSON_MAPPER, settler);
             MockMvc mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
 
@@ -464,7 +465,7 @@ class ScheduledWakeServiceIntegrationTest {
         assertThat(wakeRepo.findPendingByChatIdAndReason(6006L, ScheduledWakeService.REASON_INCOMING_BURST))
                 .hasSize(1);
 
-        wakeService.onHumanTakeover(new HumanTakeoverWebhookPayload(
+        wakeService.onHumanTakeover(StateWebhookFixtures.humanTakeover(
                 "human_takeover", 6006L, "outgoing_message", clock.instant().getEpochSecond()));
 
         assertThat(wakeRepo.findPendingByChatIdAndReason(6006L, ScheduledWakeService.REASON_INCOMING_BURST))
@@ -476,11 +477,11 @@ class ScheduledWakeServiceIntegrationTest {
         long pausedChat = 6007L;
         contactSettingsService.updateSettings(pausedChat, List.of("friend"), null, true, null, true);
         contactSettingsService.pauseChat(pausedChat, "silent_escalation");
-        wakeService.onHumanTakeover(new HumanTakeoverWebhookPayload(
+        wakeService.onHumanTakeover(StateWebhookFixtures.humanTakeover(
                 "human_takeover", pausedChat, "read_receipt", clock.instant().getEpochSecond()));
         assertThat(contactSettingsService.getOrDefault(pausedChat).autonomyPaused()).isTrue();
 
-        wakeService.onHumanTakeover(new HumanTakeoverWebhookPayload(
+        wakeService.onHumanTakeover(StateWebhookFixtures.humanTakeover(
                 "human_takeover", pausedChat, "outgoing_message", clock.instant().getEpochSecond()));
         assertThat(contactSettingsService.getOrDefault(pausedChat).autonomyPaused()).isFalse();
     }
@@ -510,7 +511,7 @@ class ScheduledWakeServiceIntegrationTest {
                 }
                 """;
         Instant now = clock.instant();
-        long wakeId = wakeRepo.insert(new ScheduledWake(
+        long wakeId = wakeRepo.insert(StateWebhookFixtures.scheduledWake(
                 null,
                 chatId,
                 ScheduledWakeService.REASON_INCOMING_BURST,
@@ -544,8 +545,8 @@ class ScheduledWakeServiceIntegrationTest {
         clock.advance(Duration.ofHours(8).plusMinutes(30));
         Instant t0 = clock.instant();
 
-        TakeoverBlackoutRegistry blackoutRegistry = new TakeoverBlackoutRegistry(clock);
-        ConnectorActivityCache connectorCache = new ConnectorActivityCache(clock);
+        TakeoverBlackoutRegistry blackoutRegistry = StateWebhookFixtures.takeoverBlackoutRegistry(clock);
+        ConnectorActivityCache connectorCache = StateWebhookFixtures.connectorActivityCache(clock);
 
         CountDownLatch inFlightStarted = new CountDownLatch(1);
         CountDownLatch inFlightCancelled = new CountDownLatch(1);
@@ -699,8 +700,8 @@ class ScheduledWakeServiceIntegrationTest {
                         .emergencyMaxDelay(Duration.ofSeconds(1))
                         .build()));
 
-        TakeoverBlackoutRegistry blackoutRegistry = new TakeoverBlackoutRegistry(clock);
-        ConnectorActivityCache connectorCache = new ConnectorActivityCache(clock);
+        TakeoverBlackoutRegistry blackoutRegistry = StateWebhookFixtures.takeoverBlackoutRegistry(clock);
+        ConnectorActivityCache connectorCache = StateWebhookFixtures.connectorActivityCache(clock);
         AtomicReference<WakeUrgency> nextUrgency = new AtomicReference<>(WakeUrgency.URGENT);
         LlmUrgencyClassifier stubClassifier = new LlmUrgencyClassifier(
                 LlmFixtures.router(new LlmProperties(), Duration.ofSeconds(2)),
@@ -812,7 +813,7 @@ class ScheduledWakeServiceIntegrationTest {
     }
 
     private static IncomingBurstWebhookPayload burst(long chatId, long msgId, String text) {
-        return new IncomingBurstWebhookPayload(
+        return StateWebhookFixtures.incomingBurst(
                 "peer_message",
                 chatId,
                 "Peer " + chatId,
@@ -824,7 +825,7 @@ class ScheduledWakeServiceIntegrationTest {
     }
 
     private static IncomingBurstWebhookPayload burstInChat(long chatId, long msgId, String text) {
-        return new IncomingBurstWebhookPayload(
+        return StateWebhookFixtures.incomingBurst(
                 "peer_message",
                 chatId,
                 "Peer " + chatId,

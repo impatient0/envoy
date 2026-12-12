@@ -11,6 +11,7 @@ import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -67,7 +68,7 @@ class ContactSettingsServiceIntegrationTest {
                 PolicyCatalogProvider.staticCatalog(catalog), overrideRepository, policyLoader, jsonMapper, clock);
         PolicyOverrideService overrideService = new PolicyOverrideService(
                 catalogProvider, overrideRepository, policyLoader, jdbi, jsonMapper, clock);
-        service = new ContactSettingsService(
+        service = StateWebhookFixtures.contactSettingsService(
                 repository,
                 new PolicyResolver(catalogProvider),
                 overrideService,
@@ -247,7 +248,7 @@ class ContactSettingsServiceIntegrationTest {
                 PolicyCatalogProvider.staticCatalog(customCatalog), overrideRepository, policyLoader, customMapper, clock);
         PolicyOverrideService customOverrideService = new PolicyOverrideService(
                 customProvider, overrideRepository, policyLoader, jdbi, customMapper, clock);
-        ContactSettingsService customService = new ContactSettingsService(
+        ContactSettingsService customService = StateWebhookFixtures.contactSettingsService(
                 repository, new PolicyResolver(customProvider), customOverrideService, jdbi, customMapper, clock);
         assertThatThrownBy(() -> customService.updateSettings(
                         305L, List.of("observer"), PolicyMode.SHADOW_DRAFT, false, null, false))

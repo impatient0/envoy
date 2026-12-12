@@ -31,6 +31,7 @@ import com.impatient0.envoy.state.ScheduledWake;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
@@ -602,7 +603,7 @@ class ScheduledWakeServiceReclampTest {
                 policyResolver,
                 availabilityPlanner,
                 wakeService,
-                new HermesWebhookClient(
+                StateWebhookFixtures.hermesWebhookClient(
                         new HermesWebhookProperties(null, null, null, null, 0, null),
                         HttpClient.newHttpClient(),
                         JSON_MAPPER,
@@ -613,7 +614,7 @@ class ScheduledWakeServiceReclampTest {
     }
 
     private static IncomingBurstWebhookPayload burst(long chatId, long msgId, String text) {
-        return new IncomingBurstWebhookPayload(
+        return StateWebhookFixtures.incomingBurst(
                 "incoming_burst",
                 chatId,
                 "Peer " + chatId,

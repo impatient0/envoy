@@ -51,6 +51,7 @@ import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.webhook.HermesWebhookEvent;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import java.time.Clock;
@@ -3772,7 +3773,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     if (context.isCancelled() || !context.markCommitted()) {
                         yield ToolExecutionOutcome.preemptedOutcome();
                     }
-                    EscalationRequest.MediaThumbnail thumbnail = target.pendingEscalation() != null
+                    HermesWebhookEvent.MediaThumbnail thumbnail = target.pendingEscalation() != null
                             ? target.pendingEscalation().thumbnail()
                             : null;
                     EscalationRequest req = new EscalationRequest(

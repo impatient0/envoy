@@ -54,50 +54,6 @@ public record IncomingBurstWebhookPayload(
                 settleElapsedSec);
     }
 
-    public IncomingBurstWebhookPayload(
-            String event,
-            long chatId,
-            String displayName,
-            String username,
-            int unreadCount,
-            List<WebhookBurstMessage> burstMessages,
-            AbortedDraftSummary abortedDraft,
-            boolean daemonInChat,
-            Long lastDaemonInChatAt) {
-        this(
-                event,
-                chatId,
-                displayName,
-                username,
-                unreadCount,
-                burstMessages,
-                abortedDraft,
-                daemonInChat,
-                lastDaemonInChatAt,
-                null);
-    }
-
-    public IncomingBurstWebhookPayload(
-            String event,
-            long chatId,
-            String displayName,
-            String username,
-            int unreadCount,
-            List<WebhookBurstMessage> burstMessages,
-            AbortedDraftSummary abortedDraft) {
-        this(
-                event,
-                chatId,
-                displayName,
-                username,
-                unreadCount,
-                burstMessages,
-                abortedDraft,
-                false,
-                null,
-                null);
-    }
-
     @Override
     public String toString() {
         return "IncomingBurstWebhookPayload["

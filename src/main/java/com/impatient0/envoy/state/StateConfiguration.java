@@ -145,15 +145,13 @@ public class StateConfiguration {
             PolicyOverrideRepository policyOverrideRepository,
             PolicyLoader policyLoader,
             Jdbi jdbi,
-            ObjectProvider<JsonMapper> jsonMapperProvider,
-            ObjectProvider<Clock> clockProvider) {
+            JsonMapper jsonMapper,
+            Clock clock) {
         if (!(policyCatalogProvider instanceof CompositePolicyCatalogProvider composite)) {
             throw new IllegalStateException(
                     "PolicyOverrideService requires CompositePolicyCatalogProvider, got: "
                             + policyCatalogProvider.getClass().getName());
         }
-        JsonMapper jsonMapper = jsonMapperProvider.getIfAvailable(() -> JsonMapper.builder().build());
-        Clock clock = clockProvider.getIfAvailable(Clock::systemUTC);
         return new PolicyOverrideService(
                 composite, policyOverrideRepository, policyLoader, jdbi, jsonMapper, clock);
     }
@@ -163,26 +161,19 @@ public class StateConfiguration {
     public ContactSettingsService contactSettingsService(
             ChatSettingsRepository chatSettingsRepository,
             PolicyResolver policyResolver,
-            ObjectProvider<PolicyOverrideService> policyOverrideServiceProvider,
+            PolicyOverrideService policyOverrideService,
             ObjectProvider<ScheduledWakeService> wakeServiceProvider,
             Jdbi jdbi,
-            ObjectProvider<JsonMapper> jsonMapperProvider,
-            ObjectProvider<Clock> clockProvider) {
-        JsonMapper jsonMapper = jsonMapperProvider.getIfAvailable(() -> JsonMapper.builder().build());
-        Clock clock = clockProvider.getIfAvailable(Clock::systemUTC);
+            JsonMapper jsonMapper,
+            Clock clock) {
         return new ContactSettingsService(
                 chatSettingsRepository,
                 policyResolver,
-                policyOverrideServiceProvider.getIfAvailable(),
+                policyOverrideService,
                 jdbi,
                 jsonMapper,
                 clock,
-                chatId -> {
-                    ScheduledWakeService wakeService = wakeServiceProvider.getIfAvailable();
-                    if (wakeService != null) {
-                        wakeService.reclampPendingWakes(chatId);
-                    }
-                });
+                chatId -> wakeServiceProvider.getObject().reclampPendingWakes(chatId));
     }
 
     private static void ensureParentDirectoryExists(String jdbcUrl) {

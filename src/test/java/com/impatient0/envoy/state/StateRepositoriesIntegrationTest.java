@@ -3,6 +3,7 @@ package com.impatient0.envoy.state;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -242,7 +243,7 @@ class StateRepositoriesIntegrationTest {
         Instant t1 = Instant.parse("2026-11-25T15:00:00Z");
         Instant t2 = Instant.parse("2026-11-25T15:30:00Z");
 
-        assertThatThrownBy(() -> directives.insert(new Directive(
+        assertThatThrownBy(() -> directives.insert(StateWebhookFixtures.directive(
                         "dir-orphan",
                         "missing-mission",
                         606L,
@@ -255,7 +256,7 @@ class StateRepositoriesIntegrationTest {
                         null)))
                 .isInstanceOf(UnableToExecuteStatementException.class);
 
-        missions.insert(new Mission(
+        missions.insert(StateWebhookFixtures.mission(
                 "mission-1",
                 "Check Saturday hangout availability",
                 "Dinner at 19:00",
@@ -266,7 +267,7 @@ class StateRepositoriesIntegrationTest {
                 t1,
                 null));
 
-        directives.insert(new Directive(
+        directives.insert(StateWebhookFixtures.directive(
                 "dir-1",
                 "mission-1",
                 606L,
@@ -323,7 +324,7 @@ class StateRepositoriesIntegrationTest {
         assertThat(loaded.urgency()).isEqualTo("urgent");
         assertThat(loaded.notifyOnProgress()).isTrue();
 
-        directives.insert(new Directive(
+        directives.insert(StateWebhookFixtures.directive(
                 "dir-v2-a",
                 "mission-v2",
                 801L,
@@ -339,7 +340,7 @@ class StateRepositoriesIntegrationTest {
                 t1,
                 t1,
                 null));
-        directives.insert(new Directive(
+        directives.insert(StateWebhookFixtures.directive(
                 "dir-v2-b",
                 "mission-v2",
                 802L,
@@ -378,10 +379,10 @@ class StateRepositoriesIntegrationTest {
         Instant t1 = Instant.parse("2026-11-25T16:00:00Z");
         Instant t2 = Instant.parse("2026-11-25T16:01:00Z");
 
-        long id1 = turnTelemetry.insert(new TurnTelemetry(
+        long id1 = turnTelemetry.insert(StateWebhookFixtures.turnTelemetry(
                 null, 707L, "tg-chat-707", "friend", "claude-sonnet", "5m", "send_message",
                 1200, 80, 1200, 0, 0.45, 850L, t1));
-        long id2 = turnTelemetry.insert(new TurnTelemetry(
+        long id2 = turnTelemetry.insert(StateWebhookFixtures.turnTelemetry(
                 null, 707L, "tg-chat-707", "friend", "claude-sonnet", "5m", "noop",
                 1400, 15, 0, 1200, 0.12, 410L, t2));
 
@@ -408,15 +409,15 @@ class StateRepositoriesIntegrationTest {
         Instant t2 = Instant.parse("2026-12-02T10:01:00Z");
         Instant t3 = Instant.parse("2026-12-02T10:02:00Z");
 
-        long idTrue = turnTelemetry.insert(new TurnTelemetry(
+        long idTrue = turnTelemetry.insert(StateWebhookFixtures.turnTelemetry(
                 null, 808L, "tg-chat-808-a", "friend", "openrouter:minimax/minimax-m2.5", "5m", "send_message",
                 1000, 120, 400, 500, 0.25, 620L, t1,
                 0.0042, 45, 2, 0.812, 18.5, "high", 0.35, Boolean.TRUE));
-        long idFalse = turnTelemetry.insert(new TurnTelemetry(
+        long idFalse = turnTelemetry.insert(StateWebhookFixtures.turnTelemetry(
                 null, 808L, "tg-chat-808-a", "friend", "openrouter:minimax/minimax-m2.5", "5m", "send_message",
                 800, 90, 0, 700, null, 410L, t2,
                 null, 15, 1, 0.540, 9.0, "low", 0.72, Boolean.FALSE));
-        long idNull = turnTelemetry.insert(new TurnTelemetry(
+        long idNull = turnTelemetry.insert(StateWebhookFixtures.turnTelemetry(
                 null, 808L, "tg-chat-808-a", "friend", "openrouter:minimax/minimax-m2.5", "5m", "escalate_to_owner",
                 0, 0, 0, 0, null, 0L, t3,
                 null, 0, 0, null, null, null, null, null));

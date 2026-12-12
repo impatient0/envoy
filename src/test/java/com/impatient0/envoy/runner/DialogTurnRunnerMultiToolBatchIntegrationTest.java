@@ -51,6 +51,7 @@ import com.impatient0.envoy.state.StickerVisualEntry;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.zaxxer.hikari.HikariConfig;
@@ -133,8 +134,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
                         .build()));
         policyResolver = PolicyResolver.forStaticCatalog(catalog);
         clock = Clock.fixed(NOW, ZoneOffset.UTC);
-        contactSettingsService = new ContactSettingsService(
-                stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
         visualRepo = stateConfig.stickerVisualCacheRepository(jdbi);
         pragmaticsRepo = stateConfig.chatPragmaticsProfileRepository(jdbi);
         directiveRepo = stateConfig.directiveRepository(jdbi);
@@ -652,7 +652,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
     }
 
     private static IncomingBurstWebhookPayload webhook(long chatId, long msgId, String text) {
-        return new IncomingBurstWebhookPayload(
+        return StateWebhookFixtures.incomingBurst(
                 "incoming_burst",
                 chatId,
                 "Alice",

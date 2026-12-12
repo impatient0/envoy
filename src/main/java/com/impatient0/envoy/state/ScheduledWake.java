@@ -24,33 +24,6 @@ public record ScheduledWake(
         }
     }
 
-    public ScheduledWake(
-            Long id,
-            long chatId,
-            String reason,
-            Instant wakeAt,
-            String status,
-            String urgency,
-            String cachedDialogToken,
-            Instant tokenExpiresAt,
-            String payloadJson,
-            Instant createdAt,
-            Instant updatedAt) {
-        this(
-                id,
-                chatId,
-                reason,
-                wakeAt,
-                wakeAt,
-                status,
-                urgency,
-                cachedDialogToken,
-                tokenExpiresAt,
-                payloadJson,
-                createdAt,
-                updatedAt);
-    }
-
     @Override
     public String toString() {
         return "ScheduledWake[id=" + id

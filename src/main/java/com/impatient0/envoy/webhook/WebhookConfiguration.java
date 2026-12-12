@@ -8,6 +8,7 @@ import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
 import java.net.http.HttpClient;
 import java.time.Clock;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -40,7 +41,7 @@ public class WebhookConfiguration {
     @Bean
     @ConditionalOnMissingBean(ConnectorActivityCache.class)
     public ConnectorActivityCache connectorActivityCache(Clock clock) {
-        return new ConnectorActivityCache(clock);
+        return new ConnectorActivityCache(ConnectorActivityCache.DEFAULT_MAX_ENTRIES, clock);
     }
 
     @Bean
@@ -49,12 +50,12 @@ public class WebhookConfiguration {
     public IncomingBurstSettler cadenceWebhookHandler(
             IncomingBurstDispatcher burstDispatcher,
             WebhookProperties properties,
-            ObjectProvider<PolicyCatalogProvider> policyCatalogProvider,
-            ObjectProvider<ContactSettingsService> contactSettingsServiceProvider,
+            PolicyCatalogProvider policyCatalogProvider,
+            ContactSettingsService contactSettingsService,
             ObjectProvider<DialogActorCoordinator> actorCoordinatorProvider,
-            ObjectProvider<ConnectorActivityCache> connectorActivityCacheProvider,
-            ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider,
-            ObjectProvider<ComposingHoldRegistry> composingHoldRegistryProvider,
+            ConnectorActivityCache connectorActivityCache,
+            LiveMonitorEventBus liveMonitorEventBus,
+            ComposingHoldRegistry composingHoldRegistry,
             Clock clock) {
         // ADR 0005 §1: Read hot-reloadable burst_settle bounds from config/policies.yaml unless
         // an explicit envoy.webhook.burst-settle override is configured (e.g., fast loopback tests).
@@ -62,13 +63,9 @@ public class WebhookConfiguration {
             if (properties.hasBurstSettleOverride()) {
                 return properties.burstSettle();
             }
-            PolicyCatalogProvider provider = policyCatalogProvider.getIfAvailable();
-            if (provider != null) {
-                PolicyCatalog.Defaults.BurstSettle bs = provider.current().defaults().burstSettle();
-                return new WebhookProperties.BurstSettleConfig(
-                        bs.baseMin(), bs.baseMax(), bs.typingExtend(), bs.maxWait(), bs.mediaGrace());
-            }
-            return properties.effectiveBurstSettle();
+            PolicyCatalog.Defaults.BurstSettle bs = policyCatalogProvider.current().defaults().burstSettle();
+            return new WebhookProperties.BurstSettleConfig(
+                    bs.baseMin(), bs.baseMax(), bs.typingExtend(), bs.maxWait(), bs.mediaGrace());
         };
         // Resolve DialogActorCoordinator lazily at webhook ingress to avoid Spring constructor cycles
         // (IncomingBurstSettler -> ScheduledWakeService -> DialogActorCoordinator -> DialogTurnRunner).
@@ -76,16 +73,13 @@ public class WebhookConfiguration {
                 burstDispatcher,
                 configSupplier,
                 clock,
-                contactSettingsServiceProvider.getIfAvailable(),
-                chatId -> {
-                    DialogActorCoordinator coordinator = actorCoordinatorProvider.getIfAvailable();
-                    if (coordinator != null) {
-                        coordinator.cancelIfPreemptible(chatId);
-                    }
-                },
-                connectorActivityCacheProvider.getIfAvailable(),
-                liveMonitorEventBusProvider.getIfAvailable(),
-                composingHoldRegistryProvider.getIfAvailable());
+                () -> ThreadLocalRandom.current().nextDouble(),
+                IncomingBurstSettler.defaultSettleScheduler(),
+                contactSettingsService,
+                chatId -> actorCoordinatorProvider.getObject().cancelIfPreemptible(chatId),
+                connectorActivityCache,
+                liveMonitorEventBus,
+                composingHoldRegistry);
     }
 
     @Bean
@@ -96,6 +90,6 @@ public class WebhookConfiguration {
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(properties.connectTimeout())
                 .build();
-        return new HermesWebhookClient(properties, httpClient, jsonMapper, clock);
+        return new HermesWebhookClient(properties, httpClient, jsonMapper, clock, Thread::sleep);
     }
 }

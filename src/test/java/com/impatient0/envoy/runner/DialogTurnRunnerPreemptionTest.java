@@ -40,6 +40,7 @@ import com.impatient0.envoy.webhook.PeerMessageWebhookPayload;
 import com.impatient0.envoy.webhook.PeerTypingWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.WebhookProperties;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -99,8 +100,7 @@ class DialogTurnRunnerPreemptionTest {
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         policyResolver = PolicyResolver.forStaticCatalog(catalog);
         clock = Clock.fixed(T0, ZoneOffset.UTC);
-        contactSettingsService = new ContactSettingsService(
-                stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
         sessionStore = new CacheSessionStore();
     }
 
@@ -162,17 +162,18 @@ class DialogTurnRunnerPreemptionTest {
                         turn2Completed.countDown();
                     }
                 });
-                IncomingBurstSettler settler = new IncomingBurstSettler(
-                        coordinator::submit,
-                        () -> new WebhookProperties.BurstSettleConfig(
-                                Duration.ofMillis(120), Duration.ofMillis(120), Duration.ofMillis(200), Duration.ofSeconds(5)),
-                        clock,
-                        contactSettingsService,
-                        coordinator::cancelIfPreemptible)) {
+                IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                                coordinator::submit,
+                                () -> StateWebhookFixtures.burstSettleConfig(
+                                        Duration.ofMillis(120), Duration.ofMillis(120), Duration.ofMillis(200), Duration.ofSeconds(5)),
+                                clock)
+                        .contactSettingsService(contactSettingsService)
+                        .peerMessagePreemptor(coordinator::cancelIfPreemptible)
+                        .build()) {
             settlerRef.set(settler);
 
             // Turn 1 starts from settled first message ("hey").
-            coordinator.submit(new IncomingBurstWebhookPayload(
+            coordinator.submit(StateWebhookFixtures.incomingBurst(
                     "peer_message",
                     chatId,
                     "Alice",
@@ -267,16 +268,17 @@ class DialogTurnRunnerPreemptionTest {
                     runner.handle(ctx);
                     turnDone.countDown();
                 });
-                IncomingBurstSettler settler = new IncomingBurstSettler(
-                        coordinator::submit,
-                        () -> new WebhookProperties.BurstSettleConfig(
-                                Duration.ofMillis(100), Duration.ofMillis(100), Duration.ofMillis(200), Duration.ofSeconds(5)),
-                        clock,
-                        contactSettingsService,
-                        coordinator::cancelIfPreemptible)) {
+                IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                                coordinator::submit,
+                                () -> StateWebhookFixtures.burstSettleConfig(
+                                        Duration.ofMillis(100), Duration.ofMillis(100), Duration.ofMillis(200), Duration.ofSeconds(5)),
+                                clock)
+                        .contactSettingsService(contactSettingsService)
+                        .peerMessagePreemptor(coordinator::cancelIfPreemptible)
+                        .build()) {
             settlerRef.set(settler);
 
-            coordinator.submit(new IncomingBurstWebhookPayload(
+            coordinator.submit(StateWebhookFixtures.incomingBurst(
                     "peer_message",
                     chatId,
                     "Bob",
@@ -362,16 +364,17 @@ class DialogTurnRunnerPreemptionTest {
                         secondTurnDone.countDown();
                     }
                 });
-                IncomingBurstSettler settler = new IncomingBurstSettler(
-                        coordinator::submit,
-                        () -> new WebhookProperties.BurstSettleConfig(
-                                Duration.ofMillis(60), Duration.ofMillis(60), Duration.ofMillis(100), Duration.ofSeconds(5)),
-                        clock,
-                        contactSettingsService,
-                        coordinator::cancelIfPreemptible)) {
+                IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                                coordinator::submit,
+                                () -> StateWebhookFixtures.burstSettleConfig(
+                                        Duration.ofMillis(60), Duration.ofMillis(60), Duration.ofMillis(100), Duration.ofSeconds(5)),
+                                clock)
+                        .contactSettingsService(contactSettingsService)
+                        .peerMessagePreemptor(coordinator::cancelIfPreemptible)
+                        .build()) {
             sendSettlerRef.set(settler);
 
-            coordinator.submit(new IncomingBurstWebhookPayload(
+            coordinator.submit(StateWebhookFixtures.incomingBurst(
                     "peer_message",
                     sendChatId,
                     "Dana",
@@ -412,7 +415,8 @@ class DialogTurnRunnerPreemptionTest {
                 new HermesWebhookProperties(null, null, null, null, 1, null),
                 HttpClient.newHttpClient(),
                 JSON_MAPPER,
-                clock) {
+                clock,
+                Thread::sleep) {
             @Override
             public boolean emit(HermesWebhookEvent event) {
                 emittedEvents.add(event);
@@ -485,16 +489,17 @@ class DialogTurnRunnerPreemptionTest {
                     stallRunner.handle(ctx);
                     stallTurnDone.countDown();
                 });
-                IncomingBurstSettler settler = new IncomingBurstSettler(
-                        coordinator::submit,
-                        () -> new WebhookProperties.BurstSettleConfig(
-                                Duration.ofMillis(200), Duration.ofMillis(200), Duration.ofMillis(200), Duration.ofSeconds(5)),
-                        clock,
-                        contactSettingsService,
-                        coordinator::cancelIfPreemptible)) {
+                IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                                coordinator::submit,
+                                () -> StateWebhookFixtures.burstSettleConfig(
+                                        Duration.ofMillis(200), Duration.ofMillis(200), Duration.ofMillis(200), Duration.ofSeconds(5)),
+                                clock)
+                        .contactSettingsService(contactSettingsService)
+                        .peerMessagePreemptor(coordinator::cancelIfPreemptible)
+                        .build()) {
             stallSettlerRef.set(settler);
 
-            coordinator.submit(new IncomingBurstWebhookPayload(
+            coordinator.submit(StateWebhookFixtures.incomingBurst(
                     "peer_message",
                     stallChatId,
                     "Eve",
@@ -741,16 +746,17 @@ class DialogTurnRunnerPreemptionTest {
                             turnDone.countDown();
                         }
                     });
-                    IncomingBurstSettler settler = new IncomingBurstSettler(
-                            coordinator::submit,
-                            () -> new WebhookProperties.BurstSettleConfig(
-                                    Duration.ofSeconds(1), Duration.ofSeconds(1), Duration.ofSeconds(1), Duration.ofSeconds(5)),
-                            clock,
-                            contactSettingsService,
-                            coordinator::cancelIfPreemptible)) {
+                    IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                                    coordinator::submit,
+                                    () -> StateWebhookFixtures.burstSettleConfig(
+                                            Duration.ofSeconds(1), Duration.ofSeconds(1), Duration.ofSeconds(1), Duration.ofSeconds(5)),
+                                    clock)
+                            .contactSettingsService(contactSettingsService)
+                            .peerMessagePreemptor(coordinator::cancelIfPreemptible)
+                            .build()) {
                 settlerRef.set(settler);
 
-                coordinator.submit(new IncomingBurstWebhookPayload(
+                coordinator.submit(StateWebhookFixtures.incomingBurst(
                         "peer_message",
                         chatId,
                         "Peer",

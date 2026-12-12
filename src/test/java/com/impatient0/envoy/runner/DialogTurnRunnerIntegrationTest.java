@@ -58,6 +58,7 @@ import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.testsupport.MediaFixtures;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.zaxxer.hikari.HikariConfig;
@@ -156,8 +157,7 @@ class DialogTurnRunnerIntegrationTest {
         notifiedDrafts = new ArrayList<>();
         stubbedStyles = new java.util.LinkedHashMap<>();
         mintedModes = new ArrayList<>();
-        contactSettingsService = new ContactSettingsService(
-                stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
         seedDefaultContacts();
 
         tokenMinter = (cid, mode, ttlSec) -> {
@@ -257,7 +257,7 @@ class DialogTurnRunnerIntegrationTest {
     @Test
     void freezesStyleProfileAppendsHistoryReconcilesAfterMsgIdDeduplicatesAbortAndLogsTelemetry() throws Exception {
         long chatId = 5001L;
-        directiveRepo.insert(new Directive(
+        directiveRepo.insert(StateWebhookFixtures.directive(
                 "dir-1", null, chatId, "Ask if they can make it at 7pm.", "active", null, null,
                 clock.instant(), clock.instant(), null));
 
@@ -848,7 +848,7 @@ class DialogTurnRunnerIntegrationTest {
                         1,
                         Duration.ZERO);
         com.impatient0.envoy.webhook.HermesWebhookClient hermesClient =
-                new com.impatient0.envoy.webhook.HermesWebhookClient(
+                StateWebhookFixtures.hermesWebhookClient(
                         hermesProps, HttpClient.newHttpClient(), JSON_MAPPER, clock);
 
         RunnerProperties runnerProps = new RunnerProperties();
@@ -917,7 +917,7 @@ class DialogTurnRunnerIntegrationTest {
         wireMock.stubFor(post(urlEqualTo("/webhooks/envoy"))
                 .willReturn(aResponse().withStatus(202)));
 
-        IncomingBurstWebhookPayload stallBurst = new IncomingBurstWebhookPayload(
+        IncomingBurstWebhookPayload stallBurst = StateWebhookFixtures.incomingBurst(
                 "incoming_burst",
                 chatId,
                 "Alice",
@@ -1365,7 +1365,7 @@ class DialogTurnRunnerIntegrationTest {
             StyleProfile ignoredStyleProfile,
             AbortedDraftSummary abortedDraft,
             List<WebhookBurstMessage> burstMessages) {
-        return new IncomingBurstWebhookPayload(
+        return StateWebhookFixtures.incomingBurst(
                 "incoming_burst",
                 chatId,
                 "Alice",

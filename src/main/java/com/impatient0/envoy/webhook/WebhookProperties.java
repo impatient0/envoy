@@ -21,10 +21,6 @@ public record WebhookProperties(
                 : replayWindow;
     }
 
-    public WebhookProperties(String secret, Duration replayWindow) {
-        this(secret, replayWindow, null);
-    }
-
     public boolean hasBurstSettleOverride() {
         return burstSettle != null;
     }
@@ -82,14 +78,6 @@ public record WebhookProperties(
             if (maxWait.compareTo(baseMax) < 0) {
                 throw new IllegalArgumentException("envoy.webhook.burst-settle.max-wait must be >= base-max");
             }
-        }
-
-        public BurstSettleConfig(
-                Duration baseMin,
-                Duration baseMax,
-                Duration typingExtend,
-                Duration maxWait) {
-            this(baseMin, baseMax, typingExtend, maxWait, DEFAULT_MEDIA_GRACE);
         }
 
         public static BurstSettleConfig defaults() {

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.within;
 
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -47,7 +48,7 @@ class ConnectorActivityCacheTest {
     @Test
     void reconcilesAuthoritativelyFromReadChatAndPreservesOnlyFresherWebhookTransitions() {
         MutableClock clock = new MutableClock(T0);
-        ConnectorActivityCache cache = new ConnectorActivityCache(clock);
+        ConnectorActivityCache cache = StateWebhookFixtures.connectorActivityCache(clock);
 
         // Stale daemon_typing=true from a dropped webhook teardown.
         cache.recordDaemonActivity(new DaemonActivityWebhookPayload(
@@ -89,7 +90,7 @@ class ConnectorActivityCacheTest {
     @Test
     void storesHumanTakeoverUntilAndDecaysHumanActiveFlagOnExpiry() {
         MutableClock clock = new MutableClock(T0);
-        ConnectorActivityCache cache = new ConnectorActivityCache(clock);
+        ConnectorActivityCache cache = StateWebhookFixtures.connectorActivityCache(clock);
         Instant fuseDeadline = T0.plusSeconds(5);
 
         cache.recordHumanTakeover(new HumanTakeoverWebhookPayload(
@@ -142,7 +143,7 @@ class ConnectorActivityCacheTest {
         assertThat(cache.activeMechanicalTakeoverUntil(101L, clock.instant())).isEmpty();
 
         // Null human_takeover_until clears stale deadline and retains legacy boolean until reconciled.
-        cache.recordHumanTakeover(new HumanTakeoverWebhookPayload(
+        cache.recordHumanTakeover(StateWebhookFixtures.humanTakeover(
                 "human_takeover", 101L, "outgoing_message", clock.instant().getEpochSecond()));
         ConnectorActivityCache.CachedConnectorState legacy = cache.findByChatId(101L).orElseThrow();
         assertThat(legacy.humanActiveInChatRecently()).isTrue();

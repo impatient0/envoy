@@ -13,6 +13,7 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.state.ShadowDraft;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
 import java.net.http.HttpClient;
@@ -50,7 +51,7 @@ class HermesShadowDraftNotifierTest {
                 1,
                 Duration.ZERO);
         Clock fixedClock = Clock.fixed(NOW, ZoneOffset.UTC);
-        HermesWebhookClient client = new HermesWebhookClient(
+        HermesWebhookClient client = StateWebhookFixtures.hermesWebhookClient(
                 props, HttpClient.newHttpClient(), JSON_MAPPER, fixedClock);
         HermesShadowDraftNotifier notifier = new HermesShadowDraftNotifier(client, JSON_MAPPER, fixedClock);
 

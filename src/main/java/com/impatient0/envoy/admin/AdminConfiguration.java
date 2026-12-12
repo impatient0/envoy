@@ -104,7 +104,8 @@ public class AdminConfiguration {
         return new ComposingHoldRegistry(
                 properties.composingHoldTtl(),
                 clockProvider.getIfAvailable(Clock::systemUTC),
-                liveMonitorEventBusProvider.getIfAvailable());
+                liveMonitorEventBusProvider.getIfAvailable(),
+                ComposingHoldRegistry.defaultExpiryScheduler());
     }
 
     @Bean

@@ -67,19 +67,7 @@ class SpringWiringAndRecordConstructorRatchetTest {
             "com.impatient0.envoy.runner.ResolvedPragmaticsProfile",
             "com.impatient0.envoy.simulator.MessagesDbTraceReader$TraceDataset",
             "com.impatient0.envoy.simulator.MessagesDbTraceReader$TraceMessage",
-            "com.impatient0.envoy.simulator.OfflinePacingSimulator$SimulationConfig",
-            "com.impatient0.envoy.state.ChatPragmaticsProfile",
-            "com.impatient0.envoy.state.CuratedPragmaticsProfile",
-            "com.impatient0.envoy.state.Directive",
-            "com.impatient0.envoy.state.Mission",
-            "com.impatient0.envoy.state.ScheduledWake",
-            "com.impatient0.envoy.state.TurnTelemetry",
-            "com.impatient0.envoy.state.TurnTelemetryRepository$TurnTelemetrySummary",
-            "com.impatient0.envoy.webhook.ConnectorActivityCache$CachedConnectorState",
-            "com.impatient0.envoy.webhook.HumanTakeoverWebhookPayload",
-            "com.impatient0.envoy.webhook.IncomingBurstWebhookPayload",
-            "com.impatient0.envoy.webhook.WebhookProperties",
-            "com.impatient0.envoy.webhook.WebhookProperties$BurstSettleConfig");
+            "com.impatient0.envoy.simulator.OfflinePacingSimulator$SimulationConfig");
 
     /**
      * Pre-existing {@code src/main} Spring-managed classes with more than one constructor.
@@ -105,13 +93,7 @@ class SpringWiringAndRecordConstructorRatchetTest {
             "com.impatient0.envoy.scheduler.LlmUrgencyClassifier",
             "com.impatient0.envoy.scheduler.MacroAvailabilityPlanner",
             "com.impatient0.envoy.scheduler.ScheduledWakeService",
-            "com.impatient0.envoy.scheduler.TurnPacingClassifier",
-            "com.impatient0.envoy.state.ComposingHoldRegistry",
-            "com.impatient0.envoy.state.ContactSettingsService",
-            "com.impatient0.envoy.state.TakeoverBlackoutRegistry",
-            "com.impatient0.envoy.webhook.ConnectorActivityCache",
-            "com.impatient0.envoy.webhook.HermesWebhookClient",
-            "com.impatient0.envoy.webhook.IncomingBurstSettler");
+            "com.impatient0.envoy.scheduler.TurnPacingClassifier");
 
     @Test
     void mainRecordsDeclareOnlyCanonicalConstructor() throws Exception {

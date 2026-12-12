@@ -75,6 +75,7 @@ import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.testsupport.LiveContactFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import com.impatient0.envoy.webhook.DaemonActivityWebhookPayload;
 import com.impatient0.envoy.webhook.HumanTakeoverWebhookPayload;
@@ -167,7 +168,7 @@ class LiveContactServicesTest {
                 JSON_MAPPER,
                 clock);
         policyResolver = new PolicyResolver(compositeCatalog);
-        contactSettingsService = new ContactSettingsService(
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(
                 chatSettingsRepo, policyResolver, overrideService, jdbi, JSON_MAPPER, clock);
         sessionStore = new CacheSessionStore();
         promptSnapshotStore = new LastPromptSnapshotStore();
@@ -234,11 +235,16 @@ class LiveContactServicesTest {
                     0L, 101L, "mission", null, "http://127.0.0.1:8765/mcp/dialog", null, null));
             assertThat(actor101Started.await(2, TimeUnit.SECONDS)).isTrue();
 
-            try (IncomingBurstSettler settler = new IncomingBurstSettler(
-                    new NoopDispatcher(),
-                    () -> new WebhookProperties.BurstSettleConfig(
-                            Duration.ofSeconds(10), Duration.ofSeconds(10), Duration.ofSeconds(4), Duration.ofSeconds(20)),
-                    clock)) {
+            try (IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                            new NoopDispatcher(),
+                            () -> StateWebhookFixtures.burstSettleConfig(
+                                    Duration.ofSeconds(10),
+                                    Duration.ofSeconds(10),
+                                    Duration.ofSeconds(4),
+                                    Duration.ofSeconds(20)),
+                            clock)
+                    .contactSettingsService(contactSettingsService)
+                    .build()) {
                 settler.submitPeerMessage(peerMessage(102L, 50L, "yo"));
 
                 LiveContactQueryService service = newQueryService(coordinator, settler, forbiddenRo);
@@ -284,7 +290,7 @@ class LiveContactServicesTest {
         activityTracker.recordInterruption(
                 201L, "peer_preempted", "Preempted by newer peer message", T0.minusSeconds(10));
         for (int i = 0; i < 11; i++) {
-            telemetryRepository.insert(new TurnTelemetry(
+            telemetryRepository.insert(StateWebhookFixtures.turnTelemetry(
                     null, 201L, "s-201", "friend", "openai:gpt-4o", "1h", "send_message",
                     100, 20, 0, 50, 0.1, 300L, T0.minusSeconds(120 - i),
                     0.001, 0, 1, 0.25, 12.0, "medium", 0.5, true));
@@ -514,13 +520,14 @@ class LiveContactServicesTest {
                     contactSettingsService);
 
             try (wakeService;
-                 IncomingBurstSettler settler = new IncomingBurstSettler(
-                         wakeService,
-                         () -> new WebhookProperties.BurstSettleConfig(
-                                 Duration.ofSeconds(30), Duration.ofSeconds(30),
-                                 Duration.ofSeconds(4), Duration.ofSeconds(60)),
-                         clock,
-                         contactSettingsService)) {
+                 IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                                 wakeService,
+                                 () -> StateWebhookFixtures.burstSettleConfig(
+                                         Duration.ofSeconds(30), Duration.ofSeconds(30),
+                                         Duration.ofSeconds(4), Duration.ofSeconds(60)),
+                                 clock)
+                         .contactSettingsService(contactSettingsService)
+                         .build()) {
 
                 LiveContactControlService service = newControlService(coordinator, settler, wakeService, ro, null);
 
@@ -635,12 +642,14 @@ class LiveContactServicesTest {
                     0L, 501L, "mission", null, "http://127.0.0.1:8765/mcp/dialog", null, null));
             assertThat(turnStarted.await(2, TimeUnit.SECONDS)).isTrue();
 
-            try (IncomingBurstSettler settler = new IncomingBurstSettler(
-                    new NoopDispatcher(),
-                    () -> new WebhookProperties.BurstSettleConfig(
-                            Duration.ofSeconds(10), Duration.ofSeconds(10),
-                            Duration.ofSeconds(4), Duration.ofSeconds(20)),
-                    clock)) {
+            try (IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                            new NoopDispatcher(),
+                            () -> StateWebhookFixtures.burstSettleConfig(
+                                    Duration.ofSeconds(10), Duration.ofSeconds(10),
+                                    Duration.ofSeconds(4), Duration.ofSeconds(20)),
+                            clock)
+                    .contactSettingsService(contactSettingsService)
+                    .build()) {
                 settler.submitPeerMessage(peerMessage(501L, 1L, "wait"));
 
                 LiveContactControlService service = newControlService(coordinator, settler, null, null, controlClient);
@@ -677,7 +686,7 @@ class LiveContactServicesTest {
         contactSettingsService.pauseChat(701L, "manual_pause");
         contactSettingsService.updateSettings(702L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false);
 
-        ConnectorActivityCache cache = new ConnectorActivityCache(clock);
+        ConnectorActivityCache cache = StateWebhookFixtures.connectorActivityCache(clock);
         OutboundJobRecord activeJob = new OutboundJobRecord(
                 "job-701", 701L, "send_message", List.of(OutboundBubble.plain("hey")), null, null, true, 0.7,
                 "in_progress", List.of(), null, T0.getEpochSecond(), T0.getEpochSecond());
@@ -699,11 +708,12 @@ class LiveContactServicesTest {
         };
 
         try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {});
-                IncomingBurstSettler settler = new IncomingBurstSettler(
-                        new NoopDispatcher(),
-                        () -> WebhookProperties.BurstSettleConfig.defaults(),
-                        clock,
-                        contactSettingsService)) {
+                IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                                new NoopDispatcher(),
+                                () -> WebhookProperties.BurstSettleConfig.defaults(),
+                                clock)
+                        .contactSettingsService(contactSettingsService)
+                        .build()) {
             // Pre-ingress peer_typing on paused (701) and observe_only (702) contacts
             settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 701L, true, 6.0));
             settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 702L, true, 5.0));
@@ -785,7 +795,7 @@ class LiveContactServicesTest {
                 new AtomicReference<>();
         List<DialogTurnTrigger> dispatchedTriggers = new CopyOnWriteArrayList<>();
 
-        try (ComposingHoldRegistry holdRegistry = new ComposingHoldRegistry(Duration.ofSeconds(30), clock, bus);
+        try (ComposingHoldRegistry holdRegistry = StateWebhookFixtures.composingHoldRegistry(Duration.ofSeconds(30), clock, bus);
                 DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {
                     dispatchedTriggers.add(ctx.trigger());
                     turnStarted.countDown();
@@ -814,19 +824,18 @@ class LiveContactServicesTest {
                         com.impatient0.envoy.observability.EnvoyMetrics.noop(),
                         bus,
                         holdRegistry);
-                IncomingBurstSettler settler = new IncomingBurstSettler(
-                        wakeService,
-                        () -> new WebhookProperties.BurstSettleConfig(
-                                Duration.ofMillis(40),
-                                Duration.ofMillis(40),
-                                Duration.ofMillis(100),
-                                Duration.ofSeconds(2)),
-                        clock,
-                        contactSettingsService,
-                        null,
-                        null,
-                        bus,
-                        holdRegistry)) {
+                IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                                wakeService,
+                                () -> StateWebhookFixtures.burstSettleConfig(
+                                        Duration.ofMillis(40),
+                                        Duration.ofMillis(40),
+                                        Duration.ofMillis(100),
+                                        Duration.ofSeconds(2)),
+                                clock)
+                        .contactSettingsService(contactSettingsService)
+                        .liveMonitorEventBus(bus)
+                        .composingHoldRegistry(holdRegistry)
+                        .build()) {
             LiveContactQueryService queryService = queryServiceBuilder(coordinator)
                     .burstSettler(settler)
                     .composingHoldRegistry(holdRegistry)
@@ -929,7 +938,7 @@ class LiveContactServicesTest {
             }
         };
 
-        try (ComposingHoldRegistry holdRegistry = new ComposingHoldRegistry(Duration.ofSeconds(30), clock, bus);
+        try (ComposingHoldRegistry holdRegistry = StateWebhookFixtures.composingHoldRegistry(Duration.ofSeconds(30), clock, bus);
                 DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {});
                 ScheduledWakeService wakeService = new ScheduledWakeService(
                         new SchedulerProperties(),
@@ -949,19 +958,17 @@ class LiveContactServicesTest {
                         com.impatient0.envoy.observability.EnvoyMetrics.noop(),
                         bus,
                         holdRegistry);
-                IncomingBurstSettler settler = new IncomingBurstSettler(
-                        new NoopDispatcher(),
-                        () -> new WebhookProperties.BurstSettleConfig(
-                                Duration.ofSeconds(10),
-                                Duration.ofSeconds(10),
-                                Duration.ofSeconds(10),
-                                Duration.ofSeconds(30)),
-                        clock,
-                        null,
-                        null,
-                        null,
-                        bus,
-                        holdRegistry)) {
+                IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                                new NoopDispatcher(),
+                                () -> StateWebhookFixtures.burstSettleConfig(
+                                        Duration.ofSeconds(10),
+                                        Duration.ofSeconds(10),
+                                        Duration.ofSeconds(10),
+                                        Duration.ofSeconds(30)),
+                                clock)
+                        .liveMonitorEventBus(bus)
+                        .composingHoldRegistry(holdRegistry)
+                        .build()) {
             LiveContactControlService service = controlServiceBuilder(coordinator)
                     .burstSettler(settler)
                     .wakeService(wakeService)
@@ -1031,7 +1038,7 @@ class LiveContactServicesTest {
         contactSettingsService.updateSettings(903L, List.of("friend"), null, false, null, false);
         contactSettingsService.updateSettings(904L, List.of("friend"), null, false, null, false);
 
-        TakeoverBlackoutRegistry blackoutRegistry = new TakeoverBlackoutRegistry(clock);
+        TakeoverBlackoutRegistry blackoutRegistry = StateWebhookFixtures.takeoverBlackoutRegistry(clock);
         blackoutRegistry.record(901L, Duration.ofMinutes(3), "draft");
         blackoutRegistry.record(902L, Duration.ofMinutes(15), "outgoing_message");
 
@@ -1259,7 +1266,7 @@ class LiveContactServicesTest {
             assertThat(unreachableJson.has("human_takeover_until")).isFalse();
 
             // 2) ConnectorActivityCache path (getContactLiveSnapshotCached + direct CachedConnectorState decay)
-            ConnectorActivityCache activityCache = new ConnectorActivityCache(clock);
+            ConnectorActivityCache activityCache = StateWebhookFixtures.connectorActivityCache(clock);
             activityCache.recordHumanTakeover(new HumanTakeoverWebhookPayload(
                     "human_takeover", 920L, "draft", T0.getEpochSecond(), fuseUntil));
             LiveContactQueryService cachedService = queryServiceBuilder(coordinator)
@@ -1322,11 +1329,10 @@ class LiveContactServicesTest {
 
     private LiveContactFixtures.LiveContactQueryServiceBuilder queryServiceBuilder(
             DialogActorCoordinator coordinator) {
-        IncomingBurstSettler defaultSettler = new IncomingBurstSettler(
-                new NoopDispatcher(),
-                WebhookProperties.BurstSettleConfig::defaults,
-                clock,
-                contactSettingsService);
+        IncomingBurstSettler defaultSettler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                        new NoopDispatcher(), WebhookProperties.BurstSettleConfig::defaults, clock)
+                .contactSettingsService(contactSettingsService)
+                .build();
         autoCloseables.add(defaultSettler);
         MacroAvailabilityPlanner defaultPlanner = new MacroAvailabilityPlanner(
                 policyResolver.catalogProvider(), runnerProperties);
@@ -1351,11 +1357,10 @@ class LiveContactServicesTest {
 
     private LiveContactFixtures.LiveContactControlServiceBuilder controlServiceBuilder(
             DialogActorCoordinator coordinator) {
-        IncomingBurstSettler defaultSettler = new IncomingBurstSettler(
-                new NoopDispatcher(),
-                WebhookProperties.BurstSettleConfig::defaults,
-                clock,
-                contactSettingsService);
+        IncomingBurstSettler defaultSettler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                        new NoopDispatcher(), WebhookProperties.BurstSettleConfig::defaults, clock)
+                .contactSettingsService(contactSettingsService)
+                .build();
         autoCloseables.add(defaultSettler);
         MacroAvailabilityPlanner defaultPlanner = new MacroAvailabilityPlanner(
                 policyResolver.catalogProvider(), runnerProperties);

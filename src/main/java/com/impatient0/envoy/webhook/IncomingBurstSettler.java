@@ -63,153 +63,6 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
     public IncomingBurstSettler(
             IncomingBurstDispatcher burstDispatcher,
             Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
-            Clock clock) {
-        this(burstDispatcher, configSupplier, clock, null);
-    }
-
-    public IncomingBurstSettler(
-            IncomingBurstDispatcher burstDispatcher,
-            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
-            Clock clock,
-            ContactSettingsService contactSettingsService) {
-        this(burstDispatcher, configSupplier, clock, contactSettingsService, null);
-    }
-
-    public IncomingBurstSettler(
-            IncomingBurstDispatcher burstDispatcher,
-            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
-            Clock clock,
-            ContactSettingsService contactSettingsService,
-            LongConsumer peerMessagePreemptor) {
-        this(
-                burstDispatcher,
-                configSupplier,
-                clock,
-                () -> ThreadLocalRandom.current().nextDouble(),
-                new DefaultSettleScheduler(),
-                contactSettingsService,
-                peerMessagePreemptor,
-                null,
-                null);
-    }
-
-    public IncomingBurstSettler(
-            IncomingBurstDispatcher burstDispatcher,
-            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
-            Clock clock,
-            ContactSettingsService contactSettingsService,
-            LongConsumer peerMessagePreemptor,
-            ConnectorActivityCache connectorActivityCache,
-            LiveMonitorEventBus liveMonitorEventBus) {
-        this(
-                burstDispatcher,
-                configSupplier,
-                clock,
-                () -> ThreadLocalRandom.current().nextDouble(),
-                new DefaultSettleScheduler(),
-                contactSettingsService,
-                peerMessagePreemptor,
-                connectorActivityCache,
-                liveMonitorEventBus,
-                null);
-    }
-
-    public IncomingBurstSettler(
-            IncomingBurstDispatcher burstDispatcher,
-            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
-            Clock clock,
-            ContactSettingsService contactSettingsService,
-            LongConsumer peerMessagePreemptor,
-            ConnectorActivityCache connectorActivityCache,
-            LiveMonitorEventBus liveMonitorEventBus,
-            ComposingHoldRegistry composingHoldRegistry) {
-        this(
-                burstDispatcher,
-                configSupplier,
-                clock,
-                () -> ThreadLocalRandom.current().nextDouble(),
-                new DefaultSettleScheduler(),
-                contactSettingsService,
-                peerMessagePreemptor,
-                connectorActivityCache,
-                liveMonitorEventBus,
-                composingHoldRegistry);
-    }
-
-    IncomingBurstSettler(
-            IncomingBurstDispatcher burstDispatcher,
-            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
-            Clock clock,
-            DoubleSupplier randomDouble,
-            SettleScheduler settleScheduler) {
-        this(burstDispatcher, configSupplier, clock, randomDouble, settleScheduler, null, null, null, null);
-    }
-
-    IncomingBurstSettler(
-            IncomingBurstDispatcher burstDispatcher,
-            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
-            Clock clock,
-            DoubleSupplier randomDouble,
-            SettleScheduler settleScheduler,
-            ContactSettingsService contactSettingsService) {
-        this(
-                burstDispatcher,
-                configSupplier,
-                clock,
-                randomDouble,
-                settleScheduler,
-                contactSettingsService,
-                null,
-                null,
-                null);
-    }
-
-    IncomingBurstSettler(
-            IncomingBurstDispatcher burstDispatcher,
-            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
-            Clock clock,
-            DoubleSupplier randomDouble,
-            SettleScheduler settleScheduler,
-            ContactSettingsService contactSettingsService,
-            LongConsumer peerMessagePreemptor) {
-        this(
-                burstDispatcher,
-                configSupplier,
-                clock,
-                randomDouble,
-                settleScheduler,
-                contactSettingsService,
-                peerMessagePreemptor,
-                null,
-                null);
-    }
-
-    IncomingBurstSettler(
-            IncomingBurstDispatcher burstDispatcher,
-            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
-            Clock clock,
-            DoubleSupplier randomDouble,
-            SettleScheduler settleScheduler,
-            ContactSettingsService contactSettingsService,
-            LongConsumer peerMessagePreemptor,
-            ConnectorActivityCache connectorActivityCache,
-            LiveMonitorEventBus liveMonitorEventBus) {
-        this(
-                burstDispatcher,
-                configSupplier,
-                clock,
-                randomDouble,
-                settleScheduler,
-                contactSettingsService,
-                peerMessagePreemptor,
-                connectorActivityCache,
-                liveMonitorEventBus,
-                null);
-    }
-
-    IncomingBurstSettler(
-            IncomingBurstDispatcher burstDispatcher,
-            Supplier<WebhookProperties.BurstSettleConfig> configSupplier,
             Clock clock,
             DoubleSupplier randomDouble,
             SettleScheduler settleScheduler,
@@ -223,14 +76,21 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.randomDouble = Objects.requireNonNull(randomDouble, "randomDouble must not be null");
         this.settleScheduler = Objects.requireNonNull(settleScheduler, "settleScheduler must not be null");
-        this.contactSettingsService = contactSettingsService;
-        this.peerMessagePreemptor = peerMessagePreemptor;
-        this.connectorActivityCache = connectorActivityCache;
-        this.liveMonitorEventBus = liveMonitorEventBus;
-        this.composingHoldRegistry = composingHoldRegistry;
-        if (this.composingHoldRegistry != null) {
-            this.composingHoldRegistry.addReleaseListener(composingHoldReleaseListener);
-        }
+        this.contactSettingsService = Objects.requireNonNull(
+                contactSettingsService, "contactSettingsService must not be null");
+        this.peerMessagePreemptor = Objects.requireNonNull(
+                peerMessagePreemptor, "peerMessagePreemptor must not be null");
+        this.connectorActivityCache = Objects.requireNonNull(
+                connectorActivityCache, "connectorActivityCache must not be null");
+        this.liveMonitorEventBus = Objects.requireNonNull(
+                liveMonitorEventBus, "liveMonitorEventBus must not be null");
+        this.composingHoldRegistry = Objects.requireNonNull(
+                composingHoldRegistry, "composingHoldRegistry must not be null");
+        this.composingHoldRegistry.addReleaseListener(composingHoldReleaseListener);
+    }
+
+    public static SettleScheduler defaultSettleScheduler() {
+        return new DefaultSettleScheduler();
     }
 
     @Override
@@ -239,9 +99,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
         if (closed.get()) {
             return false;
         }
-        if (connectorActivityCache != null) {
-            connectorActivityCache.recordPeerMessage(payload);
-        }
+        connectorActivityCache.recordPeerMessage(payload);
         // ADR 0006 §1, §4: Short-circuit paused, ignore, and observe_only chats before buffering or scheduling timers.
         if (shouldDropIngress(payload.chatId())) {
             // ADR 0010 §3: Still clear pre-ingress peer_typing expiry when peer_message arrives on
@@ -295,12 +153,10 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
         }
         // ADR 0002 §3, ADR 0005 §1: Preempt any in-flight pre-commit turn immediately after buffering
         // the accepted peer_message, while keeping the new burst settling normally (never on peer_typing).
-        if (peerMessagePreemptor != null) {
-            try {
-                peerMessagePreemptor.accept(payload.chatId());
-            } catch (RuntimeException ex) {
-                log.warn("Pre-commit turn preemption failed for chat_id={}", payload.chatId(), ex);
-            }
+        try {
+            peerMessagePreemptor.accept(payload.chatId());
+        } catch (RuntimeException ex) {
+            log.warn("Pre-commit turn preemption failed for chat_id={}", payload.chatId(), ex);
         }
         publishPeerMessageNotifications(payload);
         return true;
@@ -378,9 +234,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             cancelTimerLocked(state);
             burstDispatcher.onHumanTakeover(payload);
         }
-        if (connectorActivityCache != null) {
-            connectorActivityCache.recordHumanTakeover(payload);
-        }
+        connectorActivityCache.recordHumanTakeover(payload);
         publishSnapshotChanged(payload.chatId());
         return true;
     }
@@ -391,9 +245,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
         if (closed.get()) {
             return false;
         }
-        if (connectorActivityCache != null) {
-            connectorActivityCache.recordDaemonActivity(payload);
-        }
+        connectorActivityCache.recordDaemonActivity(payload);
         publishSnapshotChanged(payload.chatId());
         if (payload.latestMsgId() != null && payload.latestMsgId() > 0) {
             publishMessagesHint(payload.chatId(), payload.latestMsgId());
@@ -597,9 +449,6 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
     }
 
     private boolean shouldDropIngress(long chatId) {
-        if (contactSettingsService == null) {
-            return false;
-        }
         ContactSettings settings = contactSettingsService.getOrDefault(chatId);
         if (settings.autonomyPaused()) {
             log.debug("Dropping webhook ingress for chat_id={}: autonomy_paused=true", chatId);
@@ -663,24 +512,18 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
     }
 
     private void publishSnapshotChanged(long chatId) {
-        if (liveMonitorEventBus != null) {
-            liveMonitorEventBus.publishSnapshotChanged(chatId);
-        }
+        liveMonitorEventBus.publishSnapshotChanged(chatId);
     }
 
     private void publishMessagesHint(long chatId, long latestMsgId) {
-        if (liveMonitorEventBus != null) {
-            liveMonitorEventBus.publishMessagesHint(chatId, latestMsgId);
-        }
+        liveMonitorEventBus.publishMessagesHint(chatId, latestMsgId);
     }
 
     @PreDestroy
     @Override
     public void close() {
         if (closed.compareAndSet(false, true)) {
-            if (composingHoldRegistry != null) {
-                composingHoldRegistry.removeReleaseListener(composingHoldReleaseListener);
-            }
+            composingHoldRegistry.removeReleaseListener(composingHoldReleaseListener);
             for (ChatSettleState state : chatStates.values()) {
                 synchronized (state) {
                     state.generation++;
@@ -712,9 +555,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
                 return;
             }
             // ADR 0010 §4: Defer burst settlement while a Dashboard composing hold is active on chat_id.
-            Optional<Instant> holdUntil = composingHoldRegistry != null
-                    ? composingHoldRegistry.activeExpiresAt(chatId)
-                    : Optional.empty();
+            Optional<Instant> holdUntil = composingHoldRegistry.activeExpiresAt(chatId);
             if (holdUntil.isPresent()) {
                 Instant now = clock.instant();
                 Instant deferredTarget = maxInstant(now.plusMillis(50), holdUntil.get());
@@ -914,11 +755,11 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             @JsonProperty("typing_expires_at") Instant typingExpiresAt,
             @JsonProperty("extended_by_typing") boolean extendedByTyping) {}
 
-    interface Cancellable {
+    public interface Cancellable {
         void cancel();
     }
 
-    interface SettleScheduler extends AutoCloseable {
+    public interface SettleScheduler extends AutoCloseable {
         Cancellable schedule(Duration delay, Runnable task);
 
         @Override

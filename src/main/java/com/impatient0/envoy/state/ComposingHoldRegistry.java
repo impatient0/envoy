@@ -46,11 +46,7 @@ public class ComposingHoldRegistry implements AutoCloseable {
     private final List<LongConsumer> releaseListeners = new CopyOnWriteArrayList<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
-    public ComposingHoldRegistry(Duration defaultTtl, Clock clock, LiveMonitorEventBus liveMonitorEventBus) {
-        this(defaultTtl, clock, liveMonitorEventBus, new DefaultExpiryScheduler());
-    }
-
-    ComposingHoldRegistry(
+    public ComposingHoldRegistry(
             Duration defaultTtl,
             Clock clock,
             LiveMonitorEventBus liveMonitorEventBus,
@@ -62,8 +58,13 @@ public class ComposingHoldRegistry implements AutoCloseable {
         }
         this.defaultTtl = resolved;
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
-        this.liveMonitorEventBus = liveMonitorEventBus;
+        this.liveMonitorEventBus = Objects.requireNonNull(
+                liveMonitorEventBus, "liveMonitorEventBus must not be null");
         this.expiryScheduler = Objects.requireNonNull(expiryScheduler, "expiryScheduler must not be null");
+    }
+
+    public static ExpiryScheduler defaultExpiryScheduler() {
+        return new DefaultExpiryScheduler();
     }
 
     public Duration defaultTtl() {
@@ -232,9 +233,7 @@ public class ComposingHoldRegistry implements AutoCloseable {
     }
 
     private void publishSnapshotChanged(long chatId) {
-        if (liveMonitorEventBus != null) {
-            liveMonitorEventBus.publishSnapshotChanged(chatId);
-        }
+        liveMonitorEventBus.publishSnapshotChanged(chatId);
     }
 
     private void notifyReleased(long chatId) {
@@ -288,11 +287,11 @@ public class ComposingHoldRegistry implements AutoCloseable {
         Cancellable expiryTimer;
     }
 
-    interface Cancellable {
+    public interface Cancellable {
         void cancel();
     }
 
-    interface ExpiryScheduler extends AutoCloseable {
+    public interface ExpiryScheduler extends AutoCloseable {
         Cancellable schedule(Duration delay, Runnable task);
 
         @Override
