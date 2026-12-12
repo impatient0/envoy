@@ -7,6 +7,8 @@ import static org.mockito.Mockito.when;
 
 import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.llm.LlmRouter;
+import com.impatient0.envoy.llm.LlmToolDefinition;
+import com.impatient0.envoy.llm.LlmUsage;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.StyleProfile;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
@@ -96,6 +98,41 @@ public final class RunnerFixtures {
 
     public static LastPromptSnapshotStore lastPromptSnapshotStore() {
         return new LastPromptSnapshotStore(LastPromptSnapshotStore.DEFAULT_MAX_ENTRIES);
+    }
+
+    public static LastPromptSnapshotStore.LastPromptSnapshot promptSnapshot(
+            long chatId,
+            Instant assembledAt,
+            String sessionKey,
+            ResolvedPolicy policy,
+            List<LlmToolDefinition> toolDefs,
+            String block1Text,
+            String block2Text,
+            List<LlmMessage> block3History,
+            String block4Suffix,
+            int toolRounds,
+            String terminalAction,
+            LlmUsage usage,
+            JsonMapper jsonMapper) {
+        return LastPromptSnapshotStore.capture(
+                chatId,
+                assembledAt,
+                sessionKey,
+                policy,
+                toolDefs,
+                block1Text,
+                List.of(),
+                block2Text,
+                List.of(),
+                block3History,
+                block4Suffix,
+                List.of(),
+                Map.of(),
+                toolRounds,
+                terminalAction,
+                null,
+                usage,
+                jsonMapper);
     }
 
     public static DialogActorCoordinator dialogActorCoordinator(TurnHandler turnHandler) {

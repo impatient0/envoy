@@ -20,6 +20,7 @@ import com.impatient0.envoy.runner.LastPromptSnapshotStore.LastPromptSnapshot;
 import com.impatient0.envoy.state.PolicyOverrideRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.LlmFixtures;
+import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Path;
@@ -106,11 +107,16 @@ class LastPromptSnapshotStoreTest {
                 policy,
                 tools,
                 "Global runtime rules",
+                List.of(),
                 "## Chat Context\n- chat_id: 202",
+                List.of(),
                 block3,
                 "<turn_state>unread=1</turn_state>",
+                List.of(),
+                Map.of(),
                 2,
                 "send_message",
+                null,
                 usage,
                 JSON_MAPPER);
 
@@ -229,7 +235,7 @@ class LastPromptSnapshotStoreTest {
 
     private static LastPromptSnapshot sampleSnapshot(
             long chatId, ResolvedPolicy policy, String b1, String b2, String b4) {
-        return LastPromptSnapshotStore.capture(
+        return RunnerFixtures.promptSnapshot(
                 chatId,
                 NOW,
                 "sess-" + chatId,

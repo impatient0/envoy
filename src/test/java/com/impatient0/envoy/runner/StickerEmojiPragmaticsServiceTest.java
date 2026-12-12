@@ -719,6 +719,7 @@ class StickerEmojiPragmaticsServiceTest {
                 chatId,
                 List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("stk-1", "updated trigger", "warm")),
                 List.of(new StickerEmojiPragmaticsService.EmojiHintUpdate("✨", "updated deadpan irony")),
+                null,
                 null);
 
         assertThat(updated.pinned()).isTrue();
@@ -733,6 +734,7 @@ class StickerEmojiPragmaticsServiceTest {
                         chatId,
                         List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("unknown-stk", "x", null)),
                         null,
+                        null,
                         null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Unknown sticker_id");
@@ -740,12 +742,14 @@ class StickerEmojiPragmaticsServiceTest {
                         chatId,
                         null,
                         List.of(new StickerEmojiPragmaticsService.EmojiHintUpdate("🎉", "x")),
+                        null,
                         null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Unknown emoji");
         assertThatThrownBy(() -> service.updatePersistedProfile(
                         chatId,
                         List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("stk-1", "   ", null)),
+                        null,
                         null,
                         null))
                 .isInstanceOf(IllegalArgumentException.class)
