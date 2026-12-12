@@ -26,12 +26,4 @@ public record HumanTakeoverWebhookPayload(
         return new HumanTakeoverWebhookPayload(
                 event, chatId, triggerReason, lastHumanActivityAt, humanTakeoverUntil);
     }
-
-    public HumanTakeoverWebhookPayload(
-            String event,
-            long chatId,
-            String triggerReason,
-            long lastHumanActivityAt) {
-        this(event, chatId, triggerReason, lastHumanActivityAt, null);
-    }
 }

@@ -23,29 +23,4 @@ public record ChatPragmaticsProfile(
 
     @JdbiConstructor
     public ChatPragmaticsProfile {}
-
-    public ChatPragmaticsProfile(
-            long chatId,
-            String stickersJson,
-            String emojisJson,
-            String status,
-            int sourceSampleMsgs,
-            Long sourceLatestMsgId,
-            String curatedModel,
-            Instant curatedAt,
-            boolean pinned,
-            Instant updatedAt) {
-        this(
-                chatId,
-                stickersJson,
-                emojisJson,
-                null,
-                status,
-                sourceSampleMsgs,
-                sourceLatestMsgId,
-                curatedModel,
-                curatedAt,
-                pinned,
-                updatedAt);
-    }
 }

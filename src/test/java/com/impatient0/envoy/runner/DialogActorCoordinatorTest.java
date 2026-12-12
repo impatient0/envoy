@@ -2,6 +2,7 @@ package com.impatient0.envoy.runner;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import java.time.Duration;
@@ -17,7 +18,7 @@ import org.junit.jupiter.api.Test;
 class DialogActorCoordinatorTest {
 
     private static IncomingBurstWebhookPayload burst(long chatId, long msgId, String text) {
-        return new IncomingBurstWebhookPayload(
+        return StateWebhookFixtures.incomingBurst(
                 "incoming_burst",
                 chatId,
                 "Peer " + chatId,

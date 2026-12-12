@@ -30,6 +30,7 @@ import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -84,8 +85,7 @@ class DialogTurnRunnerActivityTrackerTest {
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         policyResolver = PolicyResolver.forStaticCatalog(catalog);
         clock = Clock.fixed(T0, ZoneOffset.UTC);
-        contactSettingsService = new ContactSettingsService(
-                stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
         contactSettingsService.updateSettings(701L, List.of("friend"), null, false, null, false);
         sessionStore = new CacheSessionStore();
         activityTracker = new ChatActivityTracker(clock);

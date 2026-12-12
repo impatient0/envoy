@@ -12,6 +12,7 @@ import com.github.tomakehurst.wiremock.http.Fault;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.WebhookSignatureVerifier.VerificationResult;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -56,7 +57,7 @@ class HermesWebhookClientWireMockTest {
                 Duration.ofSeconds(10),
                 3,
                 Duration.ofSeconds(1));
-        assertThatThrownBy(() -> new HermesWebhookClient(
+        assertThatThrownBy(() -> StateWebhookFixtures.hermesWebhookClient(
                         missingSecret, HttpClient.newHttpClient(), JSON_MAPPER, FIXED_CLOCK))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("webhook-secret");
@@ -66,7 +67,7 @@ class HermesWebhookClientWireMockTest {
     void skipsDeliveryCleanlyWhenWebhookUrlIsBlank() {
         HermesWebhookProperties blankUrl = new HermesWebhookProperties(
                 "  ", "", Duration.ofSeconds(3), Duration.ofSeconds(10), 3, Duration.ofSeconds(1));
-        HermesWebhookClient client = new HermesWebhookClient(
+        HermesWebhookClient client = StateWebhookFixtures.hermesWebhookClient(
                 blankUrl, HttpClient.newHttpClient(), JSON_MAPPER, FIXED_CLOCK);
 
         boolean delivered = client.emit(HermesWebhookEvent.EscalationEvent.of(
@@ -103,7 +104,8 @@ class HermesWebhookClientWireMockTest {
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(props.connectTimeout())
                 .build();
-        HermesWebhookClient client = new HermesWebhookClient(props, httpClient, JSON_MAPPER, FIXED_CLOCK);
+        HermesWebhookClient client = StateWebhookFixtures.hermesWebhookClient(
+                props, httpClient, JSON_MAPPER, FIXED_CLOCK);
 
         HermesWebhookEvent.EscalationEvent escalation = HermesWebhookEvent.EscalationEvent.of(
                 FIXED_NOW,
@@ -138,7 +140,7 @@ class HermesWebhookClientWireMockTest {
         assertThat(requests).hasSize(2);
 
         WebhookSignatureVerifier verifier = new WebhookSignatureVerifier(
-                new WebhookProperties(SECRET, Duration.ofSeconds(300)), FIXED_CLOCK);
+                StateWebhookFixtures.webhookProperties(SECRET, Duration.ofSeconds(300)), FIXED_CLOCK);
 
         for (LoggedRequest req : requests) {
             // Pinned cleartext http:// must use HTTP/1.1 without h2c Upgrade headers.

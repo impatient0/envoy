@@ -335,11 +335,6 @@ public final class StealthEscalationHandler implements EscalationHandler {
             String mode,
             boolean autonomyPaused,
             String softStallStatus) {
-        HermesWebhookEvent.MediaThumbnail thumbnail = request.mediaThumbnail() == null
-                ? null
-                : new HermesWebhookEvent.MediaThumbnail(
-                        request.mediaThumbnail().mimeType(),
-                        request.mediaThumbnail().base64Data());
         HermesWebhookEvent.EscalationEvent event = HermesWebhookEvent.EscalationEvent.of(
                 clock.instant(),
                 request.chatId(),
@@ -352,7 +347,7 @@ public final class StealthEscalationHandler implements EscalationHandler {
                 request.unreadCount(),
                 autonomyPaused,
                 softStallStatus,
-                thumbnail);
+                request.mediaThumbnail());
         hermesWebhookClient.emit(event);
     }
 

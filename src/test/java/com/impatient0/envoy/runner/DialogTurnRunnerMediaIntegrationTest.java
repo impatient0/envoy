@@ -50,6 +50,7 @@ import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.testsupport.MediaFixtures;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
@@ -128,8 +129,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
         clock = new MutableClock(Instant.parse("2026-11-29T12:00:00Z"));
-        contactSettingsService = new ContactSettingsService(
-                stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
         contactSettingsService.updateSettings(8001L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(8002L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(8003L, List.of("friend"), null, true, null, true);
@@ -166,7 +166,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         runnerProps.setSoftStallPollInterval(Duration.ZERO);
         runnerProps.setSoftStallDrainTimeout(Duration.ofSeconds(5));
 
-        HermesWebhookClient hermesClient = new HermesWebhookClient(
+        HermesWebhookClient hermesClient = StateWebhookFixtures.hermesWebhookClient(
                 new HermesWebhookProperties(
                         wireMock.baseUrl() + "/webhooks/envoy",
                         "hermes-secret",
@@ -766,7 +766,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         runnerProps.setTimezone("+03:00");
         runnerProps.setSoftStallPollInterval(Duration.ZERO);
         runnerProps.setSoftStallDrainTimeout(Duration.ofSeconds(5));
-        HermesWebhookClient hermesClient = new HermesWebhookClient(
+        HermesWebhookClient hermesClient = StateWebhookFixtures.hermesWebhookClient(
                 new HermesWebhookProperties(
                         wireMock.baseUrl() + "/webhooks/envoy", "hermes-secret",
                         Duration.ofSeconds(3), Duration.ofSeconds(10), 1, Duration.ZERO),
@@ -872,7 +872,7 @@ class DialogTurnRunnerMediaIntegrationTest {
             boolean daemonInChat,
             Long lastDaemonInChatAt,
             List<WebhookBurstMessage> burstMessages) {
-        return new IncomingBurstWebhookPayload(
+        return StateWebhookFixtures.incomingBurst(
                 "incoming_burst",
                 chatId,
                 "Alice",

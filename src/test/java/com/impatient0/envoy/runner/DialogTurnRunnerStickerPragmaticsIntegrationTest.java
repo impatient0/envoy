@@ -62,6 +62,7 @@ import com.impatient0.envoy.state.CuratedEmojiEntry;
 import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.state.StickerVisualCacheRepository;
 import com.impatient0.envoy.state.StickerVisualEntry;
 import com.impatient0.envoy.state.TurnTelemetry;
@@ -168,8 +169,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                         .model("curator-model")
                         .build()));
         policyResolver = PolicyResolver.forStaticCatalog(catalog);
-        contactSettingsService = new ContactSettingsService(
-                stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
         sessionStore = new CacheSessionStore();
         activityTracker = new ChatActivityTracker(clock);
         snapshotStore = new LastPromptSnapshotStore();
@@ -814,7 +814,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
     }
 
     private static IncomingBurstWebhookPayload webhook(long chatId, long msgId, String text) {
-        return new IncomingBurstWebhookPayload(
+        return StateWebhookFixtures.incomingBurst(
                 "incoming_burst",
                 chatId,
                 "Alice",

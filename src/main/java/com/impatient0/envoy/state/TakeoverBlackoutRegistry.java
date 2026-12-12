@@ -24,17 +24,10 @@ public class TakeoverBlackoutRegistry {
     private final LiveMonitorEventBus liveMonitorEventBus;
     private final ConcurrentHashMap<Long, BlackoutState> blackouts = new ConcurrentHashMap<>();
 
-    public TakeoverBlackoutRegistry() {
-        this(Clock.systemUTC(), null);
-    }
-
-    public TakeoverBlackoutRegistry(Clock clock) {
-        this(clock, null);
-    }
-
     public TakeoverBlackoutRegistry(Clock clock, LiveMonitorEventBus liveMonitorEventBus) {
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
-        this.liveMonitorEventBus = liveMonitorEventBus;
+        this.liveMonitorEventBus = Objects.requireNonNull(
+                liveMonitorEventBus, "liveMonitorEventBus must not be null");
     }
 
     /**
@@ -129,9 +122,7 @@ public class TakeoverBlackoutRegistry {
     }
 
     private void publishSnapshotChanged(long chatId) {
-        if (liveMonitorEventBus != null) {
-            liveMonitorEventBus.publishSnapshotChanged(chatId);
-        }
+        liveMonitorEventBus.publishSnapshotChanged(chatId);
     }
 
     private static void requirePositiveChatId(long chatId) {

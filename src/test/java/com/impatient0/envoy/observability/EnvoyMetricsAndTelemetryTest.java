@@ -57,6 +57,7 @@ import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.zaxxer.hikari.HikariConfig;
@@ -127,8 +128,7 @@ class EnvoyMetricsAndTelemetryTest {
         clock = Clock.fixed(Instant.parse("2026-12-02T14:00:00Z"), ZoneOffset.UTC);
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
-        contactSettingsService = new ContactSettingsService(
-                stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
         contactSettingsService.updateSettings(7701L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(7702L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(7703L, List.of("friend"), null, true, null, true);
@@ -228,7 +228,7 @@ class EnvoyMetricsAndTelemetryTest {
                 null, null,
                 List.of(new MessageRecord(7701L, 10L, 7701L, false, "peer", "hey?", null, null, null, ts, null, null, List.of(), ts)),
                 false, null, null, false, null);
-        IncomingBurstWebhookPayload sendBurst = new IncomingBurstWebhookPayload(
+        IncomingBurstWebhookPayload sendBurst = StateWebhookFixtures.incomingBurst(
                 "peer_message", 7701L, "Alex", "alex", 1,
                 List.of(new WebhookBurstMessage(10L, "hey?", null, null, null, "2026-12-02T14:00:00Z", false, null)),
                 null, false, null);
@@ -258,7 +258,7 @@ class EnvoyMetricsAndTelemetryTest {
                 null, null,
                 List.of(new MessageRecord(7702L, 11L, 7702L, false, "peer", "cool", null, null, null, ts, null, null, List.of(), ts)),
                 false, null, null, false, null);
-        IncomingBurstWebhookPayload reactBurst = new IncomingBurstWebhookPayload(
+        IncomingBurstWebhookPayload reactBurst = StateWebhookFixtures.incomingBurst(
                 "peer_message", 7702L, "Sam", "sam", 1,
                 List.of(new WebhookBurstMessage(11L, "cool", null, null, null, "2026-12-02T14:00:00Z", false, null)),
                 null, false, null);
@@ -280,7 +280,7 @@ class EnvoyMetricsAndTelemetryTest {
                 null, null,
                 List.of(new MessageRecord(7703L, 12L, 7703L, false, "peer", "", "video", bigVideo, null, ts, null, null, List.of(), ts)),
                 false, null, null, false, null);
-        IncomingBurstWebhookPayload mediaBurst = new IncomingBurstWebhookPayload(
+        IncomingBurstWebhookPayload mediaBurst = StateWebhookFixtures.incomingBurst(
                 "peer_message", 7703L, "Pat", "pat", 1,
                 List.of(new WebhookBurstMessage(12L, "", null, "video", bigVideo, "2026-12-02T14:00:00Z", false, null)),
                 null, false, null);

@@ -20,6 +20,7 @@ import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.zaxxer.hikari.HikariConfig;
@@ -121,8 +122,7 @@ class ScheduledWakeServiceFastPathTest {
         randomValue = new AtomicReference<>(0.0);
         stubUrgency = new AtomicReference<>(WakeUrgency.NORMAL);
         recordingScheduler = new RecordingWakeupScheduler();
-        contactSettingsService = new ContactSettingsService(
-                stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, base, JSON_MAPPER, clock);
         contactSettingsService.updateSettings(101L, List.of("friend", "instant_pickup"), null, true, null, true);
         contactSettingsService.updateSettings(102L, List.of("friend", "instant_pickup"), null, true, null, true);
         contactSettingsService.updateSettings(104L, List.of("friend"), null, true, null, true);
@@ -432,7 +432,7 @@ class ScheduledWakeServiceFastPathTest {
     }
 
     private static IncomingBurstWebhookPayload burst(long chatId, List<String> ignoredTags, long msgId, String text) {
-        return new IncomingBurstWebhookPayload(
+        return StateWebhookFixtures.incomingBurst(
                 "incoming_burst",
                 chatId,
                 "Peer " + chatId,

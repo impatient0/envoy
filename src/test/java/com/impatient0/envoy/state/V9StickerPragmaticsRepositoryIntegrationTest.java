@@ -3,6 +3,7 @@ package com.impatient0.envoy.state;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -149,7 +150,7 @@ class V9StickerPragmaticsRepositoryIntegrationTest {
             assertThat(ready.pinned()).isFalse();
 
             // Pin via upsert, markRefreshing, then markFailed — must preserve prior ready JSON and pinned.
-            pragmaticsRepo.upsert(new ChatPragmaticsProfile(
+            pragmaticsRepo.upsert(StateWebhookFixtures.chatPragmaticsProfile(
                     501L,
                     ready.stickersJson(),
                     ready.emojisJson(),

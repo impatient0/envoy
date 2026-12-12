@@ -49,6 +49,7 @@ import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.zaxxer.hikari.HikariConfig;
@@ -116,8 +117,7 @@ class DialogTurnRunnerFocusPacingTest {
         clock = Clock.fixed(Instant.parse("2026-12-01T12:00:00Z"), ZoneOffset.UTC);
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
-        contactSettingsService = new ContactSettingsService(
-                stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
         contactSettingsService.updateSettings(9001L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(9002L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(9003L, List.of("friend"), null, true, null, true);
@@ -523,7 +523,7 @@ class DialogTurnRunnerFocusPacingTest {
 
     private static IncomingBurstWebhookPayload webhook(
             long chatId, List<String> ignoredTags, int unread, boolean daemonInChat, List<WebhookBurstMessage> messages) {
-        return new IncomingBurstWebhookPayload(
+        return StateWebhookFixtures.incomingBurst(
                 "peer_message", chatId, "Peer", "peer", unread, messages, null, daemonInChat, null);
     }
 

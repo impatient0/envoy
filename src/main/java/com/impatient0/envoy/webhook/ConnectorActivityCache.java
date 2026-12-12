@@ -24,14 +24,6 @@ public final class ConnectorActivityCache {
     private final Clock clock;
     private final LinkedHashMap<Long, CachedConnectorState> entries;
 
-    public ConnectorActivityCache() {
-        this(DEFAULT_MAX_ENTRIES, Clock.systemUTC());
-    }
-
-    public ConnectorActivityCache(Clock clock) {
-        this(DEFAULT_MAX_ENTRIES, clock);
-    }
-
     public ConnectorActivityCache(int maxEntries, Clock clock) {
         if (maxEntries <= 0) {
             throw new IllegalArgumentException("maxEntries must be positive");
@@ -342,51 +334,6 @@ public final class ConnectorActivityCache {
             Instant updatedAt,
             Instant motorUpdatedAt,
             Long humanTakeoverUntil) {
-
-        public CachedConnectorState(
-                long chatId,
-                String displayName,
-                String username,
-                String onlineStatus,
-                Long lastSeen,
-                boolean isTyping,
-                int unreadCount,
-                boolean daemonInChat,
-                Long lastDaemonInChatAt,
-                boolean humanActiveInChatRecently,
-                Long lastHumanMessageAt,
-                OutboundJobRecord activeOutboundJob,
-                AbortedDraftSummary lastAbortedDraft,
-                boolean daemonTyping,
-                String motorPhase,
-                Double viewportHoldRemainingSec,
-                Long latestMsgId,
-                Long connectorTimestamp,
-                Instant updatedAt,
-                Instant motorUpdatedAt) {
-            this(
-                    chatId,
-                    displayName,
-                    username,
-                    onlineStatus,
-                    lastSeen,
-                    isTyping,
-                    unreadCount,
-                    daemonInChat,
-                    lastDaemonInChatAt,
-                    humanActiveInChatRecently,
-                    lastHumanMessageAt,
-                    activeOutboundJob,
-                    lastAbortedDraft,
-                    daemonTyping,
-                    motorPhase,
-                    viewportHoldRemainingSec,
-                    latestMsgId,
-                    connectorTimestamp,
-                    updatedAt,
-                    motorUpdatedAt,
-                    null);
-        }
 
         public boolean hasActiveConnectorWork() {
             return daemonInChat

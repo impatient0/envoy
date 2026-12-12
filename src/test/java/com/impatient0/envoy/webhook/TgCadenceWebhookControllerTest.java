@@ -5,11 +5,17 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.impatient0.envoy.policy.PolicyCatalogProvider;
+import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.runner.DialogTurnContext;
 import com.impatient0.envoy.runner.TurnHandler;
+import com.impatient0.envoy.state.ComposingHoldRegistry;
+import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -104,6 +110,22 @@ class TgCadenceWebhookControllerTest {
         @Bean
         IncomingBurstDispatcher incomingBurstDispatcher(DialogActorCoordinator coordinator) {
             return coordinator::submit;
+        }
+
+        @Bean
+        PolicyCatalogProvider policyCatalogProvider() {
+            return PolicyCatalogProvider.staticCatalog(
+                    new PolicyLoader().load(Path.of("config/policies.yaml")));
+        }
+
+        @Bean
+        ContactSettingsService contactSettingsService() {
+            return StateWebhookFixtures.permissiveContactSettingsService();
+        }
+
+        @Bean
+        ComposingHoldRegistry composingHoldRegistry(Clock clock, LiveMonitorEventBus bus) {
+            return StateWebhookFixtures.composingHoldRegistry(Duration.ofSeconds(30), clock, bus);
         }
     }
 

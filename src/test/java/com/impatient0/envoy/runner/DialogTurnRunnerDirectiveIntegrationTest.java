@@ -43,6 +43,7 @@ import com.impatient0.envoy.scheduler.SchedulerProperties;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.Mission;
 import com.impatient0.envoy.state.MissionRepository;
@@ -142,7 +143,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         RunnerProperties runnerProps = new RunnerProperties();
         runnerProps.setTimezone("+03:00");
 
-        HermesWebhookClient hermesClient = new HermesWebhookClient(
+        HermesWebhookClient hermesClient = StateWebhookFixtures.hermesWebhookClient(
                 new HermesWebhookProperties(
                         wireMock.baseUrl() + "/webhooks/envoy",
                         "hermes-secret",
@@ -168,8 +169,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         };
 
         coordinator = new DialogActorCoordinator(ctx -> {});
-        contactSettingsService = new ContactSettingsService(
-                stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
         contactSettingsService.updateSettings(6001L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(6002L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(6003L, List.of("friend"), null, true, null, true);
@@ -269,7 +269,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 directiveCreated,
                 directiveCreated,
                 null));
-        directiveRepo.insert(new Directive(
+        directiveRepo.insert(StateWebhookFixtures.directive(
                 "dir-d1",
                 "mission-d1",
                 chatId,
@@ -346,7 +346,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                         "{\"bubbles\":[{\"text\":\"awesome, see u then!\"}]}")));
 
         clock.advance(Duration.ofSeconds(65));
-        IncomingBurstWebhookPayload burst = new IncomingBurstWebhookPayload(
+        IncomingBurstWebhookPayload burst = StateWebhookFixtures.incomingBurst(
                 "incoming_burst", chatId, "Alice", "alice", 1,
                 List.of(new WebhookBurstMessage(
                         101L, "yes!! count me in for 7pm", null, null, null, "2026-11-28T10:01:00Z", false, null)),
@@ -388,7 +388,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
     void allowsNeedsOwnerInputWithoutEvidenceMsgIdAndRendersWrapUpNoticeInBlock2() throws Exception {
         long chatId = 6002L;
         Instant t0 = clock.instant();
-        directiveRepo.insert(new Directive(
+        directiveRepo.insert(StateWebhookFixtures.directive(
                 "dir-standalone",
                 null,
                 chatId,
@@ -424,7 +424,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 .whenScenarioStateIs("done")
                 .willReturn(toolCallResponse("noop", "{\"reason\":\"waiting for owner input\"}")));
 
-        IncomingBurstWebhookPayload burst = new IncomingBurstWebhookPayload(
+        IncomingBurstWebhookPayload burst = StateWebhookFixtures.incomingBurst(
                 "incoming_burst", chatId, "Bob", "bob", 1,
                 List.of(new WebhookBurstMessage(
                         200L, "can you clarify which quarter?", null, null, null, "2026-11-28T10:00:10Z", false, null)),
@@ -511,7 +511,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 .whenScenarioStateIs("turn-2")
                 .willReturn(toolCallResponse("noop", "{\"reason\":\"simple ack\"}")));
 
-        IncomingBurstWebhookPayload burst = new IncomingBurstWebhookPayload(
+        IncomingBurstWebhookPayload burst = StateWebhookFixtures.incomingBurst(
                 "incoming_burst", chatId, "Alice", "alice", 1,
                 List.of(new WebhookBurstMessage(
                         302L, "got it thanks!", null, null, null, "2026-11-28T10:00:25Z", false, null)),
@@ -548,7 +548,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         // 1. noop must not resolve
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("noop", "{\"reason\":\"wait\"}")));
-        IncomingBurstWebhookPayload burst = new IncomingBurstWebhookPayload(
+        IncomingBurstWebhookPayload burst = StateWebhookFixtures.incomingBurst(
                 "incoming_burst", chatId, "Bob", "bob", 1,
                 List.of(new WebhookBurstMessage(
                         400L, "hey", null, null, null, "2026-11-28T10:00:01Z", false, null)),
@@ -581,7 +581,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         contactSettingsService.updateSettings(chatId, List.of("friend", "shadow"), null, true, null, true);
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("save_shadow_draft", "{\"bubbles\":[\"schedule updated!\"]}")));
-        IncomingBurstWebhookPayload readOnlyBurst = new IncomingBurstWebhookPayload(
+        IncomingBurstWebhookPayload readOnlyBurst = StateWebhookFixtures.incomingBurst(
                 "incoming_burst", chatId, "Bob", "bob", 1,
                 List.of(new WebhookBurstMessage(
                         400L, "hey", null, null, null, "2026-11-28T10:00:01Z", false, null)),

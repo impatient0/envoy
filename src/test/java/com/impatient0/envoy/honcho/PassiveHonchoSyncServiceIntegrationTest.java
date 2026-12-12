@@ -26,6 +26,7 @@ import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.state.ChatSettingsRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.state.HonchoWatermark;
 import com.impatient0.envoy.state.HonchoWatermarkRepository;
 import com.impatient0.envoy.state.MediaArtifact;
@@ -107,7 +108,7 @@ class PassiveHonchoSyncServiceIntegrationTest {
 
         fakeTgCadence = new FakeReadOnlyClient();
         clock = new MutableClock(Instant.parse("2026-11-28T12:00:00Z"));
-        contactSettingsService = new ContactSettingsService(
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(
                 chatSettingsRepository, policyResolver, policyOverrideService, jdbi, jsonMapper, clock);
 
         HonchoProperties props = new HonchoProperties();

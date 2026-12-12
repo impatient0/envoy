@@ -26,6 +26,7 @@ import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Path;
@@ -180,22 +181,22 @@ class DraftResolutionAndStatusTest {
                 101L, "tg-chat-101-a", "tg-chat-101",
                 new CacheSession.SessionFingerprint("friend", "autonomous", "m", "personal", "5m", List.of(), List.of()),
                 null, "b1", "b2", 1L, 1L, null, Map.of(), List.of(), NOW));
-        wakeRepo.insert(new ScheduledWake(
+        wakeRepo.insert(StateWebhookFixtures.scheduledWake(
                 null, 101L, "mission:m1", NOW.plusSeconds(60), "pending", "normal", null, null, "{}", NOW, NOW));
         draftRepo.insert(new ShadowDraft("d1", 101L, "[\"hi\"]", null, "pending", 1L, NOW, null));
-        missionRepo.insert(new Mission("m1", "Check Friday", null, "active", null, null, NOW, NOW, null));
+        missionRepo.insert(StateWebhookFixtures.mission("m1", "Check Friday", null, "active", null, null, NOW, NOW, null));
 
         // 25h old telemetry should be excluded from 24h window.
-        telemetryRepo.insert(new TurnTelemetry(
+        telemetryRepo.insert(StateWebhookFixtures.turnTelemetry(
                 null, 101L, "k0", "friend", "m", "5m", "noop",
                 9999, 999, 0, 0, 99.0, 100L, NOW.minus(Duration.ofHours(25)),
                 9.99, 500, 1, 0.1, null, null, null, null));
         // Two turns inside 24h window: total input = (200+800) + 200 + 800 -> wait: 200+200+800 = 1200, cacheRead=600 -> hit ratio = 0.5
-        telemetryRepo.insert(new TurnTelemetry(
+        telemetryRepo.insert(StateWebhookFixtures.turnTelemetry(
                 null, 101L, "k1", "friend", "m", "5m", "send_message",
                 200, 40, 200, 0, 0.30, 300L, NOW.minus(Duration.ofHours(2)),
                 0.0125, 18, 2, 0.72, 12.0, "high", 0.3, Boolean.TRUE));
-        telemetryRepo.insert(new TurnTelemetry(
+        telemetryRepo.insert(StateWebhookFixtures.turnTelemetry(
                 null, 101L, "k1", "friend", "m", "5m", "send_message",
                 200, 50, 0, 600, 0.20, 250L, NOW.minus(Duration.ofMinutes(15)),
                 null, 7, 1, 0.85, 15.0, "normal", 0.5, Boolean.FALSE));

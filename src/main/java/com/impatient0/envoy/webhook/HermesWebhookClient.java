@@ -25,7 +25,7 @@ public class HermesWebhookClient {
     private static final Logger log = LoggerFactory.getLogger(HermesWebhookClient.class);
 
     @FunctionalInterface
-    interface Sleeper {
+    public interface Sleeper {
         void sleep(long millis) throws InterruptedException;
     }
 
@@ -37,14 +37,6 @@ public class HermesWebhookClient {
     private final URI targetUri;
 
     public HermesWebhookClient(
-            HermesWebhookProperties properties,
-            HttpClient httpClient,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(properties, httpClient, jsonMapper, clock, Thread::sleep);
-    }
-
-    HermesWebhookClient(
             HermesWebhookProperties properties,
             HttpClient httpClient,
             JsonMapper jsonMapper,

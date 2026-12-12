@@ -20,6 +20,7 @@ import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Path;
@@ -64,12 +65,11 @@ class ContactControlServiceTest {
 
         StateConfiguration stateConfig = new StateConfiguration();
         Jdbi jdbi = stateConfig.jdbi(dataSource);
-        ChatSettingsRepository repo = stateConfig.chatSettingsRepository(jdbi);
         mediaArtifactRepository = stateConfig.mediaArtifactRepository(jdbi);
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         policyResolver = PolicyResolver.forStaticCatalog(catalog);
-        contactSettingsService = new ContactSettingsService(
-                repo, policyResolver, JSON_MAPPER, Clock.fixed(NOW, ZoneOffset.UTC));
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(
+                jdbi, catalog, JSON_MAPPER, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     @AfterEach

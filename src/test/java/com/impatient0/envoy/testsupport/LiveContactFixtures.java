@@ -720,10 +720,10 @@ public final class LiveContactFixtures {
             LiveMonitorEventBus fallbackBus = new LiveMonitorEventBus();
             ConnectorActivityCache effectiveCache = connectorActivityCache != null
                     ? connectorActivityCache
-                    : new ConnectorActivityCache(effectiveClock);
+                    : StateWebhookFixtures.connectorActivityCache(effectiveClock);
             ComposingHoldRegistry effectiveHold = composingHoldRegistry != null
                     ? composingHoldRegistry
-                    : new ComposingHoldRegistry(Duration.ofSeconds(30), effectiveClock, fallbackBus);
+                    : StateWebhookFixtures.composingHoldRegistry(Duration.ofSeconds(30), effectiveClock, fallbackBus);
             TakeoverBlackoutRegistry effectiveBlackout = takeoverBlackoutRegistry != null
                     ? takeoverBlackoutRegistry
                     : new TakeoverBlackoutRegistry(effectiveClock, fallbackBus);
@@ -798,7 +798,9 @@ public final class LiveContactFixtures {
                     contactSettingsService,
                     mediaArtifactRepository,
                     tgCadenceReadOnly != null ? tgCadenceReadOnly : unsupportedReadOnly(),
-                    connectorActivityCache != null ? connectorActivityCache : new ConnectorActivityCache(effectiveClock),
+                    connectorActivityCache != null
+                            ? connectorActivityCache
+                            : StateWebhookFixtures.connectorActivityCache(effectiveClock),
                     effectiveClock);
         }
     }
@@ -897,10 +899,10 @@ public final class LiveContactFixtures {
                     : new LiveMonitorEventBus();
             ConnectorActivityCache effectiveCache = connectorActivityCache != null
                     ? connectorActivityCache
-                    : new ConnectorActivityCache(effectiveClock);
+                    : StateWebhookFixtures.connectorActivityCache(effectiveClock);
             ComposingHoldRegistry effectiveHold = composingHoldRegistry != null
                     ? composingHoldRegistry
-                    : new ComposingHoldRegistry(Duration.ofSeconds(30), effectiveClock, effectiveBus);
+                    : StateWebhookFixtures.composingHoldRegistry(Duration.ofSeconds(30), effectiveClock, effectiveBus);
             TakeoverBlackoutRegistry effectiveBlackout = takeoverBlackoutRegistry != null
                     ? takeoverBlackoutRegistry
                     : new TakeoverBlackoutRegistry(effectiveClock, effectiveBus);

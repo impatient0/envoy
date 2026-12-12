@@ -12,6 +12,7 @@ import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.EscalationRequest;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
+import com.impatient0.envoy.webhook.HermesWebhookEvent;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
@@ -115,7 +116,7 @@ public class InboundMediaPipeline {
                 }
                 if (!canPromptSoftStall) {
                     String canonicalReason = mapBenignReason(msg.mediaType(), eval.reason());
-                    EscalationRequest.MediaThumbnail thumbnail =
+                    HermesWebhookEvent.MediaThumbnail thumbnail =
                             eval.route() == MediaRoute.ESCALATION_THUMBNAIL
                                     ? fetchThumbnailSafely(input.dialogMcpUrl(), input.dialogMcpToken(), msg.msgId())
                                     : null;
@@ -145,7 +146,7 @@ public class InboundMediaPipeline {
                 case DECLINE_NATURALLY -> mediaGateNotices.add(formatDeclineNotice(msg, eval.reason()));
                 case ESCALATE -> {
                     String canonicalReason = mapBenignReason(msg.mediaType(), eval.reason());
-                    EscalationRequest.MediaThumbnail thumbnail =
+                    HermesWebhookEvent.MediaThumbnail thumbnail =
                             eval.route() == MediaRoute.ESCALATION_THUMBNAIL
                                     ? fetchThumbnailSafely(input.dialogMcpUrl(), input.dialogMcpToken(), msg.msgId())
                                     : null;
@@ -483,7 +484,7 @@ public class InboundMediaPipeline {
             String reasonSlug = ("video".equalsIgnoreCase(msg.mediaType()) || "video_note".equalsIgnoreCase(msg.mediaType()))
                     ? "large_video"
                     : "oversized_media";
-            EscalationRequest.MediaThumbnail thumb =
+            HermesWebhookEvent.MediaThumbnail thumb =
                     fetchThumbnailSafely(input.dialogMcpUrl(), input.dialogMcpToken(), msg.msgId());
             if (!canPromptSoftStall) {
                 return new PreLlmEscalation(reasonSlug, "Downloaded media exceeded byte cap", thumb);
@@ -495,7 +496,7 @@ public class InboundMediaPipeline {
         return null;
     }
 
-    private EscalationRequest.MediaThumbnail fetchThumbnailSafely(
+    private HermesWebhookEvent.MediaThumbnail fetchThumbnailSafely(
             String dialogMcpUrl, String dialogMcpToken, long msgId) throws InterruptedException {
         if (mediaClient == null) {
             return null;
@@ -507,7 +508,7 @@ public class InboundMediaPipeline {
                 return null;
             }
             String mime = thumb.mimeType().startsWith("image/") ? thumb.mimeType() : "image/jpeg";
-            return new EscalationRequest.MediaThumbnail(
+            return new HermesWebhookEvent.MediaThumbnail(
                     mime, Base64.getEncoder().encodeToString(thumb.bytes()));
         } catch (RuntimeException ex) {
             log.debug("Thumbnail prefetch unavailable for msg_id={}: {}", msgId, ex.getMessage());
@@ -744,12 +745,12 @@ public class InboundMediaPipeline {
     public record PreLlmEscalation(
             String reason,
             String summary,
-            EscalationRequest.MediaThumbnail thumbnail) {}
+            HermesWebhookEvent.MediaThumbnail thumbnail) {}
 
     public record PendingSoftStallEscalation(
             String reason,
             String summary,
-            EscalationRequest.MediaThumbnail thumbnail) {}
+            HermesWebhookEvent.MediaThumbnail thumbnail) {}
 
     public record TurnMediaPlan(
             PreLlmEscalation preLlmSilentEscalation,

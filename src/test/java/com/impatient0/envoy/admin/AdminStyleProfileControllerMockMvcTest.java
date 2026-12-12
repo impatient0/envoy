@@ -37,6 +37,7 @@ import com.impatient0.envoy.runner.StyleProfileCuratorService.ExcerptSelection;
 import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.state.ChatStyleProfile;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettings;
@@ -402,7 +403,7 @@ class AdminStyleProfileControllerMockMvcTest {
         when(pragmaticsService.triggerManualRefresh(eq(101L), any()))
                 .thenReturn(CompletableFuture.completedFuture(
                         new PragmaticsCurationResult(101L, CurationOutcome.READY, true, 1, null)));
-        ChatPragmaticsProfile refreshingRow = new ChatPragmaticsProfile(
+        ChatPragmaticsProfile refreshingRow = StateWebhookFixtures.chatPragmaticsProfile(
                 101L,
                 readyRow.stickersJson(),
                 readyRow.emojisJson(),
@@ -481,7 +482,7 @@ class AdminStyleProfileControllerMockMvcTest {
         List<CuratedStickerEntry> toggledStickers = List.of(
                 stickers.get(0).withDisabled(true),
                 stickers.get(1));
-        ChatPragmaticsProfile toggledRow = new ChatPragmaticsProfile(
+        ChatPragmaticsProfile toggledRow = StateWebhookFixtures.chatPragmaticsProfile(
                 101L,
                 JSON_MAPPER.writeValueAsString(toggledStickers),
                 readyRow.emojisJson(),

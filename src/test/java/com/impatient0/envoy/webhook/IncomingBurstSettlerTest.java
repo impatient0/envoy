@@ -4,13 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
+import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
-import com.impatient0.envoy.policy.PolicyMode;
-import com.impatient0.envoy.policy.PolicyResolver;
-import com.impatient0.envoy.state.ChatSettings;
-import com.impatient0.envoy.state.ChatSettingsRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
-import java.lang.reflect.Proxy;
+import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
+import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -20,27 +19,33 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import org.flywaydb.core.Flyway;
+import org.jdbi.v3.core.Jdbi;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.json.JsonMapper;
 
 class IncomingBurstSettlerTest {
 
     private static final Instant T0 = Instant.parse("2026-12-01T12:00:00Z");
 
+    @TempDir
+    Path tempDir;
+
     @Test
     void settlesSinglePeerMessageWithinConfiguredBaseWindowAndPreservesFields() {
         MutableClock clock = new MutableClock(T0);
         FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
         RecordingDispatcher dispatcher = new RecordingDispatcher();
-        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+        WebhookProperties.BurstSettleConfig cfg = StateWebhookFixtures.burstSettleConfig(
                 Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(4), Duration.ofSeconds(20));
 
-        try (IncomingBurstSettler settler = new IncomingBurstSettler(
-                dispatcher, () -> cfg, clock, () -> 0.5, scheduler)) {
+        try (IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                        dispatcher, () -> cfg, clock)
+                .randomDouble(() -> 0.5)
+                .settleScheduler(scheduler)
+                .build()) {
             AbortedDraftSummary draft = new AbortedDraftSummary(
                     "job-1", "aborted_new_message", List.of("a"), List.of("b"));
             PeerMessageWebhookPayload msg = peerMessage(
@@ -73,11 +78,14 @@ class IncomingBurstSettlerTest {
         MutableClock clock = new MutableClock(T0);
         FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
         RecordingDispatcher dispatcher = new RecordingDispatcher();
-        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+        WebhookProperties.BurstSettleConfig cfg = StateWebhookFixtures.burstSettleConfig(
                 Duration.ofSeconds(3), Duration.ofSeconds(3), Duration.ofSeconds(4), Duration.ofSeconds(5));
 
-        try (IncomingBurstSettler settler = new IncomingBurstSettler(
-                dispatcher, () -> cfg, clock, () -> 0.0, scheduler)) {
+        try (IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                        dispatcher, () -> cfg, clock)
+                .randomDouble(() -> 0.0)
+                .settleScheduler(scheduler)
+                .build()) {
             AbortedDraftSummary draft = new AbortedDraftSummary(
                     "job-2", "aborted_new_message", List.of("yo"), List.of("wait"));
             settler.submitPeerMessage(peerMessage(
@@ -112,11 +120,14 @@ class IncomingBurstSettlerTest {
         MutableClock clock = new MutableClock(T0);
         FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
         RecordingDispatcher dispatcher = new RecordingDispatcher();
-        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+        WebhookProperties.BurstSettleConfig cfg = StateWebhookFixtures.burstSettleConfig(
                 Duration.ofSeconds(2), Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(20));
 
-        try (IncomingBurstSettler settler = new IncomingBurstSettler(
-                dispatcher, () -> cfg, clock, () -> 0.0, scheduler)) {
+        try (IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                        dispatcher, () -> cfg, clock)
+                .randomDouble(() -> 0.0)
+                .settleScheduler(scheduler)
+                .build()) {
             // Older message arriving first as an edit, edited twice before settle.
             settler.submitPeerMessage(peerMessage(
                     303L, 5L, "old v2", true, "old v1", null, false, null, "tok-1"));
@@ -158,11 +169,14 @@ class IncomingBurstSettlerTest {
         MutableClock clock = new MutableClock(T0);
         FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
         RecordingDispatcher dispatcher = new RecordingDispatcher();
-        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+        WebhookProperties.BurstSettleConfig cfg = StateWebhookFixtures.burstSettleConfig(
                 Duration.ofSeconds(2), Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(7));
 
-        try (IncomingBurstSettler settler = new IncomingBurstSettler(
-                dispatcher, () -> cfg, clock, () -> 0.0, scheduler)) {
+        try (IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                        dispatcher, () -> cfg, clock)
+                .randomDouble(() -> 0.0)
+                .settleScheduler(scheduler)
+                .build()) {
             // Peer typing with no active buffer records expiry without creating or dispatching a burst.
             assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 404L, true, 6.0)))
                     .isTrue();
@@ -204,11 +218,14 @@ class IncomingBurstSettlerTest {
         MutableClock clock = new MutableClock(T0);
         FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
         RecordingDispatcher dispatcher = new RecordingDispatcher();
-        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+        WebhookProperties.BurstSettleConfig cfg = StateWebhookFixtures.burstSettleConfig(
                 Duration.ofSeconds(2), Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(6));
 
-        try (IncomingBurstSettler settler = new IncomingBurstSettler(
-                dispatcher, () -> cfg, clock, () -> 0.0, scheduler)) {
+        try (IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                        dispatcher, () -> cfg, clock)
+                .randomDouble(() -> 0.0)
+                .settleScheduler(scheduler)
+                .build()) {
             settler.submitPeerMessage(peerMessage(
                     505L, 1L, "hello", false, null, null, false, null, "tok-1"));
             clock.advance(Duration.ofSeconds(1));
@@ -233,15 +250,18 @@ class IncomingBurstSettlerTest {
         RecordingDispatcher dispatcher = new RecordingDispatcher();
         WebhookProperties.BurstSettleConfig cfg = WebhookProperties.BurstSettleConfig.defaults();
 
-        try (IncomingBurstSettler settler = new IncomingBurstSettler(
-                dispatcher, () -> cfg, clock, () -> 0.0, scheduler)) {
+        try (IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                        dispatcher, () -> cfg, clock)
+                .randomDouble(() -> 0.0)
+                .settleScheduler(scheduler)
+                .build()) {
             settler.submitPeerMessage(peerMessage(
                     606L, 1L, "cancelled msg", false, null, null, false, null, "tok-606"));
             settler.submitPeerMessage(peerMessage(
                     707L, 1L, "other chat", false, null, null, false, null, "tok-707"));
             settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 606L, true, 6.0));
 
-            HumanTakeoverWebhookPayload takeover = new HumanTakeoverWebhookPayload(
+            HumanTakeoverWebhookPayload takeover = StateWebhookFixtures.humanTakeover(
                     "human_takeover", 606L, "outgoing_message", T0.getEpochSecond());
             assertThat(settler.submitHumanTakeover(takeover)).isTrue();
             assertThat(settler.typingExpiresAt(606L)).isNull();
@@ -262,8 +282,11 @@ class IncomingBurstSettlerTest {
         AtomicReference<WebhookProperties.BurstSettleConfig> cfgRef =
                 new AtomicReference<>(WebhookProperties.BurstSettleConfig.defaults());
 
-        IncomingBurstSettler settler = new IncomingBurstSettler(
-                dispatcher, cfgRef::get, clock, () -> 0.0, scheduler);
+        IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                        dispatcher, cfgRef::get, clock)
+                .randomDouble(() -> 0.0)
+                .settleScheduler(scheduler)
+                .build();
         assertThat(settler.submitPeerMessage(peerMessage(
                 808L, 1L, "before close", false, null, null, false, null, "tok-808"))).isTrue();
         settler.close();
@@ -272,20 +295,20 @@ class IncomingBurstSettlerTest {
                 808L, 2L, "after close", false, null, null, false, null, "tok-808"))).isFalse();
         assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 808L, true, 6.0)))
                 .isFalse();
-        assertThat(settler.submitHumanTakeover(new HumanTakeoverWebhookPayload(
+        assertThat(settler.submitHumanTakeover(StateWebhookFixtures.humanTakeover(
                 "human_takeover", 808L, "outgoing_message", T0.getEpochSecond()))).isFalse();
 
         clock.advance(Duration.ofSeconds(30));
         scheduler.runDue();
         assertThat(dispatcher.bursts).isEmpty();
 
-        assertThatThrownBy(() -> new WebhookProperties.BurstSettleConfig(
+        assertThatThrownBy(() -> StateWebhookFixtures.burstSettleConfig(
                 Duration.ofSeconds(-1), Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(20)))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new WebhookProperties.BurstSettleConfig(
+        assertThatThrownBy(() -> StateWebhookFixtures.burstSettleConfig(
                 Duration.ofSeconds(5), Duration.ofSeconds(4), Duration.ofSeconds(4), Duration.ofSeconds(20)))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new WebhookProperties.BurstSettleConfig(
+        assertThatThrownBy(() -> StateWebhookFixtures.burstSettleConfig(
                 Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(4), Duration.ofSeconds(3)))
                 .isInstanceOf(IllegalArgumentException.class);
     }
@@ -297,111 +320,77 @@ class IncomingBurstSettlerTest {
         RecordingDispatcher dispatcher = new RecordingDispatcher();
         WebhookProperties.BurstSettleConfig cfg = WebhookProperties.BurstSettleConfig.defaults();
 
-        ContactSettingsService settingsService = inMemoryContactSettings(clock);
-        settingsService.updateSettings(1001L, List.of("friend"), null, true, null, true);
-        settingsService.pauseChat(1001L, "manual_pause");
-        settingsService.updateSettings(1002L, List.of(), null, true, null, true); // IGNORE
-        settingsService.updateSettings(1003L, List.of("observe"), null, true, null, true); // OBSERVE_ONLY
-        settingsService.updateSettings(1004L, List.of("friend"), null, true, null, true); // active
+        try (SqliteTestContactSettings sqlite = openSqliteContactSettings(tempDir.resolve("drop-ingress.db"), clock)) {
+            ContactSettingsService settingsService = sqlite.service();
+            settingsService.updateSettings(1001L, List.of("friend"), null, true, null, true);
+            settingsService.pauseChat(1001L, "manual_pause");
+            settingsService.updateSettings(1002L, List.of(), null, true, null, true); // IGNORE
+            settingsService.updateSettings(1003L, List.of("observe"), null, true, null, true); // OBSERVE_ONLY
+            settingsService.updateSettings(1004L, List.of("friend"), null, true, null, true); // active
 
-        try (IncomingBurstSettler settler = new IncomingBurstSettler(
-                dispatcher, () -> cfg, clock, () -> 0.0, scheduler, settingsService)) {
-            // ADR 0010 §3: Pre-ingress peer_typing is recorded before shouldDropIngress short-circuits
-            // paused/observe_only/ignore chats, and cleared when peer_message arrives, without buffering bursts.
-            assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 1001L, true, 6.0)))
-                    .isTrue();
-            assertThat(settler.activePeerTypingExpiresAt(1001L)).isEqualTo(T0.plusSeconds(6));
-            assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 1003L, true, 6.0)))
-                    .isTrue();
-            assertThat(settler.activePeerTypingExpiresAt(1003L)).isEqualTo(T0.plusSeconds(6));
+            try (IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                            dispatcher, () -> cfg, clock)
+                    .randomDouble(() -> 0.0)
+                    .settleScheduler(scheduler)
+                    .contactSettingsService(settingsService)
+                    .build()) {
+                // ADR 0010 §3: Pre-ingress peer_typing is recorded before shouldDropIngress short-circuits
+                // paused/observe_only/ignore chats, and cleared when peer_message arrives, without buffering bursts.
+                assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 1001L, true, 6.0)))
+                        .isTrue();
+                assertThat(settler.activePeerTypingExpiresAt(1001L)).isEqualTo(T0.plusSeconds(6));
+                assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 1003L, true, 6.0)))
+                        .isTrue();
+                assertThat(settler.activePeerTypingExpiresAt(1003L)).isEqualTo(T0.plusSeconds(6));
 
-            assertThat(settler.submitPeerMessage(peerMessage(
-                    1001L, 1L, "paused", false, null, null, false, null, null))).isTrue();
-            assertThat(settler.activePeerTypingExpiresAt(1001L)).isNull();
-            assertThat(settler.hasPendingBurst(1001L)).isFalse();
+                assertThat(settler.submitPeerMessage(peerMessage(
+                        1001L, 1L, "paused", false, null, null, false, null, null))).isTrue();
+                assertThat(settler.activePeerTypingExpiresAt(1001L)).isNull();
+                assertThat(settler.hasPendingBurst(1001L)).isFalse();
 
-            assertThat(settler.submitPeerMessage(peerMessage(
-                    1002L, 1L, "ignored", false, null, null, false, null, null))).isTrue();
-            assertThat(settler.submitPeerMessage(peerMessage(
-                    1003L, 1L, "observe", false, null, null, false, null, null))).isTrue();
-            assertThat(settler.activePeerTypingExpiresAt(1003L)).isNull();
-            assertThat(settler.hasPendingBurst(1003L)).isFalse();
+                assertThat(settler.submitPeerMessage(peerMessage(
+                        1002L, 1L, "ignored", false, null, null, false, null, null))).isTrue();
+                assertThat(settler.submitPeerMessage(peerMessage(
+                        1003L, 1L, "observe", false, null, null, false, null, null))).isTrue();
+                assertThat(settler.activePeerTypingExpiresAt(1003L)).isNull();
+                assertThat(settler.hasPendingBurst(1003L)).isFalse();
 
-            // human_takeover MUST still forward even when chat is paused so ScheduledWakeService can reconcile unpause.
-            HumanTakeoverWebhookPayload takeover = new HumanTakeoverWebhookPayload(
-                    "human_takeover", 1001L, "outgoing_message", T0.getEpochSecond());
-            assertThat(settler.submitHumanTakeover(takeover)).isTrue();
-            assertThat(dispatcher.takeovers).containsExactly(takeover);
+                // human_takeover MUST still forward even when chat is paused so ScheduledWakeService can reconcile unpause.
+                HumanTakeoverWebhookPayload takeover = StateWebhookFixtures.humanTakeover(
+                        "human_takeover", 1001L, "outgoing_message", T0.getEpochSecond());
+                assertThat(settler.submitHumanTakeover(takeover)).isTrue();
+                assertThat(dispatcher.takeovers).containsExactly(takeover);
 
-            // Active chat buffers and supports explicit cancelPendingBurst (used on stealth escalation).
-            assertThat(settler.submitPeerMessage(peerMessage(
-                    1004L, 1L, "will cancel", false, null, null, false, null, null))).isTrue();
-            settler.cancelPendingBurst(1004L);
+                // Active chat buffers and supports explicit cancelPendingBurst (used on stealth escalation).
+                assertThat(settler.submitPeerMessage(peerMessage(
+                        1004L, 1L, "will cancel", false, null, null, false, null, null))).isTrue();
+                settler.cancelPendingBurst(1004L);
 
-            clock.advance(Duration.ofSeconds(30));
-            scheduler.runDue();
-            assertThat(dispatcher.bursts).isEmpty();
+                clock.advance(Duration.ofSeconds(30));
+                scheduler.runDue();
+                assertThat(dispatcher.bursts).isEmpty();
+            }
         }
     }
 
-    private static ContactSettingsService inMemoryContactSettings(Clock clock) {
-        Map<Long, ChatSettings> store = new ConcurrentHashMap<>();
-        ChatSettingsRepository repo = (ChatSettingsRepository) Proxy.newProxyInstance(
-                ChatSettingsRepository.class.getClassLoader(),
-                new Class<?>[] {ChatSettingsRepository.class},
-                (proxy, method, args) -> switch (method.getName()) {
-                    case "findByChatId" -> Optional.ofNullable(store.get((Long) args[0]));
-                    case "findAll" -> List.copyOf(store.values());
-                    case "upsert" -> {
-                        ChatSettings s = (ChatSettings) args[0];
-                        store.put(s.chatId(), s);
-                        yield null;
-                    }
-                    case "upsertConfiguration" -> {
-                        long cid = (Long) args[0];
-                        Instant now = (Instant) args[3];
-                        store.compute(cid, (k, cur) -> new ChatSettings(
-                                cid,
-                                (String) args[1],
-                                (String) args[2],
-                                cur != null && cur.autonomyPaused(),
-                                cur == null ? null : cur.autonomyPausedReason(),
-                                cur == null ? null : cur.pausedAt(),
-                                cur == null ? now : cur.createdAt(),
-                                now));
-                        yield null;
-                    }
-                    case "pauseChat" -> {
-                        long cid = (Long) args[0];
-                        Instant pausedAt = (Instant) args[2];
-                        Instant now = (Instant) args[3];
-                        store.compute(cid, (k, cur) -> new ChatSettings(
-                                cid,
-                                cur == null ? "[]" : cur.tagsJson(),
-                                cur == null ? null : cur.externalPeerId(),
-                                true,
-                                (String) args[1],
-                                pausedAt,
-                                cur == null ? now : cur.createdAt(),
-                                now));
-                        yield null;
-                    }
-                    case "clearPauseLatch" -> {
-                        long cid = (Long) args[0];
-                        Instant now = (Instant) args[1];
-                        ChatSettings cur = store.get(cid);
-                        if (cur != null && cur.autonomyPaused()) {
-                            store.put(cid, new ChatSettings(
-                                    cid, cur.tagsJson(), cur.externalPeerId(),
-                                    false, null, null, cur.createdAt(), now));
-                            yield 1;
-                        }
-                        yield 0;
-                    }
-                    default -> throw new UnsupportedOperationException(method.getName());
-                });
-        PolicyResolver resolver = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")));
-        return new ContactSettingsService(repo, resolver, JsonMapper.builder().build(), clock);
+    private record SqliteTestContactSettings(HikariDataSource dataSource, ContactSettingsService service)
+            implements AutoCloseable {
+        @Override
+        public void close() {
+            dataSource.close();
+        }
+    }
+
+    private static SqliteTestContactSettings openSqliteContactSettings(Path dbPath, Clock clock) {
+        StateConfiguration stateConfig = new StateConfiguration();
+        HikariDataSource dataSource = (HikariDataSource) stateConfig.dataSource(
+                "jdbc:sqlite:" + dbPath, 2, "burst-settler-test");
+        Flyway.configure().dataSource(dataSource).locations("classpath:db/migration").load().migrate();
+        Jdbi jdbi = stateConfig.jdbi(dataSource);
+        PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
+        ContactSettingsService service = StateWebhookFixtures.contactSettingsService(
+                jdbi, catalog, JsonMapper.builder().build(), clock);
+        return new SqliteTestContactSettings(dataSource, service);
     }
 
     @Test
@@ -409,11 +398,14 @@ class IncomingBurstSettlerTest {
         MutableClock clock = new MutableClock(T0);
         FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
         RecordingDispatcher dispatcher = new RecordingDispatcher();
-        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+        WebhookProperties.BurstSettleConfig cfg = StateWebhookFixtures.burstSettleConfig(
                 Duration.ofSeconds(5), Duration.ofSeconds(5), Duration.ofSeconds(4), Duration.ofSeconds(20));
 
-        try (IncomingBurstSettler settler = new IncomingBurstSettler(
-                dispatcher, () -> cfg, clock, () -> 0.5, scheduler)) {
+        try (IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                        dispatcher, () -> cfg, clock)
+                .randomDouble(() -> 0.5)
+                .settleScheduler(scheduler)
+                .build()) {
             assertThat(settler.peekPendingBurst(301L)).isEmpty();
             assertThat(settler.pendingChatIds()).isEmpty();
             assertThat(settler.flushNow(301L)).isFalse();
@@ -462,82 +454,65 @@ class IncomingBurstSettlerTest {
         MutableClock clock = new MutableClock(T0);
         FakeSettleScheduler scheduler = new FakeSettleScheduler(clock);
         RecordingDispatcher dispatcher = new RecordingDispatcher();
-        WebhookProperties.BurstSettleConfig cfg = new WebhookProperties.BurstSettleConfig(
+        WebhookProperties.BurstSettleConfig cfg = StateWebhookFixtures.burstSettleConfig(
                 Duration.ofSeconds(2), Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(20));
-
-        ChatSettingsRepository settingsRepo = (ChatSettingsRepository) Proxy.newProxyInstance(
-                ChatSettingsRepository.class.getClassLoader(),
-                new Class<?>[] {ChatSettingsRepository.class},
-                (proxy, method, args) -> {
-                    if ("findByChatId".equals(method.getName())) {
-                        long chatId = (long) args[0];
-                        if (chatId == 501L) {
-                            return Optional.of(new ChatSettings(
-                                    chatId, "[\"friend\"]", null, true, "manual", T0, T0, T0));
-                        }
-                        if (chatId == 502L) {
-                            return Optional.of(new ChatSettings(
-                                    chatId, "[\"ignore\"]", null, false, null, null, T0, T0));
-                        }
-                        return Optional.of(new ChatSettings(
-                                chatId, "[\"friend\"]", null, false, null, null, T0, T0));
-                    }
-                    throw new UnsupportedOperationException(method.getName());
-                });
-        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(
-                new PolicyLoader().load(Path.of("config/policies.yaml")));
-        ContactSettingsService contactSettingsService = new ContactSettingsService(
-                settingsRepo, policyResolver, JsonMapper.builder().build(), clock);
 
         List<Long> preemptedChats = new ArrayList<>();
         AtomicReference<IncomingBurstSettler> settlerRef = new AtomicReference<>();
         List<Boolean> pendingVisibleDuringPreempt = new ArrayList<>();
-        try (IncomingBurstSettler settler = new IncomingBurstSettler(
-                dispatcher,
-                () -> cfg,
-                clock,
-                () -> 0.0,
-                scheduler,
-                contactSettingsService,
-                chatId -> {
-                    pendingVisibleDuringPreempt.add(settlerRef.get().hasPendingBurst(chatId));
-                    preemptedChats.add(chatId);
-                })) {
-            settlerRef.set(settler);
+        try (SqliteTestContactSettings sqlite = openSqliteContactSettings(tempDir.resolve("preempt.db"), clock)) {
+            ContactSettingsService contactSettingsService = sqlite.service();
+            contactSettingsService.updateSettings(501L, List.of("friend"), null, true, null, true);
+            contactSettingsService.pauseChat(501L, "manual");
+            contactSettingsService.updateSettings(502L, List.of("ignore"), null, true, null, true);
+            contactSettingsService.updateSettings(503L, List.of("friend"), null, true, null, true);
 
-            assertThat(settler.hasPendingBurst(503L)).isFalse();
-            // Paused (501) and ignore (502) chats are dropped without buffering or preempting.
-            assertThat(settler.submitPeerMessage(peerMessage(
-                    501L, 1L, "paused", false, null, null, false, null, "tok"))).isTrue();
-            assertThat(settler.submitPeerMessage(peerMessage(
-                    502L, 2L, "ignored", false, null, null, false, null, "tok"))).isTrue();
-            assertThat(preemptedChats).isEmpty();
-            assertThat(settler.hasPendingBurst(501L)).isFalse();
-            assertThat(settler.hasPendingBurst(502L)).isFalse();
+            try (IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                            dispatcher, () -> cfg, clock)
+                    .randomDouble(() -> 0.0)
+                    .settleScheduler(scheduler)
+                    .contactSettingsService(contactSettingsService)
+                    .peerMessagePreemptor(chatId -> {
+                        pendingVisibleDuringPreempt.add(settlerRef.get().hasPendingBurst(chatId));
+                        preemptedChats.add(chatId);
+                    })
+                    .build()) {
+                settlerRef.set(settler);
 
-            // peer_typing on active chat (503) must never preempt.
-            assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload(
-                    "peer_typing", 503L, true, 6.0))).isTrue();
-            assertThat(preemptedChats).isEmpty();
-            assertThat(settler.hasPendingBurst(503L)).isFalse();
+                assertThat(settler.hasPendingBurst(503L)).isFalse();
+                // Paused (501) and ignore (502) chats are dropped without buffering or preempting.
+                assertThat(settler.submitPeerMessage(peerMessage(
+                        501L, 1L, "paused", false, null, null, false, null, "tok"))).isTrue();
+                assertThat(settler.submitPeerMessage(peerMessage(
+                        502L, 2L, "ignored", false, null, null, false, null, "tok"))).isTrue();
+                assertThat(preemptedChats).isEmpty();
+                assertThat(settler.hasPendingBurst(501L)).isFalse();
+                assertThat(settler.hasPendingBurst(502L)).isFalse();
 
-            // Non-dropped peer_message buffers burst, exposes hasPendingBurst=true, and fires preemptor.
-            assertThat(settler.submitPeerMessage(peerMessage(
-                    503L, 3L, "hi", false, null, null, false, null, "tok"))).isTrue();
-            assertThat(preemptedChats).containsExactly(503L);
-            assertThat(pendingVisibleDuringPreempt).containsExactly(true);
-            assertThat(settler.hasPendingBurst(503L)).isTrue();
+                // peer_typing on active chat (503) must never preempt.
+                assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload(
+                        "peer_typing", 503L, true, 6.0))).isTrue();
+                assertThat(preemptedChats).isEmpty();
+                assertThat(settler.hasPendingBurst(503L)).isFalse();
 
-            // Follow-up peer_typing extends settle window without firing preemptor again.
-            assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload(
-                    "peer_typing", 503L, true, 6.0))).isTrue();
-            assertThat(preemptedChats).containsExactly(503L);
+                // Non-dropped peer_message buffers burst, exposes hasPendingBurst=true, and fires preemptor.
+                assertThat(settler.submitPeerMessage(peerMessage(
+                        503L, 3L, "hi", false, null, null, false, null, "tok"))).isTrue();
+                assertThat(preemptedChats).containsExactly(503L);
+                assertThat(pendingVisibleDuringPreempt).containsExactly(true);
+                assertThat(settler.hasPendingBurst(503L)).isTrue();
 
-            // After settling, hasPendingBurst returns false.
-            clock.advance(Duration.ofSeconds(4));
-            scheduler.runDue();
-            assertThat(settler.hasPendingBurst(503L)).isFalse();
-            assertThat(dispatcher.bursts).hasSize(1);
+                // Follow-up peer_typing extends settle window without firing preemptor again.
+                assertThat(settler.submitPeerTyping(new PeerTypingWebhookPayload(
+                        "peer_typing", 503L, true, 6.0))).isTrue();
+                assertThat(preemptedChats).containsExactly(503L);
+
+                // After settling, hasPendingBurst returns false.
+                clock.advance(Duration.ofSeconds(4));
+                scheduler.runDue();
+                assertThat(settler.hasPendingBurst(503L)).isFalse();
+                assertThat(dispatcher.bursts).hasSize(1);
+            }
         }
     }
 
@@ -553,17 +528,20 @@ class IncomingBurstSettlerTest {
                 Duration.ofSeconds(6),
                 Duration.ofMillis(2500));
 
-        // 4-arg constructor preserves default 2500ms mediaGrace; negative mediaGrace is rejected.
+        // Null mediaGrace preserves default 2500ms mediaGrace; negative mediaGrace is rejected.
         assertThat(new WebhookProperties.BurstSettleConfig(
-                Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(20))
+                Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(4), Duration.ofSeconds(20), null)
                 .mediaGrace()).isEqualTo(Duration.ofMillis(2500));
         assertThatThrownBy(() -> new WebhookProperties.BurstSettleConfig(
                 Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(4),
                 Duration.ofSeconds(20), Duration.ofMillis(-1)))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        try (IncomingBurstSettler settler = new IncomingBurstSettler(
-                dispatcher, () -> cfg, clock, () -> 0.0, scheduler)) {
+        try (IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                        dispatcher, () -> cfg, clock)
+                .randomDouble(() -> 0.0)
+                .settleScheduler(scheduler)
+                .build()) {
             // 1. Caption media ("photo", "VIDEO", "document") adds 2500ms -> 4500ms total wait.
             settler.submitPeerMessage(peerMediaMessage(801L, 1L, "photo"));
             settler.submitPeerMessage(peerMediaMessage(802L, 1L, "VIDEO"));

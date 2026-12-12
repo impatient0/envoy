@@ -9,6 +9,7 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -152,7 +153,7 @@ class V6MigrationIntegrationTest {
             PolicyResolver resolver = new PolicyResolver(provider);
             PolicyOverrideService overrideService = new PolicyOverrideService(
                     provider, overrideRepo, loader, jdbi, jsonMapper, clock);
-            ContactSettingsService settingsService = new ContactSettingsService(
+            ContactSettingsService settingsService = StateWebhookFixtures.contactSettingsService(
                     chatRepo, resolver, overrideService, jdbi, jsonMapper, clock);
 
             assertThat(settingsService.resolvePolicy(101L).mode()).isEqualTo(PolicyMode.AUTONOMOUS);

@@ -2,6 +2,7 @@ package com.impatient0.envoy.webhook;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.WebhookSignatureVerifier.VerificationResult;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -20,7 +21,7 @@ class WebhookSignatureVerifierTest {
     @Test
     void acceptsValidV2SignatureWithinReplayWindow() {
         WebhookSignatureVerifier verifier = new WebhookSignatureVerifier(
-                new WebhookProperties(SECRET, Duration.ofSeconds(300)), FIXED_CLOCK);
+                StateWebhookFixtures.webhookProperties(SECRET, Duration.ofSeconds(300)), FIXED_CLOCK);
         byte[] body = "{\"event\":\"incoming_burst\",\"chat_id\":42}".getBytes(StandardCharsets.UTF_8);
         String ts = String.valueOf(FIXED_NOW.getEpochSecond() - 300);
         String sig = WebhookSignatureVerifier.computeV2SignatureHex(SECRET, ts, body);
@@ -38,10 +39,12 @@ class WebhookSignatureVerifierTest {
         String ts = String.valueOf(FIXED_NOW.getEpochSecond());
         String sig = WebhookSignatureVerifier.computeV2SignatureHex("any", ts, body);
 
-        assertThat(new WebhookSignatureVerifier(new WebhookProperties(null, Duration.ofSeconds(300)), FIXED_CLOCK)
+        assertThat(new WebhookSignatureVerifier(
+                        StateWebhookFixtures.webhookProperties(null, Duration.ofSeconds(300)), FIXED_CLOCK)
                         .verify(ts, sig, body))
                 .isEqualTo(VerificationResult.UNCONFIGURED);
-        assertThat(new WebhookSignatureVerifier(new WebhookProperties("   ", Duration.ofSeconds(300)), FIXED_CLOCK)
+        assertThat(new WebhookSignatureVerifier(
+                        StateWebhookFixtures.webhookProperties("   ", Duration.ofSeconds(300)), FIXED_CLOCK)
                         .verify(ts, sig, body))
                 .isEqualTo(VerificationResult.UNCONFIGURED);
     }
@@ -49,7 +52,7 @@ class WebhookSignatureVerifierTest {
     @Test
     void rejectsMissingMalformedOrExpiredTimestamp() {
         WebhookSignatureVerifier verifier = new WebhookSignatureVerifier(
-                new WebhookProperties(SECRET, Duration.ofSeconds(300)), FIXED_CLOCK);
+                StateWebhookFixtures.webhookProperties(SECRET, Duration.ofSeconds(300)), FIXED_CLOCK);
         byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
 
         assertThat(verifier.verify(null, "a".repeat(64), body)).isEqualTo(VerificationResult.INVALID_TIMESTAMP);
@@ -72,7 +75,7 @@ class WebhookSignatureVerifierTest {
     @Test
     void rejectsTamperedBodyOrWrongSignatureFormat() {
         WebhookSignatureVerifier verifier = new WebhookSignatureVerifier(
-                new WebhookProperties(SECRET, Duration.ofSeconds(300)), FIXED_CLOCK);
+                StateWebhookFixtures.webhookProperties(SECRET, Duration.ofSeconds(300)), FIXED_CLOCK);
         byte[] body = "{\"event\":\"incoming_burst\"}".getBytes(StandardCharsets.UTF_8);
         String ts = String.valueOf(FIXED_NOW.getEpochSecond());
         String sig = WebhookSignatureVerifier.computeV2SignatureHex(SECRET, ts, body);
@@ -90,7 +93,7 @@ class WebhookSignatureVerifierTest {
 
     @Test
     void redactsSecretInPropertiesToString() {
-        WebhookProperties props = new WebhookProperties("super-secret-hmac", Duration.ofSeconds(120));
+        WebhookProperties props = StateWebhookFixtures.webhookProperties("super-secret-hmac", Duration.ofSeconds(120));
         assertThat(props.toString()).doesNotContain("super-secret-hmac").contains("[REDACTED]");
     }
 }

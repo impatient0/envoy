@@ -41,6 +41,7 @@ import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
@@ -128,8 +129,7 @@ class DialogTurnWakeIntegrationTest {
 
         PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         Clock fixedClock = Clock.fixed(NOW, ZoneOffset.UTC);
-        contactSettingsService = new ContactSettingsService(
-                stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, fixedClock);
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, fixedClock);
         contactSettingsService.updateSettings(4101L, List.of("friend"), null, true, "alice_ext", false);
         contactSettingsService.updateSettings(4102L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(4201L, List.of("friend"), null, true, null, true);
@@ -328,7 +328,7 @@ class DialogTurnWakeIntegrationTest {
     @Test
     void proactiveWakeProceedsWithZeroUnreadIncludesWakeReasonInBlock4AndCancelsWhenAutonomyPaused() throws Exception {
         long chatId = 4201L;
-        directiveRepo.insert(new Directive(
+        directiveRepo.insert(StateWebhookFixtures.directive(
                 "dir-outreach-1", null, chatId, "Ask Alice if she can join Saturday dinner.",
                 "active", null, null, NOW, NOW, null));
 

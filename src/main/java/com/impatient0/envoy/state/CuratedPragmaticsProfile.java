@@ -22,10 +22,4 @@ public record CuratedPragmaticsProfile(
         emojis = emojis == null ? List.of() : List.copyOf(emojis);
         reactions = reactions == null ? List.of() : List.copyOf(reactions);
     }
-
-    public CuratedPragmaticsProfile(
-            List<CuratedStickerEntry> stickers,
-            List<CuratedEmojiEntry> emojis) {
-        this(stickers, emojis, List.of());
-    }
 }

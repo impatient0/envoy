@@ -17,14 +17,17 @@ class ComposingHoldRegistryTest {
     @Test
     void validatesTtlBounds() {
         Clock clock = Clock.fixed(Instant.parse("2026-12-07T12:00:00Z"), ZoneOffset.UTC);
-        assertThatThrownBy(() -> new ComposingHoldRegistry(Duration.ZERO, clock, null))
+        LiveMonitorEventBus bus = new LiveMonitorEventBus();
+        ComposingHoldRegistry.ExpiryScheduler scheduler = ComposingHoldRegistry.defaultExpiryScheduler();
+        assertThatThrownBy(() -> new ComposingHoldRegistry(Duration.ZERO, clock, bus, scheduler))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new ComposingHoldRegistry(Duration.ofSeconds(-5), clock, null))
+        assertThatThrownBy(() -> new ComposingHoldRegistry(Duration.ofSeconds(-5), clock, bus, scheduler))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new ComposingHoldRegistry(Duration.ofSeconds(61), clock, null))
+        assertThatThrownBy(() -> new ComposingHoldRegistry(Duration.ofSeconds(61), clock, bus, scheduler))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        try (ComposingHoldRegistry maxRegistry = new ComposingHoldRegistry(Duration.ofSeconds(60), clock, null)) {
+        try (ComposingHoldRegistry maxRegistry =
+                new ComposingHoldRegistry(Duration.ofSeconds(60), clock, bus, scheduler)) {
             assertThat(maxRegistry.defaultTtl()).isEqualTo(Duration.ofSeconds(60));
         }
     }

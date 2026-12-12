@@ -42,6 +42,7 @@ import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
@@ -117,8 +118,7 @@ class DialogTurnRunnerOutboundSerializationTest {
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         Clock fixedClock = Clock.fixed(T0, ZoneOffset.UTC);
-        contactSettingsService = new ContactSettingsService(
-                stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, fixedClock);
+        contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, fixedClock);
         focusEngine = new FocusPacingEngine(catalog, () -> Math.exp(-1.0));
         sessionStore = new CacheSessionStore();
     }
@@ -658,7 +658,7 @@ class DialogTurnRunnerOutboundSerializationTest {
 
     private static IncomingBurstWebhookPayload webhook(
             long chatId, int unreadCount, boolean daemonInChat, List<WebhookBurstMessage> messages) {
-        return new IncomingBurstWebhookPayload(
+        return StateWebhookFixtures.incomingBurst(
                 "peer_message", chatId, "Peer", "peer", unreadCount, messages, null, daemonInChat, null);
     }
 
