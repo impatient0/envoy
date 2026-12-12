@@ -213,7 +213,7 @@ class ReplayMessagesDbReaderTest {
         }
 
         ReplayMessagesDbReader reader = new ReplayMessagesDbReader(JSON_MAPPER);
-        ReplayDataset dataset = reader.load(dbPath);
+        ReplayDataset dataset = reader.load(dbPath, null, Filter.none());
         assertThat(dataset.contacts()).hasSize(1);
         ContactHistory contact = dataset.contacts().getFirst();
         assertThat(contact.username()).isNull();
@@ -403,7 +403,7 @@ class ReplayMessagesDbReaderTest {
     @Test
     void rejectsMissingDatabases() {
         ReplayMessagesDbReader reader = new ReplayMessagesDbReader(JSON_MAPPER);
-        assertThatThrownBy(() -> reader.load(tempDir.resolve("missing.db")))
+        assertThatThrownBy(() -> reader.load(tempDir.resolve("missing.db"), null, Filter.none()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("SQLite database file not found");
     }

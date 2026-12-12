@@ -514,14 +514,6 @@ public class StickerEmojiPragmaticsService {
     }
 
     /**
-     * Toggles the {@code pinned} flag on a persisted pragmatics profile without evicting
-     * {@link CacheSession} (pinning alone does not alter Block 2 content).
-     */
-    public ChatPragmaticsProfile setPinned(long chatId, boolean pinned) {
-        return updatePersistedProfile(chatId, null, null, null, pinned);
-    }
-
-    /**
      * Applies operator edits to persisted sticker usage hints ({@code when_to_use}, {@code tone}),
      * emoji register notes ({@code meaning_and_register}), reaction usage triggers
      * ({@code when_to_use}), and/or {@code pinned} state (ADR 0013 §2, §3.4; ADR 0015 §3.4).
@@ -1340,26 +1332,6 @@ public class StickerEmojiPragmaticsService {
         payload.put("emojis", emojiPayloads);
         payload.put("reactions", reactionPayloads);
         return jsonMapper.writeValueAsString(payload);
-    }
-
-    /**
-     * Backwards-compatible 6-arg overload delegating with default {@code maxReactions}.
-     */
-    static Optional<CuratedPragmaticsProfile> validateAndBuild(
-            String rawLlmText,
-            StickerEmojiContextResponse rawContext,
-            Map<String, Boolean> priorDisabledByStickerId,
-            int maxStickers,
-            int maxEmojis,
-            JsonMapper jsonMapper) {
-        return validateAndBuild(
-                rawLlmText,
-                rawContext,
-                priorDisabledByStickerId,
-                maxStickers,
-                maxEmojis,
-                PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_REACTIONS_PER_CHAT,
-                jsonMapper);
     }
 
     /**

@@ -43,16 +43,8 @@ public final class ReplayMessagesDbReader {
 
     private final JsonMapper jsonMapper;
 
-    public ReplayMessagesDbReader() {
-        this(JsonMapper.builder().build());
-    }
-
     public ReplayMessagesDbReader(JsonMapper jsonMapper) {
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
-    }
-
-    public ReplayDataset load(Path dbPath) throws SQLException {
-        return load(dbPath, null, Filter.none());
     }
 
     public ReplayDataset load(Path dbPath, Path envoyDbPath, Filter filter) throws SQLException {
