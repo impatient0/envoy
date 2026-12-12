@@ -46,7 +46,7 @@ class PolicyResolverTest {
 
     @Test
     void breaksEqualPrimaryPriorityTiesLexicographically() {
-        String yaml = """
+        String yaml = PolicyFixtures.baselineDefaultsYaml() + """
                 toolpacks:
                   none:
                     tools: []
@@ -175,7 +175,7 @@ class PolicyResolverTest {
 
     @Test
     void composesPrimaryModifierAndPerChatInstructionsAdditively() {
-        String yaml = """
+        String yaml = PolicyFixtures.baselineDefaultsYaml() + """
                 toolpacks:
                   none:
                     tools: []
@@ -254,10 +254,8 @@ class PolicyResolverTest {
 
     @Test
     void resolvesThreeTierAvailabilityWindowsUnionAndEmergencyBypassDisjunctiveOr() {
-        String yaml = """
-                default_availability_windows:
-                  - "08:00-22:00"
-                default_allow_emergency_quiet_hours_bypass: false
+        String yaml = PolicyFixtures.baselineDefaultsYaml()
+                .replace("\"08:00-23:30\"", "\"08:00-22:00\"") + """
                 toolpacks:
                   none: { tools: [] }
                   personal: { tools: [read_chat, send_message] }
@@ -446,13 +444,11 @@ class PolicyResolverTest {
         assertThat(colleague.sttExtractTone()).isFalse();
         assertThat(colleague.visionSummaryModel()).isEqualTo("same");
 
-        String yaml = """
-                defaults:
-                  stt_model: default/stt
-                  stt_extract_tone: false
-                  vision_summary_model: default/vision
-                  initial_history_budget_tokens: 15000
-                  dynamic_context_budget_tokens: 28000
+        String yaml = PolicyFixtures.baselineDefaultsYaml()
+                .replace("stt_model: google/gemini-3-flash-preview", "stt_model: default/stt")
+                .replace("vision_summary_model: same", "vision_summary_model: default/vision")
+                .replace("initial_history_budget_tokens: 20000", "initial_history_budget_tokens: 15000")
+                .replace("dynamic_context_budget_tokens: 35000", "dynamic_context_budget_tokens: 28000") + """
                 toolpacks:
                   none: { tools: [] }
                   personal: { tools: [read_chat, send_message] }
@@ -559,9 +555,8 @@ class PolicyResolverTest {
         assertThat(clientShadow.toolpack()).isEqualTo("client");
         assertThat(clientShadow.allowedHonchoScopes()).containsExactly("work");
 
-        String yaml = """
-                defaults:
-                  typing_patience: 0.55
+        String yaml = PolicyFixtures.baselineDefaultsYaml()
+                .replace("typing_patience: 0.65", "typing_patience: 0.55") + """
                 toolpacks:
                   none: { tools: [] }
                   personal: { tools: [read_chat, send_message] }
@@ -632,17 +627,7 @@ class PolicyResolverTest {
 
     @Test
     void mergesThreeTierBehavioralFocusAcrossDefaultsPrimaryModifiersAndChat() {
-        String yaml = """
-                defaults:
-                  focus:
-                    half_life: 150s
-                    peer_message_boost: 0.10
-                    pickup_exponent: 1.0
-                    warm_min_delay: 1s
-                    warm_max_delay: 4s
-                    high_focus_mean_hold: 75s
-                    low_focus_mean_hold: 8s
-                    max_hold: 240s
+        String yaml = PolicyFixtures.baselineDefaultsYaml() + """
                 toolpacks:
                   none: { tools: [] }
                   personal: { tools: [read_chat, send_message] }
@@ -760,12 +745,7 @@ class PolicyResolverTest {
 
         // Explicit 3-tier inheritance: defaults -> primary -> modifiers -> chat_overrides.
         PolicyLoader loader = new PolicyLoader();
-        String yaml = """
-                defaults:
-                  takeover_cooldown:
-                    outgoing_message: 15m
-                    read_receipt: 2m
-                    draft: 3m
+        String yaml = PolicyFixtures.baselineDefaultsYaml() + """
                 toolpacks:
                   none: { tools: [] }
                 primary_profiles:

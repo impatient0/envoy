@@ -106,9 +106,15 @@ class PolicyLoaderTest {
     void loadsCanonicalDefaultsBlockAndRejectsInvalidDefaultsValues() {
         String customDefaults = """
                 defaults:
+                  allow_untagged_active_mode: false
+                  typing_patience: 0.65
                   availability_windows: ["09:00-21:00"]
                   allow_emergency_quiet_hours_bypass: true
                   availability_jitter: 15m
+                  takeover_cooldown:
+                    outgoing_message: 15m
+                    read_receipt: 2m
+                    draft: 3m
                   burst_settle:
                     base_min: 1s
                     base_max: 3s
@@ -148,12 +154,29 @@ class PolicyLoaderTest {
                     pacing_timeout: 2s
                     dwell_boosts: { low: 0.1, normal: 0.35, high: 0.7 }
                     patience_values: { low: 0.2, normal: 0.6, high: 0.95 }
+                  style_curator:
+                    model: ""
+                    reasoning_effort: low
+                    max_candidate_snippets: 40
+                    max_prompt_gap: 30m
+                    target_excerpts: 8
+                    refresh_min_new_turns: 25
+                    refresh_interval: 14d
+                    max_exchange_turns: 6
+                    pragmatics_enabled: true
+                    max_stickers_per_chat: 12
+                    max_emojis_per_chat: 8
+                    max_reactions_per_chat: 8
+                    instructions: ""
                   recent_in_chat_window: 12s
                   style_sample_turns: 12
                   stt_model: openai/whisper-large-v3
                   stt_extract_tone: true
                   vision_summary_model: anthropic/claude-haiku-5.5
-                """ + baselineYaml();
+                  initial_history_budget_tokens: 20000
+                  dynamic_context_budget_tokens: 35000
+                  cold_start_multiturn_owner_turns: 12
+                """ + baselineProfilesOnlyYaml();
 
         PolicyCatalog catalog = loader.loadYaml(customDefaults);
         PolicyCatalog.Defaults d = catalog.defaults();
@@ -166,14 +189,12 @@ class PolicyLoaderTest {
         assertThat(d.burstSettle().maxWait()).isEqualTo(Duration.ofSeconds(15));
         assertThat(d.burstSettle().mediaGrace()).isEqualTo(Duration.ofSeconds(4));
 
-        // Round-trip serialized YAML preserves burst_settle.media_grace, and omitted media_grace defaults to 2500ms.
+        // Round-trip serialized YAML preserves burst_settle.media_grace, and omitting media_grace fails closed.
         PolicyCatalog roundTrippedDefaults = loader.loadYaml(new PolicyYamlSerializer().toYaml(catalog));
         assertThat(roundTrippedDefaults.defaults().burstSettle().mediaGrace()).isEqualTo(Duration.ofSeconds(4));
-        assertThat(loader.loadYaml(baselineYaml()).defaults().burstSettle().mediaGrace())
-                .isEqualTo(Duration.ofMillis(2500));
-        assertThat(loader.loadYaml("defaults:\n  burst_settle:\n    base_min: 1s\n" + baselineYaml())
-                .defaults().burstSettle().mediaGrace())
-                .isEqualTo(Duration.ofMillis(2500));
+        assertThatThrownBy(() -> loader.loadYaml(baselineYaml().replace("    media_grace: 2500ms\n", "")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("media_grace");
         assertThat(d.focus().halfLife()).isEqualTo(Duration.ofMinutes(3));
         assertThat(d.focus().peerMessageBoost()).isEqualTo(0.3);
         assertThat(d.focus().holdShape()).isEqualTo(2.2);
@@ -200,11 +221,15 @@ class PolicyLoaderTest {
 
         // Strict clean break: legacy keys burst_pressure, urgency_classifier, and active_window are rejected.
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  burst_pressure:\n    base_wake_chance: 0.02\n" + baselineYaml()))
+                        baselineYaml().replace(
+                                "  typing_patience: 0.65",
+                                "  typing_patience: 0.65\n  burst_pressure:\n    base_wake_chance: 0.02")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("Invalid policy YAML");
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  urgency_classifier:\n    enabled: false\n" + baselineYaml()))
+                        baselineYaml().replace(
+                                "  typing_patience: 0.65",
+                                "  typing_patience: 0.65\n  urgency_classifier:\n    enabled: false")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("Invalid policy YAML");
         assertThatThrownBy(() -> loader.loadYaml(
@@ -213,52 +238,60 @@ class PolicyLoaderTest {
                 .hasMessageContaining("Invalid policy YAML");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  focus:\n    peer_message_boost: 1.5\n" + baselineYaml()))
+                        baselineYaml().replace("peer_message_boost: 0.10", "peer_message_boost: 1.5")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("peer_message_boost");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  focus:\n    half_life: 0s\n" + baselineYaml()))
+                        baselineYaml().replace("half_life: 150s", "half_life: 0s")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("half_life");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  focus:\n    hold_shape: 0.9\n" + baselineYaml()))
+                        baselineYaml().replace("hold_shape: 1.8", "hold_shape: 0.9")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("hold_shape");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  focus:\n    read_beat_min: -PT1S\n" + baselineYaml()))
+                        baselineYaml().replace("read_beat_min: 1200ms", "read_beat_min: -PT1S")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("read_beat_min");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  focus:\n    read_beat_min: 5s\n    read_beat_max: 2s\n" + baselineYaml()))
+                        baselineYaml()
+                                .replace("read_beat_min: 1200ms", "read_beat_min: 5s")
+                                .replace("read_beat_max: 4500ms", "read_beat_max: 2s")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("read_beat_max");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  focus:\n    read_beat_cps: 0.0\n" + baselineYaml()))
+                        baselineYaml().replace("read_beat_cps: 35.0", "read_beat_cps: 0.0")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("read_beat_cps");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  urgent_min_delay: 30s\n  urgent_max_delay: 5s\n" + baselineYaml()))
+                        baselineYaml()
+                                .replace("urgent_min_delay: 1s", "urgent_min_delay: 30s")
+                                .replace("urgent_max_delay: 60s", "urgent_max_delay: 5s")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("urgent_max_delay");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  emergency_min_delay: -PT1S\n" + baselineYaml()))
+                        baselineYaml().replace("emergency_min_delay: 0s", "emergency_min_delay: -PT1S")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("emergency_min_delay");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  emergency_min_delay: 10s\n  emergency_max_delay: 5s\n" + baselineYaml()))
+                        baselineYaml()
+                                .replace("emergency_min_delay: 0s", "emergency_min_delay: 10s")
+                                .replace("emergency_max_delay: 5s", "emergency_max_delay: 5s")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("emergency_max_delay");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  emergency_min_delay: 10s\n" + baselineYaml()))
+                        baselineYaml()
+                                .replace("emergency_min_delay: 0s", "emergency_min_delay: 10s")
+                                .replace("  emergency_max_delay: 5s\n", "")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("emergency_max_delay");
 
@@ -282,27 +315,27 @@ class PolicyLoaderTest {
                 .hasMessageContaining("emergency_max_delay");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  semantic_classifier:\n    max_tokens: 0\n" + baselineYaml()))
+                        baselineYaml().replace("max_tokens: 48", "max_tokens: 0")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_tokens");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  stt_model: \"  \"\n" + baselineYaml()))
+                        baselineYaml().replace("stt_model: google/gemini-3-flash-preview", "stt_model: \"  \"")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("stt_model");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  vision_summary_model: \"\"\n" + baselineYaml()))
+                        baselineYaml().replace("vision_summary_model: same", "vision_summary_model: \"\"")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("vision_summary_model");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  initial_history_budget_tokens: 499\n" + baselineYaml()))
+                        baselineYaml().replace("initial_history_budget_tokens: 20000", "initial_history_budget_tokens: 499")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("initial_history_budget_tokens");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  dynamic_context_budget_tokens: 1999\n" + baselineYaml()))
+                        baselineYaml().replace("dynamic_context_budget_tokens: 35000", "dynamic_context_budget_tokens: 1999")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("dynamic_context_budget_tokens");
 
@@ -323,27 +356,62 @@ class PolicyLoaderTest {
     }
 
     @Test
-    void supportsLegacyTopLevelAvailabilityDefaultsWhenDefaultsBlockOmitsThem() {
-        String legacy = """
-                default_availability_windows: ["07:00-20:00"]
-                default_allow_emergency_quiet_hours_bypass: true
-                """ + baselineYaml();
-        PolicyCatalog legacyCatalog = loader.loadYaml(legacy);
-        assertThat(legacyCatalog.defaultAvailabilityWindows())
-                .containsExactly(AvailabilityWindow.parse("07:00-20:00"));
-        assertThat(legacyCatalog.defaultAllowEmergencyQuietHoursBypass()).isTrue();
+    void rejectsLegacyTopLevelAvailabilityDefaultsAndOmittedRequiredDefaultsSubBlocks() {
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "default_availability_windows: [\"07:00-20:00\"]\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("Invalid policy YAML");
 
-        String both = """
-                defaults:
-                  availability_windows: ["10:00-18:00"]
-                  allow_emergency_quiet_hours_bypass: false
-                default_availability_windows: ["07:00-20:00"]
-                default_allow_emergency_quiet_hours_bypass: true
-                """ + baselineYaml();
-        PolicyCatalog canonicalWins = loader.loadYaml(both);
-        assertThat(canonicalWins.defaultAvailabilityWindows())
-                .containsExactly(AvailabilityWindow.parse("10:00-18:00"));
-        assertThat(canonicalWins.defaultAllowEmergencyQuietHoursBypass()).isFalse();
+        assertThatThrownBy(() -> loader.loadYaml(
+                        "default_allow_emergency_quiet_hours_bypass: true\n" + baselineYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("Invalid policy YAML");
+
+        assertThatThrownBy(() -> loader.loadYaml(baselineProfilesOnlyYaml()))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("defaults");
+
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml().replace("  availability_windows:\n    - \"08:00-23:30\"\n", "")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("defaults.availability_windows");
+
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml().replace("  allow_emergency_quiet_hours_bypass: false\n", "")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("defaults.allow_emergency_quiet_hours_bypass");
+
+        assertThatThrownBy(() -> loader.loadYaml(removeYamlBlock(baselineYaml(), "  takeover_cooldown:\n")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("defaults.takeover_cooldown");
+
+        assertThatThrownBy(() -> loader.loadYaml(removeYamlBlock(baselineYaml(), "  burst_settle:\n")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("defaults.burst_settle");
+
+        assertThatThrownBy(() -> loader.loadYaml(removeYamlBlock(baselineYaml(), "  focus:\n")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("defaults.focus");
+
+        assertThatThrownBy(() -> loader.loadYaml(removeYamlBlock(baselineYaml(), "  semantic_classifier:\n")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("defaults.semantic_classifier");
+
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml()
+                                .replace("    dwell_boosts:\n      low: 0.05\n      normal: 0.30\n      high: 0.60\n", "")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("defaults.semantic_classifier.dwell_boosts");
+
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml()
+                                .replace("    patience_values:\n      low: 0.25\n      normal: 0.65\n      high: 0.90\n", "")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("defaults.semantic_classifier.patience_values");
+
+        assertThatThrownBy(() -> loader.loadYaml(removeYamlBlock(baselineYaml(), "  style_curator:\n")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("defaults.style_curator");
     }
 
     @Test
@@ -371,7 +439,7 @@ class PolicyLoaderTest {
 
     @Test
     void failsFastWhenUntaggedProfileIsMissing() {
-        String yaml = """
+        String yaml = PolicyFixtures.baselineDefaultsYaml() + """
                 primary_profiles:
                   friend:
                     priority: 10
@@ -470,12 +538,12 @@ class PolicyLoaderTest {
                 .hasMessageContaining("both primary_profiles and modifiers");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "default_availability_windows: [\"25:00-23:00\"]\n" + baselineYaml()))
+                        baselineYaml().replace("\"08:00-23:30\"", "\"25:00-23:00\"")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("availability_window");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "default_availability_windows: []\n" + baselineYaml()))
+                        baselineYaml().replace("  availability_windows:\n    - \"08:00-23:30\"", "  availability_windows: []")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("empty");
     }
@@ -519,10 +587,10 @@ class PolicyLoaderTest {
 
     @Test
     void supportsOptInActiveUntaggedModeAndRejectsNoneModelsOrToolpacks() {
-        String activeAutonomous = """
-                defaults:
-                  allow_untagged_active_mode: true
-                  typing_patience: 0.72
+        String activeAutonomous = PolicyFixtures.baselineDefaultsYaml()
+                .replace("allow_untagged_active_mode: false", "allow_untagged_active_mode: true")
+                .replace("typing_patience: 0.65", "typing_patience: 0.72")
+                + """
                 toolpacks:
                   none:
                     tools: []
@@ -598,10 +666,12 @@ class PolicyLoaderTest {
 
     @Test
     void validatesTypingPatienceBoundsAcrossDefaultsProfilesModifiersAndOverrides() {
-        assertThatThrownBy(() -> loader.loadYaml("defaults:\n  typing_patience: -0.01\n" + baselineYaml()))
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml().replace("typing_patience: 0.65", "typing_patience: -0.01")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("typing_patience");
-        assertThatThrownBy(() -> loader.loadYaml("defaults:\n  typing_patience: 1.01\n" + baselineYaml()))
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml().replace("typing_patience: 0.65", "typing_patience: 1.01")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("typing_patience");
         assertThatThrownBy(() -> loader.loadYaml(
@@ -694,7 +764,7 @@ class PolicyLoaderTest {
 
         // Cross-field bounds enforced on defaults and across merged tiers.
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  focus:\n    max_hold: 60s\n" + baselineYaml()))
+                        baselineYaml().replace("max_hold: 240s", "max_hold: 60s")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_hold");
         assertThatThrownBy(() -> loader.loadYaml(
@@ -722,7 +792,7 @@ class PolicyLoaderTest {
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_hold");
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  burst_settle:\n    media_grace: -PT1S\n" + baselineYaml()))
+                        baselineYaml().replace("media_grace: 2500ms", "media_grace: -PT1S")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("media_grace");
         assertThatThrownBy(() -> new PolicyCatalog.Defaults.BurstSettle(
@@ -761,7 +831,7 @@ class PolicyLoaderTest {
                 .isFalse();
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  takeover_cooldown:\n    outgoing_message: -1s\n" + baselineYaml()))
+                        baselineYaml().replace("outgoing_message: 15m", "outgoing_message: -1s")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("outgoing_message");
         assertThatThrownBy(() -> loader.loadYaml(
@@ -800,25 +870,42 @@ class PolicyLoaderTest {
         assertThat(repoCatalog.toolpacks().get("colleague")).doesNotContain("send_sticker");
         assertThat(repoCatalog.toolpacks().get("client")).doesNotContain("send_sticker");
 
-        String customYaml = """
-                defaults:
-                  style_curator:
-                    model: anthropic/claude-sonnet-5.5
-                    reasoning_effort: medium
-                    max_candidate_snippets: 50
-                    max_prompt_gap: 1h
-                    target_excerpts: 6
-                    refresh_min_new_turns: 15
-                    refresh_interval: 2w
-                    max_exchange_turns: 10
-                    pragmatics_enabled: false
-                    max_stickers_per_chat: 20
-                    max_emojis_per_chat: 15
-                    max_reactions_per_chat: 12
-                    instructions: |
-                      Capture natural bubble splitting.
-                      Do not repeat raw numeric percentages.
-                """ + baselineYaml();
+        String customYaml = baselineYaml()
+                .replace(
+                        """
+                          style_curator:
+                            model: ""
+                            reasoning_effort: low
+                            max_candidate_snippets: 40
+                            max_prompt_gap: 30m
+                            target_excerpts: 8
+                            refresh_min_new_turns: 25
+                            refresh_interval: 14d
+                            max_exchange_turns: 6
+                            pragmatics_enabled: true
+                            max_stickers_per_chat: 12
+                            max_emojis_per_chat: 8
+                            max_reactions_per_chat: 8
+                            instructions: ""
+                        """,
+                        """
+                          style_curator:
+                            model: anthropic/claude-sonnet-5.5
+                            reasoning_effort: medium
+                            max_candidate_snippets: 50
+                            max_prompt_gap: 1h
+                            target_excerpts: 6
+                            refresh_min_new_turns: 15
+                            refresh_interval: 2w
+                            max_exchange_turns: 10
+                            pragmatics_enabled: false
+                            max_stickers_per_chat: 20
+                            max_emojis_per_chat: 15
+                            max_reactions_per_chat: 12
+                            instructions: |
+                              Capture natural bubble splitting.
+                              Do not repeat raw numeric percentages.
+                        """);
         PolicyCatalog loaded = loader.loadYaml(customYaml);
         assertThat(loaded.defaults().styleCurator().maxPromptGap()).isEqualTo(Duration.ofHours(1));
         assertThat(loaded.defaults().styleCurator().refreshInterval()).isEqualTo(Duration.ofDays(14));
@@ -834,52 +921,73 @@ class PolicyLoaderTest {
         assertThat(roundTripped.defaults().styleCurator()).isEqualTo(loaded.defaults().styleCurator());
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  style_curator:\n    max_candidate_snippets: 101\n" + baselineYaml()))
+                        baselineYaml().replace("max_candidate_snippets: 40", "max_candidate_snippets: 101")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_candidate_snippets");
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  style_curator:\n    max_prompt_gap: 30s\n" + baselineYaml()))
+                        baselineYaml().replace("max_prompt_gap: 30m", "max_prompt_gap: 30s")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_prompt_gap");
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  style_curator:\n    target_excerpts: 0\n" + baselineYaml()))
+                        baselineYaml().replace("target_excerpts: 8", "target_excerpts: 0")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("target_excerpts");
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  style_curator:\n    max_exchange_turns: 0\n" + baselineYaml()))
+                        baselineYaml().replace("max_exchange_turns: 6", "max_exchange_turns: 0")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_exchange_turns");
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  style_curator:\n    max_exchange_turns: 13\n" + baselineYaml()))
+                        baselineYaml().replace("max_exchange_turns: 6", "max_exchange_turns: 13")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_exchange_turns");
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  style_curator:\n    max_stickers_per_chat: 0\n" + baselineYaml()))
+                        baselineYaml().replace("max_stickers_per_chat: 12", "max_stickers_per_chat: 0")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_stickers_per_chat");
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  style_curator:\n    max_stickers_per_chat: 31\n" + baselineYaml()))
+                        baselineYaml().replace("max_stickers_per_chat: 12", "max_stickers_per_chat: 31")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_stickers_per_chat");
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  style_curator:\n    max_emojis_per_chat: 0\n" + baselineYaml()))
+                        baselineYaml().replace("max_emojis_per_chat: 8", "max_emojis_per_chat: 0")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_emojis_per_chat");
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  style_curator:\n    max_emojis_per_chat: 21\n" + baselineYaml()))
+                        baselineYaml().replace("max_emojis_per_chat: 8", "max_emojis_per_chat: 21")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_emojis_per_chat");
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  style_curator:\n    max_reactions_per_chat: 0\n" + baselineYaml()))
+                        baselineYaml().replace("max_reactions_per_chat: 8", "max_reactions_per_chat: 0")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_reactions_per_chat");
         assertThatThrownBy(() -> loader.loadYaml(
-                        "defaults:\n  style_curator:\n    max_reactions_per_chat: 21\n" + baselineYaml()))
+                        baselineYaml().replace("max_reactions_per_chat: 8", "max_reactions_per_chat: 21")))
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("max_reactions_per_chat");
     }
 
+    private static String removeYamlBlock(String yaml, String blockHeaderPrefix) {
+        int start = yaml.indexOf(blockHeaderPrefix);
+        if (start < 0) {
+            throw new IllegalArgumentException("Block not found: " + blockHeaderPrefix);
+        }
+        int end = yaml.indexOf('\n', start);
+        while (end >= 0 && end + 1 < yaml.length()) {
+            int nextNewline = yaml.indexOf('\n', end + 1);
+            String line = nextNewline < 0 ? yaml.substring(end + 1) : yaml.substring(end + 1, nextNewline);
+            if (!line.startsWith("    ")) {
+                break;
+            }
+            end = nextNewline;
+        }
+        return end < 0 ? yaml.substring(0, start) : yaml.substring(0, start) + yaml.substring(end + 1);
+    }
+
     private static String baselineYaml() {
+        return PolicyFixtures.baselineDefaultsYaml() + baselineProfilesOnlyYaml();
+    }
+
+    private static String baselineProfilesOnlyYaml() {
         return """
                 toolpacks:
                   none:

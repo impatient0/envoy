@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.within;
 import com.impatient0.envoy.pacing.PacingMacroMapper.MacroProjection;
 import com.impatient0.envoy.policy.PolicyCatalog.Defaults.Focus;
 import com.impatient0.envoy.policy.PolicyCatalog.FocusPatch;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import java.time.Duration;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -13,7 +14,7 @@ import org.junit.jupiter.api.Test;
 class PacingMacroMapperTest {
 
     private static Focus stockYamlFocus() {
-        return Focus.standard().applyPatch(new FocusPatch(
+        return PolicyFixtures.standardFocus().applyPatch(new FocusPatch(
                 Duration.ofSeconds(150),
                 0.10,
                 1.0,

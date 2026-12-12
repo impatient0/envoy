@@ -166,83 +166,56 @@ public final class PolicyLoader {
     }
 
     private PolicyCatalog.Defaults buildDefaults(PoliciesConfigYaml.Root root) {
-        PoliciesConfigYaml.DefaultsYaml raw = root.defaults();
-        List<AvailabilityWindow> availabilityWindows;
-        if (raw != null && raw.availabilityWindows() != null) {
-            availabilityWindows = AvailabilityWindow.parseList(
-                    raw.availabilityWindows(), "defaults.availability_windows");
-        } else if (root.defaultAvailabilityWindows() != null) {
-            // Backward-compatible fallback for pre-defaults policy files.
-            availabilityWindows = AvailabilityWindow.parseList(
-                    root.defaultAvailabilityWindows(), "default_availability_windows");
-        } else {
-            availabilityWindows = PolicyCatalog.FALLBACK_AVAILABILITY_WINDOWS;
-        }
+        // ADR 0004 §1, AGENTS.md: Policy defaults live strictly in YAML; fail closed when omitted.
+        PoliciesConfigYaml.DefaultsYaml raw = requireNonNullField(root.defaults(), "defaults");
+        List<AvailabilityWindow> availabilityWindows = AvailabilityWindow.parseList(
+                requireNonNullField(raw.availabilityWindows(), "defaults.availability_windows"),
+                "defaults.availability_windows");
+        boolean allowEmergencyBypass = requireNonNullField(
+                raw.allowEmergencyQuietHoursBypass(), "defaults.allow_emergency_quiet_hours_bypass");
+        Duration availabilityJitter = DurationParser.parseNonNegative(
+                raw.availabilityJitter(), "defaults.availability_jitter");
 
-        boolean allowEmergencyBypass;
-        if (raw != null && raw.allowEmergencyQuietHoursBypass() != null) {
-            allowEmergencyBypass = raw.allowEmergencyQuietHoursBypass();
-        } else {
-            allowEmergencyBypass = Boolean.TRUE.equals(root.defaultAllowEmergencyQuietHoursBypass());
-        }
+        PolicyCatalog.Defaults.BurstSettle burstSettle = buildBurstSettle(
+                requireNonNullField(raw.burstSettle(), "defaults.burst_settle"));
+        PolicyCatalog.Defaults.Focus focus = buildFocus(
+                requireNonNullField(raw.focus(), "defaults.focus"));
+        TakeoverCooldown takeoverCooldown = buildTakeoverCooldown(
+                requireNonNullField(raw.takeoverCooldown(), "defaults.takeover_cooldown"));
 
-        Duration availabilityJitter = (raw != null && raw.availabilityJitter() != null)
-                ? DurationParser.parseNonNegative(raw.availabilityJitter(), "defaults.availability_jitter")
-                : PolicyCatalog.Defaults.DEFAULT_AVAILABILITY_JITTER;
+        Duration urgentMinDelay = DurationParser.parseNonNegative(
+                raw.urgentMinDelay(), "defaults.urgent_min_delay");
+        Duration urgentMaxDelay = DurationParser.parseNonNegative(
+                raw.urgentMaxDelay(), "defaults.urgent_max_delay");
+        Duration emergencyMinDelay = DurationParser.parseNonNegative(
+                raw.emergencyMinDelay(), "defaults.emergency_min_delay");
+        Duration emergencyMaxDelay = DurationParser.parseNonNegative(
+                raw.emergencyMaxDelay(), "defaults.emergency_max_delay");
 
-        PolicyCatalog.Defaults.BurstSettle burstSettle = buildBurstSettle(raw == null ? null : raw.burstSettle());
-        PolicyCatalog.Defaults.Focus focus = buildFocus(raw == null ? null : raw.focus());
-        TakeoverCooldown takeoverCooldown = buildTakeoverCooldown(raw == null ? null : raw.takeoverCooldown());
+        PolicyCatalog.Defaults.SemanticClassifier semanticClassifier = buildSemanticClassifier(
+                requireNonNullField(raw.semanticClassifier(), "defaults.semantic_classifier"));
+        PolicyCatalog.Defaults.StyleCurator styleCurator = buildStyleCurator(
+                requireNonNullField(raw.styleCurator(), "defaults.style_curator"));
 
-        Duration urgentMinDelay = (raw != null && raw.urgentMinDelay() != null)
-                ? DurationParser.parseNonNegative(raw.urgentMinDelay(), "defaults.urgent_min_delay")
-                : PolicyCatalog.Defaults.DEFAULT_URGENT_MIN_DELAY;
-        Duration urgentMaxDelay = (raw != null && raw.urgentMaxDelay() != null)
-                ? DurationParser.parseNonNegative(raw.urgentMaxDelay(), "defaults.urgent_max_delay")
-                : PolicyCatalog.Defaults.DEFAULT_URGENT_MAX_DELAY;
-        Duration emergencyMinDelay = (raw != null && raw.emergencyMinDelay() != null)
-                ? DurationParser.parseNonNegative(raw.emergencyMinDelay(), "defaults.emergency_min_delay")
-                : PolicyCatalog.Defaults.DEFAULT_EMERGENCY_MIN_DELAY;
-        Duration emergencyMaxDelay = (raw != null && raw.emergencyMaxDelay() != null)
-                ? DurationParser.parseNonNegative(raw.emergencyMaxDelay(), "defaults.emergency_max_delay")
-                : PolicyCatalog.Defaults.DEFAULT_EMERGENCY_MAX_DELAY;
+        Duration recentInChatWindow = DurationParser.parseNonNegative(
+                raw.recentInChatWindow(), "defaults.recent_in_chat_window");
+        int styleSampleTurns = requireNonNullField(raw.styleSampleTurns(), "defaults.style_sample_turns");
 
-        PolicyCatalog.Defaults.SemanticClassifier semanticClassifier =
-                buildSemanticClassifier(raw == null ? null : raw.semanticClassifier());
-        PolicyCatalog.Defaults.StyleCurator styleCurator =
-                buildStyleCurator(raw == null ? null : raw.styleCurator());
-
-        Duration recentInChatWindow = (raw != null && raw.recentInChatWindow() != null)
-                ? DurationParser.parseNonNegative(raw.recentInChatWindow(), "defaults.recent_in_chat_window")
-                : PolicyCatalog.Defaults.DEFAULT_RECENT_IN_CHAT_WINDOW;
-        Integer styleSampleTurns = (raw != null && raw.styleSampleTurns() != null)
-                ? raw.styleSampleTurns()
-                : PolicyCatalog.Defaults.DEFAULT_STYLE_SAMPLE_TURNS;
-
-        String sttModel = (raw != null && raw.sttModel() != null)
-                ? requireNonBlankText(raw.sttModel(), "defaults.stt_model")
-                : PolicyCatalog.Defaults.DEFAULT_STT_MODEL;
-        boolean sttExtractTone = (raw != null && raw.sttExtractTone() != null)
-                ? raw.sttExtractTone()
-                : PolicyCatalog.Defaults.DEFAULT_STT_EXTRACT_TONE;
-        String visionSummaryModel = (raw != null && raw.visionSummaryModel() != null)
-                ? requireNonBlankText(raw.visionSummaryModel(), "defaults.vision_summary_model")
-                : PolicyCatalog.Defaults.DEFAULT_VISION_SUMMARY_MODEL;
-        int initialHistoryBudgetTokens = (raw != null && raw.initialHistoryBudgetTokens() != null)
-                ? raw.initialHistoryBudgetTokens()
-                : PolicyCatalog.Defaults.DEFAULT_INITIAL_HISTORY_BUDGET_TOKENS;
-        int dynamicContextBudgetTokens = (raw != null && raw.dynamicContextBudgetTokens() != null)
-                ? raw.dynamicContextBudgetTokens()
-                : PolicyCatalog.Defaults.DEFAULT_DYNAMIC_CONTEXT_BUDGET_TOKENS;
-        int coldStartMultiturnOwnerTurns = (raw != null && raw.coldStartMultiturnOwnerTurns() != null)
-                ? raw.coldStartMultiturnOwnerTurns()
-                : PolicyCatalog.Defaults.DEFAULT_COLD_START_MULTITURN_OWNER_TURNS;
-        boolean allowUntaggedActiveMode = (raw != null && raw.allowUntaggedActiveMode() != null)
-                ? raw.allowUntaggedActiveMode()
-                : PolicyCatalog.Defaults.DEFAULT_ALLOW_UNTAGGED_ACTIVE_MODE;
-        double typingPatience = (raw != null && raw.typingPatience() != null)
-                ? validateTypingPatience(raw.typingPatience(), "defaults.typing_patience")
-                : PolicyCatalog.Defaults.DEFAULT_TYPING_PATIENCE;
+        String sttModel = requireNonBlankText(raw.sttModel(), "defaults.stt_model");
+        boolean sttExtractTone = requireNonNullField(raw.sttExtractTone(), "defaults.stt_extract_tone");
+        String visionSummaryModel = requireNonBlankText(
+                raw.visionSummaryModel(), "defaults.vision_summary_model");
+        int initialHistoryBudgetTokens = requireNonNullField(
+                raw.initialHistoryBudgetTokens(), "defaults.initial_history_budget_tokens");
+        int dynamicContextBudgetTokens = requireNonNullField(
+                raw.dynamicContextBudgetTokens(), "defaults.dynamic_context_budget_tokens");
+        int coldStartMultiturnOwnerTurns = requireNonNullField(
+                raw.coldStartMultiturnOwnerTurns(), "defaults.cold_start_multiturn_owner_turns");
+        boolean allowUntaggedActiveMode = requireNonNullField(
+                raw.allowUntaggedActiveMode(), "defaults.allow_untagged_active_mode");
+        double typingPatience = validateTypingPatience(
+                requireNonNullField(raw.typingPatience(), "defaults.typing_patience"),
+                "defaults.typing_patience");
 
         return new PolicyCatalog.Defaults(
                 availabilityWindows,
@@ -270,130 +243,64 @@ public final class PolicyLoader {
     }
 
     private static TakeoverCooldown buildTakeoverCooldown(PoliciesConfigYaml.TakeoverCooldownYaml raw) {
-        if (raw == null) {
-            return TakeoverCooldown.standard();
-        }
-        Duration outgoingMessage = raw.outgoingMessage() != null
-                ? DurationParser.parseNonNegative(
-                        raw.outgoingMessage(), "defaults.takeover_cooldown.outgoing_message")
-                : TakeoverCooldown.DEFAULT_OUTGOING_MESSAGE;
-        Duration readReceipt = raw.readReceipt() != null
-                ? DurationParser.parseNonNegative(
-                        raw.readReceipt(), "defaults.takeover_cooldown.read_receipt")
-                : TakeoverCooldown.DEFAULT_READ_RECEIPT;
-        Duration draft = raw.draft() != null
-                ? DurationParser.parseNonNegative(raw.draft(), "defaults.takeover_cooldown.draft")
-                : TakeoverCooldown.DEFAULT_DRAFT;
+        Duration outgoingMessage = DurationParser.parseNonNegative(
+                raw.outgoingMessage(), "defaults.takeover_cooldown.outgoing_message");
+        Duration readReceipt = DurationParser.parseNonNegative(
+                raw.readReceipt(), "defaults.takeover_cooldown.read_receipt");
+        Duration draft = DurationParser.parseNonNegative(raw.draft(), "defaults.takeover_cooldown.draft");
         return new TakeoverCooldown(outgoingMessage, readReceipt, draft);
     }
 
     private static PolicyCatalog.Defaults.BurstSettle buildBurstSettle(PoliciesConfigYaml.BurstSettleYaml bs) {
-        if (bs == null) {
-            return PolicyCatalog.Defaults.BurstSettle.standard();
-        }
-        Duration baseMin = bs.baseMin() != null
-                ? DurationParser.parseNonNegative(bs.baseMin(), "defaults.burst_settle.base_min")
-                : PolicyCatalog.Defaults.BurstSettle.DEFAULT_BASE_MIN;
-        Duration baseMax = bs.baseMax() != null
-                ? DurationParser.parseNonNegative(bs.baseMax(), "defaults.burst_settle.base_max")
-                : PolicyCatalog.Defaults.BurstSettle.DEFAULT_BASE_MAX;
-        Duration typingExtend = bs.typingExtend() != null
-                ? DurationParser.parseNonNegative(bs.typingExtend(), "defaults.burst_settle.typing_extend")
-                : PolicyCatalog.Defaults.BurstSettle.DEFAULT_TYPING_EXTEND;
-        Duration maxWait = bs.maxWait() != null
-                ? DurationParser.parseNonNegative(bs.maxWait(), "defaults.burst_settle.max_wait")
-                : PolicyCatalog.Defaults.BurstSettle.DEFAULT_MAX_WAIT;
-        Duration mediaGrace = bs.mediaGrace() != null
-                ? DurationParser.parseNonNegative(bs.mediaGrace(), "defaults.burst_settle.media_grace")
-                : PolicyCatalog.Defaults.BurstSettle.DEFAULT_MEDIA_GRACE;
+        Duration baseMin = DurationParser.parseNonNegative(bs.baseMin(), "defaults.burst_settle.base_min");
+        Duration baseMax = DurationParser.parseNonNegative(bs.baseMax(), "defaults.burst_settle.base_max");
+        Duration typingExtend = DurationParser.parseNonNegative(
+                bs.typingExtend(), "defaults.burst_settle.typing_extend");
+        Duration maxWait = DurationParser.parseNonNegative(bs.maxWait(), "defaults.burst_settle.max_wait");
+        Duration mediaGrace = DurationParser.parseNonNegative(bs.mediaGrace(), "defaults.burst_settle.media_grace");
         return new PolicyCatalog.Defaults.BurstSettle(baseMin, baseMax, typingExtend, maxWait, mediaGrace);
     }
 
     private static PolicyCatalog.Defaults.Focus buildFocus(PoliciesConfigYaml.FocusYaml f) {
-        if (f == null) {
-            return PolicyCatalog.Defaults.Focus.standard();
-        }
         return new PolicyCatalog.Defaults.Focus(
-                f.halfLife() != null
-                        ? DurationParser.parsePositive(f.halfLife(), "defaults.focus.half_life")
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_HALF_LIFE,
-                f.peerMessageBoost() != null
-                        ? f.peerMessageBoost()
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_PEER_MESSAGE_BOOST,
-                f.ackBoost() != null
-                        ? f.ackBoost()
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_ACK_BOOST,
-                f.inChatReconcileFocus() != null
-                        ? f.inChatReconcileFocus()
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_IN_CHAT_RECONCILE_FOCUS,
-                f.pickupExponent() != null
-                        ? f.pickupExponent()
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_PICKUP_EXPONENT,
-                f.warmMinDelay() != null
-                        ? DurationParser.parseNonNegative(f.warmMinDelay(), "defaults.focus.warm_min_delay")
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_WARM_MIN_DELAY,
-                f.warmMaxDelay() != null
-                        ? DurationParser.parseNonNegative(f.warmMaxDelay(), "defaults.focus.warm_max_delay")
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_WARM_MAX_DELAY,
-                f.highFocusMeanHold() != null
-                        ? DurationParser.parsePositive(f.highFocusMeanHold(), "defaults.focus.high_focus_mean_hold")
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_HIGH_FOCUS_MEAN_HOLD,
-                f.lowFocusMeanHold() != null
-                        ? DurationParser.parsePositive(f.lowFocusMeanHold(), "defaults.focus.low_focus_mean_hold")
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_LOW_FOCUS_MEAN_HOLD,
-                f.maxHold() != null
-                        ? DurationParser.parseNonNegative(f.maxHold(), "defaults.focus.max_hold")
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_MAX_HOLD,
-                f.lowFocusMeanOffline() != null
-                        ? DurationParser.parsePositive(f.lowFocusMeanOffline(), "defaults.focus.low_focus_mean_offline")
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_LOW_FOCUS_MEAN_OFFLINE,
-                f.highFocusMeanOffline() != null
-                        ? DurationParser.parsePositive(f.highFocusMeanOffline(), "defaults.focus.high_focus_mean_offline")
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_HIGH_FOCUS_MEAN_OFFLINE,
-                f.minOffline() != null
-                        ? DurationParser.parseNonNegative(f.minOffline(), "defaults.focus.min_offline")
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_MIN_OFFLINE,
-                f.maxOffline() != null
-                        ? DurationParser.parseNonNegative(f.maxOffline(), "defaults.focus.max_offline")
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_MAX_OFFLINE,
-                f.earlyReadHeadroom() != null
-                        ? DurationParser.parseNonNegative(f.earlyReadHeadroom(), "defaults.focus.early_read_headroom")
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_EARLY_READ_HEADROOM,
-                f.holdShape() != null
-                        ? f.holdShape()
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_HOLD_SHAPE,
-                f.readBeatMin() != null
-                        ? DurationParser.parseNonNegative(f.readBeatMin(), "defaults.focus.read_beat_min")
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_READ_BEAT_MIN,
-                f.readBeatMax() != null
-                        ? DurationParser.parseNonNegative(f.readBeatMax(), "defaults.focus.read_beat_max")
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_READ_BEAT_MAX,
-                f.readBeatCps() != null
-                        ? f.readBeatCps()
-                        : PolicyCatalog.Defaults.Focus.DEFAULT_READ_BEAT_CPS);
+                DurationParser.parsePositive(f.halfLife(), "defaults.focus.half_life"),
+                requireNonNullField(f.peerMessageBoost(), "defaults.focus.peer_message_boost"),
+                requireNonNullField(f.ackBoost(), "defaults.focus.ack_boost"),
+                requireNonNullField(f.inChatReconcileFocus(), "defaults.focus.in_chat_reconcile_focus"),
+                requireNonNullField(f.pickupExponent(), "defaults.focus.pickup_exponent"),
+                DurationParser.parseNonNegative(f.warmMinDelay(), "defaults.focus.warm_min_delay"),
+                DurationParser.parseNonNegative(f.warmMaxDelay(), "defaults.focus.warm_max_delay"),
+                DurationParser.parsePositive(f.highFocusMeanHold(), "defaults.focus.high_focus_mean_hold"),
+                DurationParser.parsePositive(f.lowFocusMeanHold(), "defaults.focus.low_focus_mean_hold"),
+                DurationParser.parseNonNegative(f.maxHold(), "defaults.focus.max_hold"),
+                DurationParser.parsePositive(f.lowFocusMeanOffline(), "defaults.focus.low_focus_mean_offline"),
+                DurationParser.parsePositive(f.highFocusMeanOffline(), "defaults.focus.high_focus_mean_offline"),
+                DurationParser.parseNonNegative(f.minOffline(), "defaults.focus.min_offline"),
+                DurationParser.parseNonNegative(f.maxOffline(), "defaults.focus.max_offline"),
+                DurationParser.parseNonNegative(f.earlyReadHeadroom(), "defaults.focus.early_read_headroom"),
+                requireNonNullField(f.holdShape(), "defaults.focus.hold_shape"),
+                DurationParser.parseNonNegative(f.readBeatMin(), "defaults.focus.read_beat_min"),
+                DurationParser.parseNonNegative(f.readBeatMax(), "defaults.focus.read_beat_max"),
+                requireNonNullField(f.readBeatCps(), "defaults.focus.read_beat_cps"));
     }
 
     private static PolicyCatalog.Defaults.SemanticClassifier buildSemanticClassifier(
             PoliciesConfigYaml.SemanticClassifierYaml sc) {
-        if (sc == null) {
-            return PolicyCatalog.Defaults.SemanticClassifier.standard();
-        }
         String model = sc.model() != null ? sc.model().trim() : "";
-        Duration timeout = sc.timeout() != null
-                ? DurationParser.parsePositive(sc.timeout(), "defaults.semantic_classifier.timeout")
-                : PolicyCatalog.Defaults.SemanticClassifier.DEFAULT_TIMEOUT;
-        int maxTokens = sc.maxTokens() != null
-                ? sc.maxTokens()
-                : PolicyCatalog.Defaults.SemanticClassifier.DEFAULT_MAX_TOKENS;
-        boolean urgencyEnabled = Boolean.TRUE.equals(sc.urgencyEnabled());
-        boolean pacingEnabled = Boolean.TRUE.equals(sc.pacingEnabled());
-        Duration pacingTimeout = sc.pacingTimeout() != null
-                ? DurationParser.parsePositive(sc.pacingTimeout(), "defaults.semantic_classifier.pacing_timeout")
-                : PolicyCatalog.Defaults.SemanticClassifier.DEFAULT_PACING_TIMEOUT;
+        Duration timeout = DurationParser.parsePositive(sc.timeout(), "defaults.semantic_classifier.timeout");
+        int maxTokens = requireNonNullField(sc.maxTokens(), "defaults.semantic_classifier.max_tokens");
+        boolean urgencyEnabled = requireNonNullField(
+                sc.urgencyEnabled(), "defaults.semantic_classifier.urgency_enabled");
+        boolean pacingEnabled = requireNonNullField(
+                sc.pacingEnabled(), "defaults.semantic_classifier.pacing_enabled");
+        Duration pacingTimeout = DurationParser.parsePositive(
+                sc.pacingTimeout(), "defaults.semantic_classifier.pacing_timeout");
         PolicyCatalog.Defaults.SemanticClassifier.LabelWeights dwellBoosts = buildLabelWeights(
-                sc.dwellBoosts(), PolicyCatalog.Defaults.SemanticClassifier.DEFAULT_DWELL_BOOSTS);
+                requireNonNullField(sc.dwellBoosts(), "defaults.semantic_classifier.dwell_boosts"),
+                "defaults.semantic_classifier.dwell_boosts");
         PolicyCatalog.Defaults.SemanticClassifier.LabelWeights patienceValues = buildLabelWeights(
-                sc.patienceValues(), PolicyCatalog.Defaults.SemanticClassifier.DEFAULT_PATIENCE_VALUES);
+                requireNonNullField(sc.patienceValues(), "defaults.semantic_classifier.patience_values"),
+                "defaults.semantic_classifier.patience_values");
         return new PolicyCatalog.Defaults.SemanticClassifier(
                 model,
                 timeout,
@@ -406,57 +313,39 @@ public final class PolicyLoader {
     }
 
     private static PolicyCatalog.Defaults.SemanticClassifier.LabelWeights buildLabelWeights(
-            PoliciesConfigYaml.LabelWeightsYaml raw,
-            PolicyCatalog.Defaults.SemanticClassifier.LabelWeights fallback) {
-        if (raw == null) {
-            return fallback;
-        }
+            PoliciesConfigYaml.LabelWeightsYaml raw, String prefix) {
         return new PolicyCatalog.Defaults.SemanticClassifier.LabelWeights(
-                raw.low() != null ? raw.low() : fallback.low(),
-                raw.normal() != null ? raw.normal() : fallback.normal(),
-                raw.high() != null ? raw.high() : fallback.high());
+                requireNonNullField(raw.low(), prefix + ".low"),
+                requireNonNullField(raw.normal(), prefix + ".normal"),
+                requireNonNullField(raw.high(), prefix + ".high"));
     }
 
     private static PolicyCatalog.Defaults.StyleCurator buildStyleCurator(
             PoliciesConfigYaml.StyleCuratorYaml sc) {
-        if (sc == null) {
-            return PolicyCatalog.Defaults.StyleCurator.standard();
-        }
         String model = sc.model() != null ? sc.model().trim() : "";
-        ReasoningEffort reasoningEffort = sc.reasoningEffort() != null
-                ? sc.reasoningEffort()
-                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_REASONING_EFFORT;
-        int maxCandidateSnippets = sc.maxCandidateSnippets() != null
-                ? sc.maxCandidateSnippets()
-                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_CANDIDATE_SNIPPETS;
-        Duration maxPromptGap = sc.maxPromptGap() != null
-                ? DurationParser.parsePositive(sc.maxPromptGap(), "defaults.style_curator.max_prompt_gap")
-                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_PROMPT_GAP;
-        int targetExcerpts = sc.targetExcerpts() != null
-                ? sc.targetExcerpts()
-                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_TARGET_EXCERPTS;
-        int refreshMinNewTurns = sc.refreshMinNewTurns() != null
-                ? sc.refreshMinNewTurns()
-                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_REFRESH_MIN_NEW_TURNS;
-        Duration refreshInterval = sc.refreshInterval() != null
-                ? DurationParser.parseNonNegative(sc.refreshInterval(), "defaults.style_curator.refresh_interval")
-                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_REFRESH_INTERVAL;
+        ReasoningEffort reasoningEffort = requireNonNullField(
+                sc.reasoningEffort(), "defaults.style_curator.reasoning_effort");
+        int maxCandidateSnippets = requireNonNullField(
+                sc.maxCandidateSnippets(), "defaults.style_curator.max_candidate_snippets");
+        Duration maxPromptGap = DurationParser.parsePositive(
+                sc.maxPromptGap(), "defaults.style_curator.max_prompt_gap");
+        int targetExcerpts = requireNonNullField(
+                sc.targetExcerpts(), "defaults.style_curator.target_excerpts");
+        int refreshMinNewTurns = requireNonNullField(
+                sc.refreshMinNewTurns(), "defaults.style_curator.refresh_min_new_turns");
+        Duration refreshInterval = DurationParser.parseNonNegative(
+                sc.refreshInterval(), "defaults.style_curator.refresh_interval");
         String instructions = sc.instructions() == null ? "" : sc.instructions().trim();
-        int maxExchangeTurns = sc.maxExchangeTurns() != null
-                ? sc.maxExchangeTurns()
-                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_EXCHANGE_TURNS;
-        boolean pragmaticsEnabled = sc.pragmaticsEnabled() != null
-                ? sc.pragmaticsEnabled()
-                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_PRAGMATICS_ENABLED;
-        int maxStickersPerChat = sc.maxStickersPerChat() != null
-                ? sc.maxStickersPerChat()
-                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_STICKERS_PER_CHAT;
-        int maxEmojisPerChat = sc.maxEmojisPerChat() != null
-                ? sc.maxEmojisPerChat()
-                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_EMOJIS_PER_CHAT;
-        int maxReactionsPerChat = sc.maxReactionsPerChat() != null
-                ? sc.maxReactionsPerChat()
-                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_REACTIONS_PER_CHAT;
+        int maxExchangeTurns = requireNonNullField(
+                sc.maxExchangeTurns(), "defaults.style_curator.max_exchange_turns");
+        boolean pragmaticsEnabled = requireNonNullField(
+                sc.pragmaticsEnabled(), "defaults.style_curator.pragmatics_enabled");
+        int maxStickersPerChat = requireNonNullField(
+                sc.maxStickersPerChat(), "defaults.style_curator.max_stickers_per_chat");
+        int maxEmojisPerChat = requireNonNullField(
+                sc.maxEmojisPerChat(), "defaults.style_curator.max_emojis_per_chat");
+        int maxReactionsPerChat = requireNonNullField(
+                sc.maxReactionsPerChat(), "defaults.style_curator.max_reactions_per_chat");
         return new PolicyCatalog.Defaults.StyleCurator(
                 model,
                 reasoningEffort,

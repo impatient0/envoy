@@ -282,14 +282,14 @@ class MacroAvailabilityPlannerTest {
                 new PickupCurve(minDelay, maxDelay, multiplier, windows, emergencyBypass),
                 mediaRules,
                 com.impatient0.envoy.policy.EarlyReadMode.NEVER,
-                PolicyCatalog.Defaults.DEFAULT_STYLE_SAMPLE_TURNS,
-                PolicyCatalog.Defaults.DEFAULT_STT_MODEL,
-                PolicyCatalog.Defaults.DEFAULT_STT_EXTRACT_TONE,
-                PolicyCatalog.Defaults.DEFAULT_VISION_SUMMARY_MODEL,
-                PolicyCatalog.Defaults.DEFAULT_INITIAL_HISTORY_BUDGET_TOKENS,
-                PolicyCatalog.Defaults.DEFAULT_DYNAMIC_CONTEXT_BUDGET_TOKENS,
-                PolicyCatalog.Defaults.DEFAULT_TYPING_PATIENCE,
-                PolicyCatalog.Defaults.Focus.standard(),
-                TakeoverCooldown.standard());
+                PolicyFixtures.DEFAULT_STYLE_SAMPLE_TURNS,
+                PolicyFixtures.DEFAULT_STT_MODEL,
+                PolicyFixtures.DEFAULT_STT_EXTRACT_TONE,
+                PolicyFixtures.DEFAULT_VISION_SUMMARY_MODEL,
+                PolicyFixtures.DEFAULT_INITIAL_HISTORY_BUDGET_TOKENS,
+                PolicyFixtures.DEFAULT_DYNAMIC_CONTEXT_BUDGET_TOKENS,
+                PolicyFixtures.DEFAULT_TYPING_PATIENCE,
+                PolicyFixtures.standardFocus(),
+                PolicyFixtures.standardTakeoverCooldown());
     }
 }

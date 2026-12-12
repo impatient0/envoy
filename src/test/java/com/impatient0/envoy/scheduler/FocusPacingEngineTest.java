@@ -7,6 +7,7 @@ import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -202,17 +203,7 @@ class FocusPacingEngineTest {
 
     @Test
     void usesPerChatResolvedFocusOverridesWhileKeepingDefaultsDelegation() {
-        String yaml = """
-                defaults:
-                  focus:
-                    half_life: 150s
-                    peer_message_boost: 0.10
-                    pickup_exponent: 1.0
-                    warm_min_delay: 1s
-                    warm_max_delay: 4s
-                    high_focus_mean_hold: 75s
-                    low_focus_mean_hold: 8s
-                    max_hold: 240s
+        String yaml = PolicyFixtures.baselineDefaultsYaml() + """
                 toolpacks:
                   none: { tools: [] }
                   personal: { tools: [read_chat, send_message] }

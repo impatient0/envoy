@@ -15,9 +15,6 @@ final class PoliciesConfigYaml {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Root(
             @JsonProperty("defaults") DefaultsYaml defaults,
-            @JsonProperty("default_availability_windows") List<String> defaultAvailabilityWindows,
-            @JsonProperty("default_allow_emergency_quiet_hours_bypass")
-                    Boolean defaultAllowEmergencyQuietHoursBypass,
             @JsonProperty("toolpacks") Map<String, ToolpackYaml> toolpacks,
             @JsonProperty("primary_profiles") Map<String, PrimaryProfileYaml> primaryProfiles,
             @JsonProperty("modifiers") Map<String, ModifierYaml> modifiers,
