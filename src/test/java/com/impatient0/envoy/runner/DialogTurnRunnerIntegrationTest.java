@@ -56,6 +56,7 @@ import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.testsupport.MediaFixtures;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
@@ -508,7 +509,7 @@ class DialogTurnRunnerIntegrationTest {
 
         ToolsProperties.DocsJail docsCfg = new ToolsProperties.DocsJail();
         docsCfg.setRootDir(jail.toString());
-        JailedDocumentStore docStore = new JailedDocumentStore(docsCfg);
+        JailedDocumentStore docStore = MediaFixtures.jailedDocumentStore(docsCfg);
 
         ToolsProperties.WebSearch searchCfg = new ToolsProperties.WebSearch();
         searchCfg.setEnabled(true);

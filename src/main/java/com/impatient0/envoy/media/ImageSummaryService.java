@@ -45,19 +45,6 @@ public class ImageSummaryService {
             LlmRouter llmRouter,
             MediaArtifactRepository mediaArtifactRepository,
             MediaProperties mediaProperties,
-            Clock clock) {
-        this(
-                llmRouter,
-                mediaArtifactRepository,
-                mediaProperties,
-                clock,
-                task -> Thread.ofVirtual().name("envoy-vision-summary").start(task));
-    }
-
-    public ImageSummaryService(
-            LlmRouter llmRouter,
-            MediaArtifactRepository mediaArtifactRepository,
-            MediaProperties mediaProperties,
             Clock clock,
             Executor executor) {
         this.llmRouter = Objects.requireNonNull(llmRouter, "llmRouter must not be null");
