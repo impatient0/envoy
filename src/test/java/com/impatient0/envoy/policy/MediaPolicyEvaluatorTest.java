@@ -10,7 +10,7 @@ class MediaPolicyEvaluatorTest {
 
     private final PolicyLoader loader = new PolicyLoader();
     private final PolicyCatalog catalog = loader.load(Path.of("config/policies.yaml"));
-    private final PolicyResolver resolver = new PolicyResolver(catalog);
+    private final PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
     private final MediaPolicyEvaluator evaluator = new MediaPolicyEvaluator();
 
     @Test

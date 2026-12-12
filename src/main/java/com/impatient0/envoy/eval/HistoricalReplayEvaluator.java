@@ -95,8 +95,8 @@ public final class HistoricalReplayEvaluator {
             RunnerProperties runnerProperties,
             JsonMapper jsonMapper) {
         this.policyCatalog = Objects.requireNonNull(policyCatalog, "policyCatalog must not be null");
-        this.policyResolver = new PolicyResolver(policyCatalog);
-        this.toolpackShaper = new ToolpackShaper(policyCatalog);
+        this.policyResolver = PolicyResolver.forStaticCatalog(policyCatalog);
+        this.toolpackShaper = ToolpackShaper.forStaticCatalog(policyCatalog);
         this.toolCatalog = Objects.requireNonNull(toolCatalog, "toolCatalog must not be null");
         this.promptAssembler = Objects.requireNonNull(promptAssembler, "promptAssembler must not be null");
         this.promptResources = Objects.requireNonNull(promptResources, "promptResources must not be null");
@@ -120,8 +120,8 @@ public final class HistoricalReplayEvaluator {
         }
         PolicyCatalog effectiveCatalog = CompositePolicyCatalogProvider.composeOffline(
                 policyCatalog, null, dataset.policyOverrides(), legacyModes, new PolicyLoader(), jsonMapper);
-        PolicyResolver effectiveResolver = new PolicyResolver(effectiveCatalog);
-        ToolpackShaper effectiveShaper = new ToolpackShaper(effectiveCatalog);
+        PolicyResolver effectiveResolver = PolicyResolver.forStaticCatalog(effectiveCatalog);
+        ToolpackShaper effectiveShaper = ToolpackShaper.forStaticCatalog(effectiveCatalog);
 
         List<EvaluatedContact> activeContacts = new ArrayList<>();
         for (ContactHistory contact : dataset.contacts()) {
@@ -1466,7 +1466,8 @@ public final class HistoricalReplayEvaluator {
                 base.initialHistoryBudgetTokens(),
                 base.dynamicContextBudgetTokens(),
                 base.typingPatience(),
-                base.focus());
+                base.focus(),
+                base.takeoverCooldown());
     }
 
     private static TurnResult buildTurnResult(

@@ -39,13 +39,7 @@ public final class JailedDocumentStore {
         this.maxDepth = config.getMaxDepth();
         this.maxFiles = config.getMaxFiles();
         this.maxReadBytes = config.getMaxReadBytes();
-        this.extractors = (extractors == null || extractors.isEmpty())
-                ? List.of(new PlainTextJailedDocExtractor())
-                : List.copyOf(extractors);
-    }
-
-    public JailedDocumentStore(ToolsProperties.DocsJail config) {
-        this(config, List.of(new PlainTextJailedDocExtractor()));
+        this.extractors = List.copyOf(Objects.requireNonNull(extractors, "extractors must not be null"));
     }
 
     public static JailedDocumentStore disabled() {

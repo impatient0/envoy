@@ -49,8 +49,9 @@ public final class ToolpackShaper {
         this.catalogProvider = Objects.requireNonNull(catalogProvider, "catalogProvider must not be null");
     }
 
-    public ToolpackShaper(PolicyCatalog catalog) {
-        this(PolicyCatalogProvider.staticCatalog(Objects.requireNonNull(catalog, "catalog must not be null")));
+    public static ToolpackShaper forStaticCatalog(PolicyCatalog catalog) {
+        return new ToolpackShaper(
+                PolicyCatalogProvider.staticCatalog(Objects.requireNonNull(catalog, "catalog must not be null")));
     }
 
     /**

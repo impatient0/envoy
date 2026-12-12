@@ -20,10 +20,12 @@ import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.MediaFixtures;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.http.HttpClient;
@@ -80,7 +82,7 @@ class ImageSummaryServiceWireMockTest {
         artifactRepo = stateConfig.mediaArtifactRepository(jdbi);
 
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        friendPolicy = new PolicyResolver(catalog).resolve(101L, List.of("friend"));
+        friendPolicy = PolicyResolver.forStaticCatalog(catalog).resolve(101L, List.of("friend"));
 
         llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
@@ -94,7 +96,7 @@ class ImageSummaryServiceWireMockTest {
         LlmRouter router = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
         MediaProperties mediaProps = new MediaProperties();
         mediaProps.getVisionSummary().setContextMessageCount(6);
-        summaryService = new ImageSummaryService(
+        summaryService = MediaFixtures.imageSummaryService(
                 router, artifactRepo, mediaProps, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
@@ -189,26 +191,11 @@ class ImageSummaryServiceWireMockTest {
 
     @Test
     void handlesFailureGracefullyWithoutThrowingAndUsesExplicitVisionSummaryModel() {
-        ResolvedPolicy customSummaryPolicy = new ResolvedPolicy(
-                102L,
-                friendPolicy.primaryTag(),
-                friendPolicy.appliedModifiers(),
-                false,
-                friendPolicy.mode(),
-                friendPolicy.honchoSync(),
-                friendPolicy.allowedHonchoScopes(),
-                friendPolicy.toolpack(),
-                friendPolicy.model(),
-                friendPolicy.reasoningEffort(),
-                friendPolicy.cacheTtl(),
-                friendPolicy.sessionIdleTtl(),
-                friendPolicy.coldStartVoiceNotes(),
-                friendPolicy.instructions(),
-                friendPolicy.pickupCurve(),
-                friendPolicy.mediaRules(),
-                friendPolicy.sttModel(),
-                friendPolicy.sttExtractTone(),
-                "google/gemini-3-flash");
+        ResolvedPolicy customSummaryPolicy = PolicyFixtures.resolvedPolicyBuilder(friendPolicy)
+                .chatId(102L)
+                .chatOverrideApplied(false)
+                .visionSummaryModel("google/gemini-3-flash")
+                .build();
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(aResponse().withStatus(500).withBody("upstream error")));

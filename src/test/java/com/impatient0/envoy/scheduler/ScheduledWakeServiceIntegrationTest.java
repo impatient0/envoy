@@ -34,6 +34,7 @@ import com.impatient0.envoy.state.ScheduledWake;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import com.impatient0.envoy.webhook.HumanTakeoverWebhookPayload;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
@@ -115,30 +116,13 @@ class ScheduledWakeServiceIntegrationTest {
         wakeRepo = stateConfig.scheduledWakeRepository(jdbi);
 
         PolicyCatalog base = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyCatalog.Defaults d = base.defaults();
-        PolicyCatalog initial = new PolicyCatalog(
-                new PolicyCatalog.Defaults(
-                        d.availabilityWindows(),
-                        d.allowEmergencyQuietHoursBypass(),
-                        Duration.ZERO,
-                        d.burstSettle(),
-                        d.focus(),
-                        Duration.ofSeconds(10),
-                        Duration.ofSeconds(10),
-                        d.emergencyMinDelay(),
-                        d.emergencyMaxDelay(),
-                        d.semanticClassifier(),
-                        d.recentInChatWindow(),
-                        d.styleSampleTurns(),
-                        d.sttModel(),
-                        d.sttExtractTone(),
-                        d.visionSummaryModel(),
-                        d.initialHistoryBudgetTokens(),
-                        d.dynamicContextBudgetTokens()),
-                base.toolpacks(),
-                base.primaryProfiles(),
-                base.modifiers(),
-                base.chatOverrides());
+        PolicyCatalog initial = PolicyFixtures.withDefaults(
+                base,
+                PolicyFixtures.defaultsBuilder(base.defaults())
+                        .availabilityJitter(Duration.ZERO)
+                        .urgentMinDelay(Duration.ofSeconds(10))
+                        .urgentMaxDelay(Duration.ofSeconds(10))
+                        .build());
         catalogRef = new AtomicReference<>(initial);
         catalogProvider = new PolicyCatalogProvider() {
             @Override
@@ -608,15 +592,14 @@ class ScheduledWakeServiceIntegrationTest {
             // also test a true 0s..0s zero-delay chat override to verify immediateZeroDelay bypass is blocked during blackout.
             contactSettingsService.updateSettings(chatId, List.of("friend", "instant_pickup"), null, true, null, true);
             PolicyCatalog prevCatalog = catalogRef.get();
-            var instantZeroOverride = new PolicyCatalog.PolicyPatch(
-                    null, null, null, null, null, null, null, null, null, null,
-                    new com.impatient0.envoy.policy.PickupCurve.Patch(
+            var instantZeroOverride = PolicyFixtures.policyPatchBuilder()
+                    .pickupCurve(new com.impatient0.envoy.policy.PickupCurve.Patch(
                             Duration.ZERO,
                             Duration.ZERO,
                             1.0,
                             List.of(com.impatient0.envoy.policy.AvailabilityWindow.ALWAYS_AVAILABLE),
-                            true),
-                    null, null, null, null, null, null, null, null, null, null, null);
+                            true))
+                    .build();
             Map<Long, PolicyCatalog.PolicyPatch> overrides = new java.util.LinkedHashMap<>(prevCatalog.chatOverrides());
             overrides.put(chatId, instantZeroOverride);
             catalogRef.set(new PolicyCatalog(
@@ -668,15 +651,14 @@ class ScheduledWakeServiceIntegrationTest {
             // 3. Clearing blackout via reclampPendingWakes pulls a clamped wake back to raw_wake_at immediately.
             long chat2 = 8002L;
             contactSettingsService.updateSettings(chat2, List.of("friend"), null, true, null, true);
-            var shortPickupOverride = new PolicyCatalog.PolicyPatch(
-                    null, null, null, null, null, null, null, null, null, null,
-                    new com.impatient0.envoy.policy.PickupCurve.Patch(
+            var shortPickupOverride = PolicyFixtures.policyPatchBuilder()
+                    .pickupCurve(new com.impatient0.envoy.policy.PickupCurve.Patch(
                             Duration.ofSeconds(30),
                             Duration.ofMinutes(5),
                             null,
                             null,
-                            null),
-                    null, null, null, null, null, null, null, null, null, null, null);
+                            null))
+                    .build();
             overrides.put(chat2, shortPickupOverride);
             catalogRef.set(new PolicyCatalog(
                     prevCatalog.defaults(),
@@ -707,30 +689,15 @@ class ScheduledWakeServiceIntegrationTest {
         Instant t0 = clock.instant();
 
         PolicyCatalog prev = catalogRef.get();
-        PolicyCatalog.Defaults d = prev.defaults();
-        catalogRef.set(new PolicyCatalog(
-                new PolicyCatalog.Defaults(
-                        d.availabilityWindows(),
-                        d.allowEmergencyQuietHoursBypass(),
-                        Duration.ZERO,
-                        d.burstSettle(),
-                        d.focus(),
-                        Duration.ofSeconds(10),
-                        Duration.ofSeconds(10),
-                        Duration.ofSeconds(1),
-                        Duration.ofSeconds(1),
-                        d.semanticClassifier(),
-                        d.recentInChatWindow(),
-                        d.styleSampleTurns(),
-                        d.sttModel(),
-                        d.sttExtractTone(),
-                        d.visionSummaryModel(),
-                        d.initialHistoryBudgetTokens(),
-                        d.dynamicContextBudgetTokens()),
-                prev.toolpacks(),
-                prev.primaryProfiles(),
-                prev.modifiers(),
-                prev.chatOverrides()));
+        catalogRef.set(PolicyFixtures.withDefaults(
+                prev,
+                PolicyFixtures.defaultsBuilder(prev.defaults())
+                        .availabilityJitter(Duration.ZERO)
+                        .urgentMinDelay(Duration.ofSeconds(10))
+                        .urgentMaxDelay(Duration.ofSeconds(10))
+                        .emergencyMinDelay(Duration.ofSeconds(1))
+                        .emergencyMaxDelay(Duration.ofSeconds(1))
+                        .build()));
 
         TakeoverBlackoutRegistry blackoutRegistry = new TakeoverBlackoutRegistry(clock);
         ConnectorActivityCache connectorCache = new ConnectorActivityCache(clock);

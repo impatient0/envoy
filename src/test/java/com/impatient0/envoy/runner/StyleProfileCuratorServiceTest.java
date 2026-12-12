@@ -32,6 +32,7 @@ import com.impatient0.envoy.policy.ReasoningEffort;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationOutcome;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationResult;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.ExcerptSelection;
 import com.impatient0.envoy.state.ChatStyleProfile;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
@@ -438,15 +439,11 @@ class StyleProfileCuratorServiceTest {
                 .contains("Unavailable outbound capabilities (do NOT teach or rely on these):\n- `send_sticker`:");
 
         // When defaults.style_curator.instructions is blank, falls back cleanly to prompts/style-curator-instructions.md.
-        PolicyCatalog.Defaults.StyleCurator emptyInstructionsConfig = new PolicyCatalog.Defaults.StyleCurator(
-                "curator-teacher",
-                ReasoningEffort.LOW,
-                40,
-                Duration.ofMinutes(30),
-                8,
-                25,
-                Duration.ofDays(14),
-                "");
+        PolicyCatalog.Defaults.StyleCurator emptyInstructionsConfig = PolicyFixtures.styleCuratorBuilder()
+                .model("curator-teacher")
+                .reasoningEffort(ReasoningEffort.LOW)
+                .instructions("")
+                .build();
         String fallbackPrompt = curator.buildSystemPrompt(emptyInstructionsConfig, friendPolicy);
         assertThat(fallbackPrompt)
                 .contains("# Envoy Style Curator Output Contract")
@@ -460,15 +457,11 @@ class StyleProfileCuratorServiceTest {
         Map<String, List<String>> customToolpacks = new java.util.LinkedHashMap<>(baseCatalog.toolpacks());
         customToolpacks.put("personal", List.of("read_chat", "send_message", "send_sticker"));
         PolicyCatalog customCatalog = new PolicyCatalog(
-                baseCatalog.defaults().withStyleCurator(new PolicyCatalog.Defaults.StyleCurator(
-                        "curator-teacher",
-                        ReasoningEffort.LOW,
-                        40,
-                        Duration.ofMinutes(30),
-                        8,
-                        25,
-                        Duration.ofDays(14),
-                        "Focus strictly on dry wit")),
+                baseCatalog.defaults().withStyleCurator(PolicyFixtures.styleCuratorBuilder()
+                        .model("curator-teacher")
+                        .reasoningEffort(ReasoningEffort.LOW)
+                        .instructions("Focus strictly on dry wit")
+                        .build()),
                 customToolpacks,
                 baseCatalog.primaryProfiles(),
                 baseCatalog.modifiers(),
@@ -820,19 +813,11 @@ class StyleProfileCuratorServiceTest {
                                 }
                                 """)));
 
-        PolicyCatalog.Defaults.StyleCurator customCfg = new PolicyCatalog.Defaults.StyleCurator(
-                "curator-teacher",
-                ReasoningEffort.LOW,
-                40,
-                Duration.ofMinutes(30),
-                8,
-                25,
-                Duration.ofDays(14),
-                "",
-                9,
-                true,
-                12,
-                8);
+        PolicyCatalog.Defaults.StyleCurator customCfg = PolicyFixtures.styleCuratorBuilder()
+                .model("curator-teacher")
+                .reasoningEffort(ReasoningEffort.LOW)
+                .maxExchangeTurns(9)
+                .build();
         catalogRef.set(new PolicyCatalog(
                 baseCatalog.defaults().withStyleCurator(customCfg),
                 baseCatalog.toolpacks(),
@@ -862,21 +847,16 @@ class StyleProfileCuratorServiceTest {
     }
 
     private static PolicyCatalog withCuratorModel(PolicyCatalog source, String model) {
-        PolicyCatalog.Defaults.StyleCurator next = new PolicyCatalog.Defaults.StyleCurator(
-                model,
-                ReasoningEffort.LOW,
-                40,
-                Duration.ofMinutes(30),
-                8,
-                25,
-                Duration.ofDays(14),
-                source.defaults().styleCurator().instructions());
-        return new PolicyCatalog(
-                source.defaults().withStyleCurator(next),
-                source.toolpacks(),
-                source.primaryProfiles(),
-                source.modifiers(),
-                source.chatOverrides());
+        PolicyCatalog.Defaults.StyleCurator next = PolicyFixtures.styleCuratorBuilder(source.defaults().styleCurator())
+                .model(model)
+                .reasoningEffort(ReasoningEffort.LOW)
+                .maxCandidateSnippets(40)
+                .maxPromptGap(Duration.ofMinutes(30))
+                .targetExcerpts(8)
+                .refreshMinNewTurns(25)
+                .refreshInterval(Duration.ofDays(14))
+                .build();
+        return PolicyFixtures.withDefaults(source, source.defaults().withStyleCurator(next));
     }
 
     @Test

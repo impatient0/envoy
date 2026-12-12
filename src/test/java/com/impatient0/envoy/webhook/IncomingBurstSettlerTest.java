@@ -400,7 +400,7 @@ class IncomingBurstSettlerTest {
                     }
                     default -> throw new UnsupportedOperationException(method.getName());
                 });
-        PolicyResolver resolver = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")));
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")));
         return new ContactSettingsService(repo, resolver, JsonMapper.builder().build(), clock);
     }
 
@@ -484,7 +484,7 @@ class IncomingBurstSettlerTest {
                     }
                     throw new UnsupportedOperationException(method.getName());
                 });
-        PolicyResolver policyResolver = new PolicyResolver(
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(
                 new PolicyLoader().load(Path.of("config/policies.yaml")));
         ContactSettingsService contactSettingsService = new ContactSettingsService(
                 settingsRepo, policyResolver, JsonMapper.builder().build(), clock);

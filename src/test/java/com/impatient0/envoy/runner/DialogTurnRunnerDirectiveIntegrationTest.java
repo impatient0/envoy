@@ -120,8 +120,8 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         TurnTelemetryRepository telemetryRepo = stateConfig.turnTelemetryRepository(jdbi);
 
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
-        ToolpackShaper shaper = new ToolpackShaper(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");

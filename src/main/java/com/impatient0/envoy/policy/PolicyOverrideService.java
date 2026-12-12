@@ -509,7 +509,7 @@ public class PolicyOverrideService {
         }
         ComposedSnapshot snapshot = catalogProvider.currentSnapshot();
         List<String> normalizedTags = normalizeTagsList(contactTags);
-        ResolvedPolicy effective = new PolicyResolver(snapshot.composedCatalog()).resolve(chatId, normalizedTags);
+        ResolvedPolicy effective = PolicyResolver.forStaticCatalog(snapshot.composedCatalog()).resolve(chatId, normalizedTags);
         return buildPromptPolicyOrigins(snapshot, chatId, effective);
     }
 
@@ -691,8 +691,8 @@ public class PolicyOverrideService {
         ComposedSnapshot snapshot = catalogProvider.currentSnapshot();
         List<String> normalizedTags = normalizeTagsList(contactTags);
 
-        ResolvedPolicy effective = new PolicyResolver(snapshot.composedCatalog()).resolve(chatId, normalizedTags);
-        ResolvedPolicy baseline = new PolicyResolver(snapshot.baselineCatalog()).resolve(chatId, normalizedTags);
+        ResolvedPolicy effective = PolicyResolver.forStaticCatalog(snapshot.composedCatalog()).resolve(chatId, normalizedTags);
+        ResolvedPolicy baseline = PolicyResolver.forStaticCatalog(snapshot.baselineCatalog()).resolve(chatId, normalizedTags);
 
         ObjectNode effectiveNode = toResolvedObjectNode(effective);
         ObjectNode baselineNode = toResolvedObjectNode(baseline);
@@ -1294,12 +1294,7 @@ public class PolicyOverrideService {
             @JsonProperty("scope_type") ScopeType scopeType,
             @JsonProperty("scope_key") String scopeKey,
             @JsonProperty("fields") List<FieldProvenance> fields,
-            @JsonProperty("description") String description) {
-
-        public ScopeProvenance(ScopeType scopeType, String scopeKey, List<FieldProvenance> fields) {
-            this(scopeType, scopeKey, fields, null);
-        }
-    }
+            @JsonProperty("description") String description) {}
 
     public record ResolvedChatProvenance(
             @JsonProperty("chat_id") long chatId,

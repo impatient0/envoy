@@ -38,6 +38,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Pure-Java deterministic offline pacing simulator (ADR 0005 §5).
@@ -109,7 +110,7 @@ public final class OfflinePacingSimulator {
             throw new IllegalArgumentException("poolSeeds must be positive: " + poolSeeds);
         }
 
-        PolicyResolver resolver = new PolicyResolver(composedCatalog);
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(composedCatalog);
         List<ResolvedContact> activeContacts = new ArrayList<>();
         for (ContactTrace contact : dataset.contacts()) {
             ResolvedPolicy policy = resolver.resolve(contact.chatId(), contact.tags());
@@ -242,8 +243,8 @@ public final class OfflinePacingSimulator {
             }
         }
         PolicyCatalog catalog = CompositePolicyCatalogProvider.composeOffline(
-                baselineCatalog, null, dataset.policyOverrides(), legacyModes, new PolicyLoader(), null);
-        PolicyResolver resolver = new PolicyResolver(catalog);
+                baselineCatalog, null, dataset.policyOverrides(), legacyModes, new PolicyLoader(), JsonMapper.builder().build());
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
         List<ResolvedContact> activeContacts = new ArrayList<>();
         for (ContactTrace contact : dataset.contacts()) {
             // ADR 0007 §1: Resolve policy uniformly through the composed PolicyCatalog (including policy_overrides).

@@ -351,10 +351,6 @@ public class TgCadenceMediaClient {
             bytes = bytes == null ? new byte[0] : bytes;
             mimeType = (mimeType == null || mimeType.isBlank()) ? "application/octet-stream" : mimeType;
         }
-
-        public DownloadedMedia(byte[] bytes, String mimeType, String fileName, boolean isThumb) {
-            this(bytes, mimeType, null, fileName, isThumb);
-        }
     }
 
     public static final class MediaDownloadException extends RuntimeException {

@@ -81,7 +81,7 @@ class DialogTurnRunnerActivityTrackerTest {
         stateConfig = new StateConfiguration();
         jdbi = stateConfig.jdbi(dataSource);
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        policyResolver = new PolicyResolver(catalog);
+        policyResolver = PolicyResolver.forStaticCatalog(catalog);
         clock = Clock.fixed(T0, ZoneOffset.UTC);
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
@@ -208,7 +208,7 @@ class DialogTurnRunnerActivityTrackerTest {
 
         DialogTurnRunner runner = new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(policyResolver.catalogProvider().current()),
+                ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
                 new DialogToolCatalog(),
                 (url, token) -> stubDialogClient,
                 stubRouter,
@@ -425,7 +425,7 @@ class DialogTurnRunnerActivityTrackerTest {
 
         DialogTurnRunner runner = new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(policyResolver.catalogProvider().current()),
+                ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
                 new DialogToolCatalog(),
                 (url, token) -> stubDialogClient,
                 stubRouter,
@@ -591,7 +591,7 @@ class DialogTurnRunnerActivityTrackerTest {
 
         DialogTurnRunner runner = new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(policyResolver.catalogProvider().current()),
+                ToolpackShaper.forStaticCatalog(policyResolver.catalogProvider().current()),
                 new DialogToolCatalog(),
                 (url, token) -> stubDialogClient,
                 stubRouter,

@@ -125,7 +125,7 @@ class DialogTurnWakeIntegrationTest {
         llmProps.getProviders().put("openrouter", orCfg);
         LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         Clock fixedClock = Clock.fixed(NOW, ZoneOffset.UTC);
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, fixedClock);
@@ -178,7 +178,7 @@ class DialogTurnWakeIntegrationTest {
         runnerProps.setOutboundSendWaitPollInterval(Duration.ofMillis(10));
         runner = new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> {
                     openedTokens.add(token);

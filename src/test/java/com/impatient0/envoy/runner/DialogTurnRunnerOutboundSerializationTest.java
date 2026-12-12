@@ -114,7 +114,7 @@ class DialogTurnRunnerOutboundSerializationTest {
         stateConfig = new StateConfiguration();
         jdbi = stateConfig.jdbi(dataSource);
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         Clock fixedClock = Clock.fixed(T0, ZoneOffset.UTC);
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, fixedClock);
@@ -439,8 +439,8 @@ class DialogTurnRunnerOutboundSerializationTest {
         lowBeatDialog.jobStatusQueue.add(jobStatus("job-prev-1", chatLowBeat, "sent", List.of(72L)));
 
         DialogTurnRunner lowBeatRunner = new DialogTurnRunner(
-                new PolicyResolver(shortBeatCatalog),
-                new ToolpackShaper(shortBeatCatalog),
+                PolicyResolver.forStaticCatalog(shortBeatCatalog),
+                ToolpackShaper.forStaticCatalog(shortBeatCatalog),
                 new DialogToolCatalog(),
                 (url, token) -> lowBeatDialog,
                 timingRouter,
@@ -549,11 +549,11 @@ class DialogTurnRunnerOutboundSerializationTest {
             Clock clock,
             LlmRouter customLlmRouter,
             LongPredicate pendingBurstChecker) {
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         LlmRouter llmRouter = customLlmRouter != null ? customLlmRouter : buildWireMockLlmRouter();
         return new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> dialog,
                 llmRouter,

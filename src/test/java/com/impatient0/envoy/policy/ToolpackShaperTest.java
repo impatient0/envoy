@@ -3,6 +3,7 @@ package com.impatient0.envoy.policy;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.impatient0.envoy.runner.ContactMemoryProvider;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,8 +18,8 @@ class ToolpackShaperTest {
     @Test
     void shapesAutonomousFriendToolsSortedAlphabetically() {
         PolicyCatalog catalog = loader.load(Path.of("config/policies.yaml"));
-        PolicyResolver resolver = new PolicyResolver(catalog);
-        ToolpackShaper shaper = new ToolpackShaper(catalog);
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
 
         ResolvedPolicy friend = resolver.resolve(101L, List.of("friend"));
         List<String> tools = shaper.shapeTools(friend);
@@ -41,17 +42,12 @@ class ToolpackShaperTest {
     @Test
     void swapsWriteToolsForShadowDraftInShadowDraftMode() {
         PolicyCatalog base = loader.load(Path.of("config/policies.yaml"));
-        PolicyCatalog withChatShadow = new PolicyCatalog(
-                base.defaults(),
-                base.toolpacks(),
-                base.primaryProfiles(),
-                base.modifiers(),
-                Map.of(
-                        101L,
-                        new PolicyCatalog.PolicyPatch(
-                                PolicyMode.SHADOW_DRAFT, null, null, null, null, null, null, null, null, null, null, null)));
-        PolicyResolver resolver = new PolicyResolver(withChatShadow);
-        ToolpackShaper shaper = new ToolpackShaper(withChatShadow);
+        PolicyCatalog withChatShadow = PolicyFixtures.withChatOverride(
+                base,
+                101L,
+                PolicyFixtures.policyPatchBuilder().mode(PolicyMode.SHADOW_DRAFT).build());
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(withChatShadow);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(withChatShadow);
 
         ResolvedPolicy overrideShadow = resolver.resolve(101L, List.of("friend"));
         List<String> overrideShadowTools = shaper.shapeTools(overrideShadow);
@@ -67,27 +63,12 @@ class ToolpackShaperTest {
     @Test
     void omitsWriteAndShadowToolsInObserveOnlyAndIgnoreModes() {
         PolicyCatalog base = loader.load(Path.of("config/policies.yaml"));
-        PolicyCatalog withObserve = new PolicyCatalog(
-                base.toolpacks(),
-                base.primaryProfiles(),
-                base.modifiers(),
-                Map.of(
-                        200L,
-                        new PolicyCatalog.PolicyPatch(
-                                PolicyMode.OBSERVE_ONLY,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null)));
-        PolicyResolver resolver = new PolicyResolver(withObserve);
-        ToolpackShaper shaper = new ToolpackShaper(withObserve);
+        PolicyCatalog withObserve = PolicyFixtures.withChatOverride(
+                base,
+                200L,
+                PolicyFixtures.policyPatchBuilder().mode(PolicyMode.OBSERVE_ONLY).build());
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(withObserve);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(withObserve);
 
         ResolvedPolicy observeOnly = resolver.resolve(200L, List.of("friend"));
         assertThat(shaper.shapeTools(observeOnly))
@@ -100,8 +81,8 @@ class ToolpackShaperTest {
     @Test
     void gatesRecallMemoryOnHonchoSyncAndExposesOptionalClientDocAndSearchTools() {
         PolicyCatalog catalog = loader.load(Path.of("config/policies.yaml"));
-        PolicyResolver resolver = new PolicyResolver(catalog);
-        ToolpackShaper shaper = new ToolpackShaper(catalog);
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
 
         ResolvedPolicy noHonchoFriend = resolver.resolve(103L, List.of("friend", "no_honcho"));
         assertThat(shaper.shapeTools(noHonchoFriend))
@@ -117,8 +98,8 @@ class ToolpackShaperTest {
     @Test
     void stripsUnconfiguredJailedDocsAndDisabledWebSearchWhileStayingSorted() {
         PolicyCatalog catalog = loader.load(Path.of("config/policies.yaml"));
-        PolicyResolver resolver = new PolicyResolver(catalog);
-        ToolpackShaper shaper = new ToolpackShaper(catalog);
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
 
         ResolvedPolicy colleague = resolver.resolve(110L, List.of("colleague"));
         ResolvedPolicy client = resolver.resolve(111L, List.of("client"));
@@ -153,12 +134,13 @@ class ToolpackShaperTest {
                 List.of("read_chat", "get_job_status", "get_message_media", "leave_chat", "cancel_outbound_jobs", "send_message"));
 
         PolicyCatalog misconfigured = new PolicyCatalog(
+                base.defaults(),
                 misconfiguredToolpacks,
                 base.primaryProfiles(),
                 base.modifiers(),
                 base.chatOverrides());
-        PolicyResolver resolver = new PolicyResolver(misconfigured);
-        ToolpackShaper shaper = new ToolpackShaper(misconfigured);
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(misconfigured);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(misconfigured);
 
         ResolvedPolicy friend = resolver.resolve(105L, List.of("friend"));
         assertThat(shaper.shapeTools(friend))
@@ -237,8 +219,8 @@ class ToolpackShaperTest {
                       document: { action: ignore, max_size_bytes: 0, allowed_extensions: [], allowed_mime_types: [], exceed_action: ignore, disallowed_action: ignore }
                 """;
         PolicyCatalog catalog = loader.loadYaml(yaml);
-        PolicyResolver resolver = new PolicyResolver(catalog);
-        ToolpackShaper shaper = new ToolpackShaper(catalog);
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
 
         assertThat(catalog.toolpacks()).isEmpty();
         assertThat(shaper.shapeTools(resolver.resolve(301L, List.of("friend")))).isEmpty();
@@ -248,8 +230,8 @@ class ToolpackShaperTest {
     @Test
     void exposesRecordDirectiveOutcomeOnlyWhenActiveDirectivesPresentInActionableModes() {
         PolicyCatalog catalog = loader.load(Path.of("config/policies.yaml"));
-        PolicyResolver resolver = new PolicyResolver(catalog);
-        ToolpackShaper shaper = new ToolpackShaper(catalog);
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
 
         ResolvedPolicy friend = resolver.resolve(401L, List.of("friend"));
         assertThat(shaper.shapeTools(friend, false, false, false))
@@ -304,8 +286,8 @@ class ToolpackShaperTest {
     @Test
     void stripsRecallMemoryWhenMemoryBackendUnavailableEvenIfHonchoSyncTrue() {
         PolicyCatalog catalog = loader.load(Path.of("config/policies.yaml"));
-        PolicyResolver resolver = new PolicyResolver(catalog);
-        ToolpackShaper shaper = new ToolpackShaper(catalog);
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
 
         ResolvedPolicy friend = resolver.resolve(501L, List.of("friend"));
         assertThat(friend.honchoSync()).isTrue();
@@ -349,8 +331,8 @@ class ToolpackShaperTest {
     @Test
     void gatesSendStickerOnGroundedStickerCatalogAndAutonomousMode() {
         PolicyCatalog catalog = loader.load(Path.of("config/policies.yaml"));
-        PolicyResolver resolver = new PolicyResolver(catalog);
-        ToolpackShaper shaper = new ToolpackShaper(catalog);
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
 
         assertThat(ToolpackShaper.DIALOG_WRITE_TOOLS).contains("send_sticker");
 
@@ -376,29 +358,13 @@ class ToolpackShaperTest {
                 .doesNotContain("send_sticker")
                 .contains("save_shadow_draft");
 
-        PolicyCatalog withObserveOverride = new PolicyCatalog(
-                catalog.defaults(),
-                catalog.toolpacks(),
-                catalog.primaryProfiles(),
-                catalog.modifiers(),
-                Map.of(
-                        605L,
-                        new PolicyCatalog.PolicyPatch(
-                                PolicyMode.OBSERVE_ONLY,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null)));
-        ResolvedPolicy observeFriend = new PolicyResolver(withObserveOverride).resolve(605L, List.of("friend"));
+        PolicyCatalog withObserveOverride = PolicyFixtures.withChatOverride(
+                catalog,
+                605L,
+                PolicyFixtures.policyPatchBuilder().mode(PolicyMode.OBSERVE_ONLY).build());
+        ResolvedPolicy observeFriend = PolicyResolver.forStaticCatalog(withObserveOverride).resolve(605L, List.of("friend"));
         assertThat(observeFriend.mode()).isEqualTo(PolicyMode.OBSERVE_ONLY);
-        assertThat(new ToolpackShaper(withObserveOverride).shapeTools(observeFriend, false, false, false, true, true))
+        assertThat(ToolpackShaper.forStaticCatalog(withObserveOverride).shapeTools(observeFriend, false, false, false, true, true))
                 .doesNotContain("send_sticker");
     }
 }

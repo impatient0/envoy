@@ -110,7 +110,7 @@ class ScheduledWakeServiceReclampTest {
 
         clock = new MutableClock(Instant.parse("2026-11-28T00:30:00Z")); // 03:30 +03:00 (quiet hours)
         PolicyLoader loader = new PolicyLoader();
-        reloadingProvider = new ReloadingPolicyCatalogProvider(policyFile, loader, clock);
+        reloadingProvider = ReloadingPolicyCatalogProvider.fromPath(policyFile, loader, clock);
         compositeProvider = new CompositePolicyCatalogProvider(
                 reloadingProvider,
                 stateConfig.policyOverrideRepository(jdbi),

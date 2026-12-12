@@ -48,6 +48,7 @@ import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.zaxxer.hikari.HikariConfig;
@@ -117,20 +118,11 @@ class DialogTurnRunnerStyleCurationTest {
         ChatStyleProfileRepository styleRepo = stateConfig.chatStyleProfileRepository(jdbi);
 
         PolicyCatalog base = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyCatalog catalog = new PolicyCatalog(
-                base.defaults().withStyleCurator(new PolicyCatalog.Defaults.StyleCurator(
-                        "curator-model",
-                        ReasoningEffort.LOW,
-                        40,
-                        Duration.ofMinutes(30),
-                        8,
-                        25,
-                        Duration.ofDays(14),
-                        "")),
-                base.toolpacks(),
-                base.primaryProfiles(),
-                base.modifiers(),
-                base.chatOverrides());
+        PolicyCatalog catalog = PolicyFixtures.withDefaults(
+                base,
+                base.defaults().withStyleCurator(PolicyFixtures.styleCuratorBuilder()
+                        .model("curator-model")
+                        .build()));
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
@@ -152,7 +144,7 @@ class DialogTurnRunnerStyleCurationTest {
                 });
 
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         ContactSettingsService contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
         long chatId = 8101L;
@@ -213,7 +205,7 @@ class DialogTurnRunnerStyleCurationTest {
         RunnerProperties runnerProps = new RunnerProperties();
         DialogTurnRunner runner = new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> dialogClient,
                 llmRouter,
