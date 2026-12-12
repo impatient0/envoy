@@ -111,18 +111,18 @@ public class EnvoyMcpServerConfiguration {
             @Value("${envoy.scheduler.token-ttl-sec:900}") int tokenTtlSec,
             DirectiveRepository directiveRepository,
             MissionService missionService,
-            ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider,
+            LiveMonitorEventBus liveMonitorEventBus,
             JsonMapper jsonMapper,
             Clock clock) {
         return new DraftResolutionService(
                 shadowDraftRepository,
-                controlClient,
+                Objects.requireNonNull(controlClient, "controlClient must not be null")::mintDialogToken,
                 dialogClientFactory::open,
-                mcpProperties,
+                Objects.requireNonNull(mcpProperties, "mcpProperties must not be null").baseUrl(),
                 tokenTtlSec,
                 directiveRepository,
                 missionService,
-                liveMonitorEventBusProvider.getIfAvailable(),
+                liveMonitorEventBus,
                 jsonMapper,
                 clock);
     }
@@ -152,39 +152,28 @@ public class EnvoyMcpServerConfiguration {
     public ContactControlService contactControlService(
             ContactSettingsService contactSettingsService,
             PolicyResolver policyResolver,
-            ObjectProvider<PolicyOverrideService> policyOverrideServiceProvider,
-            ObjectProvider<TgCadenceReadOnlyOperations> tgCadenceReadOnlyProvider,
+            PolicyOverrideService policyOverrideService,
+            TgCadenceReadOnlyOperations tgCadenceReadOnly,
             ObjectProvider<IncomingBurstSettler> burstSettlerProvider,
             ObjectProvider<ScheduledWakeService> wakeServiceProvider,
             ObjectProvider<DialogActorCoordinator> coordinatorProvider,
-            ObjectProvider<TgCadenceControlClient> controlClientProvider,
-            ObjectProvider<MediaArtifactRepository> mediaArtifactRepositoryProvider,
-            ObjectProvider<Clock> clockProvider) {
+            TgCadenceControlClient controlClient,
+            MediaArtifactRepository mediaArtifactRepository,
+            Clock clock) {
         // Resolve settler, wake service, & coordinator lazily at pause time to avoid Spring constructor cycles (ADR 0006 §5, ADR 0009 §3).
         return new ContactControlService(
                 contactSettingsService,
                 policyResolver,
-                policyOverrideServiceProvider.getIfAvailable(),
-                tgCadenceReadOnlyProvider.getIfAvailable(),
+                policyOverrideService,
+                tgCadenceReadOnly,
                 chatId -> {
-                    IncomingBurstSettler settler = burstSettlerProvider.getIfAvailable();
-                    if (settler != null) {
-                        settler.cancelPendingBurst(chatId);
-                    }
-                    ScheduledWakeService wakeService = wakeServiceProvider.getIfAvailable();
-                    if (wakeService != null) {
-                        wakeService.cancelAllPendingWakes(chatId);
-                    }
+                    burstSettlerProvider.getObject().cancelPendingBurst(chatId);
+                    wakeServiceProvider.getObject().cancelAllPendingWakes(chatId);
                 },
-                chatId -> {
-                    DialogActorCoordinator coordinator = coordinatorProvider.getIfAvailable();
-                    if (coordinator != null) {
-                        coordinator.cancelChat(chatId);
-                    }
-                },
-                controlClientProvider.getIfAvailable(),
-                mediaArtifactRepositoryProvider.getIfAvailable(),
-                clockProvider.getIfAvailable(Clock::systemUTC));
+                chatId -> coordinatorProvider.getObject().cancelChat(chatId),
+                controlClient,
+                mediaArtifactRepository,
+                clock);
     }
 
     @Bean

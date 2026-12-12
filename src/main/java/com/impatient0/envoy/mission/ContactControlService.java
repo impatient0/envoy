@@ -62,63 +62,6 @@ public class ContactControlService {
     public ContactControlService(
             ContactSettingsService contactSettingsService,
             PolicyResolver policyResolver,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            LongConsumer pendingTimerCanceller,
-            TgCadenceControlClient controlClient) {
-        this(
-                contactSettingsService,
-                policyResolver,
-                null,
-                tgCadenceReadOnly,
-                pendingTimerCanceller,
-                null,
-                controlClient,
-                null,
-                null);
-    }
-
-    public ContactControlService(
-            ContactSettingsService contactSettingsService,
-            PolicyResolver policyResolver,
-            PolicyOverrideService policyOverrideService,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            LongConsumer pendingTimerCanceller,
-            TgCadenceControlClient controlClient) {
-        this(
-                contactSettingsService,
-                policyResolver,
-                policyOverrideService,
-                tgCadenceReadOnly,
-                pendingTimerCanceller,
-                null,
-                controlClient,
-                null,
-                null);
-    }
-
-    public ContactControlService(
-            ContactSettingsService contactSettingsService,
-            PolicyResolver policyResolver,
-            PolicyOverrideService policyOverrideService,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            LongConsumer pendingTimerCanceller,
-            LongConsumer inFlightTurnCanceller,
-            TgCadenceControlClient controlClient) {
-        this(
-                contactSettingsService,
-                policyResolver,
-                policyOverrideService,
-                tgCadenceReadOnly,
-                pendingTimerCanceller,
-                inFlightTurnCanceller,
-                controlClient,
-                null,
-                null);
-    }
-
-    public ContactControlService(
-            ContactSettingsService contactSettingsService,
-            PolicyResolver policyResolver,
             PolicyOverrideService policyOverrideService,
             TgCadenceReadOnlyOperations tgCadenceReadOnly,
             LongConsumer pendingTimerCanceller,
@@ -129,13 +72,18 @@ public class ContactControlService {
         this.contactSettingsService = Objects.requireNonNull(
                 contactSettingsService, "contactSettingsService must not be null");
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
-        this.policyOverrideService = policyOverrideService;
-        this.tgCadenceReadOnly = tgCadenceReadOnly;
-        this.pendingTimerCanceller = pendingTimerCanceller;
-        this.inFlightTurnCanceller = inFlightTurnCanceller;
-        this.controlClient = controlClient;
-        this.mediaArtifactRepository = mediaArtifactRepository;
-        this.clock = clock == null ? Clock.systemUTC() : clock;
+        this.policyOverrideService = Objects.requireNonNull(
+                policyOverrideService, "policyOverrideService must not be null");
+        this.tgCadenceReadOnly = Objects.requireNonNull(
+                tgCadenceReadOnly, "tgCadenceReadOnly must not be null");
+        this.pendingTimerCanceller = Objects.requireNonNull(
+                pendingTimerCanceller, "pendingTimerCanceller must not be null");
+        this.inFlightTurnCanceller = Objects.requireNonNull(
+                inFlightTurnCanceller, "inFlightTurnCanceller must not be null");
+        this.controlClient = Objects.requireNonNull(controlClient, "controlClient must not be null");
+        this.mediaArtifactRepository = Objects.requireNonNull(
+                mediaArtifactRepository, "mediaArtifactRepository must not be null");
+        this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
 
     public List<ContactSummary> listContacts(
@@ -212,7 +160,7 @@ public class ContactControlService {
         }
 
         Map<Long, Long> transcriptCharsByChatId = Map.of();
-        if (volumeWindowDays != null && !minMsgIdByChatId.isEmpty() && mediaArtifactRepository != null) {
+        if (volumeWindowDays != null && !minMsgIdByChatId.isEmpty()) {
             // ADR 0010 §5: Single batch SQLite query aligning STT transcripts to connector volume_min_msg_id (or 7d created_at fallback).
             Instant since = clock.instant().minus(Duration.ofDays(volumeWindowDays));
             transcriptCharsByChatId = mediaArtifactRepository.sumTranscriptCharsByChatId(minMsgIdByChatId, since);
@@ -373,34 +321,28 @@ public class ContactControlService {
     public ContactSummary pauseChat(long chatId, String reason, boolean enrichMetadata) {
         // Persist Envoy's pause latch and cancel Envoy timers + in-flight turns before signalling tg-cadence (ADR 0006 §4-§5, ADR 0009 §3).
         ContactSettings paused = contactSettingsService.pauseChat(chatId, reason);
-        if (pendingTimerCanceller != null) {
-            pendingTimerCanceller.accept(chatId);
-        }
-        if (inFlightTurnCanceller != null) {
-            // ADR 0009 §3: Interrupt any active DialogActorCoordinator turn so pausing mid-inference cannot queue a late send_message.
-            inFlightTurnCanceller.accept(chatId);
-        }
-        if (controlClient != null) {
-            try {
-                controlClient.cancelOutboundJobs(chatId, paused.autonomyPausedReason());
-            } catch (TgCadenceToolException ex) {
-                if (ex.isSilentAbort()) {
-                    log.info(
-                            "cancel_outbound_jobs reported [{}] for chat_id={} during pause_chat; continuing cleanly",
-                            ex.reason().code(),
-                            chatId);
-                } else {
-                    log.warn(
-                            "pause_chat persisted for chat_id={}, but cancel_outbound_jobs failed: {}",
-                            chatId,
-                            ex.getMessage());
-                }
-            } catch (RuntimeException ex) {
+        pendingTimerCanceller.accept(chatId);
+        // ADR 0009 §3: Interrupt any active DialogActorCoordinator turn so pausing mid-inference cannot queue a late send_message.
+        inFlightTurnCanceller.accept(chatId);
+        try {
+            controlClient.cancelOutboundJobs(chatId, paused.autonomyPausedReason());
+        } catch (TgCadenceToolException ex) {
+            if (ex.isSilentAbort()) {
+                log.info(
+                        "cancel_outbound_jobs reported [{}] for chat_id={} during pause_chat; continuing cleanly",
+                        ex.reason().code(),
+                        chatId);
+            } else {
                 log.warn(
                         "pause_chat persisted for chat_id={}, but cancel_outbound_jobs failed: {}",
                         chatId,
                         ex.getMessage());
             }
+        } catch (RuntimeException ex) {
+            log.warn(
+                    "pause_chat persisted for chat_id={}, but cancel_outbound_jobs failed: {}",
+                    chatId,
+                    ex.getMessage());
         }
         ResolvedPolicy resolved = policyResolver.resolve(chatId, paused.tags());
         PolicyMode activeModeOverride = policyResolver.activeChatModeOverride(chatId);
@@ -421,9 +363,6 @@ public class ContactControlService {
     }
 
     private Map<Long, InboxDialogSummary> fetchVisibleDialogsBestEffort(Integer volumeWindowDays) {
-        if (tgCadenceReadOnly == null) {
-            return Map.of();
-        }
         try {
             return fetchVisibleDialogsAndReconcile(volumeWindowDays);
         } catch (RuntimeException ex) {
@@ -433,9 +372,6 @@ public class ContactControlService {
     }
 
     private DialogMetadata fetchDialogMetadataBestEffort(long chatId, boolean reconcileHumanMessage) {
-        if (tgCadenceReadOnly == null) {
-            return null;
-        }
         try {
             ReadChatResponse response = tgCadenceReadOnly.readChat(chatId, 1, null, null, null);
             if (response == null) {
@@ -461,9 +397,6 @@ public class ContactControlService {
     }
 
     private Map<Long, InboxDialogSummary> fetchVisibleDialogsAndReconcile(Integer volumeWindowDays) {
-        if (tgCadenceReadOnly == null) {
-            throw new IllegalStateException("tg-cadence /mcp/ro client is not available");
-        }
         Map<Long, InboxDialogSummary> dialogsByChatId = new LinkedHashMap<>();
         Set<String> seenCursors = new HashSet<>();
         String cursor = null;
@@ -511,9 +444,8 @@ public class ContactControlService {
         List<String> resolvedWindows = resolved.availabilityWindows().stream()
                 .map(AvailabilityWindow::toString)
                 .toList();
-        PolicyOverrideService.McpChatOverrideSummary mcpOverrides = policyOverrideService == null
-                ? new PolicyOverrideService.McpChatOverrideSummary(null, null)
-                : policyOverrideService.inspectMcpChatOverrides(settings.chatId());
+        PolicyOverrideService.McpChatOverrideSummary mcpOverrides =
+                policyOverrideService.inspectMcpChatOverrides(settings.chatId());
         return new ContactSummary(
                 settings.chatId(),
                 settings.configured(),
@@ -584,49 +516,5 @@ public class ContactControlService {
             @JsonProperty("overridden_fields") List<String> overriddenFields,
             @JsonProperty("volume_7d_chars") Long volume7dChars,
             @JsonProperty("volume_7d_text_chars") Long volume7dTextChars,
-            @JsonProperty("volume_7d_transcript_chars") Long volume7dTranscriptChars) {
-
-        public ContactSummary(
-                long chatId,
-                boolean configured,
-                List<String> tags,
-                String policyProfile,
-                String policyMode,
-                boolean autonomyPaused,
-                String displayName,
-                String username,
-                String modeOverride,
-                String externalPeerId,
-                String autonomyPausedReason,
-                Instant pausedAt,
-                Integer unreadCount,
-                Long lastMessageAt,
-                List<String> availabilityWindows,
-                boolean allowEmergencyQuietHoursBypass,
-                List<String> instructionsOverride,
-                List<String> overriddenFields) {
-            this(
-                    chatId,
-                    configured,
-                    tags,
-                    policyProfile,
-                    policyMode,
-                    autonomyPaused,
-                    displayName,
-                    username,
-                    modeOverride,
-                    externalPeerId,
-                    autonomyPausedReason,
-                    pausedAt,
-                    unreadCount,
-                    lastMessageAt,
-                    availabilityWindows,
-                    allowEmergencyQuietHoursBypass,
-                    instructionsOverride,
-                    overriddenFields,
-                    null,
-                    null,
-                    null);
-        }
-    }
+            @JsonProperty("volume_7d_transcript_chars") Long volume7dTranscriptChars) {}
 }

@@ -31,6 +31,7 @@ import com.impatient0.envoy.state.ScheduledWake;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.MissionFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
@@ -359,8 +360,8 @@ class ScheduledWakeServiceReclampTest {
         MissionService missionService = createMissionService(chatId, "Client", "client");
 
         Instant start = clock.instant(); // 03:30 +03:00
-        missionService.dispatchOutreach(new MissionService.DispatchOutreachRequest(
-                List.of(new MissionService.OutreachTarget(chatId, null, null)),
+        missionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
+                List.of(MissionFixtures.outreachTarget(chatId, null, null)),
                 "Confirm meeting",
                 "Client confirms time",
                 "collect_all",
@@ -397,8 +398,8 @@ class ScheduledWakeServiceReclampTest {
 
         Instant start = clock.instant(); // 03:30 +03:00 (quiet hours for both client 09:00-18:00 and colleague 08:30-19:30)
         MissionService clientMissionService = createMissionService(immediateChatId, "Client", "client");
-        clientMissionService.dispatchOutreach(new MissionService.DispatchOutreachRequest(
-                List.of(new MissionService.OutreachTarget(immediateChatId, null, null)),
+        clientMissionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
+                List.of(MissionFixtures.outreachTarget(immediateChatId, null, null)),
                 "Urgent owner outreach",
                 "Client acknowledges",
                 "collect_all",
@@ -410,8 +411,8 @@ class ScheduledWakeServiceReclampTest {
                 null));
 
         MissionService colleagueMissionService = createMissionService(urgentChatId, "Colleague", "colleague");
-        colleagueMissionService.dispatchOutreach(new MissionService.DispatchOutreachRequest(
-                List.of(new MissionService.OutreachTarget(urgentChatId, null, null)),
+        colleagueMissionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
+                List.of(MissionFixtures.outreachTarget(urgentChatId, null, null)),
                 "Urgent work check-in",
                 "Colleague replies",
                 "collect_all",

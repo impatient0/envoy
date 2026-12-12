@@ -74,29 +74,6 @@ public class MissionService implements DirectiveOutcomeRecorder {
             MacroAvailabilityPlanner availabilityPlanner,
             ScheduledWakeService wakeService,
             HermesWebhookClient hermesWebhookClient,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                missionRepository,
-                directiveRepository,
-                tgCadenceReadOnly,
-                policyResolver,
-                availabilityPlanner,
-                wakeService,
-                hermesWebhookClient,
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public MissionService(
-            MissionRepository missionRepository,
-            DirectiveRepository directiveRepository,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            PolicyResolver policyResolver,
-            MacroAvailabilityPlanner availabilityPlanner,
-            ScheduledWakeService wakeService,
-            HermesWebhookClient hermesWebhookClient,
             ContactSettingsService contactSettingsService,
             JsonMapper jsonMapper,
             Clock clock) {
@@ -107,7 +84,8 @@ public class MissionService implements DirectiveOutcomeRecorder {
         this.availabilityPlanner = Objects.requireNonNull(availabilityPlanner, "availabilityPlanner must not be null");
         this.wakeService = Objects.requireNonNull(wakeService, "wakeService must not be null");
         this.hermesWebhookClient = Objects.requireNonNull(hermesWebhookClient, "hermesWebhookClient must not be null");
-        this.contactSettingsService = contactSettingsService;
+        this.contactSettingsService = Objects.requireNonNull(
+                contactSettingsService, "contactSettingsService must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
@@ -138,7 +116,7 @@ public class MissionService implements DirectiveOutcomeRecorder {
         for (long chatId : uniqueIds) {
             InboxDialogSummary dialog = byChatId.get(chatId);
             if (dialog == null) {
-                ContactSettings settings = resolveSettings(chatId);
+                ContactSettings settings = contactSettingsService.getOrDefault(chatId);
                 PolicyMode activeModeOverride = policyResolver.activeChatModeOverride(chatId);
                 results.add(new ContactEligibility(
                         chatId,
@@ -157,16 +135,16 @@ public class MissionService implements DirectiveOutcomeRecorder {
                         "not_found"));
                 continue;
             }
-            if (contactSettingsService != null && dialog.lastHumanMessageAt() != null) {
+            if (dialog.lastHumanMessageAt() != null) {
                 // ADR 0006 §4: Reconcile offline manual replies before reporting eligibility.
                 contactSettingsService.reconcileHumanMessage(
                         chatId, Instant.ofEpochSecond(dialog.lastHumanMessageAt()));
             }
-            ContactSettings settings = resolveSettings(chatId);
+            ContactSettings settings = contactSettingsService.getOrDefault(chatId);
             ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
             PolicyMode activeModeOverride = policyResolver.activeChatModeOverride(chatId);
             List<String> formattedWindows = policy.availabilityWindows().stream()
-                    .map(MissionService::formatWindow)
+                    .map(AvailabilityWindow::toString)
                     .toList();
 
             String ineligibleReason = null;
@@ -203,12 +181,6 @@ public class MissionService implements DirectiveOutcomeRecorder {
                     ineligibleReason));
         }
         return List.copyOf(results);
-    }
-
-    private ContactSettings resolveSettings(long chatId) {
-        return contactSettingsService != null
-                ? contactSettingsService.getOrDefault(chatId)
-                : ContactSettings.defaultFor(chatId);
     }
 
     public MissionDetails dispatchOutreach(DispatchOutreachRequest request) {
@@ -312,7 +284,6 @@ public class MissionService implements DirectiveOutcomeRecorder {
 
             scheduleOutreachWake(
                     target.chatId(),
-                    eligibility.tags(),
                     missionWakeReason(missionId),
                     urgency,
                     i,
@@ -411,7 +382,6 @@ public class MissionService implements DirectiveOutcomeRecorder {
 
                 scheduleOutreachWake(
                         update.chatId(),
-                        eligibility.tags(),
                         missionWakeReason(id),
                         effectiveUrgency,
                         i,
@@ -515,7 +485,6 @@ public class MissionService implements DirectiveOutcomeRecorder {
         if (triggerProactiveWake) {
             scheduleOutreachWake(
                     chatId,
-                    eligibility.tags(),
                     directiveWakeReason(directiveId),
                     effectiveUrgency,
                     0,
@@ -782,15 +751,12 @@ public class MissionService implements DirectiveOutcomeRecorder {
 
     private void scheduleOutreachWake(
             long chatId,
-            List<String> tags,
             String wakeReason,
             String urgency,
             int staggerIndex,
             Instant now,
             String payloadJson) {
-        ResolvedPolicy policy = contactSettingsService != null
-                ? contactSettingsService.resolvePolicy(chatId)
-                : policyResolver.resolve(chatId, tags);
+        ResolvedPolicy policy = contactSettingsService.resolvePolicy(chatId);
         Instant rawWakeAt;
         Instant wakeAt;
         WakeUrgency wakeUrgency;
@@ -984,16 +950,6 @@ public class MissionService implements DirectiveOutcomeRecorder {
         return "directive:" + directiveId;
     }
 
-    private static String formatWindow(AvailabilityWindow window) {
-        return String.format(
-                Locale.ROOT,
-                "%02d:%02d-%02d:%02d",
-                window.startMinute() / 60,
-                window.startMinute() % 60,
-                window.endMinute() / 60,
-                window.endMinute() % 60);
-    }
-
     private static String normalizeUrgency(String raw) {
         if (raw == null || raw.isBlank()) {
             return "normal";
@@ -1044,12 +1000,7 @@ public class MissionService implements DirectiveOutcomeRecorder {
             long chatId,
             String objective,
             String definitionOfDone,
-            Boolean oneShot) {
-
-        public OutreachTarget(long chatId, String objective, String definitionOfDone) {
-            this(chatId, objective, definitionOfDone, null);
-        }
-    }
+            Boolean oneShot) {}
 
     public record DispatchOutreachRequest(
             List<OutreachTarget> targets,
@@ -1062,44 +1013,13 @@ public class MissionService implements DirectiveOutcomeRecorder {
             boolean allowShadowDrafts,
             boolean notifyOnProgress,
             String contextNotes,
-            Instant deadlineAt) {
-
-        public DispatchOutreachRequest(
-                List<OutreachTarget> targets,
-                String objective,
-                String definitionOfDone,
-                String completionMode,
-                Integer quorumCount,
-                String urgency,
-                boolean allowShadowDrafts,
-                boolean notifyOnProgress,
-                String contextNotes,
-                Instant deadlineAt) {
-            this(
-                    targets,
-                    objective,
-                    definitionOfDone,
-                    false,
-                    completionMode,
-                    quorumCount,
-                    urgency,
-                    allowShadowDrafts,
-                    notifyOnProgress,
-                    contextNotes,
-                    deadlineAt);
-        }
-    }
+            Instant deadlineAt) {}
 
     public record ContinuationUpdate(
             long chatId,
             String instruction,
             String definitionOfDone,
-            Boolean oneShot) {
-
-        public ContinuationUpdate(long chatId, String instruction, String definitionOfDone) {
-            this(chatId, instruction, definitionOfDone, null);
-        }
-    }
+            Boolean oneShot) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record MissionTargetOutcome(

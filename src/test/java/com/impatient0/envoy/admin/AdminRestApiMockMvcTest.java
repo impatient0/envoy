@@ -42,6 +42,7 @@ import com.impatient0.envoy.policy.PolicyValidationException;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.testsupport.MissionFixtures;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
 import java.nio.file.Path;
 import jakarta.servlet.http.Cookie;
@@ -401,7 +402,7 @@ class AdminRestApiMockMvcTest {
                 .andExpect(jsonPath("$.effective_honcho_peer_id").value("tg_1001"))
                 .andExpect(jsonPath("$.default_honcho_peer_id").value("tg_1001"));
 
-        ContactControlService.ContactSummary patchedSummary = new ContactControlService.ContactSummary(
+        ContactControlService.ContactSummary patchedSummary = MissionFixtures.contactSummary(
                 1001L, true, List.of("friend"), "friend", "shadow_draft", false, "Alice", "alice",
                 "shadow_draft", "alice_peer", null, null, 0, 1795975805L, List.of("10:00-23:30"), true, null, null);
         when(contactSettingsService.updateSettings(
@@ -567,7 +568,7 @@ class AdminRestApiMockMvcTest {
     }
 
     private static ContactControlService.ContactSummary sampleContactSummary(long chatId, boolean paused) {
-        return new ContactControlService.ContactSummary(
+        return MissionFixtures.contactSummary(
                 chatId,
                 true,
                 List.of("friend"),
