@@ -2,10 +2,9 @@ package com.impatient0.envoy.scheduler;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.InboxDialogSummary;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
 import com.impatient0.envoy.mcp.InboxStatusResponse;
@@ -160,11 +159,7 @@ class ScheduledWakeServiceReclampTest {
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
-        HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(2)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(2)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(2));
         LlmUrgencyClassifier urgencyClassifier = new LlmUrgencyClassifier(llmRouter, compositeProvider) {
             @Override
             public boolean isAvailable() {

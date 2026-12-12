@@ -8,13 +8,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.ServeEvent;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
-import com.impatient0.envoy.llm.LlmRequest;
-import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
@@ -135,20 +132,16 @@ class DialogTurnRunnerStyleCurationTest {
         orCfg.setApiKey("test-key");
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
-        HttpClient httpClient = HttpClient.newHttpClient();
         CountDownLatch releaseCuratorLlm = new CountDownLatch(1);
-        LlmRouter llmRouter = new LlmRouter(
+        LlmRouter llmRouter = LlmFixtures.interceptingRouter(
                 llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(20)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(20))) {
-            @Override
-            public LlmResponse complete(LlmRequest request) throws InterruptedException {
-                if ("curator-model".equals(request.model())) {
-                    assertThat(releaseCuratorLlm.await(15, TimeUnit.SECONDS)).isTrue();
-                }
-                return super.complete(request);
-            }
-        };
+                Duration.ofSeconds(20),
+                (request, delegate) -> {
+                    if ("curator-model".equals(request.model())) {
+                        assertThat(releaseCuratorLlm.await(15, TimeUnit.SECONDS)).isTrue();
+                    }
+                    return delegate.complete(request);
+                });
 
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);

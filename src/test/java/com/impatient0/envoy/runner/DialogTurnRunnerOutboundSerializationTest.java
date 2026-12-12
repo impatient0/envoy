@@ -10,13 +10,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
-import com.impatient0.envoy.llm.LlmRequest;
 import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
@@ -603,11 +601,7 @@ class DialogTurnRunnerOutboundSerializationTest {
         cfg.setApiKey("test-key");
         cfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", cfg);
-        HttpClient httpClient = HttpClient.newHttpClient();
-        return new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)));
+        return LlmFixtures.router(llmProps, Duration.ofSeconds(5));
     }
 
     private LlmRouter timingLlmRouter(AtomicReference<Instant> virtualNow, Duration latency) {
@@ -619,18 +613,11 @@ class DialogTurnRunnerOutboundSerializationTest {
         cfg.setApiKey("test-key");
         cfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", cfg);
-        HttpClient httpClient = HttpClient.newHttpClient();
-        return new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5))) {
-            @Override
-            public LlmResponse complete(LlmRequest request) throws InterruptedException {
-                LlmResponse resp = super.complete(request);
-                virtualNow.updateAndGet(t -> t.plus(latency));
-                return resp;
-            }
-        };
+        return LlmFixtures.interceptingRouter(llmProps, Duration.ofSeconds(5), (request, delegate) -> {
+            LlmResponse resp = delegate.complete(request);
+            virtualNow.updateAndGet(t -> t.plus(latency));
+            return resp;
+        });
     }
 
     private static OutboundJobRecord sendJob(String jobId, long chatId, String status, List<String> bubbles) {

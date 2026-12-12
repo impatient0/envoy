@@ -8,11 +8,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
@@ -133,11 +132,8 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
 
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
 
         clock = new MutableClock(Instant.parse("2026-11-28T10:00:00Z"));
         sessionStore = new CacheSessionStore();

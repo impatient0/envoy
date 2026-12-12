@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import com.impatient0.envoy.runner.DialogToolCatalog;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -61,12 +62,7 @@ class LlmWireAdaptersWireMockTest {
                 List.of("wafer", "relace"), List.of(), List.of(), true, null, null, null));
         properties.getModelRoutes().put("moonshotai/kimi-k3.1-pro", kimiRoute);
 
-        HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-        router = new LlmRouter(
-                properties,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new GoogleGeminiLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        router = LlmFixtures.router(properties, Duration.ofSeconds(10));
     }
 
     @Test
@@ -218,7 +214,7 @@ class LlmWireAdaptersWireMockTest {
                                 }
                                 """)));
 
-        LlmRequest req = new LlmRequest(
+        LlmRequest req = LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "moonshot:kimi-k3.1-pro",
@@ -230,7 +226,7 @@ class LlmWireAdaptersWireMockTest {
                         LlmMessage.userText("Initial history").withCacheBreakpoint(true),
                         new LlmMessage(
                                 LlmMessage.Role.ASSISTANT,
-                                List.of(new LlmContentPart.ToolUsePart("c0", "search_chat_history", Map.of("query", "rent"))),
+                                List.of(LlmFixtures.toolUse("c0", "search_chat_history", Map.of("query", "rent"))),
                                 false,
                                 "prior chain of thought"),
                         new LlmMessage(
@@ -407,7 +403,7 @@ class LlmWireAdaptersWireMockTest {
                 false,
                 null);
 
-        LlmRequest req = new LlmRequest(
+        LlmRequest req = LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "google/gemini-3-flash",
@@ -477,7 +473,7 @@ class LlmWireAdaptersWireMockTest {
                 true,
                 null);
 
-        LlmRequest req = new LlmRequest(
+        LlmRequest req = LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "google:gemini-3-flash",
@@ -525,7 +521,7 @@ class LlmWireAdaptersWireMockTest {
                 true,
                 null);
 
-        LlmRequest imgReq = new LlmRequest(
+        LlmRequest imgReq = LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "anthropic:claude-sonnet-5-5",
@@ -552,7 +548,7 @@ class LlmWireAdaptersWireMockTest {
         assertThat(blocks.get(1).get("cache_control").get("ttl").asString()).isEqualTo("1h");
 
         wireMock.resetRequests();
-        LlmRequest audioReq = new LlmRequest(
+        LlmRequest audioReq = LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "anthropic:claude-sonnet-5-5",
@@ -767,7 +763,7 @@ class LlmWireAdaptersWireMockTest {
         LlmMessage priorUser = LlmMessage.userText("Turn 1 history");
         LlmMessage assistantToolCall = new LlmMessage(
                 LlmMessage.Role.ASSISTANT,
-                List.of(new LlmContentPart.ToolUsePart("c1", "noop", Map.of())),
+                List.of(LlmFixtures.toolUse("c1", "noop", Map.of())),
                 false,
                 null);
         LlmMessage toolResult = new LlmMessage(
@@ -782,7 +778,7 @@ class LlmWireAdaptersWireMockTest {
         // preserves array shape on priorUser (removing only cache_control).
         for (String model : List.of("openrouter:moonshotai/kimi-k3.1-pro", "aitunnel:claude-sonnet-5.5")) {
             wireMock.resetRequests();
-            LlmRequest turn1 = new LlmRequest(
+            LlmRequest turn1 = LlmFixtures.request(
                     42L,
                     "tg-chat-42",
                     model,
@@ -796,7 +792,7 @@ class LlmWireAdaptersWireMockTest {
             JsonNode req1 = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
 
             wireMock.resetRequests();
-            LlmRequest turn2 = new LlmRequest(
+            LlmRequest turn2 = LlmFixtures.request(
                     42L,
                     "tg-chat-42",
                     model,
@@ -842,7 +838,7 @@ class LlmWireAdaptersWireMockTest {
                     List.of(new LlmContentPart.TextPart("part A"), new LlmContentPart.TextPart("part B")),
                     false,
                     null);
-            LlmRequest req = new LlmRequest(
+            LlmRequest req = LlmFixtures.request(
                     42L,
                     "tg-chat-42",
                     model,
@@ -969,7 +965,7 @@ class LlmWireAdaptersWireMockTest {
 
         DialogToolCatalog catalog = new DialogToolCatalog();
         List<LlmToolDefinition> tools = catalog.resolve(List.of("escalate_to_owner", "send_message"));
-        LlmRequest req = new LlmRequest(
+        LlmRequest req = LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "moonshotai/kimi-k3.1-pro",
@@ -1053,7 +1049,7 @@ class LlmWireAdaptersWireMockTest {
                                 }
                                 """)));
 
-        LlmRequest round2 = new LlmRequest(
+        LlmRequest round2 = LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "openrouter:google/gemini-3-flash",
@@ -1066,9 +1062,9 @@ class LlmWireAdaptersWireMockTest {
                         new LlmMessage(
                                 LlmMessage.Role.ASSISTANT,
                                 List.of(
-                                        new LlmContentPart.ToolUsePart(
+                                        LlmFixtures.toolUse(
                                                 call1.id(), call1.name(), call1.arguments(), call1.thoughtSignature()),
-                                        new LlmContentPart.ToolUsePart("call_nosig", "noop", Map.of())),
+                                        LlmFixtures.toolUse("call_nosig", "noop", Map.of())),
                                 false,
                                 null),
                         new LlmMessage(
@@ -1124,7 +1120,7 @@ class LlmWireAdaptersWireMockTest {
         DialogToolCatalog catalog = new DialogToolCatalog();
         List<LlmToolDefinition> tools = catalog.resolve(List.of("list_jailed_docs", "noop", "record_directive_outcome", "send_message"));
 
-        router.complete(new LlmRequest(
+        router.complete(LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "moonshotai/kimi-k3.1-pro",
@@ -1134,7 +1130,7 @@ class LlmWireAdaptersWireMockTest {
                 List.of(new PromptBlock("Rules", true)),
                 List.of(LlmMessage.userText("hi")),
                 256));
-        router.complete(new LlmRequest(
+        router.complete(LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "anthropic:claude-sonnet-5-5",
@@ -1388,13 +1384,13 @@ class LlmWireAdaptersWireMockTest {
                 LlmMessage.userText("Turn 1"));
 
         // 1. OpenRouter Google/Gemini-* (case-insensitive) -> emits sentinel ONLY for synthetic && null signature
-        router.complete(new LlmRequest(
+        router.complete(LlmFixtures.request(
                 42L, "tg-chat-42", "openrouter:Google/Gemini-4-Hydrogen",
                 CacheTtl.FIVE_MINUTES, ReasoningEffort.LOW, sampleTools(),
                 List.of(new PromptBlock("Rules", true)), historyWithSyntheticAndRealCalls, 256));
 
         // 2. OpenRouter bare gemini-* target model -> emits sentinel ONLY for synthetic && null signature
-        router.complete(new LlmRequest(
+        router.complete(LlmFixtures.request(
                 42L, "tg-chat-42", "openrouter:gemini-3-flash",
                 CacheTtl.FIVE_MINUTES, ReasoningEffort.LOW, sampleTools(),
                 List.of(new PromptBlock("Rules", true)), historyWithSyntheticAndRealCalls, 256));
@@ -1405,7 +1401,7 @@ class LlmWireAdaptersWireMockTest {
                 "openrouter:anthropic/claude-sonnet-5.5",
                 "moonshotai/kimi-k3.1-pro",
                 "moonshot:kimi-k3.1-pro")) {
-            router.complete(new LlmRequest(
+            router.complete(LlmFixtures.request(
                     42L, "tg-chat-42", nonGeminiModel,
                     CacheTtl.FIVE_MINUTES, ReasoningEffort.LOW, sampleTools(),
                     List.of(new PromptBlock("Rules", true)),
@@ -1476,7 +1472,7 @@ class LlmWireAdaptersWireMockTest {
     }
 
     private static LlmRequest sampleRequest(String model, CacheTtl ttl, ReasoningEffort effort) {
-        return new LlmRequest(
+        return LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 model,
@@ -1501,10 +1497,10 @@ class LlmWireAdaptersWireMockTest {
                 new LlmToolDefinition(
                         "send_message",
                         "Send bubbles",
-                        new LlmParameterSchema.ObjectSchema(
+                        LlmFixtures.objectSchema(
                                 Map.of("text", new LlmParameterSchema.ArraySchema(
                                         "Message bubbles",
-                                        new LlmParameterSchema.StringSchema())),
+                                        LlmFixtures.stringSchema())),
                                 List.of("text"))));
     }
 }

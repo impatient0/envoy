@@ -33,17 +33,4 @@ public record LlmRequest(
         systemBlocks = systemBlocks == null ? List.of() : List.copyOf(systemBlocks);
         messages = messages == null ? List.of() : List.copyOf(messages);
     }
-
-    public LlmRequest(
-            long chatId,
-            String stickySessionId,
-            String model,
-            CacheTtl cacheTtl,
-            ReasoningEffort reasoningEffort,
-            List<LlmToolDefinition> tools,
-            List<PromptBlock> systemBlocks,
-            List<LlmMessage> messages,
-            Integer maxTokens) {
-        this(chatId, stickySessionId, model, cacheTtl, reasoningEffort, tools, systemBlocks, messages, maxTokens, null);
-    }
 }

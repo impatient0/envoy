@@ -2,15 +2,11 @@ package com.impatient0.envoy.runner;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
-import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRequest;
 import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.LlmToolCall;
 import com.impatient0.envoy.llm.LlmUsage;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
-import com.impatient0.envoy.llm.ResolvedLlmRoute;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.LeaveChatResponse;
@@ -146,7 +142,7 @@ class DialogTurnRunnerPreemptionTest {
                     request.model(),
                     null,
                     null,
-                    List.of(new LlmToolCall("tc-send", "send_message", Map.of("bubbles", List.of(Map.of("text", "got both!"))))),
+                    List.of(LlmFixtures.toolCall("tc-send", "send_message", Map.of("bubbles", List.of(Map.of("text", "got both!"))))),
                     "tool_use",
                     new LlmUsage(100, 15, 0, 0, null, null, 0),
                     20L);
@@ -253,7 +249,7 @@ class DialogTurnRunnerPreemptionTest {
                     request.model(),
                     null,
                     null,
-                    List.of(new LlmToolCall("tc-send", "send_message", Map.of("bubbles", List.of(Map.of("text", "still here"))))),
+                    List.of(LlmFixtures.toolCall("tc-send", "send_message", Map.of("bubbles", List.of(Map.of("text", "still here"))))),
                     "tool_use",
                     new LlmUsage(50, 10, 0, 0, null, null, 0),
                     10L);
@@ -346,7 +342,7 @@ class DialogTurnRunnerPreemptionTest {
                     request.model(),
                     null,
                     null,
-                    List.of(new LlmToolCall("tc-" + n, "send_message", Map.of("bubbles", List.of(Map.of("text", reply))))),
+                    List.of(LlmFixtures.toolCall("tc-" + n, "send_message", Map.of("bubbles", List.of(Map.of("text", reply))))),
                     "tool_use",
                     new LlmUsage(50, 10, 0, 0, null, null, 0),
                     10L);
@@ -455,7 +451,7 @@ class DialogTurnRunnerPreemptionTest {
                 request.model(),
                 null,
                 null,
-                List.of(new LlmToolCall(
+                List.of(LlmFixtures.toolCall(
                         "tc-esc",
                         "escalate_to_owner",
                         Map.of(
@@ -555,7 +551,7 @@ class DialogTurnRunnerPreemptionTest {
                             request.model(),
                             null,
                             null,
-                            List.of(new LlmToolCall("tc-read", "read_chat", Map.of("limit", 5))),
+                            List.of(LlmFixtures.toolCall("tc-read", "read_chat", Map.of("limit", 5))),
                             "tool_use",
                             new LlmUsage(50, 10, 0, 0, null, null, 0),
                             10L);
@@ -570,7 +566,7 @@ class DialogTurnRunnerPreemptionTest {
                         request.model(),
                         null,
                         null,
-                        List.of(new LlmToolCall("tc-term", toolName, toolArgs)),
+                        List.of(LlmFixtures.toolCall("tc-term", toolName, toolArgs)),
                         "tool_use",
                         new LlmUsage(50, 10, 0, 0, null, null, 0),
                         10L);
@@ -678,7 +674,7 @@ class DialogTurnRunnerPreemptionTest {
                     request.model(),
                     null,
                     null,
-                    List.of(new LlmToolCall("tc-" + toolName, toolName, args)),
+                    List.of(LlmFixtures.toolCall("tc-" + toolName, toolName, args)),
                     "tool_use",
                     new LlmUsage(50, 10, 0, 0, null, null, 0),
                     10L));
@@ -841,21 +837,7 @@ class DialogTurnRunnerPreemptionTest {
     }
 
     private static LlmRouter stubLlmRouter(InterruptibleLlmFn fn) {
-        return new LlmRouter(
-                new LlmProperties(),
-                new OpenAiCompletionsLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(5)),
-                new AnthropicMessagesLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(5))) {
-            @Override
-            public ResolvedLlmRoute resolveRoute(String requestedModel) {
-                return new ResolvedLlmRoute(
-                        "stub", new LlmProperties.ProviderConfig(), requestedModel, null, false);
-            }
-
-            @Override
-            public LlmResponse complete(LlmRequest request) throws InterruptedException {
-                return fn.apply(request);
-            }
-        };
+        return LlmFixtures.stubRouter(fn::apply);
     }
 
     private static MessageRecord peerMsg(long chatId, long msgId, String text, Instant at) {

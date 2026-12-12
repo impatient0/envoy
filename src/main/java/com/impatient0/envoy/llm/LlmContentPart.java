@@ -59,14 +59,6 @@ public sealed interface LlmContentPart
             input = input == null ? Map.of() : input;
             thoughtSignature = (thoughtSignature == null || thoughtSignature.isBlank()) ? null : thoughtSignature;
         }
-
-        public ToolUsePart(String id, String name, Map<String, Object> input) {
-            this(id, name, input, null, false);
-        }
-
-        public ToolUsePart(String id, String name, Map<String, Object> input, String thoughtSignature) {
-            this(id, name, input, thoughtSignature, false);
-        }
     }
 
     record ToolResultPart(String toolUseId, String toolName, String content, boolean isError)

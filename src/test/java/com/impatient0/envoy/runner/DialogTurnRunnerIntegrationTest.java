@@ -8,11 +8,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
@@ -147,10 +146,7 @@ class DialogTurnRunnerIntegrationTest {
         llmProps.getProviders().put("openrouter", orCfg);
 
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
         clock = new MutableClock(Instant.parse("2026-11-28T10:00:00Z"));
         sessionStore = new CacheSessionStore();
@@ -527,10 +523,7 @@ class DialogTurnRunnerIntegrationTest {
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
         DialogTurnRunner enabledRunner = new DialogTurnRunner(
                 PolicyResolver.forStaticCatalog(catalog),
@@ -662,10 +655,7 @@ class DialogTurnRunnerIntegrationTest {
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
         // 1. Unavailable memory provider omits recall_memory from schema and blocks hallucinated recall_memory calls.
         AtomicInteger unavailableRecallCalls = new AtomicInteger();
@@ -875,10 +865,7 @@ class DialogTurnRunnerIntegrationTest {
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
         DialogTurnRunner wiredRunner = new DialogTurnRunner(
                 PolicyResolver.forStaticCatalog(catalog),
@@ -1000,10 +987,7 @@ class DialogTurnRunnerIntegrationTest {
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
         CacheSessionStore budgetStore = new CacheSessionStore();
         RunnerProperties budgetRunnerProps = new RunnerProperties();
@@ -1157,10 +1141,7 @@ class DialogTurnRunnerIntegrationTest {
         orCfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", orCfg);
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
 
         CacheSessionStore budgetStore = new CacheSessionStore();
         RunnerProperties budgetRunnerProps = new RunnerProperties();

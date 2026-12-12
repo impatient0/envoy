@@ -14,11 +14,10 @@ import com.impatient0.envoy.eval.HistoricalReplayEvaluator.EvalConfig;
 import com.impatient0.envoy.eval.HistoricalReplayEvaluator.StyleProfileSource;
 import com.impatient0.envoy.eval.ReplayMessagesDbReader.ContactHistory;
 import com.impatient0.envoy.eval.ReplayMessagesDbReader.ReplayDataset;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.MessageRecord;
@@ -83,11 +82,7 @@ class PromptFormatVariantWireMockTest {
         or.setApiKey("test-or-key");
         props.getProviders().put("openrouter", or);
 
-        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-        router = new LlmRouter(
-                props,
-                new OpenAiCompletionsLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10)));
+        router = LlmFixtures.router(props, Duration.ofSeconds(10));
     }
 
     @Test

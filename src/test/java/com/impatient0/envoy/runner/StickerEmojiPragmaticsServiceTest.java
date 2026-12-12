@@ -11,12 +11,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
 import com.impatient0.envoy.mcp.InboxStatusResponse;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
@@ -140,10 +139,7 @@ class StickerEmojiPragmaticsServiceTest {
         llmProps.setProviders(Map.of("openrouter", providerConfig));
 
         HttpClient httpClient = HttpClient.newHttpClient();
-        llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
+        llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
         mediaClient = new TgCadenceMediaClient(
                 httpClient,
                 JSON_MAPPER,
@@ -276,39 +272,35 @@ class StickerEmojiPragmaticsServiceTest {
                                 }
                                 """)));
 
-        LlmRouter inspectingRouter = new LlmRouter(
+        LlmRouter inspectingRouter = LlmFixtures.interceptingRouter(
                 llmProps,
-                new OpenAiCompletionsLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(10))) {
-            @Override
-            public com.impatient0.envoy.llm.LlmResponse complete(com.impatient0.envoy.llm.LlmRequest request)
-                    throws InterruptedException {
-                if (request.stickySessionId().startsWith("sticker-vision-")) {
-                    int n = visionCalls.incrementAndGet();
-                    long imageCount = request.messages().getFirst().parts().stream()
-                            .filter(p -> p instanceof com.impatient0.envoy.llm.LlmContentPart.ImagePart)
-                            .count();
-                    if (request.stickySessionId().equals("sticker-vision-stk_webm")) {
-                        assertThat(imageCount).isEqualTo(3L);
-                    } else {
-                        assertThat(imageCount).isEqualTo(1L);
+                Duration.ofSeconds(10),
+                (request, delegate) -> {
+                    if (request.stickySessionId().startsWith("sticker-vision-")) {
+                        int n = visionCalls.incrementAndGet();
+                        long imageCount = request.messages().getFirst().parts().stream()
+                                .filter(p -> p instanceof com.impatient0.envoy.llm.LlmContentPart.ImagePart)
+                                .count();
+                        if (request.stickySessionId().equals("sticker-vision-stk_webm")) {
+                            assertThat(imageCount).isEqualTo(3L);
+                        } else {
+                            assertThat(imageCount).isEqualTo(1L);
+                        }
+                        return new com.impatient0.envoy.llm.LlmResponse(
+                                "vis-" + n,
+                                request.model(),
+                                "Visual summary for " + request.stickySessionId(),
+                                null,
+                                List.of(),
+                                "stop",
+                                null,
+                                5L);
                     }
-                    return new com.impatient0.envoy.llm.LlmResponse(
-                            "vis-" + n,
-                            request.model(),
-                            "Visual summary for " + request.stickySessionId(),
-                            null,
-                            List.of(),
-                            "stop",
-                            null,
-                            5L);
-                }
-                pragmaticsCalls.incrementAndGet();
-                llmGateEntered.countDown();
-                llmGateRelease.await(5, TimeUnit.SECONDS);
-                return llmRouter.complete(request);
-            }
-        };
+                    pragmaticsCalls.incrementAndGet();
+                    llmGateEntered.countDown();
+                    llmGateRelease.await(5, TimeUnit.SECONDS);
+                    return llmRouter.complete(request);
+                });
 
         AtomicInteger roCalls = new AtomicInteger();
         TgCadenceReadOnlyOperations ro = new StubRoClient(rawContext, roCalls);
