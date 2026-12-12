@@ -63,6 +63,8 @@ public final class PolicyOverrideSchema {
                 "Extra wait added when a peer typing indicator arrives during burst settling.");
         register(defaults, "burst_settle.max_wait", FieldType.DURATION,
                 "Hard ceiling on total burst-settling wait before processing the burst.");
+        register(defaults, "burst_settle.media_grace", FieldType.DURATION,
+                "Extra settle grace added after caption-prone media (photo, video, or document) arrives to coalesce follow-up text (clamped by max_wait).");
         register(defaults, "focus.half_life", FieldType.DURATION,
                 "Half-life for exponential decay of per-chat conversational focus.");
         register(defaults, "focus.peer_message_boost", FieldType.DOUBLE,

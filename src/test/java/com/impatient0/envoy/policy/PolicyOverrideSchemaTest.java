@@ -302,4 +302,33 @@ class PolicyOverrideSchemaTest {
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("cold_start_multiturn_owner_turns");
     }
+
+    @Test
+    void registersBurstSettleMediaGraceAsDefaultsOnlyDuration() {
+        FieldSpec spec = PolicyOverrideSchema.validateFieldPath(
+                ScopeType.DEFAULTS, "burst_settle.media_grace");
+        assertThat(spec.fieldPath()).isEqualTo("burst_settle.media_grace");
+        assertThat(spec.type()).isEqualTo(PolicyOverrideSchema.FieldType.DURATION);
+        assertThat(spec.description()).isNotBlank();
+
+        for (ScopeType tier : List.of(ScopeType.PRIMARY_PROFILE, ScopeType.MODIFIER, ScopeType.CHAT)) {
+            assertThatThrownBy(() -> PolicyOverrideSchema.validateFieldPath(tier, "burst_settle.media_grace"))
+                    .isInstanceOf(PolicyValidationException.class)
+                    .hasMessageContaining("Unsupported field_path");
+        }
+        assertThat(PolicyOverrideSchema.MCP_WRITABLE_CHAT_FIELDS).doesNotContain("burst_settle.media_grace");
+
+        assertThat(PolicyOverrideSchema.validateAndNormalizeValue(
+                        spec, StringNode.valueOf(" 2500ms "), JSON_MAPPER).asString())
+                .isEqualTo("2500ms");
+        assertThat(PolicyOverrideSchema.validateAndNormalizeValue(
+                        spec, StringNode.valueOf("0s"), JSON_MAPPER).asString())
+                .isEqualTo("0s");
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateAndNormalizeValue(
+                        spec, StringNode.valueOf("-1s"), JSON_MAPPER))
+                .isInstanceOf(PolicyValidationException.class);
+        assertThatThrownBy(() -> PolicyOverrideSchema.validateAndNormalizeValue(
+                        spec, IntNode.valueOf(2500), JSON_MAPPER))
+                .isInstanceOf(PolicyValidationException.class);
+    }
 }
