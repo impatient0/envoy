@@ -13,37 +13,13 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
-- **Strip future `chosen == true` owner reactions on evaluated `peerBurst` messages in `HistoricalReplayEvaluator`** ([ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [ADR 0016](adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md)):
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java`](../src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java).
-  - **Acceptance criteria:**
-    In `evaluateWindow` and `advanceTeacherForcedBlock3`, strip historical `chosen == true` owner reactions from the currently evaluated turn's `peerBurst` messages before rendering `renderColdStartHistory` / `renderHistoryChunk` so `PromptAssembler` does not synthesize a future `ASSISTANT(send_reaction)` turn before the turn is evaluated (while preserving peer-origin reactions and restoring authentic owner reactions during teacher forcing), with unit/WireMock regression coverage.
-  - **Verification:**
-    `./mvnw test`.
-
-- **Audit Admin Dashboard frontend for instant non-animated layout shifts** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
+- **Audit Admin Dashboard frontend for instant non-animated layout shifts** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md); **Gear 1 Interactive Pairing**):
   - **Core files:**
     [`frontend/src/ui/primitives/Banner.tsx`](../frontend/src/ui/primitives/Banner.tsx), [`frontend/src/features/contacts/LiveMonitorTab.tsx`](../frontend/src/features/contacts/LiveMonitorTab.tsx), [`frontend/src/features/contacts/StyleProfileTab.tsx`](../frontend/src/features/contacts/StyleProfileTab.tsx), [`frontend/src/features/contacts/ContactDetailPage.tsx`](../frontend/src/features/contacts/ContactDetailPage.tsx), [`frontend/src/features/contacts/ContactsPage.tsx`](../frontend/src/features/contacts/ContactsPage.tsx), [`frontend/src/features/pacing/PacingWorkbench.tsx`](../frontend/src/features/pacing/PacingWorkbench.tsx), [`frontend/src/features/policies/TierPages.tsx`](../frontend/src/features/policies/TierPages.tsx), [`frontend/src/features/shell/DashboardShell.tsx`](../frontend/src/features/shell/DashboardShell.tsx).
   - **Acceptance criteria:**
-    Extract a reusable collapsible/animated reveal primitive (CSS `grid-template-rows` + `opacity` + `margin` transition matching `LiveMonitorTab` and `StyleProfileTab`, respecting `prefers-reduced-motion`), audit all interactive state transitions across the Admin Dashboard (inline feedback/error banners, warning callouts, filter/action bars, expandable cards/panels, and save bars) that currently mount or unmount abruptly and cause jarring layout jumps, migrate them to smooth height/opacity transitions without phantom collapsed margins, and add Vitest regression coverage.
+    Introduce a standalone `<CollapsibleReveal>` primitive wrapping `.envoy-collapse` / `.envoy-collapse-inner` (keeping `<Banner>` static, placing spacing inside the inner wrapper for zero phantom collapsed margins, respecting `prefers-reduced-motion`, and retaining last non-empty content during close transitions), audit interactive state transitions across the Admin Dashboard (inline feedback/error banners, warning callouts, filter/action bars, expandable cards/panels, and save bars) that mount or unmount abruptly, migrate them to smooth height/opacity transitions, and add Vitest regression coverage.
   - **Verification:**
     `npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
-
-- **Register `burst_settle.media_grace` in `PolicyOverrideSchema.DEFAULTS_FIELDS`** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/policy/PolicyOverrideSchema.java`](../src/main/java/com/impatient0/envoy/policy/PolicyOverrideSchema.java), [`config/policies.yaml`](../config/policies.yaml).
-  - **Acceptance criteria:**
-    Register `burst_settle.media_grace` (`FieldType.DURATION`) in `PolicyOverrideSchema.DEFAULTS_FIELDS` so it can be overridden via SQLite `policy_overrides` and the Admin Dashboard like the other `burst_settle.*` fields, with unit coverage.
-  - **Verification:**
-    `./mvnw test && npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
-
-- **Remove remaining test-only method overloads and `ReplayEvalCli` `JsonMapper` duplication** ([`AGENTS.md`](../AGENTS.md#domain--java-25-engineering-invariants)):
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java`](../src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java), [`src/main/java/com/impatient0/envoy/runner/LastPromptSnapshotStore.java`](../src/main/java/com/impatient0/envoy/runner/LastPromptSnapshotStore.java), [`src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java`](../src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java).
-  - **Acceptance criteria:**
-    Delete the test-only 4-arg `StickerEmojiPragmaticsService.updatePersistedProfile(...)` overload and legacy `LastPromptSnapshotStore.capture(...)` overloads (migrating test callers to `RunnerFixtures`), and reuse `LlmConfiguration.deterministicJsonMapper()` in `ReplayEvalCli`.
-  - **Verification:**
-    `./mvnw test`.
 
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
