@@ -43,6 +43,7 @@ import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.DirectiveRepository;
@@ -490,15 +491,15 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         OutboundJobRecord activeReaction = new OutboundJobRecord(
                 "job-r1", chatId, "send_reaction", List.of(), Map.of("msg_id", 600L, "emoji", "🔥"),
                 null, false, 0.65, "in_progress", List.of(), null, NOW.getEpochSecond(), NOW.getEpochSecond());
-        client.readChatSequence.add(new ReadChatResponse(
+        client.readChatSequence.add(McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "online", null, true, 1, false, null,
                 activeSticker, null, List.of(peerMsg(chatId, 600L, "ping", NOW.getEpochSecond())),
                 false, null, null, false, null));
-        client.readChatSequence.add(new ReadChatResponse(
+        client.readChatSequence.add(McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "online", null, true, 1, false, null,
                 activeReaction, null, List.of(peerMsg(chatId, 600L, "ping", NOW.getEpochSecond())),
                 false, null, null, false, null));
-        client.readChatSequence.add(new ReadChatResponse(
+        client.readChatSequence.add(McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "online", null, true, 1, false, null,
                 null, null, List.of(peerMsg(chatId, 600L, "ping", NOW.getEpochSecond())),
                 false, null, null, false, null));
@@ -759,7 +760,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
             List<MessageRecord> filtered = afterMsgId == null
                     ? nextMessages
                     : nextMessages.stream().filter(m -> m.msgId() > afterMsgId).toList();
-            return new ReadChatResponse(
+            return McpFixtures.readChatResponse(
                     chatId, "Alice", "alice", nextDaemonInChat ? "online" : "offline",
                     null, false, filtered.isEmpty() ? 0 : nextUnreadCount,
                     false, null, null, null, filtered, false, null, null, nextDaemonInChat, null);

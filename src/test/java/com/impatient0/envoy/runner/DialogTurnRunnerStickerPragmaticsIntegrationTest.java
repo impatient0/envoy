@@ -43,6 +43,7 @@ import com.impatient0.envoy.mcp.TgCadenceToolException;
 import com.impatient0.envoy.mcp.WritePolicyReason;
 import com.impatient0.envoy.media.InboundMediaPipeline;
 import com.impatient0.envoy.media.JailedDocumentStore;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.media.MediaProperties;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.WebSearchClient;
@@ -249,10 +250,10 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                         "s1",
                         "quote_reply",
                         List.of(
-                                new StyleCandidateMessage(201L, "peer", 1_764_320_000L, "prod broke?", null, null, null, List.of()),
-                                new StyleCandidateMessage(202L, "owner", 1_764_320_010L, "love that for us ✨", 201L, null, null, List.of())))));
+                                McpFixtures.styleCandidateMessage(201L, "peer", 1_764_320_000L, "prod broke?", null, null, null, List.of()),
+                                McpFixtures.styleCandidateMessage(202L, "owner", 1_764_320_010L, "love that for us ✨", 201L, null, null, List.of())))));
 
-        StickerEmojiContextResponse stickerContext = new StickerEmojiContextResponse(
+        StickerEmojiContextResponse stickerContext = McpFixtures.stickerEmojiContext(
                 chatId,
                 5,
                 205L,
@@ -264,13 +265,13 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                         5,
                         204L,
                         List.of(new ContextWindow(List.of(
-                                new StyleCandidateMessage(203L, "peer", 1_764_320_100L, "build failed again", null, null, null, List.of()),
+                                McpFixtures.styleCandidateMessage(203L, "peer", 1_764_320_100L, "build failed again", null, null, null, List.of()),
                                 new StyleCandidateMessage(204L, "owner", 1_764_320_110L, null, null, "sticker", "💀", "AgAD_cat_1", "cat_memes", true, List.of())))))),
                 List.of(new EmojiContextEntry(
                         "✨",
                         7,
                         List.of(new ContextWindow(List.of(
-                                new StyleCandidateMessage(205L, "owner", 1_764_320_200L, "love that for us ✨", null, null, null, List.of())))))));
+                                McpFixtures.styleCandidateMessage(205L, "owner", 1_764_320_200L, "love that for us ✨", null, null, null, List.of())))))));
 
         AtomicInteger roPragmaticsCalls = new AtomicInteger();
         TgCadenceReadOnlyOperations roOps = new TgCadenceReadOnlyOperations() {
@@ -906,7 +907,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
             if (afterMsgId != null) {
                 filtered = nextMessages.stream().filter(m -> m.msgId() > afterMsgId).toList();
             }
-            return new ReadChatResponse(
+            return McpFixtures.readChatResponse(
                     chatId, "Alice", "alice", "offline", null, false,
                     filtered.isEmpty() ? 0 : 1, false, null, null, filtered, false, null, null);
         }

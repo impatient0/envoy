@@ -45,15 +45,6 @@ public record StickerEmojiContextResponse(
                 reactions);
     }
 
-    public StickerEmojiContextResponse(
-            long chatId,
-            int sampleSizeStickerMsgs,
-            Long latestOwnerMsgId,
-            List<StickerContextEntry> stickers,
-            List<EmojiContextEntry> emojis) {
-        this(chatId, sampleSizeStickerMsgs, 0, latestOwnerMsgId, stickers, emojis, List.of());
-    }
-
     public static StickerEmojiContextResponse empty(long chatId) {
         return new StickerEmojiContextResponse(chatId, 0, 0, null, List.of(), List.of(), List.of());
     }

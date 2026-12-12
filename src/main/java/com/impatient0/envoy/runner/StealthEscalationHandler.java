@@ -142,7 +142,7 @@ public final class StealthEscalationHandler implements EscalationHandler {
             // ADR 0004 §4, ADR 0011 §1: mark incoming unread media read naturally and wrap plain soft-stall bubbles.
             boolean markRead = request.unreadCount() > 0;
             queued = dialogClient.sendMessage(
-                    request.softStallBubbles().stream().map(OutboundBubble::new).toList(),
+                    request.softStallBubbles().stream().map(OutboundBubble::plain).toList(),
                     markRead,
                     request.typingPatience());
         } catch (TgCadenceToolException ex) {

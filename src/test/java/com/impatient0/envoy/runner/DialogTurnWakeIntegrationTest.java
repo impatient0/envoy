@@ -41,6 +41,7 @@ import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
@@ -244,9 +245,9 @@ class DialogTurnWakeIntegrationTest {
                                 "s1",
                                 "reply",
                                 List.of(
-                                        new StyleCandidateMessage(50L, "peer", 1_764_310_000L, "morning", null, null, null, List.of()),
-                                        new StyleCandidateMessage(51L, "owner", 1_764_310_010L, "gm!", null, null, null, List.of())))))));
-        fakeDialog.nextReadChat = new ReadChatResponse(
+                                        McpFixtures.styleCandidateMessage(50L, "peer", 1_764_310_000L, "morning", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(51L, "owner", 1_764_310_010L, "gm!", null, null, null, List.of())))))));
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId,
                 "Alice",
                 "alice",
@@ -302,7 +303,7 @@ class DialogTurnWakeIntegrationTest {
         Instant validExpiry = NOW.plusSeconds(300);
 
         // 1. human_active_in_chat_recently == true -> silently cancel, zero LLM calls, zero telemetry
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId, "Bob", "bob", "online", null, false, 2, true,
                 null, null, List.of(), false, null, null);
         var humanActiveTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
@@ -318,7 +319,7 @@ class DialogTurnWakeIntegrationTest {
         assertThat(telemetryRepo.findRecentByChatId(chatId, 5)).isEmpty();
 
         // 2. unread_count == 0 (owner already replied from phone) -> silently cancel
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId, "Bob", "bob", "offline", null, false, 0, false,
                 null, null, List.of(), false, null, null);
         DialogTurnContext ctx2 = new DialogTurnContext(humanActiveTrigger, List.of(), () -> false);
@@ -338,7 +339,7 @@ class DialogTurnWakeIntegrationTest {
 
         // 1. Envoy-owned autonomy_paused == true -> opens with "ro" and silently cancels
         contactSettingsService.pauseChat(chatId, "paused by owner");
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "offline", null, false, 0, false,
                 null, null, List.of(), false, null, null);
         var pausedTrigger = new DialogTurnTrigger.ProactiveWakeTrigger(
@@ -353,7 +354,7 @@ class DialogTurnWakeIntegrationTest {
 
         // 2. Clear pause; unread_count == 0, autonomy_paused == false -> upgrades/mints "rw" and proceeds
         contactSettingsService.resumeChat(chatId);
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "offline", null, false, 0, false,
                 null, null, List.of(), false, null, null);
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
@@ -413,7 +414,7 @@ class DialogTurnWakeIntegrationTest {
         // 4. ADR 0006 §1, §4: Paused chat opens "ro", reconciles lastHumanMessageAt > pausedAt, upgrades to "rw", and executes.
         long reconciledChat = 4304L;
         contactSettingsService.pauseChat(reconciledChat, "old_stall");
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 reconciledChat, "Eve", "eve", "offline", null, false, 1, false,
                 NOW.plusSeconds(10).getEpochSecond(), null, null,
                 List.of(new MessageRecord(
@@ -440,17 +441,17 @@ class DialogTurnWakeIntegrationTest {
         contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
         long burstTs = NOW.minusSeconds(20).getEpochSecond();
         OutboundJobRecord activeJob = new OutboundJobRecord(
-                "job-out-1", chatId, "send_message", List.of(new OutboundBubble("one sec")), null, null, true, null,
+                "job-out-1", chatId, "send_message", List.of(OutboundBubble.plain("one sec")), null, null, true, null,
                 "in_progress", List.of(), null, NOW.minusSeconds(15).getEpochSecond(), NOW.minusSeconds(15).getEpochSecond());
 
-        fakeDialog.readChatQueue.add(new ReadChatResponse(
+        fakeDialog.readChatQueue.add(McpFixtures.readChatResponse(
                 chatId, "Carol", "carol", "online", null, false, 0, false,
                 NOW.minusSeconds(120).getEpochSecond(), activeJob, null,
                 List.of(
                         msg(chatId, 90L, true, "human", "earlier reply", NOW.minusSeconds(120).getEpochSecond()),
                         msg(chatId, 100L, false, "peer", "hey u there?", burstTs)),
                 false, null, null, false, null));
-        fakeDialog.readChatQueue.add(new ReadChatResponse(
+        fakeDialog.readChatQueue.add(McpFixtures.readChatResponse(
                 chatId, "Carol", "carol", "offline", null, false, 0, false,
                 NOW.minusSeconds(120).getEpochSecond(), null, null,
                 List.of(
@@ -459,10 +460,10 @@ class DialogTurnWakeIntegrationTest {
                         msg(chatId, 101L, true, "daemon", "one sec", NOW.minusSeconds(5).getEpochSecond())),
                 false, null, null, false, null));
         fakeDialog.jobStatusQueue.add(new OutboundJobRecord(
-                "job-out-1", chatId, "send_message", List.of(new OutboundBubble("one sec")), null, null, true, null,
+                "job-out-1", chatId, "send_message", List.of(OutboundBubble.plain("one sec")), null, null, true, null,
                 "in_progress", List.of(), null, NOW.minusSeconds(15).getEpochSecond(), NOW.minusSeconds(10).getEpochSecond()));
         fakeDialog.jobStatusQueue.add(new OutboundJobRecord(
-                "job-out-1", chatId, "send_message", List.of(new OutboundBubble("one sec")), null, null, true, null,
+                "job-out-1", chatId, "send_message", List.of(OutboundBubble.plain("one sec")), null, null, true, null,
                 "sent", List.of(101L), null, NOW.minusSeconds(15).getEpochSecond(), NOW.minusSeconds(5).getEpochSecond()));
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
@@ -493,7 +494,7 @@ class DialogTurnWakeIntegrationTest {
         long inChatId = 4402L;
         contactSettingsService.updateSettings(inChatId, List.of("friend"), null, false, null, false);
         long burstTs1 = NOW.minusSeconds(10).getEpochSecond();
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 inChatId, "Dave", "dave", "online", null, false, 0, false,
                 NOW.minusSeconds(60).getEpochSecond(), null, null,
                 List.of(
@@ -523,7 +524,7 @@ class DialogTurnWakeIntegrationTest {
         contactSettingsService.updateSettings(recentViewportId, List.of("friend"), null, false, null, false);
         long olderBurstTs = NOW.minusSeconds(15).getEpochSecond();
         long newestBurstTs = NOW.minusSeconds(10).getEpochSecond();
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 recentViewportId, "Erin", "erin", "offline", null, false, 0, false,
                 null, null, null,
                 List.of(
@@ -552,7 +553,7 @@ class DialogTurnWakeIntegrationTest {
         // 3. daemon_in_chat == false, last_daemon_in_chat_at < newest burst timestamp -> phone read it, cancels
         long staleViewportId = 4404L;
         contactSettingsService.updateSettings(staleViewportId, List.of("friend"), null, false, null, false);
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 staleViewportId, "Frank", "frank", "offline", null, false, 0, false,
                 null, null, null,
                 List.of(msg(staleViewportId, 302L, false, "peer", "you saw this?", newestBurstTs)),
@@ -581,7 +582,7 @@ class DialogTurnWakeIntegrationTest {
         long viewportChatId = 4405L;
         contactSettingsService.updateSettings(viewportChatId, List.of("friend"), null, false, null, false);
         long burstTs = NOW.minusSeconds(20).getEpochSecond();
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 viewportChatId, "Gina", "gina", "online", null, false, 0, false,
                 NOW.minusSeconds(5).getEpochSecond(), null, null,
                 List.of(
@@ -609,15 +610,15 @@ class DialogTurnWakeIntegrationTest {
         long outboundChatId = 4406L;
         contactSettingsService.updateSettings(outboundChatId, List.of("friend"), null, false, null, false);
         OutboundJobRecord activeJob = new OutboundJobRecord(
-                "job-out-2", outboundChatId, "send_message", List.of(new OutboundBubble("checking")), null, null, true, null,
+                "job-out-2", outboundChatId, "send_message", List.of(OutboundBubble.plain("checking")), null, null, true, null,
                 "in_progress", List.of(), null, NOW.minusSeconds(18).getEpochSecond(), NOW.minusSeconds(18).getEpochSecond());
 
-        fakeDialog.readChatQueue.add(new ReadChatResponse(
+        fakeDialog.readChatQueue.add(McpFixtures.readChatResponse(
                 outboundChatId, "Hank", "hank", "offline", null, false, 0, false,
                 null, activeJob, null,
                 List.of(msg(outboundChatId, 410L, false, "peer", "nvm figured it out?", burstTs)),
                 false, null, null, false, null));
-        fakeDialog.readChatQueue.add(new ReadChatResponse(
+        fakeDialog.readChatQueue.add(McpFixtures.readChatResponse(
                 outboundChatId, "Hank", "hank", "offline", null, false, 0, false,
                 NOW.minusSeconds(2).getEpochSecond(), null, null,
                 List.of(
@@ -626,7 +627,7 @@ class DialogTurnWakeIntegrationTest {
                         msg(outboundChatId, 412L, true, "human", "handled manually", NOW.minusSeconds(2).getEpochSecond())),
                 false, null, null, false, null));
         fakeDialog.jobStatusQueue.add(new OutboundJobRecord(
-                "job-out-2", outboundChatId, "send_message", List.of(new OutboundBubble("checking")), null, null, true, null,
+                "job-out-2", outboundChatId, "send_message", List.of(OutboundBubble.plain("checking")), null, null, true, null,
                 "sent", List.of(411L), null, NOW.minusSeconds(18).getEpochSecond(), NOW.minusSeconds(15).getEpochSecond()));
 
         var outboundTrigger = new DialogTurnTrigger.DelayedBurstTrigger(
@@ -656,7 +657,7 @@ class DialogTurnWakeIntegrationTest {
         contactSettingsService.updateSettings(idleSyntheticChat, List.of("friend"), null, false, null, false);
         long oldPeerTs = NOW.minusSeconds(1200).getEpochSecond();
         long oldOwnerTs = NOW.minusSeconds(900).getEpochSecond();
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 idleSyntheticChat, "Ivy", "ivy", "offline", null, false, 0, false,
                 null, null, List.of(
                         msg(idleSyntheticChat, 1L, false, "peer", "let me know later", oldPeerTs),
@@ -679,7 +680,7 @@ class DialogTurnWakeIntegrationTest {
         assertThat(block4Idle).contains("time_since_last_message: 15m");
 
         // 2. Warm proactive wake into same idle chat with empty read_chat delta -> still surfaces 15m
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 idleSyntheticChat, "Ivy", "ivy", "offline", null, false, 0, false,
                 null, null, List.of(), false, null, null);
         DialogTurnContext warmIdleCtx = new DialogTurnContext(
@@ -699,7 +700,7 @@ class DialogTurnWakeIntegrationTest {
         long recentChat = 4502L;
         contactSettingsService.updateSettings(recentChat, List.of("friend"), null, false, null, false);
         long recentTs = NOW.minusSeconds(120).getEpochSecond();
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 recentChat, "Jay", "jay", "offline", null, false, 0, false,
                 null, null, List.of(msg(recentChat, 10L, false, "peer", "ping", recentTs)),
                 false, null, null);
@@ -720,7 +721,7 @@ class DialogTurnWakeIntegrationTest {
         long burstChat = 4503L;
         contactSettingsService.updateSettings(burstChat, List.of("friend"), null, false, null, false);
         long delayedBurstTs = NOW.minusSeconds(600).getEpochSecond();
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 burstChat, "Kim", "kim", "offline", null, false, 1, false,
                 null, null, List.of(msg(burstChat, 20L, false, "peer", "are you around?", delayedBurstTs)),
                 false, null, null);

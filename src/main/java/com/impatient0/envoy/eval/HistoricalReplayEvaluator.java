@@ -1309,6 +1309,10 @@ public final class HistoricalReplayEvaluator {
                 nextBefore,
                 nextAfter,
                 false,
+                null,
+                false,
+                null,
+                null,
                 null);
     }
 

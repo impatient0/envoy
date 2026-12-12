@@ -37,7 +37,7 @@ class OutboundBubbleAndPerBubbleReplyTest {
         assertThatThrownBy(() -> new OutboundBubble("ok", -5L))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        OutboundBubble unquoted = new OutboundBubble("hey");
+        OutboundBubble unquoted = OutboundBubble.plain("hey");
         JsonNode unquotedNode = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(unquoted));
         assertThat(unquotedNode.get("text").asString()).isEqualTo("hey");
         assertThat(unquotedNode.has("reply_to_msg_id")).isFalse();
@@ -57,7 +57,7 @@ class OutboundBubbleAndPerBubbleReplyTest {
                 List.of(
                         new OutboundBubble("answer to first", 400L),
                         new OutboundBubble("answer to second", 402L),
-                        new OutboundBubble("closing thought")),
+                        OutboundBubble.plain("closing thought")),
                 null,
                 null,
                 true,
@@ -133,7 +133,7 @@ class OutboundBubbleAndPerBubbleReplyTest {
     void promptAssemblerFormatsStructuredBubblesAndPlainAbortedDrafts() {
         String inline = PromptAssembler.formatBubblesInline(List.of(
                 new OutboundBubble("first", 301L),
-                new OutboundBubble("second")));
+                OutboundBubble.plain("second")));
         assertThat(inline).isEqualTo("[\"first\" [reply_to=301] | \"second\"]");
 
         OutboundJobRecord activeJob = new OutboundJobRecord(

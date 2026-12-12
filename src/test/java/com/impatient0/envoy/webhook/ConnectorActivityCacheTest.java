@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
 import com.impatient0.envoy.mcp.ReadChatResponse;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -56,7 +57,7 @@ class ConnectorActivityCacheTest {
         // Authoritative read_chat started after the stale webhook clears daemon_typing=true.
         clock.advance(Duration.ofSeconds(5));
         Instant callStartedAt = clock.instant();
-        ReadChatResponse authoritativeIdle = new ReadChatResponse(
+        ReadChatResponse authoritativeIdle = McpFixtures.readChatResponse(
                 101L, "Alice", "alice", "online", null, false, 0, false, null,
                 null, null, List.of(), false, null, null, false, 1_795_975_003L, false, "idle", null);
         ConnectorActivityCache.CachedConnectorState reconciled =
@@ -72,7 +73,7 @@ class ConnectorActivityCacheTest {
                 "daemon_activity", 101L, true, false, "viewport_hold", 30.0, 1_795_975_010L, null, 402L, 1_795_975_010L));
 
         clock.advance(Duration.ofSeconds(4));
-        ReadChatResponse staleInflightResponse = new ReadChatResponse(
+        ReadChatResponse staleInflightResponse = McpFixtures.readChatResponse(
                 101L, "Alice", "alice", "online", null, false, 1, false, null,
                 null, null, List.of(), false, null, null, false, 1_795_975_003L, false, "idle", null);
         ConnectorActivityCache.CachedConnectorState preserved =

@@ -39,6 +39,7 @@ import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.CuratedStyleExcerpt;
 import com.impatient0.envoy.state.CuratedStyleProfile;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.http.HttpClient;
 import java.nio.file.Files;
@@ -542,15 +543,15 @@ class StyleProfileCuratorServiceTest {
                                 "s_sticker",
                                 "reaction_or_short",
                                 List.of(
-                                        new StyleCandidateMessage(301L, "peer", 1_764_320_000L, "send a meme", null, null, null, List.of()),
-                                        new StyleCandidateMessage(302L, "owner", 1_764_320_010L, "", null, "sticker", "😂", List.of()))),
+                                        McpFixtures.styleCandidateMessage(301L, "peer", 1_764_320_000L, "send a meme", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(302L, "owner", 1_764_320_010L, "", null, "sticker", "😂", List.of()))),
                         new StyleCandidateSnippet(
                                 "s_mixed",
                                 "reply",
                                 List.of(
-                                        new StyleCandidateMessage(401L, "peer", 1_764_320_100L, "down?", null, null, null, List.of()),
-                                        new StyleCandidateMessage(402L, "owner", 1_764_320_110L, "bet", null, null, null, List.of()),
-                                        new StyleCandidateMessage(403L, "owner", 1_764_320_112L, "", null, "sticker", "🔥", List.of())))));
+                                        McpFixtures.styleCandidateMessage(401L, "peer", 1_764_320_100L, "down?", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(402L, "owner", 1_764_320_110L, "bet", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(403L, "owner", 1_764_320_112L, "", null, "sticker", "🔥", List.of())))));
 
         String llmJson = """
                 {
@@ -609,16 +610,16 @@ class StyleProfileCuratorServiceTest {
                                 "multi_bubble_reply",
                                 "read-only rationale s1",
                                 List.of(
-                                        new StyleCandidateMessage(101L, "peer", 1_764_320_000L, "you coming?", null, null, null, List.of()),
-                                        new StyleCandidateMessage(102L, "owner", 1_764_320_010L, "tehcnically yes lol", null, null, null, List.of()),
-                                        new StyleCandidateMessage(103L, "owner", 1_764_320_012L, "wbu??", null, null, null, List.of()))),
+                                        McpFixtures.styleCandidateMessage(101L, "peer", 1_764_320_000L, "you coming?", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(102L, "owner", 1_764_320_010L, "tehcnically yes lol", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(103L, "owner", 1_764_320_012L, "wbu??", null, null, null, List.of()))),
                         new CuratedStyleExcerpt(
                                 "s2",
                                 "quote_reply",
                                 "read-only rationale s2",
                                 List.of(
-                                        new StyleCandidateMessage(201L, "peer", 1_764_321_000L, "bring snacks", null, null, null, List.of()),
-                                        new StyleCandidateMessage(202L, "owner", 1_764_321_015L, "already packed", 201L, null, null, List.of(new MessageReaction("🔥", 2, false)))))),
+                                        McpFixtures.styleCandidateMessage(201L, "peer", 1_764_321_000L, "bring snacks", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(202L, "owner", 1_764_321_015L, "already packed", 201L, null, null, List.of(new MessageReaction("🔥", 2, false)))))),
                 List.of("😂"),
                 List.of("🔥"));
         repo.upsert(new ChatStyleProfile(
@@ -742,30 +743,30 @@ class StyleProfileCuratorServiceTest {
                                 "s1",
                                 "reply",
                                 List.of(
-                                        new StyleCandidateMessage(101L, "peer", 1_764_320_000L, "yo", null, null, null, List.of()),
-                                        new StyleCandidateMessage(102L, "owner", 1_764_320_010L, "sup", null, null, null, List.of()),
-                                        new StyleCandidateMessage(103L, "owner", 1_764_320_012L, "ready?", null, null, null, List.of()))),
+                                        McpFixtures.styleCandidateMessage(101L, "peer", 1_764_320_000L, "yo", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(102L, "owner", 1_764_320_010L, "sup", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(103L, "owner", 1_764_320_012L, "ready?", null, null, null, List.of()))),
                         new StyleCandidateSnippet(
                                 "s2_sticker_only",
                                 "reaction_or_short",
                                 List.of(
-                                        new StyleCandidateMessage(104L, "peer", 1_764_320_020L, "lol", null, null, null, List.of()),
-                                        new StyleCandidateMessage(105L, "owner", 1_764_320_030L, "", null, "sticker", "🔥", List.of()))),
+                                        McpFixtures.styleCandidateMessage(104L, "peer", 1_764_320_020L, "lol", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(105L, "owner", 1_764_320_030L, "", null, "sticker", "🔥", List.of()))),
                         new StyleCandidateSnippet(
                                 "s3_dup_only",
                                 "reply",
                                 List.of(
-                                        new StyleCandidateMessage(101L, "peer", 1_764_320_000L, "yo", null, null, null, List.of()),
-                                        new StyleCandidateMessage(102L, "owner", 1_764_320_010L, "sup", null, null, null, List.of()))),
+                                        McpFixtures.styleCandidateMessage(101L, "peer", 1_764_320_000L, "yo", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(102L, "owner", 1_764_320_010L, "sup", null, null, null, List.of()))),
                         new StyleCandidateSnippet(
                                 "s4_partial_overlap",
                                 "reply",
                                 List.of(
-                                        new StyleCandidateMessage(101L, "peer", 1_764_320_000L, "yo", null, null, null, List.of()),
-                                        new StyleCandidateMessage(102L, "owner", 1_764_320_010L, "sup", null, null, null, List.of()),
-                                        new StyleCandidateMessage(104L, "peer", 1_764_320_020L, "lol", null, null, null, List.of()),
-                                        new StyleCandidateMessage(105L, "owner", 1_764_320_030L, "", null, "sticker", "🔥", List.of()),
-                                        new StyleCandidateMessage(106L, "owner", 1_764_320_040L, "always", null, null, null, List.of())))));
+                                        McpFixtures.styleCandidateMessage(101L, "peer", 1_764_320_000L, "yo", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(102L, "owner", 1_764_320_010L, "sup", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(104L, "peer", 1_764_320_020L, "lol", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(105L, "owner", 1_764_320_030L, "", null, "sticker", "🔥", List.of()),
+                                        McpFixtures.styleCandidateMessage(106L, "owner", 1_764_320_040L, "always", null, null, null, List.of())))));
 
         // If s2_sticker_only is filtered out due to missing send_sticker, owner 105 MUST NOT be marked seen;
         // s3_dup_only (owner 102 already seen in s1) is dropped; s4_partial_overlap deduplicates 102 and keeps 105+106.
@@ -983,26 +984,26 @@ class StyleProfileCuratorServiceTest {
                                 "s_peerless_quote",
                                 "quote_reply",
                                 List.of(
-                                        new StyleCandidateMessage(101L, "owner", 1_764_320_000L, "still thinking about that", 99L, null, null, List.of()))),
+                                        McpFixtures.styleCandidateMessage(101L, "owner", 1_764_320_000L, "still thinking about that", 99L, null, null, List.of()))),
                         new StyleCandidateSnippet(
                                 "s_out_of_excerpt_quote",
                                 "quote_reply",
                                 List.of(
-                                        new StyleCandidateMessage(201L, "peer", 1_764_320_100L, "wait what time?", null, null, null, List.of()),
-                                        new StyleCandidateMessage(202L, "owner", 1_764_320_110L, "oh that part lol", 150L, null, null, List.of()),
-                                        new StyleCandidateMessage(203L, "owner", 1_764_320_112L, "prob 8ish", null, null, null, List.of()))),
+                                        McpFixtures.styleCandidateMessage(201L, "peer", 1_764_320_100L, "wait what time?", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(202L, "owner", 1_764_320_110L, "oh that part lol", 150L, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(203L, "owner", 1_764_320_112L, "prob 8ish", null, null, null, List.of()))),
                         new StyleCandidateSnippet(
                                 "s_valid_quote",
                                 "quote_reply",
                                 List.of(
-                                        new StyleCandidateMessage(301L, "peer", 1_764_320_200L, "bring snacks", null, null, null, List.of()),
-                                        new StyleCandidateMessage(302L, "owner", 1_764_320_210L, "already packed", 301L, null, null, List.of()))),
+                                        McpFixtures.styleCandidateMessage(301L, "peer", 1_764_320_200L, "bring snacks", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(302L, "owner", 1_764_320_210L, "already packed", 301L, null, null, List.of()))),
                         new StyleCandidateSnippet(
                                 "s_multi_turn",
                                 "reply",
                                 List.of(
-                                        new StyleCandidateMessage(401L, "peer", 1_764_320_300L, "did it deploy?", null, null, null, List.of()),
-                                        new StyleCandidateMessage(402L, "owner", 1_764_320_310L, "yeah clean", null, null, null, List.of())))));
+                                        McpFixtures.styleCandidateMessage(401L, "peer", 1_764_320_300L, "did it deploy?", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(402L, "owner", 1_764_320_310L, "yeah clean", null, null, null, List.of())))));
 
         // Also verifies dangling quote_reply does not consume target_excerpts cap when cap == 2.
         String llmJson = """
@@ -1042,13 +1043,13 @@ class StyleProfileCuratorServiceTest {
                                 "s_peerless_quote",
                                 "quote_reply",
                                 List.of(
-                                        new StyleCandidateMessage(101L, "owner", 1_764_320_000L, "btw forgot to mention", 88L, null, null, List.of()))),
+                                        McpFixtures.styleCandidateMessage(101L, "owner", 1_764_320_000L, "btw forgot to mention", 88L, null, null, List.of()))),
                         new StyleCandidateSnippet(
                                 "s_missing_target_quote",
                                 "quote_reply",
                                 List.of(
-                                        new StyleCandidateMessage(201L, "peer", 1_764_320_100L, "sounds good", null, null, null, List.of()),
-                                        new StyleCandidateMessage(202L, "owner", 1_764_320_110L, "yeah for sure", 150L, null, null, List.of())))));
+                                        McpFixtures.styleCandidateMessage(201L, "peer", 1_764_320_100L, "sounds good", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(202L, "owner", 1_764_320_110L, "yeah for sure", 150L, null, null, List.of())))));
 
         String llmJson = """
                 {
@@ -1082,14 +1083,14 @@ class StyleProfileCuratorServiceTest {
                                 "s_dangling",
                                 "quote_reply",
                                 List.of(
-                                        new StyleCandidateMessage(101L, "peer", 1_764_320_000L, "lol", null, null, null, List.of()),
-                                        new StyleCandidateMessage(102L, "owner", 1_764_320_010L, "fr", 99L, null, null, List.of()))),
+                                        McpFixtures.styleCandidateMessage(101L, "peer", 1_764_320_000L, "lol", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(102L, "owner", 1_764_320_010L, "fr", 99L, null, null, List.of()))),
                         new StyleCandidateSnippet(
                                 "s_clean",
                                 "reply",
                                 List.of(
-                                        new StyleCandidateMessage(101L, "peer", 1_764_320_000L, "lol", null, null, null, List.of()),
-                                        new StyleCandidateMessage(102L, "owner", 1_764_320_010L, "fr", 99L, null, null, List.of())))));
+                                        McpFixtures.styleCandidateMessage(101L, "peer", 1_764_320_000L, "lol", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(102L, "owner", 1_764_320_010L, "fr", 99L, null, null, List.of())))));
 
         String llmJson = """
                 {
@@ -1126,18 +1127,18 @@ class StyleProfileCuratorServiceTest {
                                 "r1",
                                 "reaction",
                                 List.of(
-                                        new StyleCandidateMessage(501L, "peer", 1_764_320_000L, "landed the interview", null, null, null, List.of()),
-                                        new StyleCandidateMessage(502L, "peer", 1_764_320_005L, "it's next Tuesday", null, null, null, List.of(new MessageReaction("🔥", 1, true))))),
+                                        McpFixtures.styleCandidateMessage(501L, "peer", 1_764_320_000L, "landed the interview", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(502L, "peer", 1_764_320_005L, "it's next Tuesday", null, null, null, List.of(new MessageReaction("🔥", 1, true))))),
                         new StyleCandidateSnippet(
                                 "r1_dup",
                                 "reaction",
                                 List.of(
-                                        new StyleCandidateMessage(502L, "peer", 1_764_320_005L, "it's next Tuesday", null, null, null, List.of(new MessageReaction("🔥", 1, true))))),
+                                        McpFixtures.styleCandidateMessage(502L, "peer", 1_764_320_005L, "it's next Tuesday", null, null, null, List.of(new MessageReaction("🔥", 1, true))))),
                         new StyleCandidateSnippet(
                                 "r_unchosen",
                                 "reaction",
                                 List.of(
-                                        new StyleCandidateMessage(503L, "peer", 1_764_320_010L, "peer reacted only", null, null, null, List.of(new MessageReaction("👍", 1, false)))))));
+                                        McpFixtures.styleCandidateMessage(503L, "peer", 1_764_320_010L, "peer reacted only", null, null, null, List.of(new MessageReaction("👍", 1, false)))))));
 
         String llmJson = """
                 {
@@ -1227,15 +1228,15 @@ class StyleProfileCuratorServiceTest {
                                 "s1",
                                 "reply",
                                 List.of(
-                                        new StyleCandidateMessage(101L, "peer", 1_764_320_000L, "you coming?", null, null, null, List.of()),
-                                        new StyleCandidateMessage(102L, "owner", 1_764_320_010L, "tehcnically yes lol", null, null, null, List.of()),
-                                        new StyleCandidateMessage(103L, "owner", 1_764_320_012L, "wbu??", null, null, null, List.of()))),
+                                        McpFixtures.styleCandidateMessage(101L, "peer", 1_764_320_000L, "you coming?", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(102L, "owner", 1_764_320_010L, "tehcnically yes lol", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(103L, "owner", 1_764_320_012L, "wbu??", null, null, null, List.of()))),
                         new StyleCandidateSnippet(
                                 "s2",
                                 "quote_reply",
                                 List.of(
-                                        new StyleCandidateMessage(201L, "peer", 1_764_321_000L, "bring snacks", null, null, null, List.of()),
-                                        new StyleCandidateMessage(202L, "owner", 1_764_321_015L, "already packed", 201L, null, null, List.of(new MessageReaction("🔥", 2, false)))))));
+                                        McpFixtures.styleCandidateMessage(201L, "peer", 1_764_321_000L, "bring snacks", null, null, null, List.of()),
+                                        McpFixtures.styleCandidateMessage(202L, "owner", 1_764_321_015L, "already packed", 201L, null, null, List.of(new MessageReaction("🔥", 2, false)))))));
     }
 
     private CacheSession dummySession(long chatId, ResolvedPolicy policy) {

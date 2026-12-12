@@ -317,7 +317,7 @@ class PacingHistoryClientTest {
                 }
                 """);
 
-        try (TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(properties(), JSON_MAPPER)) {
+        try (TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(properties(), JSON_MAPPER)) {
             PacingHistoryResponse defaultResponse = ro.getPacingHistory();
             assertThat(defaultResponse.since()).isEqualTo(1_788_199_200L);
             assertThat(defaultResponse.until()).isNull();
@@ -362,7 +362,7 @@ class PacingHistoryClientTest {
                 { "since": null, "until": null, "truncated": false, "chats": [] }
                 """);
 
-        try (TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(properties(), JSON_MAPPER)) {
+        try (TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(properties(), JSON_MAPPER)) {
             assertThat(ro.getPacingHistory().chats()).isEmpty();
 
             stubInitializeLifecycle("sess-ro-2");
@@ -430,7 +430,7 @@ class PacingHistoryClientTest {
     void failsClosedWhenRoTokenIsBlank() {
         TgCadenceMcpProperties blankRo = new TgCadenceMcpProperties(
                 wireMock.baseUrl(), "control-tok", "  ", Duration.ofSeconds(2), Duration.ofSeconds(2));
-        try (TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(blankRo, JSON_MAPPER)) {
+        try (TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(blankRo, JSON_MAPPER)) {
             assertThatThrownBy(ro::getPacingHistory)
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("TG_CADENCE_RO_TOKEN");
@@ -503,7 +503,7 @@ class PacingHistoryClientTest {
                                 }
                                 """)));
 
-        try (TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(properties(), JSON_MAPPER)) {
+        try (TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(properties(), JSON_MAPPER)) {
             PacingHistoryResponse textOnly = ro.getPacingHistory(PacingHistoryQuery.forChat(55L));
             assertThat(textOnly.chats()).singleElement().satisfies(chat -> {
                 assertThat(chat.chatId()).isEqualTo(55L);

@@ -33,6 +33,7 @@ import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -152,7 +153,7 @@ class DialogTurnRunnerActivityTrackerTest {
             public ReadChatResponse readChat(
                     Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
                 activityTracker.activePhase(701L).ifPresent(p -> observedPhases.add(p.phase()));
-                return new ReadChatResponse(
+                return McpFixtures.readChatResponse(
                         701L,
                         "Alice",
                         "alice",
@@ -381,7 +382,7 @@ class DialogTurnRunnerActivityTrackerTest {
             @Override
             public ReadChatResponse readChat(
                     Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
-                return new ReadChatResponse(
+                return McpFixtures.readChatResponse(
                         701L,
                         "Alice",
                         "alice",
@@ -564,7 +565,7 @@ class DialogTurnRunnerActivityTrackerTest {
             @Override
             public ReadChatResponse readChat(
                     Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
-                return new ReadChatResponse(
+                return McpFixtures.readChatResponse(
                         701L, "Alice", "alice", "offline", null, false, 1, false, null, null,
                         List.of(new MessageRecord(
                                 701L, 11L, 701L, false, "peer", "hello", null, null,

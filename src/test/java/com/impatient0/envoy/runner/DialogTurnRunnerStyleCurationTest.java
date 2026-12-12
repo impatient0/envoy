@@ -42,6 +42,7 @@ import com.impatient0.envoy.policy.MediaPolicyEvaluator;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ReasoningEffort;
 import com.impatient0.envoy.policy.ResolvedPolicy;
@@ -175,8 +176,8 @@ class DialogTurnRunnerStyleCurationTest {
                         "s1",
                         "quote_reply",
                         List.of(
-                                new StyleCandidateMessage(201L, "peer", 1_764_320_000L, "still down for ramen?", null, null, null, List.of()),
-                                new StyleCandidateMessage(202L, "owner", 1_764_320_010L, "yessir!!", 201L, null, null, List.of(new MessageReaction("👍", 1, false)))))));
+                                McpFixtures.styleCandidateMessage(201L, "peer", 1_764_320_000L, "still down for ramen?", null, null, null, List.of()),
+                                McpFixtures.styleCandidateMessage(202L, "owner", 1_764_320_010L, "yessir!!", 201L, null, null, List.of(new MessageReaction("👍", 1, false)))))));
 
         AtomicInteger roStyleCalls = new AtomicInteger();
         TgCadenceReadOnlyOperations roOps = new TgCadenceReadOnlyOperations() {
@@ -370,7 +371,7 @@ class DialogTurnRunnerStyleCurationTest {
 
         @Override
         public ReadChatResponse readChat(Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
-            return new ReadChatResponse(
+            return McpFixtures.readChatResponse(
                     chatId, "Alice", "alice", "offline", null, false, 1, false,
                     null, null, nextMessages, false, null, null);
         }

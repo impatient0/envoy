@@ -43,6 +43,7 @@ import com.impatient0.envoy.policy.MediaPolicyEvaluator;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
@@ -635,7 +636,7 @@ class DialogTurnRunnerOutboundSerializationTest {
 
     private static OutboundJobRecord sendJob(String jobId, long chatId, String status, List<String> bubbles) {
         return new OutboundJobRecord(
-                jobId, chatId, "send_message", bubbles.stream().map(OutboundBubble::new).toList(),
+                jobId, chatId, "send_message", bubbles.stream().map(OutboundBubble::plain).toList(),
                 null, null, true, 0.7, status, List.of(), null, 0L, 0L);
     }
 
@@ -663,7 +664,7 @@ class DialogTurnRunnerOutboundSerializationTest {
             OutboundJobRecord activeJob,
             AbortedDraftSummary abortedDraft,
             List<MessageRecord> messages) {
-        return new ReadChatResponse(
+        return McpFixtures.readChatResponse(
                 chatId, "Peer", "peer", "online", null, false, unreadCount, false, null,
                 activeJob, abortedDraft, messages, false, null, null, daemonInChat, null);
     }

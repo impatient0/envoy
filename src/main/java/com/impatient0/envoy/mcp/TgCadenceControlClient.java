@@ -20,16 +20,15 @@ public class TgCadenceControlClient implements AutoCloseable {
     private final JsonMapper jsonMapper;
     private final McpTransportSupport.ManagedMcpSession session;
 
-    public TgCadenceControlClient(TgCadenceMcpProperties properties, JsonMapper jsonMapper) {
-        Objects.requireNonNull(properties, "properties must not be null");
-        this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
-        this.session = new McpTransportSupport.ManagedMcpSession(
-                "TgCadenceControlClient", () -> openControlClient(properties, this.jsonMapper));
-    }
-
-    TgCadenceControlClient(JsonMapper jsonMapper, Supplier<McpSyncClient> clientOpener) {
+    public TgCadenceControlClient(JsonMapper jsonMapper, Supplier<McpSyncClient> clientOpener) {
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.session = new McpTransportSupport.ManagedMcpSession("TgCadenceControlClient", clientOpener);
+    }
+
+    public static TgCadenceControlClient fromProperties(TgCadenceMcpProperties properties, JsonMapper jsonMapper) {
+        Objects.requireNonNull(properties, "properties must not be null");
+        Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
+        return new TgCadenceControlClient(jsonMapper, () -> openControlClient(properties, jsonMapper));
     }
 
     public MintedDialogTokenResponse mintDialogToken(long chatId) {

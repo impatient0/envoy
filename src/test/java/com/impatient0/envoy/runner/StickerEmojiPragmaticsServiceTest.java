@@ -43,6 +43,7 @@ import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationOutcome;
 import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
 import com.impatient0.envoy.state.CuratedEmojiEntry;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.state.CuratedPragmaticsProfile;
 import com.impatient0.envoy.state.CuratedReactionEntry;
 import com.impatient0.envoy.state.CuratedStickerEntry;
@@ -167,7 +168,7 @@ class StickerEmojiPragmaticsServiceTest {
         ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
         sessionStore.put(dummySession(chatId, friendPolicy));
 
-        StickerEmojiContextResponse rawContext = new StickerEmojiContextResponse(
+        StickerEmojiContextResponse rawContext = McpFixtures.stickerEmojiContext(
                 chatId,
                 20,
                 505L,
@@ -391,7 +392,7 @@ class StickerEmojiPragmaticsServiceTest {
         long chatId = 9002L;
         ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
 
-        StickerEmojiContextResponse rawContext = new StickerEmojiContextResponse(
+        StickerEmojiContextResponse rawContext = McpFixtures.stickerEmojiContext(
                 chatId,
                 10,
                 602L,
@@ -504,7 +505,7 @@ class StickerEmojiPragmaticsServiceTest {
         long chatId = 9004L;
         ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(chatId, List.of("friend"));
 
-        StickerEmojiContextResponse rawContext = new StickerEmojiContextResponse(
+        StickerEmojiContextResponse rawContext = McpFixtures.stickerEmojiContext(
                 chatId,
                 12,
                 701L,
@@ -765,7 +766,7 @@ class StickerEmojiPragmaticsServiceTest {
                 "🔥",
                 6,
                 List.of(new ContextWindow(List.of(
-                        new StyleCandidateMessage(
+                        McpFixtures.styleCandidateMessage(
                                 862714L,
                                 "peer",
                                 1_796_679_500L,
@@ -778,7 +779,7 @@ class StickerEmojiPragmaticsServiceTest {
                 "👍",
                 4,
                 List.of(new ContextWindow(List.of(
-                        new StyleCandidateMessage(
+                        McpFixtures.styleCandidateMessage(
                                 862720L,
                                 "peer",
                                 1_796_679_600L,
@@ -1024,8 +1025,8 @@ class StickerEmojiPragmaticsServiceTest {
 
     private static ContextWindow sampleWindow(long ownerMsgId, String stickerEmoji, String ownerText) {
         return new ContextWindow(List.of(
-                new StyleCandidateMessage(ownerMsgId - 1, "peer", 1_796_678_000L, "you good?", null, null, null, List.of()),
-                new StyleCandidateMessage(
+                McpFixtures.styleCandidateMessage(ownerMsgId - 1, "peer", 1_796_678_000L, "you good?", null, null, null, List.of()),
+                McpFixtures.styleCandidateMessage(
                         ownerMsgId,
                         "owner",
                         1_796_678_010L,

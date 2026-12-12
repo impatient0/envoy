@@ -43,6 +43,7 @@ import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.policy.MediaPolicyEvaluator;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
@@ -272,9 +273,9 @@ class DialogTurnRunnerIntegrationTest {
                         "s1",
                         "reply",
                         List.of(
-                                new StyleCandidateMessage(50L, "peer", 1_764_310_000L, "u free?", null, null, null, List.of()),
-                                new StyleCandidateMessage(51L, "owner", 1_764_310_010L, "yeah", null, null, null, List.of()),
-                                new StyleCandidateMessage(52L, "owner", 1_764_310_012L, "wbu", null, null, null, List.of())))));
+                                McpFixtures.styleCandidateMessage(50L, "peer", 1_764_310_000L, "u free?", null, null, null, List.of()),
+                                McpFixtures.styleCandidateMessage(51L, "owner", 1_764_310_010L, "yeah", null, null, null, List.of()),
+                                McpFixtures.styleCandidateMessage(52L, "owner", 1_764_310_012L, "wbu", null, null, null, List.of())))));
         StyleProfile styleV2ShouldBeIgnored = new StyleProfile(
                 20,
                 99L,
@@ -284,7 +285,7 @@ class DialogTurnRunnerIntegrationTest {
                 List.of(new StyleCandidateSnippet(
                         "s2",
                         "owner_initiated",
-                        List.of(new StyleCandidateMessage(99L, "owner", 1_764_315_000L, "FORMAL UPPERCASE", null, null, null, List.of())))));
+                        List.of(McpFixtures.styleCandidateMessage(99L, "owner", 1_764_315_000L, "FORMAL UPPERCASE", null, null, null, List.of())))));
         stubbedStyles.put(chatId, styleV1);
 
         AbortedDraftSummary abort = new AbortedDraftSummary(
@@ -1399,7 +1400,7 @@ class DialogTurnRunnerIntegrationTest {
 
     private static ReadChatResponse readChat(
             long chatId, int unreadCount, AbortedDraftSummary abort, List<MessageRecord> messages) {
-        return new ReadChatResponse(
+        return McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "online", null, false, unreadCount, false, null,
                 abort, messages, false, null, null);
     }
