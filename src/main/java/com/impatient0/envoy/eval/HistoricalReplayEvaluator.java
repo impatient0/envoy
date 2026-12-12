@@ -281,6 +281,16 @@ public final class HistoricalReplayEvaluator {
         int upToFirstTurnEndIdx = findMessageIndex(allMessages, firstTurnMaxPeerMsg.msgId()) + 1;
         int startCapIdx = Math.max(0, upToFirstTurnEndIdx - maxInitialCap);
         List<MessageRecord> candidateInitial = new ArrayList<>(allMessages.subList(startCapIdx, upToFirstTurnEndIdx));
+        Set<Long> firstTurnPeerMsgIds = collectMsgIds(firstTurn.peerBurst());
+        // ADR 0014 §3, ADR 0016 §5.1: strip future chosen == true owner reactions from Turn 0's
+        // peerBurst before renderColdStartHistory so PromptAssembler neither leaks owner reactions
+        // nor synthesizes a future ASSISTANT(send_reaction) turn before Turn 0 is evaluated.
+        for (int i = 0; i < candidateInitial.size(); i++) {
+            MessageRecord m = candidateInitial.get(i);
+            if (firstTurnPeerMsgIds.contains(m.msgId())) {
+                candidateInitial.set(i, withoutChosenReactions(m));
+            }
+        }
 
         int maxStartIndex = Math.max(0, candidateInitial.size() - 1);
         for (int i = 0; i < candidateInitial.size(); i++) {
@@ -977,16 +987,26 @@ public final class HistoricalReplayEvaluator {
         // ADR 0014 §2: match DialogTurnRunner.reconcileWarmSession — render Turn k's tool-sent messages
         // with origin="daemon" in <new_messages> so reply-to #ids resolve and baseline Block 3 matches production,
         // while keeping un-tooled media-only owner messages intact without duplication.
+        Set<Long> nextPeerMsgIds = collectMsgIds(nextTurn.peerBurst());
         long firstOwnerMsgId = completedTurn.ownerMessages().getFirst().msgId();
         long upToNextPeerMsgId = nextTurn.peerBurst().getLast().msgId();
         List<MessageRecord> nextMessages = new ArrayList<>();
         for (MessageRecord m : contact.messages()) {
             if (m.msgId() >= firstOwnerMsgId && m.msgId() <= upToNextPeerMsgId) {
-                nextMessages.add(daemonSentIds.contains(m.msgId()) ? withDaemonOrigin(m) : m);
+                MessageRecord reconciled = daemonSentIds.contains(m.msgId()) ? withDaemonOrigin(m) : m;
+                // ADR 0014 §3, ADR 0016 §5.4: strip future chosen == true owner reactions from the
+                // next evaluated peerBurst before renderHistoryChunk so Turn k+1 never sees future
+                // owner reactions in <new_messages>.
+                if (nextPeerMsgIds.contains(reconciled.msgId())) {
+                    reconciled = withoutChosenReactions(reconciled);
+                }
+                nextMessages.add(reconciled);
             }
         }
         if (nextMessages.isEmpty()) {
-            nextMessages = nextTurn.peerBurst();
+            nextMessages = nextTurn.peerBurst().stream()
+                    .map(HistoricalReplayEvaluator::withoutChosenReactions)
+                    .toList();
         }
 
         String nextChunk = promptAssembler.renderHistoryChunk(
@@ -1603,6 +1623,63 @@ public final class HistoricalReplayEvaluator {
                 && msg.mediaMeta() != null
                 && msg.mediaMeta().stickerId() != null
                 && groundedStickerIds.contains(msg.mediaMeta().stickerId().strip());
+    }
+
+    private static Set<Long> collectMsgIds(List<MessageRecord> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return Set.of();
+        }
+        Set<Long> ids = new LinkedHashSet<>(messages.size());
+        for (MessageRecord m : messages) {
+            if (m != null) {
+                ids.add(m.msgId());
+            }
+        }
+        return ids;
+    }
+
+    private static MessageRecord withoutChosenReactions(MessageRecord m) {
+        if (m == null || m.reactions().isEmpty()) {
+            return m;
+        }
+        boolean hasChosen = false;
+        for (MessageReaction r : m.reactions()) {
+            if (r != null && r.chosen()) {
+                hasChosen = true;
+                break;
+            }
+        }
+        if (!hasChosen) {
+            return m;
+        }
+        List<MessageReaction> stripped = new ArrayList<>(m.reactions().size());
+        for (MessageReaction r : m.reactions()) {
+            if (r == null) {
+                continue;
+            }
+            if (r.chosen()) {
+                if (r.count() >= 2) {
+                    stripped.add(new MessageReaction(r.emoji(), r.count() - 1, false));
+                }
+            } else {
+                stripped.add(r);
+            }
+        }
+        return new MessageRecord(
+                m.chatId(),
+                m.msgId(),
+                m.senderId(),
+                m.isOutgoing(),
+                m.origin(),
+                m.text(),
+                m.mediaType(),
+                m.mediaMeta(),
+                m.replyToMsgId(),
+                m.timestamp(),
+                m.editedAt(),
+                m.deletedAt(),
+                stripped,
+                m.ingestedAt());
     }
 
     private static MessageRecord withDaemonOrigin(MessageRecord m) {
