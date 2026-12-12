@@ -13,17 +13,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
-- **Shim cleanup Slice 8b (Wave 3 after Slice 8a, Gear 1): `DialogTurnRunner`, `DialogTurnContext`, and `InboundMediaPipeline.metadataOnly` retirement** ([`.rig/rules/contract-change-gate.md`](../.rig/rules/contract-change-gate.md), [`AGENTS.md`](../AGENTS.md#governed-contract-boundaries)):
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java`](../src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java), [`src/main/java/com/impatient0/envoy/runner/RunnerConfiguration.java`](../src/main/java/com/impatient0/envoy/runner/RunnerConfiguration.java), [`src/main/java/com/impatient0/envoy/runner/DialogTurnContext.java`](../src/main/java/com/impatient0/envoy/runner/DialogTurnContext.java), [`src/main/java/com/impatient0/envoy/media/InboundMediaPipeline.java`](../src/main/java/com/impatient0/envoy/media/InboundMediaPipeline.java), [`src/test/java/com/impatient0/envoy/SpringWiringAndRecordConstructorRatchetTest.java`](../src/test/java/com/impatient0/envoy/SpringWiringAndRecordConstructorRatchetTest.java).
-  - **Acceptance criteria:**
-    - Collapse `DialogTurnRunner`'s 14 constructors to 1 canonical constructor requiring non-null collaborators, removing `defaultDirectiveRecorder`, `ContactSettings.defaultFor`, `new FocusPacingEngine(...)`, `TurnPacingClassifier.deterministicOnly(...)`, and all 16 nullable-field guards, and replace `joinDialogEndpoint` with `McpTransportSupport.joinEndpointUrl`.
-    - In `RunnerConfiguration.dialogTurnRunner`, remove all 17 non-cycle `ObjectProvider.getIfAvailable()` calls and the duplicate `lazyOutcomeRecorder` repository fallback (`lines 266-270`), switching the 2 cycle-breakers (`directiveOutcomeRecorderProvider`, `burstSettlerProvider`) to `getObject()`.
-    - Collapse `DialogTurnContext`'s 4 constructors to its single canonical 6-arg constructor (removing `fallbackCommitted`), delete `InboundMediaPipeline.metadataOnly(...)` plus its 10 `null` collaborator guards in `InboundMediaPipeline`, and migrate test call sites to `RunnerFixtures` builders.
-    - Remove `DialogTurnRunner` from `SpringWiringAndRecordConstructorRatchetTest`, and verify the full Spring context loads ([`src/test/java/com/impatient0/envoy/EnvoyApplicationTests.java`](../src/test/java/com/impatient0/envoy/EnvoyApplicationTests.java)).
-  - **Verification:**
-    `./mvnw test`.
-
 - **Strip future `chosen == true` owner reactions on evaluated `peerBurst` messages in `HistoricalReplayEvaluator`** ([ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [ADR 0016](adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md)):
   - **Core files:**
     [`src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java`](../src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java).
