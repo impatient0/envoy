@@ -41,6 +41,7 @@ import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.DirectiveRepository;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.ShadowDraftRepository;
@@ -303,9 +304,9 @@ class DialogTurnRunnerMediaIntegrationTest {
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"gotcha, see u at 18:00\"}]}")));
 
         List<MessageRecord> msgs = List.of(
-                mediaMsg(chatId, 10L, "voice", new MediaMetadata(12.0, null, "audio/ogg", null, 4000L), null),
-                mediaMsg(chatId, 11L, "video_note", new MediaMetadata(8.0, null, "video/mp4", null, 20_000L), null),
-                mediaMsg(chatId, 12L, "document", new MediaMetadata(null, "agenda.txt", "text/plain", null, 100L), "agenda"));
+                mediaMsg(chatId, 10L, "voice", McpFixtures.mediaMetadata(12.0, null, "audio/ogg", null, 4000L), null),
+                mediaMsg(chatId, 11L, "video_note", McpFixtures.mediaMetadata(8.0, null, "video/mp4", null, 20_000L), null),
+                mediaMsg(chatId, 12L, "document", McpFixtures.mediaMetadata(null, "agenda.txt", "text/plain", null, 100L), "agenda"));
         fakeDialog.nextReadChat = readChat(chatId, 1, false, null, null, msgs);
 
         IncomingBurstWebhookPayload burst1 = webhook(
@@ -402,7 +403,7 @@ class DialogTurnRunnerMediaIntegrationTest {
 
         List<MessageRecord> turn1Msgs = List.of(
                 textMsg(chatId, 19L, "peer", "at the new cafe"),
-                mediaMsg(chatId, 20L, "photo", new MediaMetadata(null, null, "image/jpeg", null, 50_000L), "look"));
+                mediaMsg(chatId, 20L, "photo", McpFixtures.mediaMetadata(null, null, "image/jpeg", null, 50_000L), "look"));
         fakeDialog.nextReadChat = readChat(chatId, 1, false, null, null, turn1Msgs);
 
         IncomingBurstWebhookPayload burst1 = webhook(
@@ -446,7 +447,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         wireMock.resetRequests();
         fakeDialog.nextReadChat = readChat(chatId, 1, false, null, null, List.of(
                 textMsg(chatId, 19L, "peer", "at the new cafe"),
-                mediaMsg(chatId, 20L, "photo", new MediaMetadata(null, null, "image/jpeg", null, 50_000L), "look"),
+                mediaMsg(chatId, 20L, "photo", McpFixtures.mediaMetadata(null, null, "image/jpeg", null, 50_000L), "look"),
                 textMsg(chatId, 21L, "daemon", "sick cup!"),
                 textMsg(chatId, 22L, "peer", "right??"),
                 textMsg(chatId, 23L, "peer", "anyway heading out")));
@@ -492,9 +493,9 @@ class DialogTurnRunnerMediaIntegrationTest {
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"so pretty! can't open the huge pic though\"}]}")));
 
         List<MessageRecord> msgs = List.of(
-                mediaMsg(chatId, 30L, "video", new MediaMetadata(10.0, "clip.mp4", "video/mp4", null, 2_000_000L), null),
-                mediaMsg(chatId, 31L, "sticker", new MediaMetadata(null, "fire.tgs", "application/x-tgsticker", "🔥", 10_000L), null),
-                mediaMsg(chatId, 32L, "photo", new MediaMetadata(null, "huge.jpg", "image/jpeg", null, 50_000_000L), null));
+                mediaMsg(chatId, 30L, "video", McpFixtures.mediaMetadata(10.0, "clip.mp4", "video/mp4", null, 2_000_000L), null),
+                mediaMsg(chatId, 31L, "sticker", McpFixtures.mediaMetadata(null, "fire.tgs", "application/x-tgsticker", "🔥", 10_000L), null),
+                mediaMsg(chatId, 32L, "photo", McpFixtures.mediaMetadata(null, "huge.jpg", "image/jpeg", null, 50_000_000L), null));
         fakeDialog.nextReadChat = readChat(chatId, 1, false, null, null, msgs);
 
         IncomingBurstWebhookPayload burst = webhook(
@@ -535,7 +536,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         wireMock.stubFor(post(urlEqualTo("/webhooks/envoy")).willReturn(aResponse().withStatus(202)));
         MessageRecord exeMsg = mediaMsg(
                 chatIdDanger, 40L, "document",
-                new MediaMetadata(null, "invoice.exe", "application/x-msdownload", null, 4096L), "open this");
+                McpFixtures.mediaMetadata(null, "invoice.exe", "application/x-msdownload", null, 4096L), "open this");
         fakeDialog.nextReadChat = readChat(chatIdDanger, 0, false, null, null, List.of(exeMsg));
 
         IncomingBurstWebhookPayload exeBurst = webhook(
@@ -583,7 +584,7 @@ class DialogTurnRunnerMediaIntegrationTest {
 
         MessageRecord photoMsg = mediaMsg(
                 nonVisionChatId, 50L, "photo",
-                new MediaMetadata(null, null, "image/jpeg", null, 50_000L), "see attached");
+                McpFixtures.mediaMetadata(null, null, "image/jpeg", null, 50_000L), "see attached");
         fakeDialog.nextReadChat = readChat(nonVisionChatId, 1, true, clock.instant().getEpochSecond(), null, List.of(photoMsg));
 
         IncomingBurstWebhookPayload nonVisionBurst = webhook(
@@ -623,7 +624,7 @@ class DialogTurnRunnerMediaIntegrationTest {
 
         MessageRecord photoMsg2 = mediaMsg(
                 nonVisionChatId, 51L, "photo",
-                new MediaMetadata(null, null, "image/jpeg", null, 50_000L), "another one");
+                McpFixtures.mediaMetadata(null, null, "image/jpeg", null, 50_000L), "another one");
         wireMock.stubFor(get(urlEqualTo("/media/dialog/51?thumb_only=true"))
                 .willReturn(aResponse()
                         .withStatus(200)
@@ -671,7 +672,7 @@ class DialogTurnRunnerMediaIntegrationTest {
 
         clock.advance(Duration.ofSeconds(3));
         MessageRecord largeVideo = mediaMsg(
-                chatId, 61L, "video", new MediaMetadata(120.0, "big.mp4", "video/mp4", null, 80_000_000L), null);
+                chatId, 61L, "video", McpFixtures.mediaMetadata(120.0, "big.mp4", "video/mp4", null, 80_000_000L), null);
         fakeDialog.nextReadChat = readChat(chatId, 1, false, null, null, List.of(largeVideo));
         IncomingBurstWebhookPayload bigVidBurst = webhook(
                 chatId, List.of("client"), true, 1, false, null,
@@ -718,7 +719,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         clock.advance(Duration.ofSeconds(5));
         long staleViewportTs = clock.instant().minusSeconds(30).getEpochSecond();
         MessageRecord vid71 = mediaMsg(
-                chatB, 71L, "video", new MediaMetadata(120.0, "b1.mp4", "video/mp4", null, 80_000_000L), null);
+                chatB, 71L, "video", McpFixtures.mediaMetadata(120.0, "b1.mp4", "video/mp4", null, 80_000_000L), null);
         fakeDialog.nextReadChat = readChat(chatB, 1, false, staleViewportTs, null, List.of(vid71));
         IncomingBurstWebhookPayload staleBurst = webhook(
                 chatB, List.of("client"), true, 1, false, staleViewportTs,
@@ -732,7 +733,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         contactSettingsService.resumeChat(chatB);
         fakeDialog.pausedReasons.clear();
         MessageRecord vid72 = mediaMsg(
-                chatB, 72L, "video", new MediaMetadata(120.0, "b2.mp4", "video/mp4", null, 80_000_000L), null);
+                chatB, 72L, "video", McpFixtures.mediaMetadata(120.0, "b2.mp4", "video/mp4", null, 80_000_000L), null);
         fakeDialog.nextReadChat = readChat(chatB, 1, false, null, null, List.of(vid72));
         IncomingBurstWebhookPayload fallbackBurst = webhook(
                 chatB, List.of("client"), true, 1, false, null,
@@ -896,7 +897,7 @@ class DialogTurnRunnerMediaIntegrationTest {
             Long lastDaemonInChatAt,
             OutboundJobRecord activeJob,
             List<MessageRecord> messages) {
-        return new ReadChatResponse(
+        return McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "online", null, false, unreadCount, false, null,
                 activeJob, null, messages, false, null, null, daemonInChat, lastDaemonInChatAt);
     }

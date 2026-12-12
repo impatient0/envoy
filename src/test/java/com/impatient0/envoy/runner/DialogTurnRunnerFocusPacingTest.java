@@ -41,6 +41,7 @@ import com.impatient0.envoy.media.MediaProperties;
 import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.policy.MediaPolicyEvaluator;
 import com.impatient0.envoy.policy.PolicyCatalog;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ToolpackShaper;
@@ -356,7 +357,7 @@ class DialogTurnRunnerFocusPacingTest {
         wireMock.resetAll();
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("noop", "{\"reason\":\"done\"}")));
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatActiveJob,
                 "Peer",
                 "peer",
@@ -453,7 +454,7 @@ class DialogTurnRunnerFocusPacingTest {
         long chatDanger = 9002L;
         MessageRecord exe = new MessageRecord(
                 chatDanger, 20L, chatDanger, false, "peer", "run this", "document",
-                new MediaMetadata(null, "bad.exe", "application/x-msdownload", null, 1024L),
+                McpFixtures.mediaMetadata(null, "bad.exe", "application/x-msdownload", null, 1024L),
                 null, clock.instant().getEpochSecond(), null, null, List.of(), clock.instant().getEpochSecond());
         fakeDialog.nextReadChat = readChat(chatDanger, List.of("friend"), 1, false, List.of(exe));
         IncomingBurstWebhookPayload exeBurst = webhook(chatDanger, List.of("friend"), 1, false,
@@ -500,7 +501,7 @@ class DialogTurnRunnerFocusPacingTest {
         assertThat(pacingClassifyCalls.get()).isEqualTo(1);
         assertThat(fakeDialog.sendCalls).hasSize(1);
         SendCall call = fakeDialog.sendCalls.getFirst();
-        assertThat(call.bubbles()).containsExactly(new OutboundBubble("sure, what time?"));
+        assertThat(call.bubbles()).containsExactly(OutboundBubble.plain("sure, what time?"));
         // Deterministic baseline: '?' -> dwell=HIGH (+0.60 boost), patience=NORMAL (preserves policy 0.65)
         assertThat(call.patience()).isEqualTo(0.65);
         assertThat(call.holdInChatSec()).isNotNull().isGreaterThan(8.0);
@@ -515,7 +516,7 @@ class DialogTurnRunnerFocusPacingTest {
 
     private static ReadChatResponse readChat(
             long chatId, List<String> ignoredTags, int unread, boolean daemonInChat, List<MessageRecord> messages) {
-        return new ReadChatResponse(
+        return McpFixtures.readChatResponse(
                 chatId, "Peer", "peer", "online", null, false, unread, false, null,
                 null, null, messages, false, null, null, daemonInChat, null);
     }
@@ -596,8 +597,8 @@ class DialogTurnRunnerFocusPacingTest {
                             "s1",
                             "reply",
                             List.of(
-                                    new StyleCandidateMessage(1L, "peer", 1_764_310_000L, "hey", null, null, null, List.of()),
-                                    new StyleCandidateMessage(2L, "owner", 1_764_310_010L, "yo", null, null, null, List.of()))))));
+                                    McpFixtures.styleCandidateMessage(1L, "peer", 1_764_310_000L, "hey", null, null, null, List.of()),
+                                    McpFixtures.styleCandidateMessage(2L, "owner", 1_764_310_010L, "yo", null, null, null, List.of()))))));
         }
     }
 

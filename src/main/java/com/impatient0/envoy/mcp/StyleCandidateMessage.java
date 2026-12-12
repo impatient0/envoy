@@ -26,27 +26,4 @@ public record StyleCandidateMessage(
     public StyleCandidateMessage {
         reactions = reactions == null ? List.of() : List.copyOf(reactions);
     }
-
-    public StyleCandidateMessage(
-            long msgId,
-            String role,
-            long timestamp,
-            String text,
-            Long replyToMsgId,
-            String mediaType,
-            String stickerEmoji,
-            List<MessageReaction> reactions) {
-        this(
-                msgId,
-                role,
-                timestamp,
-                text,
-                replyToMsgId,
-                mediaType,
-                stickerEmoji,
-                null,
-                null,
-                null,
-                reactions);
-    }
 }

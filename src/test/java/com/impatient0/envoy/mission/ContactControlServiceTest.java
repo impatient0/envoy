@@ -19,6 +19,7 @@ import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Path;
@@ -91,7 +92,7 @@ class ContactControlServiceTest {
                             "offline",
                             false,
                             null,
-                            List.of(new InboxDialogSummary(
+                            List.of(McpFixtures.inboxDialogSummary(
                                     10L, "Alice", "alice", "offline", null, false, 4,
                                     false, false, NOW.minusSeconds(30).getEpochSecond(), null, null, null, null)),
                             "page-2");
@@ -100,7 +101,7 @@ class ContactControlServiceTest {
                         "offline",
                         false,
                         null,
-                        List.of(new InboxDialogSummary(
+                        List.of(McpFixtures.inboxDialogSummary(
                                 20L, "Bob", null, "offline", null, false, 0,
                                 false, false, null, null, null, null, null)),
                         null);
@@ -130,8 +131,7 @@ class ContactControlServiceTest {
     void pauseChatCancelsPendingTimersAndSurvivesControlClientFailure() {
         List<Long> cancelledTimerChats = new ArrayList<>();
         TgCadenceControlClient failingControlClient = new TgCadenceControlClient(
-                new TgCadenceMcpProperties("http://127.0.0.1:8765", "", "", Duration.ofSeconds(1), Duration.ofSeconds(1)),
-                JSON_MAPPER) {
+                JSON_MAPPER, () -> { throw new UnsupportedOperationException(); }) {
             @Override
             public CancelOutboundJobsResponse cancelOutboundJobs(long chatId, String reason) {
                 throw new IllegalStateException("tg-cadence unreachable");
@@ -169,10 +169,10 @@ class ContactControlServiceTest {
                         false,
                         null,
                         List.of(
-                                new InboxDialogSummary(
+                                McpFixtures.inboxDialogSummary(
                                         10L, "Alice", "alice", "offline", null, false, 3,
                                         false, false, null, null, null, null, null),
-                                new InboxDialogSummary(
+                                McpFixtures.inboxDialogSummary(
                                         20L, "Bob", "bob", "offline", null, false, 1,
                                         false, false, null, null, null, null, null)),
                         null);
@@ -182,7 +182,7 @@ class ContactControlServiceTest {
             public ReadChatResponse readChat(
                     long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
                 assertThat(limit).isEqualTo(1);
-                return new ReadChatResponse(
+                return McpFixtures.readChatResponse(
                         chatId,
                         "Alice",
                         "alice",
@@ -262,8 +262,7 @@ class ContactControlServiceTest {
         List<String> cancelledOutboundReasons = new ArrayList<>();
 
         TgCadenceControlClient controlClient = new TgCadenceControlClient(
-                new TgCadenceMcpProperties("http://127.0.0.1:8765", "", "", Duration.ofSeconds(1), Duration.ofSeconds(1)),
-                JSON_MAPPER) {
+                JSON_MAPPER, () -> { throw new UnsupportedOperationException(); }) {
             @Override
             public CancelOutboundJobsResponse cancelOutboundJobs(long chatId, String reason) {
                 cancelledOutboundReasons.add(chatId + ":" + reason);
@@ -342,7 +341,7 @@ class ContactControlServiceTest {
                             "offline",
                             false,
                             null,
-                            List.of(new InboxDialogSummary(
+                            List.of(McpFixtures.inboxDialogSummary(
                                     10L, "Alice", "alice", "offline", null, false, 0,
                                     false, false, null, NOW.minusSeconds(60).getEpochSecond(), null, null, null)),
                             null);

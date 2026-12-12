@@ -154,6 +154,7 @@ public class PassiveHonchoSyncService {
                     null,
                     since,
                     false,
+                    null,
                     null);
             InboxStatusResponse response = tgCadenceReadOnly.getInboxStatus(query);
             if (response == null) {

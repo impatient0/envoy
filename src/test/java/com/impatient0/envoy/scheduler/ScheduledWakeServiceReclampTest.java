@@ -30,6 +30,7 @@ import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.ScheduledWake;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
@@ -587,7 +588,7 @@ class ScheduledWakeServiceReclampTest {
                     @Override
                     public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
                         return new InboxStatusResponse("offline", false, null, List.of(
-                                new InboxDialogSummary(
+                                McpFixtures.inboxDialogSummary(
                                         chatId, displayName, username, "offline", null, false, 0,
                                         false, false, null, null, null, null, null)), null);
                     }

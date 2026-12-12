@@ -9,6 +9,7 @@ import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -32,7 +33,7 @@ class InboundMediaPipelineTest {
                 9101L,
                 55L,
                 "video",
-                new MediaMetadata(180.0, "clip.mp4", "video/mp4", null, 80_000_000L));
+                McpFixtures.mediaMetadata(180.0, "clip.mp4", "video/mp4", null, 80_000_000L));
 
         InboundMediaPipeline.TurnMediaPlan plan = pipeline.processTurnMedia(
                 new InboundMediaPipeline.TurnMediaInput(
@@ -64,7 +65,7 @@ class InboundMediaPipelineTest {
                 9102L,
                 56L,
                 "photo",
-                new MediaMetadata(null, "chart.jpg", "image/jpeg", null, 50_000L));
+                McpFixtures.mediaMetadata(null, "chart.jpg", "image/jpeg", null, 50_000L));
 
         InboundMediaPipeline.TurnMediaPlan plan = pipeline.processTurnMedia(
                 new InboundMediaPipeline.TurnMediaInput(
@@ -94,7 +95,7 @@ class InboundMediaPipelineTest {
                 9103L,
                 57L,
                 "video",
-                new MediaMetadata(180.0, "clip.mp4", "video/mp4", null, 80_000_000L));
+                McpFixtures.mediaMetadata(180.0, "clip.mp4", "video/mp4", null, 80_000_000L));
 
         InboundMediaPipeline.TurnMediaPlan plan = pipeline.processTurnMedia(
                 new InboundMediaPipeline.TurnMediaInput(

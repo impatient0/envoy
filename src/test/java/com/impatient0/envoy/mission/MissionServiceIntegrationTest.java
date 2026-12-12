@@ -40,6 +40,7 @@ import com.impatient0.envoy.state.MissionRepository;
 import com.impatient0.envoy.state.ScheduledWake;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
 import com.zaxxer.hikari.HikariConfig;
@@ -513,7 +514,7 @@ class MissionServiceIntegrationTest {
     }
 
     private static InboxDialogSummary dialog(long chatId, String name, Long lastHumanMessageAt) {
-        return new InboxDialogSummary(
+        return McpFixtures.inboxDialogSummary(
                 chatId, name, "user" + chatId, "offline", null, false, 0,
                 false, false, lastHumanMessageAt, null, null, null, null);
     }

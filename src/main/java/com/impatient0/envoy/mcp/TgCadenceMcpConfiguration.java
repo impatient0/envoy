@@ -21,12 +21,12 @@ public class TgCadenceMcpConfiguration {
     @Bean
     public TgCadenceControlClient tgCadenceControlClient(
             TgCadenceMcpProperties properties, JsonMapper jsonMapper) {
-        return new TgCadenceControlClient(properties, jsonMapper);
+        return TgCadenceControlClient.fromProperties(properties, jsonMapper);
     }
 
     @Bean
     public TgCadenceReadOnlyClient tgCadenceReadOnlyClient(
             TgCadenceMcpProperties properties, JsonMapper jsonMapper) {
-        return new TgCadenceReadOnlyClient(properties, jsonMapper);
+        return TgCadenceReadOnlyClient.fromProperties(properties, jsonMapper);
     }
 }

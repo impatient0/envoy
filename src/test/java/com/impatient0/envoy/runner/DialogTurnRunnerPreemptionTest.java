@@ -39,6 +39,7 @@ import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.PeerMessageWebhookPayload;
 import com.impatient0.envoy.webhook.PeerTypingWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.webhook.WebhookProperties;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -319,7 +320,7 @@ class DialogTurnRunnerPreemptionTest {
                     Double holdInChatSec,
                     Double offlineDelaySec,
                     Double typingDelaySec) {
-                if (bubbles.equals(List.of(new OutboundBubble("first reply")))) {
+                if (bubbles.equals(List.of(OutboundBubble.plain("first reply")))) {
                     inSendMessage.countDown();
                     try {
                         allowSendFinish.await(3, TimeUnit.SECONDS);
@@ -439,7 +440,7 @@ class DialogTurnRunnerPreemptionTest {
                     Thread.currentThread().interrupt();
                 }
                 return new OutboundJobRecord(
-                        jobId, stallChatId, "send_message", List.of(new OutboundBubble("sec")), null, null, false, 1.0,
+                        jobId, stallChatId, "send_message", List.of(OutboundBubble.plain("sec")), null, null, false, 1.0,
                         "sent", List.of(900L), null, T0.getEpochSecond(), T0.getEpochSecond());
             }
         };
@@ -870,7 +871,7 @@ class DialogTurnRunnerPreemptionTest {
             List<MessageRecord> filtered = messages.stream()
                     .filter(m -> afterMsgId == null || m.msgId() > afterMsgId)
                     .toList();
-            return new ReadChatResponse(
+            return McpFixtures.readChatResponse(
                     chatId,
                     "Peer " + chatId,
                     "peer" + chatId,

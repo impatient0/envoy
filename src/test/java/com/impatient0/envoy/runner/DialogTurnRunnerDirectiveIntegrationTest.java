@@ -42,6 +42,7 @@ import com.impatient0.envoy.scheduler.ScheduledWakeService;
 import com.impatient0.envoy.scheduler.SchedulerProperties;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.Directive;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.Mission;
 import com.impatient0.envoy.state.MissionRepository;
@@ -292,7 +293,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         // #90: old peer message BEFORE directiveCreated
         // #100: daemon outreach message AFTER directiveCreated
         // #101: new peer reply AFTER directiveCreated
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "offline", null, false, 1, false, null, null,
                 List.of(
                         msg(chatId, 90L, "peer", "hey!", createdSec - 120),
@@ -405,7 +406,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 null));
 
         wireMock.stubFor(post(urlEqualTo("/webhooks/envoy")).willReturn(aResponse().withStatus(200)));
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId, "Bob", "bob", "offline", null, false, 1, false, null, null,
                 List.of(msg(chatId, 200L, "peer", "can you clarify which quarter?", t0.getEpochSecond() + 10)),
                 false, null, null);
@@ -464,7 +465,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
 
         wireMock.stubFor(post(urlEqualTo("/webhooks/envoy")).willReturn(aResponse().withStatus(200)));
 
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "offline", null, false, 0, false, null, null,
                 List.of(msg(chatId, 300L, "peer", "hey", t0.getEpochSecond() - 30)),
                 false, null, null);
@@ -497,7 +498,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
 
         // 2. Subsequent peer turn must NOT see the resolved one-shot directive in Block 2 (never repeated)
         clock.advance(Duration.ofSeconds(30));
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId, "Alice", "alice", "offline", null, false, 1, false, null, null,
                 List.of(
                         msg(chatId, 300L, "peer", "hey", t0.getEpochSecond() - 30),
@@ -539,7 +540,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 "Tell Bob about schedule", "Send schedule update", true,
                 "active", null, null, null, false, null, t0, t0, null));
 
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId, "Bob", "bob", "offline", null, false, 1, false, null, null,
                 List.of(msg(chatId, 400L, "peer", "hey", t0.getEpochSecond() + 1)),
                 false, null, null);
@@ -594,7 +595,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 "dir-normal", null, normalChatId, "Carol",
                 "Ask Carol if Friday works", "Carol confirms Friday", false,
                 "active", null, null, null, false, null, t0, t0, null));
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 normalChatId, "Carol", "carol", "offline", null, false, 0, false, null, null,
                 List.of(msg(normalChatId, 500L, "peer", "hi", t0.getEpochSecond() - 10)),
                 false, null, null);
@@ -630,7 +631,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 t0,
                 null));
 
-        fakeDialog.nextReadChat = new ReadChatResponse(
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId, "Dave", "dave", "offline", null, false, 0, true, null, null,
                 List.of(msg(chatId, 600L, "peer", "hey", t0.getEpochSecond() - 60)),
                 false, null, null);

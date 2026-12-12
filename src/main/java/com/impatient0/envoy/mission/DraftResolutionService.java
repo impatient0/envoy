@@ -203,7 +203,7 @@ public class DraftResolutionService {
         try (DialogClient dialogClient = dialogClientOpener.open(dialogUrl, minted.dialogMcpToken())) {
             // ADR 0011 §4: shadow drafts remain plain string lists and send with reply_to_msg_id=null.
             queued = dialogClient.sendMessage(
-                    effectiveBubbles.stream().map(OutboundBubble::new).toList(), true, null);
+                    effectiveBubbles.stream().map(OutboundBubble::plain).toList(), true, null);
         }
 
         int updated = shadowDraftRepository.resolve(cleanId, "approved", clock.instant());

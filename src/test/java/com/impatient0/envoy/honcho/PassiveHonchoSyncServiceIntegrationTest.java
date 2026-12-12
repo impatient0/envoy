@@ -31,6 +31,7 @@ import com.impatient0.envoy.state.HonchoWatermarkRepository;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.testsupport.HonchoFixtures;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -176,7 +177,7 @@ class PassiveHonchoSyncServiceIntegrationTest {
             if (id == 5L) {
                 allChat101Messages.add(new MessageRecord(
                         101L, id, 101L, false, "peer", null, "voice",
-                        new MediaMetadata(8.0, null, "audio/ogg", null, 2048L),
+                        McpFixtures.mediaMetadata(8.0, null, "audio/ogg", null, 2048L),
                         null, 1732560000L + id, null, null, List.of(), 1732560000L + id));
             } else if (id == 105L || id == 211L) {
                 // Soft-deleted rows must be skipped from upload while watermark still advances past 211.
@@ -307,7 +308,7 @@ class PassiveHonchoSyncServiceIntegrationTest {
     }
 
     private static InboxDialogSummary dialog(long chatId, Long lastHumanMessageAt) {
-        return new InboxDialogSummary(
+        return McpFixtures.inboxDialogSummary(
                 chatId, "Peer " + chatId, null, "offline", null, false, 0,
                 false, false, lastHumanMessageAt, 1732560000L, false, "peer", null);
     }
@@ -352,7 +353,7 @@ class PassiveHonchoSyncServiceIntegrationTest {
             boolean hasMore = all.size() > pageLimit;
             List<MessageRecord> slice = hasMore ? all.subList(0, pageLimit) : all;
             Long nextAfter = hasMore ? slice.getLast().msgId() : null;
-            return new ReadChatResponse(
+            return McpFixtures.readChatResponse(
                     chatId, "Peer " + chatId, null, "offline", null, false, 0, false,
                     null, null, slice, hasMore, null, nextAfter);
         }

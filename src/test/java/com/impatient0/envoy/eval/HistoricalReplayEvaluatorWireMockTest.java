@@ -36,6 +36,7 @@ import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.MediaArtifact;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -265,8 +266,8 @@ class HistoricalReplayEvaluatorWireMockTest {
                         "s1",
                         "reply",
                         List.of(
-                                new StyleCandidateMessage(21L, "peer", 1_764_310_000L, "ты где?", null, null, null, List.of()),
-                                new StyleCandidateMessage(22L, "owner", 1_764_310_010L, "еду уже", null, null, null, List.of())))));
+                                McpFixtures.styleCandidateMessage(21L, "peer", 1_764_310_000L, "ты где?", null, null, null, List.of()),
+                                McpFixtures.styleCandidateMessage(22L, "owner", 1_764_310_010L, "еду уже", null, null, null, List.of())))));
 
         HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
                 catalog, toolCatalog, new PromptAssembler(), promptResources, router, runnerProperties, JSON_MAPPER);

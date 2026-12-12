@@ -189,7 +189,7 @@ class TgCadenceStaleSessionRetryTest {
                 }
                 """);
 
-        try (TgCadenceControlClient control = new TgCadenceControlClient(properties(), JSON_MAPPER)) {
+        try (TgCadenceControlClient control = TgCadenceControlClient.fromProperties(properties(), JSON_MAPPER)) {
             assertThat(control.mintDialogToken(88L, "rw", 900).dialogMcpToken()).isEqualTo("tok-1");
 
             // Simulate tg-cadence restart: old session becomes unknown (404), fresh initialize issues sess-control-2.
@@ -224,7 +224,7 @@ class TgCadenceStaleSessionRetryTest {
                 { "owner_status": "online", "owner_active_recently": true, "dialogs": [] }
                 """);
 
-        try (TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(properties(), JSON_MAPPER)) {
+        try (TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(properties(), JSON_MAPPER)) {
             assertThat(ro.getInboxStatus().ownerStatus()).isEqualTo("online");
 
             // Restart #1: read_chat fails on sess-ro-1 -> resets to sess-ro-2 and succeeds.
@@ -287,8 +287,8 @@ class TgCadenceStaleSessionRetryTest {
         stubInitializeLifecycle("/mcp/ro", RO_TOKEN, "sess-r1");
         stubSessionToolNotFound("/mcp/ro", RO_TOKEN, null, "read_chat");
 
-        try (TgCadenceControlClient control = new TgCadenceControlClient(properties(), JSON_MAPPER);
-                TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(properties(), JSON_MAPPER)) {
+        try (TgCadenceControlClient control = TgCadenceControlClient.fromProperties(properties(), JSON_MAPPER);
+                TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(properties(), JSON_MAPPER)) {
             assertThatThrownBy(() -> control.mintDialogToken(88L))
                     .isInstanceOf(TgCadenceToolException.class);
             assertThatThrownBy(() -> ro.readChat(88L))
@@ -335,8 +335,8 @@ class TgCadenceStaleSessionRetryTest {
                                 }
                                 """)));
 
-        try (TgCadenceControlClient control = new TgCadenceControlClient(properties(), JSON_MAPPER);
-                TgCadenceReadOnlyClient ro = new TgCadenceReadOnlyClient(properties(), JSON_MAPPER)) {
+        try (TgCadenceControlClient control = TgCadenceControlClient.fromProperties(properties(), JSON_MAPPER);
+                TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(properties(), JSON_MAPPER)) {
             assertThatThrownBy(() -> control.mintDialogToken(88L))
                     .isInstanceOf(TgCadenceToolException.class);
             assertThatThrownBy(ro::getInboxStatus)

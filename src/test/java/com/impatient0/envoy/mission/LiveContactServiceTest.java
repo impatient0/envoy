@@ -48,6 +48,7 @@ import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
+import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.ScheduledWake;
@@ -280,7 +281,7 @@ class LiveContactServiceTest {
                 "[\"send_reaction\",\"send_message\",\"send_sticker\"]"));
 
         OutboundJobRecord activeJob = new OutboundJobRecord(
-                "job-201", 201L, "send_message", List.of(new OutboundBubble("hi")), null, null, true, 0.5,
+                "job-201", 201L, "send_message", List.of(OutboundBubble.plain("hi")), null, null, true, 0.5,
                 "sending", List.of(), null, T0.getEpochSecond(), T0.getEpochSecond());
 
         TgCadenceReadOnlyOperations reachableRo = new TgCadenceReadOnlyOperations() {
@@ -293,7 +294,7 @@ class LiveContactServiceTest {
             public ReadChatResponse readChat(
                     long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
                 assertThat(limit).isEqualTo(1);
-                return new ReadChatResponse(
+                return McpFixtures.readChatResponse(
                         chatId, "Alice", "alice", "online", null, false, 2, false, null,
                         activeJob, null, List.of(), false, null, null, true, T0.getEpochSecond());
             }
@@ -372,7 +373,7 @@ class LiveContactServiceTest {
             public ReadChatResponse readChat(
                     long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
                 seenLimits.add(limit);
-                return new ReadChatResponse(
+                return McpFixtures.readChatResponse(
                         chatId,
                         "Bob",
                         "bob",
@@ -387,7 +388,7 @@ class LiveContactServiceTest {
                         List.of(
                                 new MessageRecord(
                                         chatId, 11L, 301L, false, "peer", null, "voice",
-                                        new MediaMetadata(4.5, null, "audio/ogg", null, 2048L),
+                                        McpFixtures.mediaMetadata(4.5, null, "audio/ogg", null, 2048L),
                                         null, T0.getEpochSecond(), null, null, List.of(), T0.getEpochSecond()),
                                 new MessageRecord(
                                         chatId, 12L, 1L, true, "daemon", "no worries", null, null,
@@ -448,7 +449,7 @@ class LiveContactServiceTest {
             @Override
             public ReadChatResponse readChat(
                     long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
-                return new ReadChatResponse(
+                return McpFixtures.readChatResponse(
                         chatId, "Peer", "peer", "offline", null, false, 1,
                         chatId == 405L && humanActive405.get(), null,
                         null, null, List.of(), false, null, null, false, null);
@@ -589,7 +590,8 @@ class LiveContactServiceTest {
         CountDownLatch turnStarted = new CountDownLatch(1);
         CountDownLatch turnInterrupted = new CountDownLatch(1);
         List<String> cancelCalls = new ArrayList<>();
-        TgCadenceControlClient controlClient = new TgCadenceControlClient(mcpProperties, JSON_MAPPER) {
+        TgCadenceControlClient controlClient = new TgCadenceControlClient(
+                JSON_MAPPER, () -> { throw new UnsupportedOperationException(); }) {
             @Override
             public CancelOutboundJobsResponse cancelOutboundJobs(long chatId, String reason) {
                 cancelCalls.add(chatId + ":" + reason);
@@ -664,7 +666,7 @@ class LiveContactServiceTest {
 
         ConnectorActivityCache cache = new ConnectorActivityCache(clock);
         OutboundJobRecord activeJob = new OutboundJobRecord(
-                "job-701", 701L, "send_message", List.of(new OutboundBubble("hey")), null, null, true, 0.7,
+                "job-701", 701L, "send_message", List.of(OutboundBubble.plain("hey")), null, null, true, 0.7,
                 "in_progress", List.of(), null, T0.getEpochSecond(), T0.getEpochSecond());
         cache.recordDaemonActivity(new DaemonActivityWebhookPayload(
                 "daemon_activity", 701L, true, true, "typing", 24.0, T0.getEpochSecond(),
@@ -734,7 +736,7 @@ class LiveContactServiceTest {
                 @Override
                 public ReadChatResponse readChat(
                         long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
-                    return new ReadChatResponse(
+                    return McpFixtures.readChatResponse(
                             chatId, "Alice", "alice", "online", null, false, 0, false, null,
                             null, null, List.of(), false, null, null, true, T0.getEpochSecond(),
                             false, "viewport_hold", 19.0);
@@ -895,7 +897,8 @@ class LiveContactServiceTest {
 
         AtomicReference<Boolean> recordedSuppressCooldown = new AtomicReference<>();
         AtomicReference<Long> recordedReplyTo = new AtomicReference<>();
-        TgCadenceControlClient stubControl = new TgCadenceControlClient(mcpProperties, JSON_MAPPER) {
+        TgCadenceControlClient stubControl = new TgCadenceControlClient(
+                JSON_MAPPER, () -> { throw new UnsupportedOperationException(); }) {
             @Override
             public SendHumanMessageResponse sendHumanMessage(
                     long chatId,
@@ -1119,7 +1122,7 @@ class LiveContactServiceTest {
             @Override
             public ReadChatResponse readChat(
                     long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
-                return new ReadChatResponse(
+                return McpFixtures.readChatResponse(
                         chatId, "Peer", "peer", "offline", null, false, 1,
                         chatId == 911L, null,
                         null, null, List.of(), false, null, null, false, null);
