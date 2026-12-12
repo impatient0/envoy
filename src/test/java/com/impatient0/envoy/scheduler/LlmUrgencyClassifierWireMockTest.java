@@ -11,6 +11,7 @@ import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.testsupport.LlmFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
@@ -59,7 +60,7 @@ class LlmUrgencyClassifierWireMockTest {
     @Test
     void classifiesNormalUrgentAndEmergencyWithReasoningEffortNone() throws Exception {
         PolicyCatalog catalog = withClassifier(baseCatalog, true, "google/gemini-3-flash", Duration.ofSeconds(3), 32);
-        LlmUrgencyClassifier classifier = new LlmUrgencyClassifier(llmRouter, catalog);
+        LlmUrgencyClassifier classifier = SchedulerFixtures.llmUrgencyClassifier(llmRouter, catalog);
         assertThat(classifier.isAvailable()).isTrue();
 
         List<WebhookBurstMessage> burst = List.of(
@@ -97,13 +98,13 @@ class LlmUrgencyClassifierWireMockTest {
                 new WebhookBurstMessage(1L, "help asap", null, null, null, null, false, null));
 
         // 1. Disabled / blank model
-        assertThat(new LlmUrgencyClassifier(llmRouter, baseCatalog).isAvailable()).isFalse();
-        assertThat(new LlmUrgencyClassifier(llmRouter, baseCatalog).classify(10L, burst))
+        assertThat(SchedulerFixtures.llmUrgencyClassifier(llmRouter, baseCatalog).isAvailable()).isFalse();
+        assertThat(SchedulerFixtures.llmUrgencyClassifier(llmRouter, baseCatalog).classify(10L, burst))
                 .isEqualTo(WakeUrgency.NORMAL);
 
         // 2. HTTP 500 error -> fails open to NORMAL
         PolicyCatalog enabled = withClassifier(baseCatalog, true, "google/gemini-3-flash", Duration.ofMillis(200), 32);
-        LlmUrgencyClassifier classifier = new LlmUrgencyClassifier(llmRouter, enabled);
+        LlmUrgencyClassifier classifier = SchedulerFixtures.llmUrgencyClassifier(llmRouter, enabled);
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(aResponse().withStatus(500).withBody("boom")));
         assertThat(classifier.classify(10L, burst)).isEqualTo(WakeUrgency.NORMAL);
@@ -128,7 +129,7 @@ class LlmUrgencyClassifierWireMockTest {
                 return ReloadResult.success(false, ref.get(), Instant.now());
             }
         };
-        LlmUrgencyClassifier classifier = new LlmUrgencyClassifier(llmRouter, provider);
+        LlmUrgencyClassifier classifier = SchedulerFixtures.llmUrgencyClassifier(llmRouter, provider);
         assertThat(classifier.isAvailable()).isFalse();
 
         ref.set(withClassifier(baseCatalog, true, "google/gemini-3-flash", Duration.ofSeconds(3), 32));

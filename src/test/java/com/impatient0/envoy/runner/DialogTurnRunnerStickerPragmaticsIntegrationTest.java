@@ -62,6 +62,7 @@ import com.impatient0.envoy.state.CuratedEmojiEntry;
 import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.state.StickerVisualCacheRepository;
 import com.impatient0.envoy.state.StickerVisualEntry;
@@ -175,7 +176,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         snapshotStore = new LastPromptSnapshotStore();
         meterRegistry = new SimpleMeterRegistry();
         envoyMetrics = new EnvoyMetrics(meterRegistry);
-        focusEngine = new FocusPacingEngine(catalog, () -> Math.exp(-1.0));
+        focusEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> Math.exp(-1.0));
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");

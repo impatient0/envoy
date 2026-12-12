@@ -9,7 +9,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.DoubleSupplier;
 
 /**
@@ -39,23 +38,9 @@ public class FocusPacingEngine {
     private final DoubleSupplier randomDouble;
     private final ConcurrentHashMap<Long, FocusState> states = new ConcurrentHashMap<>();
 
-    public FocusPacingEngine(PolicyCatalogProvider catalogProvider) {
-        this(catalogProvider, () -> ThreadLocalRandom.current().nextDouble());
-    }
-
     public FocusPacingEngine(PolicyCatalogProvider catalogProvider, DoubleSupplier randomDouble) {
         this.catalogProvider = Objects.requireNonNull(catalogProvider, "catalogProvider must not be null");
         this.randomDouble = Objects.requireNonNull(randomDouble, "randomDouble must not be null");
-    }
-
-    public FocusPacingEngine(PolicyCatalog catalog) {
-        this(PolicyCatalogProvider.staticCatalog(Objects.requireNonNull(catalog, "catalog must not be null")));
-    }
-
-    public FocusPacingEngine(PolicyCatalog catalog, DoubleSupplier randomDouble) {
-        this(
-                PolicyCatalogProvider.staticCatalog(Objects.requireNonNull(catalog, "catalog must not be null")),
-                randomDouble);
     }
 
     /**

@@ -729,7 +729,7 @@ public final class LiveContactFixtures {
                     : new TakeoverBlackoutRegistry(effectiveClock, fallbackBus);
             MacroAvailabilityPlanner effectivePlanner = availabilityPlanner != null
                     ? availabilityPlanner
-                    : new MacroAvailabilityPlanner(
+                    : SchedulerFixtures.macroAvailabilityPlanner(
                             Objects.requireNonNull(policyResolver, "policyResolver must be set").catalogProvider(),
                             effectiveRunnerProps);
             TgCadenceReadOnlyOperations effectiveRo = tgCadenceReadOnly != null

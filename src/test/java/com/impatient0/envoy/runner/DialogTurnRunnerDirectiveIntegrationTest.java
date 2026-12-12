@@ -43,6 +43,7 @@ import com.impatient0.envoy.scheduler.SchedulerProperties;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.Mission;
@@ -176,26 +177,28 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         contactSettingsService.updateSettings(6004L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(6005L, List.of("friend"), null, true, null, true);
         SchedulerProperties schedProps = new SchedulerProperties();
-        ScheduledWakeService wakeService = new ScheduledWakeService(
-                schedProps,
-                policyResolver,
-                sessionStore,
-                wakeRepo,
-                coordinator,
-                new FocusPacingEngine(catalog),
-                new MacroAvailabilityPlanner(catalog, runnerProps),
-                new LlmUrgencyClassifier(llmRouter, catalog),
-                new com.impatient0.envoy.mcp.TgCadenceMcpProperties("http://127.0.0.1:8765", null, null, Duration.ofSeconds(2), Duration.ofSeconds(5)),
-                JSON_MAPPER,
-                clock,
-                contactSettingsService);
+        ScheduledWakeService wakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
+                        schedProps,
+                        policyResolver,
+                        sessionStore,
+                        wakeRepo,
+                        coordinator,
+                        SchedulerFixtures.focusPacingEngine(catalog),
+                        SchedulerFixtures.macroAvailabilityPlanner(catalog, runnerProps),
+                        SchedulerFixtures.llmUrgencyClassifier(llmRouter, catalog),
+                        new com.impatient0.envoy.mcp.TgCadenceMcpProperties(
+                                "http://127.0.0.1:8765", null, null, Duration.ofSeconds(2), Duration.ofSeconds(5)),
+                        JSON_MAPPER,
+                        clock)
+                .contactSettingsService(contactSettingsService)
+                .build();
 
         MissionService missionService = new MissionService(
                 missionRepo,
                 directiveRepo,
                 roOps,
                 policyResolver,
-                new MacroAvailabilityPlanner(catalog, runnerProps),
+                SchedulerFixtures.macroAvailabilityPlanner(catalog, runnerProps),
                 wakeService,
                 hermesClient,
                 contactSettingsService,

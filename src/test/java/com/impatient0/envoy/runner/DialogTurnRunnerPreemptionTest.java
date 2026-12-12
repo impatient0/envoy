@@ -40,6 +40,7 @@ import com.impatient0.envoy.webhook.PeerMessageWebhookPayload;
 import com.impatient0.envoy.webhook.PeerTypingWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.WebhookProperties;
 import com.zaxxer.hikari.HikariConfig;
@@ -729,7 +730,7 @@ class DialogTurnRunnerPreemptionTest {
                     null,
                     InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
                     stateConfig.mediaArtifactRepository(jdbi),
-                    new FocusPacingEngine(policyResolver.catalogProvider()),
+                    SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()),
                     TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
                     contactSettingsService,
                     EnvoyMetrics.noop(),
@@ -826,7 +827,7 @@ class DialogTurnRunnerPreemptionTest {
                 null,
                 InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
                 stateConfig.mediaArtifactRepository(jdbi),
-                new FocusPacingEngine(policyResolver.catalogProvider()),
+                SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()),
                 TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
                 contactSettingsService,
                 EnvoyMetrics.noop(),

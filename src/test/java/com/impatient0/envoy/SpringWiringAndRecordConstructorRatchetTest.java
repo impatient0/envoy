@@ -72,12 +72,7 @@ class SpringWiringAndRecordConstructorRatchetTest {
             "com.impatient0.envoy.runner.LastPromptSnapshotStore",
             "com.impatient0.envoy.runner.StealthEscalationHandler",
             "com.impatient0.envoy.runner.StickerEmojiPragmaticsService",
-            "com.impatient0.envoy.runner.StyleProfileCuratorService",
-            "com.impatient0.envoy.scheduler.FocusPacingEngine",
-            "com.impatient0.envoy.scheduler.LlmUrgencyClassifier",
-            "com.impatient0.envoy.scheduler.MacroAvailabilityPlanner",
-            "com.impatient0.envoy.scheduler.ScheduledWakeService",
-            "com.impatient0.envoy.scheduler.TurnPacingClassifier");
+            "com.impatient0.envoy.runner.StyleProfileCuratorService");
 
     @Test
     void mainRecordsDeclareOnlyCanonicalConstructor() throws Exception {

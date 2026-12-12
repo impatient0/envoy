@@ -15,6 +15,7 @@ import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.policy.TakeoverCooldown;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -32,7 +33,7 @@ class MacroAvailabilityPlannerTest {
         RunnerProperties runnerProps = new RunnerProperties();
         runnerProps.setTimezone("+03:00");
 
-        MacroAvailabilityPlanner planner = new MacroAvailabilityPlanner(catalog, runnerProps, () -> 1.0);
+        MacroAvailabilityPlanner planner = SchedulerFixtures.macroAvailabilityPlanner(catalog, runnerProps, () -> 1.0);
 
         ResolvedPolicy daytimePolicy = policy(
                 base,
@@ -73,7 +74,7 @@ class MacroAvailabilityPlannerTest {
         RunnerProperties runnerProps = new RunnerProperties();
         runnerProps.setTimezone("+03:00");
 
-        MacroAvailabilityPlanner planner = new MacroAvailabilityPlanner(catalog, runnerProps, () -> 0.5);
+        MacroAvailabilityPlanner planner = SchedulerFixtures.macroAvailabilityPlanner(catalog, runnerProps, () -> 0.5);
         Instant night = Instant.parse("2026-11-28T00:17:00Z"); // 03:17 local
         Instant noon = Instant.parse("2026-11-28T09:00:00Z"); // 12:00 local
 
@@ -106,7 +107,7 @@ class MacroAvailabilityPlannerTest {
         RunnerProperties runnerProps = new RunnerProperties();
         runnerProps.setTimezone("UTC");
 
-        MacroAvailabilityPlanner planner = new MacroAvailabilityPlanner(catalog, runnerProps, () -> 0.0);
+        MacroAvailabilityPlanner planner = SchedulerFixtures.macroAvailabilityPlanner(catalog, runnerProps, () -> 0.0);
 
         ResolvedPolicy overnight = policy(
                 base, Duration.ZERO, Duration.ZERO, 1.0,
@@ -177,7 +178,7 @@ class MacroAvailabilityPlannerTest {
                 base, Duration.ZERO, Duration.ofSeconds(10), Duration.ofSeconds(10));
         RunnerProperties runnerProps = new RunnerProperties();
         runnerProps.setTimezone("+03:00");
-        MacroAvailabilityPlanner planner = new MacroAvailabilityPlanner(catalog, runnerProps, () -> 0.5);
+        MacroAvailabilityPlanner planner = SchedulerFixtures.macroAvailabilityPlanner(catalog, runnerProps, () -> 0.5);
 
         ResolvedPolicy daytimePolicy = policy(
                 base,

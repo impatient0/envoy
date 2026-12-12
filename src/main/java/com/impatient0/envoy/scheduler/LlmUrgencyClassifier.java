@@ -37,30 +37,12 @@ public class LlmUrgencyClassifier {
     private final EnvoyMetrics metrics;
     private final String systemPrompt;
 
-    public LlmUrgencyClassifier(LlmRouter llmRouter, PolicyCatalogProvider catalogProvider) {
-        this(llmRouter, catalogProvider, EnvoyMetrics.noop());
-    }
-
     public LlmUrgencyClassifier(
             LlmRouter llmRouter, PolicyCatalogProvider catalogProvider, EnvoyMetrics metrics) {
         this.llmRouter = Objects.requireNonNull(llmRouter, "llmRouter must not be null");
         this.catalogProvider = Objects.requireNonNull(catalogProvider, "catalogProvider must not be null");
-        this.metrics = metrics == null ? EnvoyMetrics.noop() : metrics;
+        this.metrics = Objects.requireNonNull(metrics, "metrics must not be null");
         this.systemPrompt = PromptResourceLoader.loadClasspathResource(SYSTEM_PROMPT_CLASSPATH);
-    }
-
-    public LlmUrgencyClassifier(LlmRouter llmRouter, PolicyCatalog catalog) {
-        this(
-                llmRouter,
-                PolicyCatalogProvider.staticCatalog(Objects.requireNonNull(catalog, "catalog must not be null")),
-                EnvoyMetrics.noop());
-    }
-
-    public LlmUrgencyClassifier(LlmRouter llmRouter, PolicyCatalog catalog, EnvoyMetrics metrics) {
-        this(
-                llmRouter,
-                PolicyCatalogProvider.staticCatalog(Objects.requireNonNull(catalog, "catalog must not be null")),
-                metrics);
     }
 
     public boolean isAvailable() {

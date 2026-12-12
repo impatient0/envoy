@@ -50,6 +50,7 @@ import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
@@ -233,7 +234,7 @@ class DialogTurnRunnerStyleCurationTest {
                 null,
                 InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
                 stateConfig.mediaArtifactRepository(jdbi),
-                new FocusPacingEngine(catalog),
+                SchedulerFixtures.focusPacingEngine(catalog),
                 TurnPacingClassifier.deterministicOnly(catalogProvider),
                 contactSettingsService,
                 EnvoyMetrics.noop(),

@@ -32,6 +32,7 @@ import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.testsupport.MissionFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
@@ -163,7 +164,8 @@ class ScheduledWakeServiceReclampTest {
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
         LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(2));
-        LlmUrgencyClassifier urgencyClassifier = new LlmUrgencyClassifier(llmRouter, compositeProvider) {
+        LlmUrgencyClassifier urgencyClassifier =
+                new LlmUrgencyClassifier(llmRouter, compositeProvider, EnvoyMetrics.noop()) {
             @Override
             public boolean isAvailable() {
                 return false;
@@ -175,21 +177,23 @@ class ScheduledWakeServiceReclampTest {
             }
         };
 
-        wakeService = new ScheduledWakeService(
-                schedulerProps,
-                policyResolver,
-                new CacheSessionStore(),
-                wakeRepo,
-                coordinator,
-                new FocusPacingEngine(compositeProvider, () -> randomValue.get()),
-                availabilityPlanner,
-                urgencyClassifier,
-                new TgCadenceMcpProperties("http://127.0.0.1:8765", null, null, Duration.ofSeconds(2), Duration.ofSeconds(5)),
-                JSON_MAPPER,
-                clock,
-                recordingScheduler,
-                contactSettingsService,
-                EnvoyMetrics.noop());
+        wakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
+                        schedulerProps,
+                        policyResolver,
+                        new CacheSessionStore(),
+                        wakeRepo,
+                        coordinator,
+                        new FocusPacingEngine(compositeProvider, () -> randomValue.get()),
+                        availabilityPlanner,
+                        urgencyClassifier,
+                        new TgCadenceMcpProperties(
+                                "http://127.0.0.1:8765", null, null, Duration.ofSeconds(2), Duration.ofSeconds(5)),
+                        JSON_MAPPER,
+                        clock)
+                .wakeupScheduler(recordingScheduler)
+                .contactSettingsService(contactSettingsService)
+                .metrics(EnvoyMetrics.noop())
+                .build();
         compositeProvider.addListener(wakeService::onPolicyChanged);
     }
 

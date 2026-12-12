@@ -42,6 +42,7 @@ import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ToolpackShaper;
@@ -119,7 +120,7 @@ class DialogTurnRunnerOutboundSerializationTest {
         PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         Clock fixedClock = Clock.fixed(T0, ZoneOffset.UTC);
         contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, fixedClock);
-        focusEngine = new FocusPacingEngine(catalog, () -> Math.exp(-1.0));
+        focusEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> Math.exp(-1.0));
         sessionStore = new CacheSessionStore();
     }
 
@@ -425,7 +426,7 @@ class DialogTurnRunnerOutboundSerializationTest {
                 .replace("read_beat_min: 1200ms", "read_beat_min: 100ms")
                 .replace("read_beat_max: 4500ms", "read_beat_max: 300ms");
         PolicyCatalog shortBeatCatalog = new PolicyLoader().loadYaml(shortBeatYaml);
-        FocusPacingEngine shortBeatFocus = new FocusPacingEngine(shortBeatCatalog, () -> Math.exp(-1.0));
+        FocusPacingEngine shortBeatFocus = SchedulerFixtures.focusPacingEngine(shortBeatCatalog, () -> Math.exp(-1.0));
         ScriptedDialogClient lowBeatDialog = new ScriptedDialogClient(chatLowBeat);
         lowBeatDialog.readResponses.add(readChat(
                 chatLowBeat, 1, true,

@@ -210,7 +210,7 @@ class DialogTurnWakeIntegrationTest {
                         new com.impatient0.envoy.media.MediaProperties(),
                         fixedClock),
                 stateConfig.mediaArtifactRepository(jdbi),
-                new com.impatient0.envoy.scheduler.FocusPacingEngine(catalog),
+                com.impatient0.envoy.testsupport.SchedulerFixtures.focusPacingEngine(catalog),
                 com.impatient0.envoy.scheduler.TurnPacingClassifier.deterministicOnly(
                         com.impatient0.envoy.policy.PolicyCatalogProvider.staticCatalog(catalog)),
                 contactSettingsService,

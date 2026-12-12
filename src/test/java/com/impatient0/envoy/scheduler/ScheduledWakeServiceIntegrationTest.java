@@ -35,6 +35,7 @@ import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import com.impatient0.envoy.webhook.HumanTakeoverWebhookPayload;
@@ -161,23 +162,25 @@ class ScheduledWakeServiceIntegrationTest {
         cfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", cfg);
         llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(20));
-        urgencyClassifier = new LlmUrgencyClassifier(llmRouter, catalogProvider);
+        urgencyClassifier = SchedulerFixtures.llmUrgencyClassifier(llmRouter, catalogProvider);
         focusPacingEngine = new FocusPacingEngine(catalogProvider, () -> 1.0);
         contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, base, JSON_MAPPER, clock);
 
-        wakeService = new ScheduledWakeService(
-                schedulerProps,
-                policyResolver,
-                sessionStore,
-                wakeRepo,
-                coordinator,
-                focusPacingEngine,
-                new MacroAvailabilityPlanner(catalogProvider, runnerProps, () -> 1.0),
-                urgencyClassifier,
-                new TgCadenceMcpProperties("http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
-                JSON_MAPPER,
-                clock,
-                contactSettingsService);
+        wakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
+                        schedulerProps,
+                        policyResolver,
+                        sessionStore,
+                        wakeRepo,
+                        coordinator,
+                        focusPacingEngine,
+                        new MacroAvailabilityPlanner(catalogProvider, runnerProps, () -> 1.0),
+                        urgencyClassifier,
+                        new TgCadenceMcpProperties(
+                                "http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
+                        JSON_MAPPER,
+                        clock)
+                .contactSettingsService(contactSettingsService)
+                .build();
     }
 
     @AfterEach
@@ -283,7 +286,8 @@ class ScheduledWakeServiceIntegrationTest {
         CountDownLatch releaseClassifier = new CountDownLatch(1);
         CountDownLatch classificationCompleted = new CountDownLatch(1);
         LiveMonitorEventBus eventBus = new LiveMonitorEventBus();
-        LlmUrgencyClassifier gatedClassifier = new LlmUrgencyClassifier(llmRouter, catalogProvider) {
+        LlmUrgencyClassifier gatedClassifier = new LlmUrgencyClassifier(
+                llmRouter, catalogProvider, com.impatient0.envoy.observability.EnvoyMetrics.noop()) {
             @Override
             public WakeUrgency classify(long chatId, List<WebhookBurstMessage> burstMessages) {
                 try {
@@ -313,9 +317,14 @@ class ScheduledWakeServiceIntegrationTest {
                      new TgCadenceMcpProperties("http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
                      JSON_MAPPER,
                      clock,
+                     ScheduledWakeService.defaultWakeupScheduler(),
                      contactSettingsService,
                      com.impatient0.envoy.observability.EnvoyMetrics.noop(),
-                     eventBus) {
+                     eventBus,
+                     StateWebhookFixtures.composingHoldRegistry(
+                             com.impatient0.envoy.state.ComposingHoldRegistry.DEFAULT_TTL, clock, eventBus),
+                     new TakeoverBlackoutRegistry(clock, eventBus),
+                     StateWebhookFixtures.connectorActivityCache(clock)) {
                  @Override
                  void classifyAndAccelerate(
                          long wakeId, long chatId, ResolvedPolicy policy, List<WebhookBurstMessage> messages) {
@@ -569,24 +578,30 @@ class ScheduledWakeServiceIntegrationTest {
             localTurns.add(ctx);
             ctx.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
         });
-             ScheduledWakeService blackoutWakeService = new ScheduledWakeService(
-                     schedulerProps,
-                     policyResolver,
-                     sessionStore,
-                     wakeRepo,
-                     localCoordinator,
-                     focusPacingEngine,
-                     new MacroAvailabilityPlanner(catalogProvider, new RunnerProperties() {{ setTimezone("+03:00"); }}, () -> 1.0),
-                     urgencyClassifier,
-                     new TgCadenceMcpProperties("http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
-                     JSON_MAPPER,
-                     clock,
-                     contactSettingsService,
-                     com.impatient0.envoy.observability.EnvoyMetrics.noop(),
-                     null,
-                     null,
-                     blackoutRegistry,
-                     connectorCache)) {
+             ScheduledWakeService blackoutWakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
+                             schedulerProps,
+                             policyResolver,
+                             sessionStore,
+                             wakeRepo,
+                             localCoordinator,
+                             focusPacingEngine,
+                             new MacroAvailabilityPlanner(
+                                     catalogProvider,
+                                     new RunnerProperties() {{ setTimezone("+03:00"); }},
+                                     () -> 1.0),
+                             urgencyClassifier,
+                             new TgCadenceMcpProperties(
+                                     "http://tg-cadence:8765",
+                                     null,
+                                     null,
+                                     Duration.ofSeconds(5),
+                                     Duration.ofSeconds(5)),
+                             JSON_MAPPER,
+                             clock)
+                     .contactSettingsService(contactSettingsService)
+                     .takeoverBlackoutRegistry(blackoutRegistry)
+                     .connectorActivityCache(connectorCache)
+                     .build()) {
 
             long chatId = 8001L;
             // friend + instant_pickup: takeover_cooldown.draft=3m, outgoing_message=0s;
@@ -705,7 +720,8 @@ class ScheduledWakeServiceIntegrationTest {
         AtomicReference<WakeUrgency> nextUrgency = new AtomicReference<>(WakeUrgency.URGENT);
         LlmUrgencyClassifier stubClassifier = new LlmUrgencyClassifier(
                 LlmFixtures.router(new LlmProperties(), Duration.ofSeconds(2)),
-                catalogProvider) {
+                catalogProvider,
+                com.impatient0.envoy.observability.EnvoyMetrics.noop()) {
             @Override
             public boolean isAvailable() {
                 return true;
@@ -717,24 +733,26 @@ class ScheduledWakeServiceIntegrationTest {
             }
         };
 
-        try (ScheduledWakeService svc = new ScheduledWakeService(
-                schedulerProps,
-                policyResolver,
-                sessionStore,
-                wakeRepo,
-                coordinator,
-                focusPacingEngine,
-                new MacroAvailabilityPlanner(catalogProvider, new RunnerProperties() {{ setTimezone("+03:00"); }}, () -> 1.0),
-                stubClassifier,
-                new TgCadenceMcpProperties("http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
-                JSON_MAPPER,
-                clock,
-                contactSettingsService,
-                com.impatient0.envoy.observability.EnvoyMetrics.noop(),
-                null,
-                null,
-                blackoutRegistry,
-                connectorCache)) {
+        try (ScheduledWakeService svc = SchedulerFixtures.scheduledWakeServiceBuilder(
+                        schedulerProps,
+                        policyResolver,
+                        sessionStore,
+                        wakeRepo,
+                        coordinator,
+                        focusPacingEngine,
+                        new MacroAvailabilityPlanner(
+                                catalogProvider,
+                                new RunnerProperties() {{ setTimezone("+03:00"); }},
+                                () -> 1.0),
+                        stubClassifier,
+                        new TgCadenceMcpProperties(
+                                "http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
+                        JSON_MAPPER,
+                        clock)
+                .contactSettingsService(contactSettingsService)
+                .takeoverBlackoutRegistry(blackoutRegistry)
+                .connectorActivityCache(connectorCache)
+                .build()) {
 
             long chatId = 8003L;
             contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);

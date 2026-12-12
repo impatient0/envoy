@@ -75,6 +75,7 @@ import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.testsupport.LiveContactFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import com.impatient0.envoy.webhook.DaemonActivityWebhookPayload;
@@ -173,7 +174,7 @@ class LiveContactServicesTest {
         sessionStore = new CacheSessionStore();
         promptSnapshotStore = new LastPromptSnapshotStore();
         activityTracker = new ChatActivityTracker(clock);
-        focusPacingEngine = new FocusPacingEngine(catalog, () -> 0.5);
+        focusPacingEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.5);
         runnerProperties = new RunnerProperties();
         mcpProperties = new TgCadenceMcpProperties(
                 "http://127.0.0.1:8765", "ro", "ctrl", Duration.ofSeconds(1), Duration.ofSeconds(1));
@@ -501,23 +502,25 @@ class LiveContactServicesTest {
                     0L, 404L, "running", null, "http://127.0.0.1:8765/mcp/dialog", null, null));
             assertThat(runningStarted404.await(2, TimeUnit.SECONDS)).isTrue();
 
-            MacroAvailabilityPlanner planner = new MacroAvailabilityPlanner(
+            MacroAvailabilityPlanner planner = SchedulerFixtures.macroAvailabilityPlanner(
                     policyResolver.catalogProvider(), runnerProperties);
-            ScheduledWakeService wakeService = new ScheduledWakeService(
-                    new SchedulerProperties(),
-                    policyResolver,
-                    sessionStore,
-                    wakeRepository,
-                    coordinator,
-                    focusPacingEngine,
-                    planner,
-                    new LlmUrgencyClassifier(
-                            LlmFixtures.router(new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
-                            policyResolver.catalogProvider()),
-                    mcpProperties,
-                    JSON_MAPPER,
-                    clock,
-                    contactSettingsService);
+            ScheduledWakeService wakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
+                            new SchedulerProperties(),
+                            policyResolver,
+                            sessionStore,
+                            wakeRepository,
+                            coordinator,
+                            focusPacingEngine,
+                            planner,
+                            SchedulerFixtures.llmUrgencyClassifier(
+                                    LlmFixtures.router(
+                                            new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
+                                    policyResolver.catalogProvider()),
+                            mcpProperties,
+                            JSON_MAPPER,
+                            clock)
+                    .contactSettingsService(contactSettingsService)
+                    .build();
 
             try (wakeService;
                  IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
@@ -806,24 +809,26 @@ class LiveContactServicesTest {
                         throw ex;
                     }
                 });
-                ScheduledWakeService wakeService = new ScheduledWakeService(
-                        new SchedulerProperties(),
-                        policyResolver,
-                        sessionStore,
-                        wakeRepository,
-                        coordinator,
-                        focusPacingEngine,
-                        new MacroAvailabilityPlanner(policyResolver.catalogProvider(), runnerProperties),
-                        new LlmUrgencyClassifier(
-                                LlmFixtures.router(new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
-                                policyResolver.catalogProvider()),
-                        mcpProperties,
-                        JSON_MAPPER,
-                        clock,
-                        contactSettingsService,
-                        com.impatient0.envoy.observability.EnvoyMetrics.noop(),
-                        bus,
-                        holdRegistry);
+                ScheduledWakeService wakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
+                                new SchedulerProperties(),
+                                policyResolver,
+                                sessionStore,
+                                wakeRepository,
+                                coordinator,
+                                focusPacingEngine,
+                                SchedulerFixtures.macroAvailabilityPlanner(
+                                        policyResolver.catalogProvider(), runnerProperties),
+                                SchedulerFixtures.llmUrgencyClassifier(
+                                        LlmFixtures.router(
+                                                new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
+                                        policyResolver.catalogProvider()),
+                                mcpProperties,
+                                JSON_MAPPER,
+                                clock)
+                        .contactSettingsService(contactSettingsService)
+                        .liveMonitorEventBus(bus)
+                        .composingHoldRegistry(holdRegistry)
+                        .build();
                 IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
                                 wakeService,
                                 () -> StateWebhookFixtures.burstSettleConfig(
@@ -940,24 +945,26 @@ class LiveContactServicesTest {
 
         try (ComposingHoldRegistry holdRegistry = StateWebhookFixtures.composingHoldRegistry(Duration.ofSeconds(30), clock, bus);
                 DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {});
-                ScheduledWakeService wakeService = new ScheduledWakeService(
-                        new SchedulerProperties(),
-                        policyResolver,
-                        sessionStore,
-                        wakeRepository,
-                        coordinator,
-                        focusPacingEngine,
-                        new MacroAvailabilityPlanner(policyResolver.catalogProvider(), runnerProperties),
-                        new LlmUrgencyClassifier(
-                                LlmFixtures.router(new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
-                                policyResolver.catalogProvider()),
-                        mcpProperties,
-                        JSON_MAPPER,
-                        clock,
-                        contactSettingsService,
-                        com.impatient0.envoy.observability.EnvoyMetrics.noop(),
-                        bus,
-                        holdRegistry);
+                ScheduledWakeService wakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
+                                new SchedulerProperties(),
+                                policyResolver,
+                                sessionStore,
+                                wakeRepository,
+                                coordinator,
+                                focusPacingEngine,
+                                SchedulerFixtures.macroAvailabilityPlanner(
+                                        policyResolver.catalogProvider(), runnerProperties),
+                                SchedulerFixtures.llmUrgencyClassifier(
+                                        LlmFixtures.router(
+                                                new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
+                                        policyResolver.catalogProvider()),
+                                mcpProperties,
+                                JSON_MAPPER,
+                                clock)
+                        .contactSettingsService(contactSettingsService)
+                        .liveMonitorEventBus(bus)
+                        .composingHoldRegistry(holdRegistry)
+                        .build();
                 IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
                                 new NoopDispatcher(),
                                 () -> StateWebhookFixtures.burstSettleConfig(
@@ -1070,7 +1077,7 @@ class LiveContactServicesTest {
         };
 
         try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
-            MacroAvailabilityPlanner planner = new MacroAvailabilityPlanner(
+            MacroAvailabilityPlanner planner = SchedulerFixtures.macroAvailabilityPlanner(
                     policyResolver.catalogProvider(), runnerProperties);
             LiveContactQueryService service = queryServiceBuilder(coordinator)
                     .tgCadenceReadOnly(forbiddenRo)
@@ -1160,28 +1167,27 @@ class LiveContactServicesTest {
             }
             ctx.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
         })) {
-            MacroAvailabilityPlanner planner = new MacroAvailabilityPlanner(
+            MacroAvailabilityPlanner planner = SchedulerFixtures.macroAvailabilityPlanner(
                     policyResolver.catalogProvider(), runnerProperties);
-            try (ScheduledWakeService wakeService = new ScheduledWakeService(
-                    new SchedulerProperties(),
-                    policyResolver,
-                    sessionStore,
-                    wakeRepository,
-                    coordinator,
-                    focusPacingEngine,
-                    planner,
-                    new LlmUrgencyClassifier(
-                            LlmFixtures.router(new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
-                            policyResolver.catalogProvider()),
-                    mcpProperties,
-                    JSON_MAPPER,
-                    clock,
-                    contactSettingsService,
-                    com.impatient0.envoy.observability.EnvoyMetrics.noop(),
-                    eventBus,
-                    null,
-                    blackoutRegistry,
-                    null)) {
+            try (ScheduledWakeService wakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
+                            new SchedulerProperties(),
+                            policyResolver,
+                            sessionStore,
+                            wakeRepository,
+                            coordinator,
+                            focusPacingEngine,
+                            planner,
+                            SchedulerFixtures.llmUrgencyClassifier(
+                                    LlmFixtures.router(
+                                            new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
+                                    policyResolver.catalogProvider()),
+                            mcpProperties,
+                            JSON_MAPPER,
+                            clock)
+                    .contactSettingsService(contactSettingsService)
+                    .liveMonitorEventBus(eventBus)
+                    .takeoverBlackoutRegistry(blackoutRegistry)
+                    .build()) {
 
                 LiveContactControlService service = controlServiceBuilder(coordinator)
                         .wakeService(wakeService)
@@ -1334,7 +1340,7 @@ class LiveContactServicesTest {
                 .contactSettingsService(contactSettingsService)
                 .build();
         autoCloseables.add(defaultSettler);
-        MacroAvailabilityPlanner defaultPlanner = new MacroAvailabilityPlanner(
+        MacroAvailabilityPlanner defaultPlanner = SchedulerFixtures.macroAvailabilityPlanner(
                 policyResolver.catalogProvider(), runnerProperties);
         return LiveContactFixtures.queryServiceBuilder()
                 .contactSettingsService(contactSettingsService)
@@ -1362,23 +1368,25 @@ class LiveContactServicesTest {
                 .contactSettingsService(contactSettingsService)
                 .build();
         autoCloseables.add(defaultSettler);
-        MacroAvailabilityPlanner defaultPlanner = new MacroAvailabilityPlanner(
+        MacroAvailabilityPlanner defaultPlanner = SchedulerFixtures.macroAvailabilityPlanner(
                 policyResolver.catalogProvider(), runnerProperties);
-        ScheduledWakeService defaultWakeService = new ScheduledWakeService(
-                new SchedulerProperties(),
-                policyResolver,
-                sessionStore,
-                wakeRepository,
-                coordinator,
-                focusPacingEngine,
-                defaultPlanner,
-                new LlmUrgencyClassifier(
-                        LlmFixtures.router(new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
-                        policyResolver.catalogProvider()),
-                mcpProperties,
-                JSON_MAPPER,
-                clock,
-                contactSettingsService);
+        ScheduledWakeService defaultWakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
+                        new SchedulerProperties(),
+                        policyResolver,
+                        sessionStore,
+                        wakeRepository,
+                        coordinator,
+                        focusPacingEngine,
+                        defaultPlanner,
+                        SchedulerFixtures.llmUrgencyClassifier(
+                                LlmFixtures.router(
+                                        new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
+                                policyResolver.catalogProvider()),
+                        mcpProperties,
+                        JSON_MAPPER,
+                        clock)
+                .contactSettingsService(contactSettingsService)
+                .build();
         autoCloseables.add(defaultWakeService);
         return LiveContactFixtures.controlServiceBuilder()
                 .contactSettingsService(contactSettingsService)

@@ -51,6 +51,7 @@ import com.impatient0.envoy.state.StickerVisualEntry;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
@@ -143,7 +144,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         snapshotStore = new LastPromptSnapshotStore();
         meterRegistry = new SimpleMeterRegistry();
         envoyMetrics = new EnvoyMetrics(meterRegistry);
-        focusEngine = new FocusPacingEngine(catalog, () -> Math.exp(-1.0));
+        focusEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> Math.exp(-1.0));
     }
 
     @AfterEach

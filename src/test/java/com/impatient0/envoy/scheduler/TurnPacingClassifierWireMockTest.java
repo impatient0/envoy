@@ -11,6 +11,7 @@ import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.testsupport.LlmFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.runner.PromptResourceLoader;
@@ -83,7 +84,7 @@ class TurnPacingClassifierWireMockTest {
     @Test
     void classifiesViaSharedSemanticClassifierAndMapsDwellAndPatience() throws Exception {
         PolicyCatalog enabled = withPacingClassifier(baseCatalog, true, "google/gemini-3-flash", Duration.ofSeconds(2));
-        TurnPacingClassifier classifier = new TurnPacingClassifier(llmRouter, enabled, JSON_MAPPER);
+        TurnPacingClassifier classifier = SchedulerFixtures.turnPacingClassifier(llmRouter, enabled, JSON_MAPPER);
         assertThat(classifier.isAvailable()).isTrue();
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
@@ -110,7 +111,7 @@ class TurnPacingClassifierWireMockTest {
     @Test
     void failsOpenToDeterministicBaselineOnTimeoutErrorOrInvalidJson() {
         PolicyCatalog enabled = withPacingClassifier(baseCatalog, true, "google/gemini-3-flash", Duration.ofMillis(200));
-        TurnPacingClassifier classifier = new TurnPacingClassifier(llmRouter, enabled, JSON_MAPPER);
+        TurnPacingClassifier classifier = SchedulerFixtures.turnPacingClassifier(llmRouter, enabled, JSON_MAPPER);
 
         // Timeout -> deterministic baseline (question -> HIGH)
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
