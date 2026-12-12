@@ -29,6 +29,22 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
   - **Verification:**
     `npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
 
+- **Register `burst_settle.media_grace` in `PolicyOverrideSchema.DEFAULTS_FIELDS`** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
+  - **Core files:**
+    [`src/main/java/com/impatient0/envoy/policy/PolicyOverrideSchema.java`](../src/main/java/com/impatient0/envoy/policy/PolicyOverrideSchema.java), [`config/policies.yaml`](../config/policies.yaml).
+  - **Acceptance criteria:**
+    Register `burst_settle.media_grace` (`FieldType.DURATION`) in `PolicyOverrideSchema.DEFAULTS_FIELDS` so it can be overridden via SQLite `policy_overrides` and the Admin Dashboard like the other `burst_settle.*` fields, with unit coverage.
+  - **Verification:**
+    `./mvnw test`.
+
+- **Remove remaining test-only method overloads and `ReplayEvalCli` `JsonMapper` duplication** ([`AGENTS.md`](../AGENTS.md#domain--java-25-engineering-invariants)):
+  - **Core files:**
+    [`src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java`](../src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java), [`src/main/java/com/impatient0/envoy/runner/LastPromptSnapshotStore.java`](../src/main/java/com/impatient0/envoy/runner/LastPromptSnapshotStore.java), [`src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java`](../src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java).
+  - **Acceptance criteria:**
+    Delete the test-only 4-arg `StickerEmojiPragmaticsService.updatePersistedProfile(...)` overload and legacy `LastPromptSnapshotStore.capture(...)` overloads (migrating test callers to `RunnerFixtures`), and reuse `LlmConfiguration.deterministicJsonMapper()` in `ReplayEvalCli`.
+  - **Verification:**
+    `./mvnw test`.
+
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
 
