@@ -100,7 +100,7 @@ class DialogTurnRunnerPreemptionTest {
         stateConfig = new StateConfiguration();
         jdbi = stateConfig.jdbi(dataSource);
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        policyResolver = new PolicyResolver(catalog);
+        policyResolver = PolicyResolver.forStaticCatalog(catalog);
         clock = Clock.fixed(T0, ZoneOffset.UTC);
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
@@ -700,7 +700,7 @@ class DialogTurnRunnerPreemptionTest {
             };
             DialogTurnRunner runner = new DialogTurnRunner(
                     policyResolver,
-                    new ToolpackShaper(catalog),
+                    ToolpackShaper.forStaticCatalog(catalog),
                     new DialogToolCatalog(),
                     (url, token) -> client,
                     router,
@@ -796,7 +796,7 @@ class DialogTurnRunnerPreemptionTest {
         runnerProps.setTimezone("+03:00");
         return new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> dialogClient,
                 llmRouter,

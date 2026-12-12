@@ -63,6 +63,7 @@ import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.CuratedEmojiEntry;
 import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.state.StickerVisualCacheRepository;
 import com.impatient0.envoy.state.StickerVisualEntry;
 import com.impatient0.envoy.state.TurnTelemetry;
@@ -163,25 +164,12 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
         PolicyCatalog base = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        catalog = new PolicyCatalog(
-                base.defaults().withStyleCurator(new PolicyCatalog.Defaults.StyleCurator(
-                        "curator-model",
-                        ReasoningEffort.LOW,
-                        40,
-                        Duration.ofMinutes(30),
-                        8,
-                        25,
-                        Duration.ofDays(14),
-                        "",
-                        6,
-                        true,
-                        12,
-                        8)),
-                base.toolpacks(),
-                base.primaryProfiles(),
-                base.modifiers(),
-                base.chatOverrides());
-        policyResolver = new PolicyResolver(catalog);
+        catalog = PolicyFixtures.withDefaults(
+                base,
+                base.defaults().withStyleCurator(PolicyFixtures.styleCuratorBuilder()
+                        .model("curator-model")
+                        .build()));
+        policyResolver = PolicyResolver.forStaticCatalog(catalog);
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
         sessionStore = new CacheSessionStore();
@@ -733,7 +721,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         };
         return new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> dialogClient,
                 llmRouter,

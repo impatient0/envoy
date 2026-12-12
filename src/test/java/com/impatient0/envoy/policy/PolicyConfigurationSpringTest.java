@@ -1,17 +1,31 @@
 package com.impatient0.envoy.policy;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import com.impatient0.envoy.state.PolicyOverrideRepository;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import tools.jackson.databind.json.JsonMapper;
 
 class PolicyConfigurationSpringTest {
 
     private final ApplicationContextRunner contextRunner =
-            new ApplicationContextRunner().withUserConfiguration(PolicyConfiguration.class);
+            new ApplicationContextRunner()
+                    .withBean(Clock.class, Clock::systemUTC)
+                    .withBean(JsonMapper.class, () -> JsonMapper.builder().build())
+                    .withBean(PolicyOverrideRepository.class, () -> {
+                        PolicyOverrideRepository repo = mock(PolicyOverrideRepository.class);
+                        when(repo.findAll()).thenReturn(List.of());
+                        return repo;
+                    })
+                    .withUserConfiguration(PolicyConfiguration.class);
 
     @Test
     void wiresPolicyBeansFromDefaultConfigPath() {

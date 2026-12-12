@@ -49,6 +49,7 @@ import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.testsupport.MediaFixtures;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
@@ -124,8 +125,8 @@ class DialogTurnRunnerMediaIntegrationTest {
         mediaArtifactRepo = stateConfig.mediaArtifactRepository(jdbi);
 
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
-        ToolpackShaper shaper = new ToolpackShaper(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
         clock = new MutableClock(Instant.parse("2026-11-29T12:00:00Z"));
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
@@ -561,17 +562,10 @@ class DialogTurnRunnerMediaIntegrationTest {
 
         PolicyCatalog baseCatalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         long nonVisionChatId = 8005L;
-        var textOnlyPatch = new PolicyCatalog.PolicyPatch(
-                null, null, null, null, "deepseek/text-only-v3",
-                null, null, null, null, null, null, null);
-        var modifiedOverrides = new java.util.HashMap<>(baseCatalog.chatOverrides());
-        modifiedOverrides.put(nonVisionChatId, textOnlyPatch);
-        PolicyCatalog customCatalog = new PolicyCatalog(
-                baseCatalog.defaults(),
-                baseCatalog.toolpacks(),
-                baseCatalog.primaryProfiles(),
-                baseCatalog.modifiers(),
-                modifiedOverrides);
+        var textOnlyPatch = PolicyFixtures.policyPatchBuilder()
+                .model("deepseek/text-only-v3")
+                .build();
+        PolicyCatalog customCatalog = PolicyFixtures.withChatOverride(baseCatalog, nonVisionChatId, textOnlyPatch);
 
         DialogTurnRunner customRunner = buildRunnerWithCatalog(customCatalog);
 
@@ -797,8 +791,8 @@ class DialogTurnRunnerMediaIntegrationTest {
                 mediaProps,
                 clock);
         return new DialogTurnRunner(
-                new PolicyResolver(customCatalog),
-                new ToolpackShaper(customCatalog),
+                PolicyResolver.forStaticCatalog(customCatalog),
+                ToolpackShaper.forStaticCatalog(customCatalog),
                 new DialogToolCatalog(),
                 (u, t) -> fakeDialog,
                 llmRouter,

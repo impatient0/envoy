@@ -3,6 +3,7 @@ package com.impatient0.envoy.policy;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import java.nio.file.Path;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
@@ -266,45 +267,17 @@ class PolicyLoaderTest {
         assertThat(sparse.defaults().emergencyMaxDelay()).isEqualTo(Duration.ofSeconds(5));
 
         PolicyCatalog.Defaults baseDefaults = sparse.defaults();
-        assertThatThrownBy(() -> new PolicyCatalog.Defaults(
-                        baseDefaults.availabilityWindows(),
-                        baseDefaults.allowEmergencyQuietHoursBypass(),
-                        baseDefaults.availabilityJitter(),
-                        baseDefaults.burstSettle(),
-                        baseDefaults.focus(),
-                        baseDefaults.urgentMinDelay(),
-                        baseDefaults.urgentMaxDelay(),
-                        Duration.ofSeconds(-1),
-                        Duration.ofSeconds(5),
-                        baseDefaults.semanticClassifier(),
-                        baseDefaults.recentInChatWindow(),
-                        baseDefaults.styleSampleTurns(),
-                        baseDefaults.sttModel(),
-                        baseDefaults.sttExtractTone(),
-                        baseDefaults.visionSummaryModel(),
-                        baseDefaults.initialHistoryBudgetTokens(),
-                        baseDefaults.dynamicContextBudgetTokens()))
+        assertThatThrownBy(() -> PolicyFixtures.defaultsBuilder(baseDefaults)
+                        .emergencyMinDelay(Duration.ofSeconds(-1))
+                        .emergencyMaxDelay(Duration.ofSeconds(5))
+                        .build())
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("emergency_min_delay");
 
-        assertThatThrownBy(() -> new PolicyCatalog.Defaults(
-                        baseDefaults.availabilityWindows(),
-                        baseDefaults.allowEmergencyQuietHoursBypass(),
-                        baseDefaults.availabilityJitter(),
-                        baseDefaults.burstSettle(),
-                        baseDefaults.focus(),
-                        baseDefaults.urgentMinDelay(),
-                        baseDefaults.urgentMaxDelay(),
-                        Duration.ofSeconds(6),
-                        Duration.ofSeconds(5),
-                        baseDefaults.semanticClassifier(),
-                        baseDefaults.recentInChatWindow(),
-                        baseDefaults.styleSampleTurns(),
-                        baseDefaults.sttModel(),
-                        baseDefaults.sttExtractTone(),
-                        baseDefaults.visionSummaryModel(),
-                        baseDefaults.initialHistoryBudgetTokens(),
-                        baseDefaults.dynamicContextBudgetTokens()))
+        assertThatThrownBy(() -> PolicyFixtures.defaultsBuilder(baseDefaults)
+                        .emergencyMinDelay(Duration.ofSeconds(6))
+                        .emergencyMaxDelay(Duration.ofSeconds(5))
+                        .build())
                 .isInstanceOf(PolicyValidationException.class)
                 .hasMessageContaining("emergency_max_delay");
 

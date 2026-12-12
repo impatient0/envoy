@@ -116,7 +116,7 @@ class DialogTurnRunnerFocusPacingTest {
         Jdbi jdbi = stateConfig.jdbi(dataSource);
         clock = Clock.fixed(Instant.parse("2026-12-01T12:00:00Z"), ZoneOffset.UTC);
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
         contactSettingsService.updateSettings(9001L, List.of("friend"), null, true, null, true);
@@ -161,7 +161,7 @@ class DialogTurnRunnerFocusPacingTest {
 
         runner = new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 llmRouter,
@@ -277,8 +277,8 @@ class DialogTurnRunnerFocusPacingTest {
             }
         };
         DialogTurnRunner liveClockRunner = new DialogTurnRunner(
-                new PolicyResolver(catalog),
-                new ToolpackShaper(catalog),
+                PolicyResolver.forStaticCatalog(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 timingRouter,

@@ -57,6 +57,7 @@ import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.testsupport.MediaFixtures;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
 import com.zaxxer.hikari.HikariConfig;
@@ -133,8 +134,8 @@ class DialogTurnRunnerIntegrationTest {
         telemetryRepo = stateConfig.turnTelemetryRepository(jdbi);
 
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
-        ToolpackShaper shaper = new ToolpackShaper(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
@@ -532,8 +533,8 @@ class DialogTurnRunnerIntegrationTest {
                 new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
 
         DialogTurnRunner enabledRunner = new DialogTurnRunner(
-                new PolicyResolver(catalog),
-                new ToolpackShaper(catalog),
+                PolicyResolver.forStaticCatalog(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 llmRouter,
@@ -689,8 +690,8 @@ class DialogTurnRunnerIntegrationTest {
         };
 
         DialogTurnRunner unavailableRunner = new DialogTurnRunner(
-                new PolicyResolver(catalog),
-                new ToolpackShaper(catalog),
+                PolicyResolver.forStaticCatalog(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 llmRouter,
@@ -778,8 +779,8 @@ class DialogTurnRunnerIntegrationTest {
         };
 
         DialogTurnRunner availableRunner = new DialogTurnRunner(
-                new PolicyResolver(catalog),
-                new ToolpackShaper(catalog),
+                PolicyResolver.forStaticCatalog(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 llmRouter,
@@ -880,8 +881,8 @@ class DialogTurnRunnerIntegrationTest {
                 new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
 
         DialogTurnRunner wiredRunner = new DialogTurnRunner(
-                new PolicyResolver(catalog),
-                new ToolpackShaper(catalog),
+                PolicyResolver.forStaticCatalog(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 llmRouter,
@@ -982,16 +983,13 @@ class DialogTurnRunnerIntegrationTest {
     void trimsColdStartHistoryToTokenBudgetPreservingActiveTurnAndLatchesTurn1Baseline() throws Exception {
         long chatId = 9601L;
         PolicyCatalog base = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyCatalog customCatalog = new PolicyCatalog(
-                base.defaults(),
-                base.toolpacks(),
-                base.primaryProfiles(),
-                base.modifiers(),
-                java.util.Map.of(
-                        chatId,
-                        new PolicyCatalog.PolicyPatch(
-                                null, null, null, null, null, null, null, null, null, null, null, null,
-                                null, null, null, 500, 2_000)));
+        PolicyCatalog customCatalog = PolicyFixtures.withChatOverride(
+                base,
+                chatId,
+                PolicyFixtures.policyPatchBuilder()
+                        .initialHistoryBudgetTokens(500)
+                        .dynamicContextBudgetTokens(2_000)
+                        .build());
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
@@ -1011,8 +1009,8 @@ class DialogTurnRunnerIntegrationTest {
         RunnerProperties budgetRunnerProps = new RunnerProperties();
         budgetRunnerProps.setTimezone("+03:00");
         DialogTurnRunner budgetRunner = new DialogTurnRunner(
-                new PolicyResolver(customCatalog),
-                new ToolpackShaper(customCatalog),
+                PolicyResolver.forStaticCatalog(customCatalog),
+                ToolpackShaper.forStaticCatalog(customCatalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 llmRouter,
@@ -1142,16 +1140,13 @@ class DialogTurnRunnerIntegrationTest {
     void preservesAllActiveUnreadMessagesEvenWhenTheyExceedInitialHistoryBudget() throws Exception {
         long chatId = 9602L;
         PolicyCatalog base = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyCatalog customCatalog = new PolicyCatalog(
-                base.defaults(),
-                base.toolpacks(),
-                base.primaryProfiles(),
-                base.modifiers(),
-                java.util.Map.of(
-                        chatId,
-                        new PolicyCatalog.PolicyPatch(
-                                null, null, null, null, null, null, null, null, null, null, null, null,
-                                null, null, null, 500, 2_000)));
+        PolicyCatalog customCatalog = PolicyFixtures.withChatOverride(
+                base,
+                chatId,
+                PolicyFixtures.policyPatchBuilder()
+                        .initialHistoryBudgetTokens(500)
+                        .dynamicContextBudgetTokens(2_000)
+                        .build());
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
@@ -1171,8 +1166,8 @@ class DialogTurnRunnerIntegrationTest {
         RunnerProperties budgetRunnerProps = new RunnerProperties();
         budgetRunnerProps.setTimezone("+03:00");
         DialogTurnRunner budgetRunner = new DialogTurnRunner(
-                new PolicyResolver(customCatalog),
-                new ToolpackShaper(customCatalog),
+                PolicyResolver.forStaticCatalog(customCatalog),
+                ToolpackShaper.forStaticCatalog(customCatalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 llmRouter,

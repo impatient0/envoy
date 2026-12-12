@@ -312,8 +312,8 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
             PolicyLoader policyLoader,
             JsonMapper jsonMapper) {
         Objects.requireNonNull(baselineCatalog, "baselineCatalog must not be null");
-        PolicyLoader effectiveLoader = policyLoader != null ? policyLoader : new PolicyLoader();
-        JsonMapper effectiveMapper = jsonMapper != null ? jsonMapper : JsonMapper.builder().build();
+        Objects.requireNonNull(policyLoader, "policyLoader must not be null");
+        Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
 
         List<PolicyOverride> combined = new ArrayList<>();
         Set<String> chatsWithModeOverride = new java.util.HashSet<>();
@@ -351,8 +351,8 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
         }
         ObjectNode tree = baselineTree != null
                 ? baselineTree
-                : effectiveLoader.parseYamlTree(new PolicyYamlSerializer().toYaml(baselineCatalog));
-        return composeCatalog(baselineCatalog, tree, combined, effectiveLoader, effectiveMapper).catalog();
+                : policyLoader.parseYamlTree(new PolicyYamlSerializer().toYaml(baselineCatalog));
+        return composeCatalog(baselineCatalog, tree, combined, policyLoader, jsonMapper).catalog();
     }
 
     /**

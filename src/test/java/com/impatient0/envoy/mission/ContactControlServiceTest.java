@@ -66,7 +66,7 @@ class ContactControlServiceTest {
         ChatSettingsRepository repo = stateConfig.chatSettingsRepository(jdbi);
         mediaArtifactRepository = stateConfig.mediaArtifactRepository(jdbi);
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        policyResolver = new PolicyResolver(catalog);
+        policyResolver = PolicyResolver.forStaticCatalog(catalog);
         contactSettingsService = new ContactSettingsService(
                 repo, policyResolver, JSON_MAPPER, Clock.fixed(NOW, ZoneOffset.UTC));
     }

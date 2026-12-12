@@ -534,7 +534,7 @@ public final class PacingAutoFitService {
                 }
                 case CHAT -> {
                     long chatId = Long.parseLong(scopeKey);
-                    PolicyResolver resolver = new PolicyResolver(baseCatalog);
+                    PolicyResolver resolver = PolicyResolver.forStaticCatalog(baseCatalog);
                     ResolvedPolicy current = resolver.resolve(chatId, contactTags);
                     // Resolve inherited defaults -> primary -> modifiers without chat overrides for anchor.
                     ResolvedPolicy inherited = resolver.resolve(-1L, contactTags);
@@ -764,7 +764,8 @@ public final class PacingAutoFitService {
                             existing.dynamicContextBudgetTokens(),
                             existing.typingPatience(),
                             existing.description(),
-                            nextFocusPatch);
+                            nextFocusPatch,
+                            existing.takeoverCooldown());
                     Map<String, PrimaryProfile> nextProfiles = new LinkedHashMap<>(baseCatalog.primaryProfiles());
                     nextProfiles.put(scopeKey, updated);
                     yield new PolicyCatalog(
@@ -790,7 +791,8 @@ public final class PacingAutoFitService {
                     PolicyPatch updated = existing == null
                             ? new PolicyPatch(
                                     null, null, null, null, null, null, null, null, null, null,
-                                    nextCurve, null, null, null, null, null, null, null, null, null, nextFocusPatch)
+                                    nextCurve, null, null, null, null, null, null, null, null, null,
+                                    nextFocusPatch, null)
                             : new PolicyPatch(
                                     existing.mode(),
                                     existing.honchoSync(),
@@ -812,7 +814,8 @@ public final class PacingAutoFitService {
                                     existing.initialHistoryBudgetTokens(),
                                     existing.dynamicContextBudgetTokens(),
                                     existing.typingPatience(),
-                                    nextFocusPatch);
+                                    nextFocusPatch,
+                                    existing.takeoverCooldown());
                     Map<Long, PolicyPatch> nextChats = new LinkedHashMap<>(baseCatalog.chatOverrides());
                     nextChats.put(chatId, updated);
                     yield new PolicyCatalog(

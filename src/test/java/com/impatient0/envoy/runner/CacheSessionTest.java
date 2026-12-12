@@ -127,7 +127,7 @@ class CacheSessionTest {
 
     @Test
     void sessionFingerprintDistinguishesOneShotFlag() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         Instant now = Instant.parse("2026-11-30T01:00:00Z");
         com.impatient0.envoy.state.Directive regular = new com.impatient0.envoy.state.Directive(

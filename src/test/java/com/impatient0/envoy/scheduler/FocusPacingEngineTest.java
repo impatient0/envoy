@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test;
 class FocusPacingEngineTest {
 
     private final PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-    private final PolicyResolver resolver = new PolicyResolver(catalog);
+    private final PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
 
     @Test
     void decaysExponentiallyReconcilesViewportAndResetsOnTakeover() {
@@ -271,7 +271,7 @@ class FocusPacingEngineTest {
                       low_focus_mean_hold: 20s
                 """;
         PolicyCatalog customCatalog = new PolicyLoader().loadYaml(yaml);
-        PolicyResolver customResolver = new PolicyResolver(customCatalog);
+        PolicyResolver customResolver = PolicyResolver.forStaticCatalog(customCatalog);
         ResolvedPolicy defaultChat = customResolver.resolve(101L, List.of("friend"));
         ResolvedPolicy stickyChat = customResolver.resolve(201L, List.of("friend"));
 

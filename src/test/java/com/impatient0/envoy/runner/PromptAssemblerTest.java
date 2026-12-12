@@ -209,7 +209,7 @@ class PromptAssemblerTest {
 
     @Test
     void buildBlock2SurfacesOneShotMarkerOnlyForOneShotDirectives() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         Directive oneShot = new Directive(
                 "dir-os", null, 101L, "Alice", "Tell Alice 5pm", "Send update", true,
@@ -227,7 +227,7 @@ class PromptAssemblerTest {
 
     @Test
     void buildBlock2FramesOwnerStyleAndContactMemoryAndOmitsUnactionableStickerHabits() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         StyleProfile styleProfile = new StyleProfile(
                 18,
@@ -353,7 +353,7 @@ class PromptAssemblerTest {
 
     @Test
     void buildBlock2ResolvedRendersCuratedNotesAndGroupedVerbatimExcerpts() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         CuratedStyleProfile curated = new CuratedStyleProfile(
                 List.of(
@@ -414,7 +414,7 @@ class PromptAssemblerTest {
 
     @Test
     void buildBlock2GatesCapabilityNotesWithWordBoundaryGuards() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         CuratedStyleProfile curated = new CuratedStyleProfile(
                 List.of(
@@ -465,7 +465,7 @@ class PromptAssemblerTest {
 
     @Test
     void buildBlock2ResolvedRendersEmojiPragmaticsAndStickerLibraryAndRetiresBareTopEmojis() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         CuratedStyleProfile curatedStyle = new CuratedStyleProfile(
                 List.of("Keeps banter punchy"),
@@ -703,7 +703,7 @@ class PromptAssemblerTest {
 
     @Test
     void buildBlock2ResolvedRendersReactionPragmaticsRetiresBareTopReactionsCleanlyAndOrdersReactionSlot() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         CuratedStyleProfile curatedStyle = new CuratedStyleProfile(
                 List.of("Reacts quickly with fire or thumbs up"),
@@ -861,7 +861,7 @@ class PromptAssemblerTest {
 
     @Test
     void block2ExcerptGatesSendStickerOnGroundedCatalogMembershipEvenWithoutVisualSummary() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         CuratedStyleProfile curatedStyle = new CuratedStyleProfile(
                 List.of("Uses stickers occasionally"),
@@ -1148,7 +1148,7 @@ class PromptAssemblerTest {
 
     @Test
     void buildBlock2ResolvedPreservesChronologicalOrderAcrossTextAndStickersInExcerpts() {
-        ResolvedPolicy policy = new PolicyResolver(new PolicyLoader().load(Path.of("config/policies.yaml")))
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
                 .resolve(101L, List.of("friend"));
         CuratedStyleProfile curatedStyle = new CuratedStyleProfile(
                 List.of("Mixes stickers and short bubbles"),
