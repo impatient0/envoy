@@ -949,12 +949,14 @@ export interface PragmaticsEmojiEntry {
   emoji: string;
   owner_send_count: number;
   meaning_and_register: string;
+  disabled?: boolean;
 }
 
 export interface PragmaticsReactionEntry {
   emoji: string;
   owner_reaction_count: number;
   when_to_use: string;
+  disabled?: boolean;
 }
 
 export interface ContactPragmaticsResponse {
@@ -976,16 +978,19 @@ export interface PragmaticsStickerHintUpdate {
   sticker_id: string;
   when_to_use?: string;
   tone?: string;
+  disabled?: boolean;
 }
 
 export interface PragmaticsEmojiHintUpdate {
   emoji: string;
-  meaning_and_register: string;
+  meaning_and_register?: string;
+  disabled?: boolean;
 }
 
 export interface PragmaticsReactionHintUpdate {
   emoji: string;
-  when_to_use: string;
+  when_to_use?: string;
+  disabled?: boolean;
 }
 
 export interface PragmaticsUpdateRequest {

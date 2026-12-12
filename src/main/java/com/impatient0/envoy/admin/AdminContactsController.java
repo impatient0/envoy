@@ -277,9 +277,9 @@ public class AdminContactsController {
     }
 
     /**
-     * Updates sticker usage hints, emoji register notes, reaction usage triggers, and/or
-     * {@code pinned} state on a persisted per-chat pragmatics profile (ADR 0013 §3.4;
-     * ADR 0015 §3.4).
+     * Updates sticker usage hints, emoji register notes, reaction usage triggers, per-item
+     * {@code disabled} flags, and/or {@code pinned} state on a persisted per-chat pragmatics
+     * profile (ADR 0013 §3.4; ADR 0015 §3.4, §4).
      */
     @PutMapping("/{chatId}/pragmatics")
     public ContactPragmaticsResponse updateContactPragmatics(
@@ -301,28 +301,6 @@ public class AdminContactsController {
                 request.emojis(),
                 request.reactions(),
                 request.pinned());
-        return updated == null
-                ? buildPragmaticsResponse(chatId)
-                : toPragmaticsResponse(chatId, updated);
-    }
-
-    /**
-     * Toggles the {@code disabled} flag for a single curated sticker on {@code chatId} and evicts
-     * any active {@code CacheSession} when effective content changes (ADR 0013 §2, §3.4).
-     */
-    @PatchMapping("/{chatId}/pragmatics/stickers/{stickerId}")
-    public ContactPragmaticsResponse setContactPragmaticsStickerDisabled(
-            @PathVariable("chatId") long chatId,
-            @PathVariable("stickerId") String stickerId,
-            @RequestBody(required = false) StickerDisabledRequest request) {
-        if (chatId <= 0) {
-            throw new IllegalArgumentException("chat_id must be a positive integer");
-        }
-        if (request == null || request.disabled() == null) {
-            throw new IllegalArgumentException("disabled must be provided");
-        }
-        ChatPragmaticsProfile updated =
-                pragmaticsService.setStickerDisabled(chatId, stickerId, request.disabled());
         return updated == null
                 ? buildPragmaticsResponse(chatId)
                 : toPragmaticsResponse(chatId, updated);
@@ -570,8 +548,6 @@ public class AdminContactsController {
             @JsonProperty("emojis") List<StickerEmojiPragmaticsService.EmojiHintUpdate> emojis,
             @JsonProperty("reactions") List<StickerEmojiPragmaticsService.ReactionHintUpdate> reactions,
             @JsonProperty("pinned") Boolean pinned) {}
-
-    public record StickerDisabledRequest(@JsonProperty("disabled") Boolean disabled) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record PragmaticsStickerView(

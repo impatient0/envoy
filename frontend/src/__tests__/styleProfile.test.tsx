@@ -125,6 +125,7 @@ const SAMPLE_PRAGMATICS: ContactPragmaticsResponse = {
       emoji: '✨',
       owner_send_count: 11,
       meaning_and_register: 'dry ironic emphasis rather than sincere sparkle',
+      disabled: false,
     },
   ],
   reactions: [
@@ -132,11 +133,13 @@ const SAMPLE_PRAGMATICS: ContactPragmaticsResponse = {
       emoji: '🔥',
       owner_reaction_count: 12,
       when_to_use: 'genuine hype on food spots or weekend plans',
+      disabled: false,
     },
     {
       emoji: '👍',
       owner_reaction_count: 8,
       when_to_use: 'brisk logistics acknowledgment when no reply bubble is needed',
+      disabled: false,
     },
   ],
   stickers: [
@@ -541,19 +544,10 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     expect(await screen.findByText('No curated style profile yet')).toBeInTheDocument();
   });
 
-  it('renders Sticker, Emoji & Reaction Pragmatics and supports reaction/emoji/sticker edits, validation, sticker toggle, pin, refresh, and reset', async () => {
+  it('renders Sticker, Emoji & Reaction Pragmatics and supports reaction/emoji/sticker edits, validation, buffered toggles, discard, save, pin, refresh, and reset', async () => {
     const user = userEvent.setup();
     vi.spyOn(adminApi, 'getContactStyleProfile').mockResolvedValue(SAMPLE_PROFILE);
     vi.spyOn(adminApi, 'getContactPragmatics').mockResolvedValue(SAMPLE_PRAGMATICS);
-    const toggleStickerSpy = vi
-      .spyOn(adminApi, 'setContactPragmaticsStickerDisabled')
-      .mockResolvedValue({
-        ...SAMPLE_PRAGMATICS,
-        stickers: [
-          { ...SAMPLE_PRAGMATICS.stickers[0], disabled: true },
-          SAMPLE_PRAGMATICS.stickers[1],
-        ],
-      });
     const updatePragmaticsSpy = vi
       .spyOn(adminApi, 'updateContactPragmatics')
       .mockResolvedValue({ ...SAMPLE_PRAGMATICS, pinned: true });
@@ -590,19 +584,21 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
       'agreeing enthusiastically to a plan',
     );
     expect(within(section).getByLabelText('Sticker stk-shiba-1 tone')).toHaveValue('playful');
+    expect(within(section).getByText('1 / 1 enabled')).toBeInTheDocument();
+    expect(within(section).getByText('2 / 2 enabled')).toBeInTheDocument();
     expect(within(section).getByText('1 / 2 enabled')).toBeInTheDocument();
 
     // 0a. Blank reaction usage hint fails client-side validation without calling PUT.
     const reactionFireInput = within(section).getByLabelText('Reaction 🔥 usage hint');
     await user.clear(reactionFireInput);
     await user.type(reactionFireInput, '   ');
-    await user.click(within(section).getByRole('button', { name: 'Save Hints' }));
+    await user.click(within(section).getByRole('button', { name: 'Save Changes' }));
     expect(
       within(section).getByText('Usage hint for reaction 🔥 cannot be empty.'),
     ).toBeInTheDocument();
     expect(updatePragmaticsSpy).not.toHaveBeenCalled();
 
-    // 0b. Edit reaction, emoji, and sticker hints, then Save Hints -> PUT includes reactions.
+    // 0b. Edit reaction, emoji, and sticker hints, then Save Changes -> PUT includes reactions.
     await user.clear(reactionFireInput);
     await user.type(reactionFireInput, 'sincere excitement on food spots');
     const emojiInput = within(section).getByLabelText('Emoji ✨ usage hint');
@@ -615,7 +611,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     await user.clear(stickerToneInput);
     await user.type(stickerToneInput, 'warm');
 
-    await user.click(within(section).getByRole('button', { name: 'Save Hints' }));
+    await user.click(within(section).getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => {
       expect(updatePragmaticsSpy).toHaveBeenCalledWith(100042, {
         stickers: [
@@ -640,14 +636,69 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
       });
     });
 
-    // 1. Toggle sticker enabled -> disabled
+    // 1. Buffered toggles across sticker, emoji, and reaction preview disabled state, Discard reverts,
+    // and Save Changes issues one atomic PUT.
+    updatePragmaticsSpy.mockClear();
+    const emojiSwitch = within(section).getByLabelText('Enable emoji ✨');
+    const reactionSwitch = within(section).getByLabelText('Enable reaction 🔥');
     const shibaSwitch = within(section).getByLabelText('Enable sticker stk-shiba-1');
+    expect(emojiSwitch).toHaveAttribute('aria-checked', 'true');
+    expect(reactionSwitch).toHaveAttribute('aria-checked', 'true');
     expect(shibaSwitch).toHaveAttribute('aria-checked', 'true');
+
+    await user.click(emojiSwitch);
+    await user.click(reactionSwitch);
     await user.click(shibaSwitch);
-    await waitFor(() => {
-      expect(toggleStickerSpy).toHaveBeenCalledWith(100042, 'stk-shiba-1', true);
-    });
+
+    // Buffered: no PUT yet, counts & row styling preview disabled state.
+    expect(updatePragmaticsSpy).not.toHaveBeenCalled();
+    expect(within(section).getByText('0 / 1 enabled')).toBeInTheDocument();
+    expect(within(section).getByText('1 / 2 enabled')).toBeInTheDocument();
     expect(within(section).getByText('0 / 2 enabled')).toBeInTheDocument();
+    expect(within(section).getByTestId('pragmatics-emoji-✨').className).toContain('opacity-60');
+    expect(within(section).getByTestId('pragmatics-reaction-🔥').className).toContain('opacity-60');
+    expect(within(section).getByTestId('pragmatics-sticker-stk-shiba-1').className).toContain(
+      'opacity-60',
+    );
+    expect(within(section).getByText(/unsaved pragmatics changes/i)).toBeInTheDocument();
+
+    // Discard reverts all buffered toggles cleanly without calling PUT.
+    await user.click(within(section).getByRole('button', { name: 'Discard' }));
+    expect(updatePragmaticsSpy).not.toHaveBeenCalled();
+    expect(within(section).getByText('1 / 1 enabled')).toBeInTheDocument();
+    expect(within(section).getByText('2 / 2 enabled')).toBeInTheDocument();
+    expect(within(section).getByText('1 / 2 enabled')).toBeInTheDocument();
+    expect(within(section).getByTestId('pragmatics-emoji-✨').className).not.toContain('opacity-60');
+    expect(within(section).getByTestId('pragmatics-reaction-🔥').className).not.toContain(
+      'opacity-60',
+    );
+
+    // Toggle all three again and Save Changes -> single atomic PUT call.
+    updatePragmaticsSpy.mockResolvedValueOnce({
+      ...SAMPLE_PRAGMATICS,
+      emojis: [{ ...SAMPLE_PRAGMATICS.emojis[0], disabled: true }],
+      reactions: [
+        { ...SAMPLE_PRAGMATICS.reactions[0], disabled: true },
+        SAMPLE_PRAGMATICS.reactions[1],
+      ],
+      stickers: [
+        { ...SAMPLE_PRAGMATICS.stickers[0], disabled: true },
+        SAMPLE_PRAGMATICS.stickers[1],
+      ],
+      pinned: false,
+    });
+    await user.click(within(section).getByLabelText('Enable emoji ✨'));
+    await user.click(within(section).getByLabelText('Enable reaction 🔥'));
+    await user.click(within(section).getByLabelText('Enable sticker stk-shiba-1'));
+    await user.click(within(section).getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => {
+      expect(updatePragmaticsSpy).toHaveBeenCalledTimes(1);
+      expect(updatePragmaticsSpy).toHaveBeenCalledWith(100042, {
+        stickers: [{ sticker_id: 'stk-shiba-1', disabled: true }],
+        emojis: [{ emoji: '✨', disabled: true }],
+        reactions: [{ emoji: '🔥', disabled: true }],
+      });
+    });
 
     // 2. Pin pragmatics
     await user.click(within(section).getByLabelText('Pin pragmatics'));
@@ -658,6 +709,9 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     // 3. Refresh while pinned -> opens confirmation dialog first
     await user.click(within(section).getByLabelText('Refresh pragmatics'));
     expect(screen.getByText('Overwrite pinned pragmatics profile?')).toBeInTheDocument();
+    expect(
+      screen.getByText(/preserving sticker, emoji, and reaction disabled flags/i),
+    ).toBeInTheDocument();
     expect(refreshPragmaticsSpy).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Refresh & Overwrite' }));
     await waitFor(() => {
