@@ -164,8 +164,8 @@ class AdminPacingControllerMockMvcTest {
             }
 
             @Bean
-            com.impatient0.envoy.mission.LiveContactService liveContactService() {
-                return mock(com.impatient0.envoy.mission.LiveContactService.class);
+            com.impatient0.envoy.admin.livemonitor.LiveContactQueryService liveContactQueryService() {
+                return mock(com.impatient0.envoy.admin.livemonitor.LiveContactQueryService.class);
             }
 
             @Bean
@@ -451,8 +451,8 @@ class AdminPacingControllerMockMvcTest {
             }
 
             @Bean
-            com.impatient0.envoy.mission.LiveContactService liveContactService() {
-                return mock(com.impatient0.envoy.mission.LiveContactService.class);
+            com.impatient0.envoy.admin.livemonitor.LiveContactQueryService liveContactQueryService() {
+                return mock(com.impatient0.envoy.admin.livemonitor.LiveContactQueryService.class);
             }
         }
 

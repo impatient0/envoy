@@ -1,8 +1,8 @@
 package com.impatient0.envoy.admin;
 
+import com.impatient0.envoy.admin.livemonitor.LiveContactQueryService;
 import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
-import com.impatient0.envoy.mission.LiveContactService;
 import com.impatient0.envoy.pacing.PacingAutoFitService;
 import com.impatient0.envoy.pacing.PacingSessionCleaner;
 import com.impatient0.envoy.pacing.PacingSufficiencyEvaluator;
@@ -120,13 +120,13 @@ public class AdminConfiguration {
     @Bean
     @ConditionalOnMissingBean(LiveMonitorSseHub.class)
     public LiveMonitorSseHub liveMonitorSseHub(
-            LiveContactService liveContactService,
+            LiveContactQueryService liveContactQueryService,
             LiveMonitorEventBus liveMonitorEventBus,
             EnvoyAdminProperties properties,
             JsonMapper jsonMapper,
             Clock clock) {
         return new LiveMonitorSseHub(
-                liveContactService,
+                liveContactQueryService,
                 liveMonitorEventBus,
                 properties,
                 jsonMapper,

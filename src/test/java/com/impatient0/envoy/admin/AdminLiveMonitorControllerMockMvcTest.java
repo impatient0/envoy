@@ -20,12 +20,31 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.impatient0.envoy.admin.livemonitor.LiveContactControlService;
+import com.impatient0.envoy.admin.livemonitor.LiveContactMessagesService;
+import com.impatient0.envoy.admin.livemonitor.LiveContactQueryService;
+import com.impatient0.envoy.admin.livemonitor.dto.ActiveChatSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.CancelTurnResult;
+import com.impatient0.envoy.admin.livemonitor.dto.ComposeHoldResult;
+import com.impatient0.envoy.admin.livemonitor.dto.ConnectorLiveState;
+import com.impatient0.envoy.admin.livemonitor.dto.ContactLiveSnapshot;
+import com.impatient0.envoy.admin.livemonitor.dto.ContactMessagesPage;
+import com.impatient0.envoy.admin.livemonitor.dto.ForceWakeResult;
+import com.impatient0.envoy.admin.livemonitor.dto.ForceWakeSource;
+import com.impatient0.envoy.admin.livemonitor.dto.GlobalLiveSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.LiveChatMessage;
+import com.impatient0.envoy.admin.livemonitor.dto.LiveContactState;
+import com.impatient0.envoy.admin.livemonitor.dto.MediaEnrichment;
+import com.impatient0.envoy.admin.livemonitor.dto.PendingDraftSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.PendingWakeSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.SendHumanMessageResult;
+import com.impatient0.envoy.admin.livemonitor.dto.SessionEvictResult;
+import com.impatient0.envoy.admin.livemonitor.dto.WarmSessionSummary;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.TgCadenceToolException;
 import com.impatient0.envoy.mission.DraftResolutionService;
-import com.impatient0.envoy.mission.LiveContactService;
 import com.impatient0.envoy.runner.ChatActivityTracker;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
@@ -76,7 +95,13 @@ class AdminLiveMonitorControllerMockMvcTest {
     private MockMvc mockMvc;
 
     @Autowired
-    private LiveContactService liveContactService;
+    private LiveContactQueryService liveContactQueryService;
+
+    @Autowired
+    private LiveContactMessagesService liveContactMessagesService;
+
+    @Autowired
+    private LiveContactControlService liveContactControlService;
 
     @Autowired
     private DraftResolutionService draftResolutionService;
@@ -112,8 +137,18 @@ class AdminLiveMonitorControllerMockMvcTest {
         }
 
         @Bean
-        LiveContactService liveContactService() {
-            return mock(LiveContactService.class);
+        LiveContactQueryService liveContactQueryService() {
+            return mock(LiveContactQueryService.class);
+        }
+
+        @Bean
+        LiveContactMessagesService liveContactMessagesService() {
+            return mock(LiveContactMessagesService.class);
+        }
+
+        @Bean
+        LiveContactControlService liveContactControlService() {
+            return mock(LiveContactControlService.class);
         }
 
         @Bean
@@ -124,7 +159,11 @@ class AdminLiveMonitorControllerMockMvcTest {
 
     @BeforeEach
     void setUp() {
-        reset(liveContactService, draftResolutionService);
+        reset(
+                liveContactQueryService,
+                liveContactMessagesService,
+                liveContactControlService,
+                draftResolutionService);
     }
 
     @Test
@@ -159,19 +198,23 @@ class AdminLiveMonitorControllerMockMvcTest {
         mockMvc.perform(delete("/admin/api/drafts/d1").cookie(cookie))
                 .andExpect(status().isForbidden());
 
-        verifyNoInteractions(liveContactService, draftResolutionService);
+        verifyNoInteractions(
+                liveContactQueryService,
+                liveContactMessagesService,
+                liveContactControlService,
+                draftResolutionService);
 
         // Cookie auth + CSRF header -> 200 on POST and DELETE
-        when(liveContactService.forceWake(101L, null))
-                .thenReturn(new LiveContactService.ForceWakeResult(101L, true, "proactive_turn", null, false));
+        when(liveContactControlService.forceWake(101L, null))
+                .thenReturn(new ForceWakeResult(101L, true, ForceWakeSource.PROACTIVE_TURN, null, false));
         mockMvc.perform(post("/admin/api/contacts/101/wake")
                         .cookie(cookie)
                         .header(EnvoyAdminAuthFilter.CSRF_HEADER_NAME, EnvoyAdminAuthFilter.CSRF_HEADER_VALUE))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.dispatched").value(true));
 
-        when(liveContactService.evictSession(101L))
-                .thenReturn(new LiveContactService.SessionEvictResult(101L, true));
+        when(liveContactControlService.evictSession(101L))
+                .thenReturn(new SessionEvictResult(101L, true));
         mockMvc.perform(delete("/admin/api/contacts/101/session")
                         .cookie(cookie)
                         .header(EnvoyAdminAuthFilter.CSRF_HEADER_NAME, EnvoyAdminAuthFilter.CSRF_HEADER_VALUE))
@@ -187,8 +230,8 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.status").value("discarded"));
 
         // Bearer auth -> 200 without CSRF header
-        when(liveContactService.getGlobalLiveSummary())
-                .thenReturn(new LiveContactService.GlobalLiveSummary(NOW, List.of(), List.of(), List.of()));
+        when(liveContactQueryService.getGlobalLiveSummary())
+                .thenReturn(new GlobalLiveSummary(NOW, List.of(), List.of(), List.of()));
         mockMvc.perform(get("/admin/api/live/summary")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
                 .andExpect(status().isOk())
@@ -197,15 +240,15 @@ class AdminLiveMonitorControllerMockMvcTest {
 
     @Test
     void servesGlobalSummaryAndPerContactLiveSnapshotIncludingDegradedConnector() throws Exception {
-        LiveContactService.PendingWakeSummary wake = LiveContactFixtures.pendingWakeSummary(
+        PendingWakeSummary wake = LiveContactFixtures.pendingWakeSummary(
                 7L, 201L, "incoming_burst", "normal", NOW.plusSeconds(300), NOW.plusSeconds(30), true, NOW);
-        LiveContactService.PendingDraftSummary draft = new LiveContactService.PendingDraftSummary(
+        PendingDraftSummary draft = new PendingDraftSummary(
                 "draft-1", 201L, List.of("hey", "running late"), "check", 99L, NOW);
-        LiveContactService.ActiveChatSummary activeChat = LiveContactFixtures.activeChatSummary(201L)
+        ActiveChatSummary activeChat = LiveContactFixtures.activeChatSummary(201L)
                 .tags(List.of("friend"))
                 .policyProfile("friend")
                 .policyMode("shadow_draft")
-                .state("active_turn")
+                .state(LiveContactState.ACTIVE_TURN)
                 .activeTurn(true, 1)
                 .activePhase(new ChatActivityTracker.ActiveTurnPhase(
                         ChatActivityTracker.TurnPhaseKind.CALLING_LLM, 2, null, NOW))
@@ -218,8 +261,8 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .lastInterruption("Preempted by newer peer message", NOW.minusSeconds(5))
                 .build();
 
-        when(liveContactService.getGlobalLiveSummary()).thenReturn(
-                new LiveContactService.GlobalLiveSummary(NOW, List.of(activeChat), List.of(wake), List.of(draft)));
+        when(liveContactQueryService.getGlobalLiveSummary()).thenReturn(
+                new GlobalLiveSummary(NOW, List.of(activeChat), List.of(wake), List.of(draft)));
 
         mockMvc.perform(get("/admin/api/live/summary")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
@@ -233,9 +276,9 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.pending_drafts[0].draft_id").value("draft-1"));
 
         // Healthy connector live snapshot
-        LiveContactService.ContactLiveSnapshot healthyLive = sampleLiveSnapshot(
+        ContactLiveSnapshot healthyLive = sampleLiveSnapshot(
                 201L,
-                "in_chat_hold",
+                LiveContactState.IN_CHAT_HOLD,
                 LiveContactFixtures.connectorLiveState(true)
                         .identity("Alice", "alice_tg")
                         .presence("online", 1796558300L, false, 1)
@@ -247,7 +290,7 @@ class AdminLiveMonitorControllerMockMvcTest {
                                         50L, true, 0.7, "sending", List.of(), null, 1796558340L, 1796558350L),
                                 new AbortedDraftSummary("job-8", "aborted", List.of("wait"), List.of("nvm")))
                         .build());
-        when(liveContactService.getContactLive(201L)).thenReturn(healthyLive);
+        when(liveContactQueryService.getContactLive(201L)).thenReturn(healthyLive);
 
         mockMvc.perform(get("/admin/api/contacts/201/live")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
@@ -264,13 +307,13 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.recent_events[0].code").value("peer_preempted"));
 
         // Connector unreachable still returns 200 OK with connector.reachable = false
-        LiveContactService.ContactLiveSnapshot degradedLive = sampleLiveSnapshot(
+        ContactLiveSnapshot degradedLive = sampleLiveSnapshot(
                 201L,
-                "waiting_wake",
+                LiveContactState.WAITING_WAKE,
                 LiveContactFixtures.connectorLiveState(false)
                         .error("tg-cadence offline")
                         .build());
-        when(liveContactService.getContactLive(201L)).thenReturn(degradedLive);
+        when(liveContactQueryService.getContactLive(201L)).thenReturn(degradedLive);
 
         mockMvc.perform(get("/admin/api/contacts/201/live")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
@@ -279,7 +322,7 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.connector.error").value("tg-cadence offline"));
 
         // Non-positive chatId -> 400 Bad Request
-        when(liveContactService.getContactLive(0L))
+        when(liveContactQueryService.getContactLive(0L))
                 .thenThrow(new IllegalArgumentException("chat_id must be a positive integer"));
         mockMvc.perform(get("/admin/api/contacts/0/live")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
@@ -289,7 +332,7 @@ class AdminLiveMonitorControllerMockMvcTest {
 
     @Test
     void proxiesStealthMessagesWithCursorsMediaEnrichmentValidationAndUpstreamErrors() throws Exception {
-        LiveContactService.ContactMessagesPage page = LiveContactFixtures.contactMessagesPage(
+        ContactMessagesPage page = LiveContactFixtures.contactMessagesPage(
                 301L,
                 "Bob",
                 "bob_tg",
@@ -305,7 +348,7 @@ class AdminLiveMonitorControllerMockMvcTest {
                         "job-1", 301L, "send_message", List.of(new OutboundBubble("on my way")), Map.of(),
                         55L, true, 0.5, "queued", List.of(), null, 1796558300L, 1796558300L),
                 null,
-                List.of(new LiveContactService.LiveChatMessage(
+                List.of(new LiveChatMessage(
                         55L,
                         301L,
                         false,
@@ -319,10 +362,10 @@ class AdminLiveMonitorControllerMockMvcTest {
                         null,
                         List.of(),
                         1796558291L,
-                        new LiveContactService.MediaEnrichment(
+                        new MediaEnrichment(
                                 "voice", "audio/ogg", 4.5, "hey call me later", "casual", null, null))));
 
-        when(liveContactService.getContactMessages(301L, null, null, null)).thenReturn(page);
+        when(liveContactMessagesService.getContactMessages(301L, null, null, null)).thenReturn(page);
         mockMvc.perform(get("/admin/api/contacts/301/messages")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
                 .andExpect(status().isOk())
@@ -334,17 +377,17 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.messages[0].origin").value("peer"))
                 .andExpect(jsonPath("$.messages[0].media_enrichment.transcript").value("hey call me later"));
 
-        when(liveContactService.getContactMessages(301L, 15, 40L, 10L)).thenReturn(page);
+        when(liveContactMessagesService.getContactMessages(301L, 15, 40L, 10L)).thenReturn(page);
         mockMvc.perform(get("/admin/api/contacts/301/messages")
                         .param("limit", "15")
                         .param("before_msg_id", "40")
                         .param("after_msg_id", "10")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
                 .andExpect(status().isOk());
-        verify(liveContactService).getContactMessages(301L, 15, 40L, 10L);
+        verify(liveContactMessagesService).getContactMessages(301L, 15, 40L, 10L);
 
         // Invalid limit -> 400
-        when(liveContactService.getContactMessages(301L, 101, null, null))
+        when(liveContactMessagesService.getContactMessages(301L, 101, null, null))
                 .thenThrow(new IllegalArgumentException("limit must be between 1 and 100"));
         mockMvc.perform(get("/admin/api/contacts/301/messages")
                         .param("limit", "101")
@@ -360,7 +403,7 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.error").value("Invalid parameter 'limit'"));
 
         // Upstream connector error -> 502 Bad Gateway
-        when(liveContactService.getContactMessages(301L, null, null, null))
+        when(liveContactMessagesService.getContactMessages(301L, null, null, null))
                 .thenThrow(TgCadenceToolException.fromToolErrorText("read_chat", "connection refused"));
         mockMvc.perform(get("/admin/api/contacts/301/messages")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
@@ -371,8 +414,8 @@ class AdminLiveMonitorControllerMockMvcTest {
     @Test
     void handlesForceWakeCancelTurnSessionEvictionAndAllConflictCodes() throws Exception {
         // Force wake with omitted body
-        when(liveContactService.forceWake(401L, null))
-                .thenReturn(new LiveContactService.ForceWakeResult(401L, true, "pending_wake", 12L, false));
+        when(liveContactControlService.forceWake(401L, null))
+                .thenReturn(new ForceWakeResult(401L, true, ForceWakeSource.PENDING_WAKE, 12L, false));
         mockMvc.perform(post("/admin/api/contacts/401/wake")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
                 .andExpect(status().isOk())
@@ -381,8 +424,8 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.steering_hint_applied").value(false));
 
         // Force wake with steering hint
-        when(liveContactService.forceWake(401L, "ask about Friday"))
-                .thenReturn(new LiveContactService.ForceWakeResult(401L, true, "proactive_turn", null, true));
+        when(liveContactControlService.forceWake(401L, "ask about Friday"))
+                .thenReturn(new ForceWakeResult(401L, true, ForceWakeSource.PROACTIVE_TURN, null, true));
         mockMvc.perform(post("/admin/api/contacts/401/wake")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -414,14 +457,14 @@ class AdminLiveMonitorControllerMockMvcTest {
 
         // Every ADR 0009 §3 conflict code maps to 409 Conflict with {"error","code"}
         List<String> conflictCodes = List.of(
-                LiveContactService.CODE_CONTACT_IGNORED,
-                LiveContactService.CODE_CONTACT_OBSERVE_ONLY,
-                LiveContactService.CODE_CONTACT_PAUSED,
-                LiveContactService.CODE_HUMAN_ACTIVE_RECENTLY,
-                LiveContactService.CODE_TURN_ALREADY_RUNNING);
+                LiveContactControlService.CODE_CONTACT_IGNORED,
+                LiveContactControlService.CODE_CONTACT_OBSERVE_ONLY,
+                LiveContactControlService.CODE_CONTACT_PAUSED,
+                LiveContactControlService.CODE_HUMAN_ACTIVE_RECENTLY,
+                LiveContactControlService.CODE_TURN_ALREADY_RUNNING);
         for (String code : conflictCodes) {
-            doThrow(new LiveContactService.LiveControlConflictException(code, "blocked: " + code))
-                    .when(liveContactService).forceWake(402L, null);
+            doThrow(new AdminConflictException(code, "blocked: " + code))
+                    .when(liveContactControlService).forceWake(402L, null);
             mockMvc.perform(post("/admin/api/contacts/402/wake")
                             .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
                     .andExpect(status().isConflict())
@@ -430,8 +473,8 @@ class AdminLiveMonitorControllerMockMvcTest {
         }
 
         // Cancel turn defaults cancel_outbound_job = true when omitted or empty body
-        when(liveContactService.cancelTurn(401L, true))
-                .thenReturn(new LiveContactService.CancelTurnResult(401L, true, 2, true, true, null));
+        when(liveContactControlService.cancelTurn(401L, true))
+                .thenReturn(new CancelTurnResult(401L, true, 2, true, true, null));
         mockMvc.perform(post("/admin/api/contacts/401/cancel-turn")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
                 .andExpect(status().isOk())
@@ -439,18 +482,18 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.cancelled_wakes").value(2))
                 .andExpect(jsonPath("$.cancelled_in_flight_turn").value(true))
                 .andExpect(jsonPath("$.cancelled_outbound_job").value(true));
-        verify(liveContactService).cancelTurn(401L, true);
+        verify(liveContactControlService).cancelTurn(401L, true);
 
         // Cancel turn with explicit cancel_outbound_job = false
-        when(liveContactService.cancelTurn(401L, false))
-                .thenReturn(new LiveContactService.CancelTurnResult(401L, false, 1, false, false, null));
+        when(liveContactControlService.cancelTurn(401L, false))
+                .thenReturn(new CancelTurnResult(401L, false, 1, false, false, null));
         mockMvc.perform(post("/admin/api/contacts/401/cancel-turn")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"cancel_outbound_job\":false}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.cancelled_outbound_job").value(false));
-        verify(liveContactService).cancelTurn(401L, false);
+        verify(liveContactControlService).cancelTurn(401L, false);
 
         // Unknown field / non-boolean on cancel-turn -> 400
         mockMvc.perform(post("/admin/api/contacts/401/cancel-turn")
@@ -461,8 +504,8 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.error").value("cancel_outbound_job must be a boolean"));
 
         // Evict session -> 200 OK
-        when(liveContactService.evictSession(401L))
-                .thenReturn(new LiveContactService.SessionEvictResult(401L, false));
+        when(liveContactControlService.evictSession(401L))
+                .thenReturn(new SessionEvictResult(401L, false));
         mockMvc.perform(delete("/admin/api/contacts/401/session")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
                 .andExpect(status().isOk())
@@ -586,26 +629,26 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("chat_id must be a positive integer"));
 
-        LiveContactService.ConnectorLiveState initialConnector = LiveContactFixtures.connectorLiveState(true)
+        ConnectorLiveState initialConnector = LiveContactFixtures.connectorLiveState(true)
                 .identity("Alice", "alice_tg")
                 .presence("online", 1796558300L, false, 0)
                 .daemon(true, 1796558350L, false, "viewport_hold", 30.0)
                 .human(false, 1796550000L, null)
                 .build();
-        LiveContactService.ContactLiveSnapshot initial =
-                sampleLiveSnapshot(201L, "in_chat_hold", initialConnector);
+        ContactLiveSnapshot initial =
+                sampleLiveSnapshot(201L, LiveContactState.IN_CHAT_HOLD, initialConnector);
 
-        LiveContactService.ConnectorLiveState updatedConnector = LiveContactFixtures.connectorLiveState(true)
+        ConnectorLiveState updatedConnector = LiveContactFixtures.connectorLiveState(true)
                 .identity("Alice", "alice_tg")
                 .presence("online", 1796558300L, true, 1)
                 .daemon(true, 1796558355L, true, "typing", null)
                 .human(false, 1796550000L, null)
                 .build();
-        LiveContactService.ContactLiveSnapshot updated =
-                sampleLiveSnapshot(201L, "active_turn", updatedConnector);
+        ContactLiveSnapshot updated =
+                sampleLiveSnapshot(201L, LiveContactState.ACTIVE_TURN, updatedConnector);
 
-        when(liveContactService.getContactLive(201L)).thenReturn(initial);
-        when(liveContactService.getContactLiveSnapshotCached(201L)).thenReturn(updated);
+        when(liveContactQueryService.getContactLive(201L)).thenReturn(initial);
+        when(liveContactQueryService.getContactLiveSnapshotCached(201L)).thenReturn(updated);
 
         MvcResult asyncResult = mockMvc.perform(get("/admin/api/contacts/201/live/stream").cookie(cookie))
                 .andExpect(request().asyncStarted())
@@ -696,8 +739,8 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(status().isBadRequest());
 
         // Valid compose-hold -> 200
-        when(liveContactService.setComposeHold(201L, true))
-                .thenReturn(new LiveContactService.ComposeHoldResult(201L, true, NOW.plusSeconds(30), 30L, true));
+        when(liveContactControlService.setComposeHold(201L, true))
+                .thenReturn(new ComposeHoldResult(201L, true, NOW.plusSeconds(30), 30L, true));
         mockMvc.perform(post("/admin/api/contacts/201/compose-hold")
                         .cookie(cookie)
                         .header(EnvoyAdminAuthFilter.CSRF_HEADER_NAME, EnvoyAdminAuthFilter.CSRF_HEADER_VALUE)
@@ -710,10 +753,10 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.cancelled_in_flight_turn").value(true));
 
         // Force Wake while composing hold active -> 409 composing_hold_active
-        doThrow(new LiveContactService.LiveControlConflictException(
-                        LiveContactService.CODE_COMPOSING_HOLD_ACTIVE,
+        doThrow(new AdminConflictException(
+                        LiveContactControlService.CODE_COMPOSING_HOLD_ACTIVE,
                         "Cannot wake chat_id=201: a Dashboard composing hold is active"))
-                .when(liveContactService)
+                .when(liveContactControlService)
                 .forceWake(201L, null);
         mockMvc.perform(post("/admin/api/contacts/201/wake")
                         .cookie(cookie)
@@ -722,8 +765,8 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.code").value("composing_hold_active"));
 
         // Valid send-human -> 200
-        when(liveContactService.sendHumanMessage(201L, "Jumping in!", 42L, false))
-                .thenReturn(new LiveContactService.SendHumanMessageResult(
+        when(liveContactControlService.sendHumanMessage(201L, "Jumping in!", 42L, false))
+                .thenReturn(new SendHumanMessageResult(
                         201L, 99L, 1795975950L, "human", 1, true, 1, true));
         mockMvc.perform(post("/admin/api/contacts/201/send-human")
                         .cookie(cookie)
@@ -735,11 +778,11 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .andExpect(jsonPath("$.origin").value("human"))
                 .andExpect(jsonPath("$.cancelled_jobs").value(1))
                 .andExpect(jsonPath("$.auto_unpaused").value(true));
-        verify(liveContactService).sendHumanMessage(201L, "Jumping in!", 42L, false);
+        verify(liveContactControlService).sendHumanMessage(201L, "Jumping in!", 42L, false);
     }
 
-    private static LiveContactService.ContactLiveSnapshot sampleLiveSnapshot(
-            long chatId, String state, LiveContactService.ConnectorLiveState connector) {
+    private static ContactLiveSnapshot sampleLiveSnapshot(
+            long chatId, LiveContactState state, ConnectorLiveState connector) {
         return LiveContactFixtures.contactLiveSnapshot(chatId, NOW)
                 .tags(List.of("friend"))
                 .policyProfile("friend")
@@ -747,7 +790,7 @@ class AdminLiveMonitorControllerMockMvcTest {
                 .state(state)
                 .focus(new FocusPacingEngine.FocusSnapshot(0.65, 2.0, 15.0, 18.0))
                 .peerTyping(connector != null && connector.reachable() && connector.isTyping(), null)
-                .warmSession(new LiveContactService.WarmSessionSummary(
+                .warmSession(new WarmSessionSummary(
                         "sess-" + chatId, NOW.minusSeconds(60), NOW.plusSeconds(300), 2, 1000, 1400, 50L, false))
                 .recentDecisions(List.of(LiveContactFixtures.turnDecisionSummary(
                         1L, "sess-" + chatId, "friend", "kimi-k3", "5m", "send_message",

@@ -20,6 +20,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.impatient0.envoy.admin.livemonitor.LiveContactControlService;
+import com.impatient0.envoy.admin.livemonitor.LiveContactQueryService;
+import com.impatient0.envoy.admin.livemonitor.dto.ClearTakeoverBlackoutResult;
 import com.impatient0.envoy.llm.LlmContentPart;
 import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.llm.LlmParameterSchema;
@@ -27,7 +30,6 @@ import com.impatient0.envoy.llm.LlmToolDefinition;
 import com.impatient0.envoy.llm.LlmUsage;
 import com.impatient0.envoy.mission.ContactControlService;
 import com.impatient0.envoy.mission.EnvoyStatusService;
-import com.impatient0.envoy.mission.LiveContactService;
 import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
@@ -110,7 +112,7 @@ class AdminRestApiMockMvcTest {
     private LastPromptSnapshotStore lastPromptSnapshotStore;
 
     @Autowired
-    private LiveContactService liveContactService;
+    private LiveContactControlService liveContactControlService;
 
     @TestConfiguration
     static class MockServicesConfig {
@@ -172,8 +174,13 @@ class AdminRestApiMockMvcTest {
         }
 
         @Bean
-        LiveContactService liveContactService() {
-            return mock(LiveContactService.class);
+        LiveContactQueryService liveContactQueryService() {
+            return mock(LiveContactQueryService.class);
+        }
+
+        @Bean
+        LiveContactControlService liveContactControlService() {
+            return mock(LiveContactControlService.class);
         }
     }
 
@@ -537,8 +544,8 @@ class AdminRestApiMockMvcTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("chat_id must be a positive integer"));
 
-        when(liveContactService.clearTakeoverBlackout(1001L))
-                .thenReturn(new LiveContactService.ClearTakeoverBlackoutResult(1001L, true, 2));
+        when(liveContactControlService.clearTakeoverBlackout(1001L))
+                .thenReturn(new ClearTakeoverBlackoutResult(1001L, true, 2));
 
         mockMvc.perform(delete("/admin/api/contacts/1001/takeover-blackout")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
@@ -547,7 +554,7 @@ class AdminRestApiMockMvcTest {
                 .andExpect(jsonPath("$.cleared").value(true))
                 .andExpect(jsonPath("$.reclamped_wakes").value(2));
 
-        verify(liveContactService).clearTakeoverBlackout(1001L);
+        verify(liveContactControlService).clearTakeoverBlackout(1001L);
     }
 
     private static String extractCookieValue(String setCookieHeader) {

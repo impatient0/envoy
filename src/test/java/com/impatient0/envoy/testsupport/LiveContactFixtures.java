@@ -1,5 +1,20 @@
 package com.impatient0.envoy.testsupport;
 
+import com.impatient0.envoy.admin.livemonitor.LiveContactControlService;
+import com.impatient0.envoy.admin.livemonitor.LiveContactMessagesService;
+import com.impatient0.envoy.admin.livemonitor.LiveContactQueryService;
+import com.impatient0.envoy.admin.livemonitor.dto.ActiveChatSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.ActiveDirectiveSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.ConnectorLiveState;
+import com.impatient0.envoy.admin.livemonitor.dto.ContactLiveSnapshot;
+import com.impatient0.envoy.admin.livemonitor.dto.ContactMessagesPage;
+import com.impatient0.envoy.admin.livemonitor.dto.LiveChatMessage;
+import com.impatient0.envoy.admin.livemonitor.dto.LiveContactState;
+import com.impatient0.envoy.admin.livemonitor.dto.PendingDraftSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.PendingWakeSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.TurnDecisionSummary;
+import com.impatient0.envoy.admin.livemonitor.dto.WakeClampReason;
+import com.impatient0.envoy.admin.livemonitor.dto.WarmSessionSummary;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
 import com.impatient0.envoy.mcp.InboxStatusResponse;
@@ -8,7 +23,6 @@ import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.TgCadenceControlClient;
 import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
-import com.impatient0.envoy.mission.LiveContactService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.runner.CacheSessionStore;
 import com.impatient0.envoy.runner.ChatActivityTracker;
@@ -37,8 +51,9 @@ import java.util.Objects;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Test-only builders and defaults for {@link LiveContactService} and its wire DTO records,
- * keeping test convenience out of {@code src/main} constructors.
+ * Test-only builders and defaults for {@link LiveContactQueryService},
+ * {@link LiveContactMessagesService}, {@link LiveContactControlService}, and their wire DTO
+ * records, keeping test convenience out of {@code src/main} constructors.
  */
 public final class LiveContactFixtures {
 
@@ -56,7 +71,7 @@ public final class LiveContactFixtures {
         return new ConnectorLiveStateBuilder(reachable);
     }
 
-    public static LiveContactService.PendingWakeSummary pendingWakeSummary(
+    public static PendingWakeSummary pendingWakeSummary(
             Long id,
             long chatId,
             String reason,
@@ -65,7 +80,7 @@ public final class LiveContactFixtures {
             Instant rawWakeAt,
             boolean quietHoursClamped,
             Instant createdAt) {
-        return new LiveContactService.PendingWakeSummary(
+        return new PendingWakeSummary(
                 id,
                 chatId,
                 reason,
@@ -74,10 +89,10 @@ public final class LiveContactFixtures {
                 rawWakeAt,
                 quietHoursClamped,
                 createdAt,
-                quietHoursClamped ? MacroAvailabilityPlanner.CLAMP_REASON_QUIET_HOURS : null);
+                quietHoursClamped ? WakeClampReason.QUIET_HOURS : null);
     }
 
-    public static LiveContactService.TurnDecisionSummary turnDecisionSummary(
+    public static TurnDecisionSummary turnDecisionSummary(
             Long id,
             String sessionKey,
             String policyProfile,
@@ -99,7 +114,7 @@ public final class LiveContactFixtures {
             Double pacingPatience,
             Boolean pacingLlmClassified,
             Instant createdAt) {
-        return new LiveContactService.TurnDecisionSummary(
+        return new TurnDecisionSummary(
                 id,
                 sessionKey,
                 policyProfile,
@@ -124,7 +139,7 @@ public final class LiveContactFixtures {
                 createdAt);
     }
 
-    public static LiveContactService.ContactMessagesPage contactMessagesPage(
+    public static ContactMessagesPage contactMessagesPage(
             long chatId,
             String displayName,
             String username,
@@ -138,8 +153,8 @@ public final class LiveContactFixtures {
             Long nextAfterMsgId,
             OutboundJobRecord activeOutboundJob,
             AbortedDraftSummary lastAbortedDraft,
-            List<LiveContactService.LiveChatMessage> messages) {
-        return new LiveContactService.ContactMessagesPage(
+            List<LiveChatMessage> messages) {
+        return new ContactMessagesPage(
                 chatId,
                 displayName,
                 username,
@@ -179,8 +194,16 @@ public final class LiveContactFixtures {
                 jsonMapper);
     }
 
-    public static LiveContactServiceBuilder serviceBuilder() {
-        return new LiveContactServiceBuilder();
+    public static LiveContactQueryServiceBuilder queryServiceBuilder() {
+        return new LiveContactQueryServiceBuilder();
+    }
+
+    public static LiveContactMessagesServiceBuilder messagesServiceBuilder() {
+        return new LiveContactMessagesServiceBuilder();
+    }
+
+    public static LiveContactControlServiceBuilder controlServiceBuilder() {
+        return new LiveContactControlServiceBuilder();
     }
 
     public static final class ActiveChatSummaryBuilder {
@@ -190,7 +213,7 @@ public final class LiveContactFixtures {
         private String policyMode = "autonomous";
         private boolean autonomyPaused;
         private String autonomyPausedReason;
-        private String state = "idle";
+        private LiveContactState state = LiveContactState.IDLE;
         private boolean activeTurn;
         private int pendingCoordinatorCount;
         private ChatActivityTracker.ActiveTurnPhase activePhase;
@@ -242,7 +265,7 @@ public final class LiveContactFixtures {
             return this;
         }
 
-        public ActiveChatSummaryBuilder state(String state) {
+        public ActiveChatSummaryBuilder state(LiveContactState state) {
             this.state = state;
             return this;
         }
@@ -292,8 +315,8 @@ public final class LiveContactFixtures {
             return this;
         }
 
-        public LiveContactService.ActiveChatSummary build() {
-            return new LiveContactService.ActiveChatSummary(
+        public ActiveChatSummary build() {
+            return new ActiveChatSummary(
                     chatId,
                     tags,
                     policyProfile,
@@ -342,7 +365,7 @@ public final class LiveContactFixtures {
         private String autonomyPausedReason;
         private Instant pausedAt;
         private double typingPatienceBaseline = 0.55;
-        private String state = "idle";
+        private LiveContactState state = LiveContactState.IDLE;
         private boolean activeTurn;
         private int pendingCoordinatorCount;
         private ChatActivityTracker.ActiveTurnPhase activePhase;
@@ -352,11 +375,11 @@ public final class LiveContactFixtures {
         private Instant peerTypingExpiresAt;
         private boolean composingHoldActive;
         private Instant composingHoldExpiresAt;
-        private List<LiveContactService.PendingWakeSummary> pendingWakes = List.of();
-        private LiveContactService.WarmSessionSummary warmSession;
-        private List<LiveContactService.PendingDraftSummary> pendingDrafts = List.of();
-        private List<LiveContactService.ActiveDirectiveSummary> activeDirectives = List.of();
-        private List<LiveContactService.TurnDecisionSummary> recentDecisions = List.of();
+        private List<PendingWakeSummary> pendingWakes = List.of();
+        private WarmSessionSummary warmSession;
+        private List<PendingDraftSummary> pendingDrafts = List.of();
+        private List<ActiveDirectiveSummary> activeDirectives = List.of();
+        private List<TurnDecisionSummary> recentDecisions = List.of();
         private List<ChatActivityTracker.TurnEvent> recentEvents = List.of();
         private boolean promptSnapshotAvailable;
         private String lastNoopReason;
@@ -365,7 +388,7 @@ public final class LiveContactFixtures {
         private Instant lastErrorAt;
         private String lastInterruption;
         private Instant lastInterruptionAt;
-        private LiveContactService.ConnectorLiveState connector;
+        private ConnectorLiveState connector;
         private Instant takeoverBlackoutUntil;
         private String takeoverBlackoutReason;
 
@@ -389,7 +412,7 @@ public final class LiveContactFixtures {
             return this;
         }
 
-        public ContactLiveSnapshotBuilder state(String state) {
+        public ContactLiveSnapshotBuilder state(LiveContactState state) {
             this.state = state;
             return this;
         }
@@ -405,12 +428,12 @@ public final class LiveContactFixtures {
             return this;
         }
 
-        public ContactLiveSnapshotBuilder warmSession(LiveContactService.WarmSessionSummary warmSession) {
+        public ContactLiveSnapshotBuilder warmSession(WarmSessionSummary warmSession) {
             this.warmSession = warmSession;
             return this;
         }
 
-        public ContactLiveSnapshotBuilder recentDecisions(List<LiveContactService.TurnDecisionSummary> recentDecisions) {
+        public ContactLiveSnapshotBuilder recentDecisions(List<TurnDecisionSummary> recentDecisions) {
             this.recentDecisions = recentDecisions;
             return this;
         }
@@ -431,13 +454,13 @@ public final class LiveContactFixtures {
             return this;
         }
 
-        public ContactLiveSnapshotBuilder connector(LiveContactService.ConnectorLiveState connector) {
+        public ContactLiveSnapshotBuilder connector(ConnectorLiveState connector) {
             this.connector = connector;
             return this;
         }
 
-        public LiveContactService.ContactLiveSnapshot build() {
-            return new LiveContactService.ContactLiveSnapshot(
+        public ContactLiveSnapshot build() {
+            return new ContactLiveSnapshot(
                     chatId,
                     timestamp,
                     configured,
@@ -545,8 +568,8 @@ public final class LiveContactFixtures {
             return this;
         }
 
-        public LiveContactService.ConnectorLiveState build() {
-            return new LiveContactService.ConnectorLiveState(
+        public ConnectorLiveState build() {
+            return new ConnectorLiveState(
                     reachable,
                     error,
                     displayName,
@@ -568,7 +591,7 @@ public final class LiveContactFixtures {
         }
     }
 
-    public static final class LiveContactServiceBuilder {
+    public static final class LiveContactQueryServiceBuilder {
         private ContactSettingsService contactSettingsService;
         private PolicyResolver policyResolver;
         private DialogActorCoordinator coordinator;
@@ -577,16 +600,12 @@ public final class LiveContactFixtures {
         private CacheSessionStore sessionStore;
         private LastPromptSnapshotStore promptSnapshotStore;
         private FocusPacingEngine focusPacingEngine;
-        private ScheduledWakeService wakeService;
         private ScheduledWakeRepository wakeRepository;
         private ShadowDraftRepository shadowDraftRepository;
         private DirectiveRepository directiveRepository;
         private TurnTelemetryRepository turnTelemetryRepository;
-        private MediaArtifactRepository mediaArtifactRepository;
         private TgCadenceReadOnlyOperations tgCadenceReadOnly;
-        private TgCadenceControlClient controlClient;
         private ConnectorActivityCache connectorActivityCache;
-        private LiveMonitorEventBus liveMonitorEventBus;
         private ComposingHoldRegistry composingHoldRegistry;
         private TakeoverBlackoutRegistry takeoverBlackoutRegistry;
         private MacroAvailabilityPlanner availabilityPlanner;
@@ -594,130 +613,285 @@ public final class LiveContactFixtures {
         private JsonMapper jsonMapper;
         private Clock clock;
 
-        public LiveContactServiceBuilder contactSettingsService(ContactSettingsService v) {
+        public LiveContactQueryServiceBuilder contactSettingsService(ContactSettingsService v) {
             this.contactSettingsService = v;
             return this;
         }
 
-        public LiveContactServiceBuilder policyResolver(PolicyResolver v) {
+        public LiveContactQueryServiceBuilder policyResolver(PolicyResolver v) {
             this.policyResolver = v;
             return this;
         }
 
-        public LiveContactServiceBuilder coordinator(DialogActorCoordinator v) {
+        public LiveContactQueryServiceBuilder coordinator(DialogActorCoordinator v) {
             this.coordinator = v;
             return this;
         }
 
-        public LiveContactServiceBuilder activityTracker(ChatActivityTracker v) {
+        public LiveContactQueryServiceBuilder activityTracker(ChatActivityTracker v) {
             this.activityTracker = v;
             return this;
         }
 
-        public LiveContactServiceBuilder burstSettler(IncomingBurstSettler v) {
+        public LiveContactQueryServiceBuilder burstSettler(IncomingBurstSettler v) {
             this.burstSettler = v;
             return this;
         }
 
-        public LiveContactServiceBuilder sessionStore(CacheSessionStore v) {
+        public LiveContactQueryServiceBuilder sessionStore(CacheSessionStore v) {
             this.sessionStore = v;
             return this;
         }
 
-        public LiveContactServiceBuilder promptSnapshotStore(LastPromptSnapshotStore v) {
+        public LiveContactQueryServiceBuilder promptSnapshotStore(LastPromptSnapshotStore v) {
             this.promptSnapshotStore = v;
             return this;
         }
 
-        public LiveContactServiceBuilder focusPacingEngine(FocusPacingEngine v) {
+        public LiveContactQueryServiceBuilder focusPacingEngine(FocusPacingEngine v) {
             this.focusPacingEngine = v;
             return this;
         }
 
-        public LiveContactServiceBuilder wakeService(ScheduledWakeService v) {
-            this.wakeService = v;
-            return this;
-        }
-
-        public LiveContactServiceBuilder wakeRepository(ScheduledWakeRepository v) {
+        public LiveContactQueryServiceBuilder wakeRepository(ScheduledWakeRepository v) {
             this.wakeRepository = v;
             return this;
         }
 
-        public LiveContactServiceBuilder shadowDraftRepository(ShadowDraftRepository v) {
+        public LiveContactQueryServiceBuilder shadowDraftRepository(ShadowDraftRepository v) {
             this.shadowDraftRepository = v;
             return this;
         }
 
-        public LiveContactServiceBuilder directiveRepository(DirectiveRepository v) {
+        public LiveContactQueryServiceBuilder directiveRepository(DirectiveRepository v) {
             this.directiveRepository = v;
             return this;
         }
 
-        public LiveContactServiceBuilder turnTelemetryRepository(TurnTelemetryRepository v) {
+        public LiveContactQueryServiceBuilder turnTelemetryRepository(TurnTelemetryRepository v) {
             this.turnTelemetryRepository = v;
             return this;
         }
 
-        public LiveContactServiceBuilder mediaArtifactRepository(MediaArtifactRepository v) {
-            this.mediaArtifactRepository = v;
-            return this;
-        }
-
-        public LiveContactServiceBuilder tgCadenceReadOnly(TgCadenceReadOnlyOperations v) {
+        public LiveContactQueryServiceBuilder tgCadenceReadOnly(TgCadenceReadOnlyOperations v) {
             this.tgCadenceReadOnly = v;
             return this;
         }
 
-        public LiveContactServiceBuilder controlClient(TgCadenceControlClient v) {
-            this.controlClient = v;
-            return this;
-        }
-
-        public LiveContactServiceBuilder connectorActivityCache(ConnectorActivityCache v) {
+        public LiveContactQueryServiceBuilder connectorActivityCache(ConnectorActivityCache v) {
             this.connectorActivityCache = v;
             return this;
         }
 
-        public LiveContactServiceBuilder liveMonitorEventBus(LiveMonitorEventBus v) {
-            this.liveMonitorEventBus = v;
-            return this;
-        }
-
-        public LiveContactServiceBuilder composingHoldRegistry(ComposingHoldRegistry v) {
+        public LiveContactQueryServiceBuilder composingHoldRegistry(ComposingHoldRegistry v) {
             this.composingHoldRegistry = v;
             return this;
         }
 
-        public LiveContactServiceBuilder takeoverBlackoutRegistry(TakeoverBlackoutRegistry v) {
+        public LiveContactQueryServiceBuilder takeoverBlackoutRegistry(TakeoverBlackoutRegistry v) {
             this.takeoverBlackoutRegistry = v;
             return this;
         }
 
-        public LiveContactServiceBuilder availabilityPlanner(MacroAvailabilityPlanner v) {
+        public LiveContactQueryServiceBuilder availabilityPlanner(MacroAvailabilityPlanner v) {
             this.availabilityPlanner = v;
             return this;
         }
 
-        public LiveContactServiceBuilder runnerProperties(RunnerProperties v) {
+        public LiveContactQueryServiceBuilder runnerProperties(RunnerProperties v) {
             this.runnerProperties = v;
             return this;
         }
 
-        public LiveContactServiceBuilder jsonMapper(JsonMapper v) {
+        public LiveContactQueryServiceBuilder jsonMapper(JsonMapper v) {
             this.jsonMapper = v;
             return this;
         }
 
-        public LiveContactServiceBuilder clock(Clock v) {
+        public LiveContactQueryServiceBuilder clock(Clock v) {
             this.clock = v;
             return this;
         }
 
-        public LiveContactService build() {
+        public LiveContactQueryService build() {
             Clock effectiveClock = clock != null ? clock : Clock.systemUTC();
             JsonMapper effectiveMapper = jsonMapper != null ? jsonMapper : JsonMapper.builder().build();
             RunnerProperties effectiveRunnerProps = runnerProperties != null ? runnerProperties : new RunnerProperties();
+            LiveMonitorEventBus fallbackBus = new LiveMonitorEventBus();
+            ConnectorActivityCache effectiveCache = connectorActivityCache != null
+                    ? connectorActivityCache
+                    : new ConnectorActivityCache(effectiveClock);
+            ComposingHoldRegistry effectiveHold = composingHoldRegistry != null
+                    ? composingHoldRegistry
+                    : new ComposingHoldRegistry(Duration.ofSeconds(30), effectiveClock, fallbackBus);
+            TakeoverBlackoutRegistry effectiveBlackout = takeoverBlackoutRegistry != null
+                    ? takeoverBlackoutRegistry
+                    : new TakeoverBlackoutRegistry(effectiveClock, fallbackBus);
+            MacroAvailabilityPlanner effectivePlanner = availabilityPlanner != null
+                    ? availabilityPlanner
+                    : new MacroAvailabilityPlanner(
+                            Objects.requireNonNull(policyResolver, "policyResolver must be set").catalogProvider(),
+                            effectiveRunnerProps);
+            TgCadenceReadOnlyOperations effectiveRo = tgCadenceReadOnly != null
+                    ? tgCadenceReadOnly
+                    : unsupportedReadOnly();
+
+            return new LiveContactQueryService(
+                    contactSettingsService,
+                    policyResolver,
+                    coordinator,
+                    activityTracker != null ? activityTracker : new ChatActivityTracker(effectiveClock),
+                    burstSettler,
+                    sessionStore != null ? sessionStore : new CacheSessionStore(),
+                    promptSnapshotStore != null ? promptSnapshotStore : new LastPromptSnapshotStore(),
+                    focusPacingEngine,
+                    wakeRepository,
+                    shadowDraftRepository,
+                    directiveRepository,
+                    turnTelemetryRepository,
+                    effectiveRo,
+                    effectiveCache,
+                    effectiveHold,
+                    effectiveBlackout,
+                    effectivePlanner,
+                    effectiveRunnerProps,
+                    effectiveMapper,
+                    effectiveClock);
+        }
+    }
+
+    public static final class LiveContactMessagesServiceBuilder {
+        private ContactSettingsService contactSettingsService;
+        private MediaArtifactRepository mediaArtifactRepository;
+        private TgCadenceReadOnlyOperations tgCadenceReadOnly;
+        private ConnectorActivityCache connectorActivityCache;
+        private Clock clock;
+
+        public LiveContactMessagesServiceBuilder contactSettingsService(ContactSettingsService v) {
+            this.contactSettingsService = v;
+            return this;
+        }
+
+        public LiveContactMessagesServiceBuilder mediaArtifactRepository(MediaArtifactRepository v) {
+            this.mediaArtifactRepository = v;
+            return this;
+        }
+
+        public LiveContactMessagesServiceBuilder tgCadenceReadOnly(TgCadenceReadOnlyOperations v) {
+            this.tgCadenceReadOnly = v;
+            return this;
+        }
+
+        public LiveContactMessagesServiceBuilder connectorActivityCache(ConnectorActivityCache v) {
+            this.connectorActivityCache = v;
+            return this;
+        }
+
+        public LiveContactMessagesServiceBuilder clock(Clock v) {
+            this.clock = v;
+            return this;
+        }
+
+        public LiveContactMessagesService build() {
+            Clock effectiveClock = clock != null ? clock : Clock.systemUTC();
+            return new LiveContactMessagesService(
+                    contactSettingsService,
+                    mediaArtifactRepository,
+                    tgCadenceReadOnly != null ? tgCadenceReadOnly : unsupportedReadOnly(),
+                    connectorActivityCache != null ? connectorActivityCache : new ConnectorActivityCache(effectiveClock),
+                    effectiveClock);
+        }
+    }
+
+    public static final class LiveContactControlServiceBuilder {
+        private ContactSettingsService contactSettingsService;
+        private PolicyResolver policyResolver;
+        private DialogActorCoordinator coordinator;
+        private IncomingBurstSettler burstSettler;
+        private CacheSessionStore sessionStore;
+        private ScheduledWakeService wakeService;
+        private TgCadenceReadOnlyOperations tgCadenceReadOnly;
+        private TgCadenceControlClient controlClient;
+        private ConnectorActivityCache connectorActivityCache;
+        private LiveMonitorEventBus liveMonitorEventBus;
+        private ComposingHoldRegistry composingHoldRegistry;
+        private TakeoverBlackoutRegistry takeoverBlackoutRegistry;
+        private JsonMapper jsonMapper;
+        private Clock clock;
+
+        public LiveContactControlServiceBuilder contactSettingsService(ContactSettingsService v) {
+            this.contactSettingsService = v;
+            return this;
+        }
+
+        public LiveContactControlServiceBuilder policyResolver(PolicyResolver v) {
+            this.policyResolver = v;
+            return this;
+        }
+
+        public LiveContactControlServiceBuilder coordinator(DialogActorCoordinator v) {
+            this.coordinator = v;
+            return this;
+        }
+
+        public LiveContactControlServiceBuilder burstSettler(IncomingBurstSettler v) {
+            this.burstSettler = v;
+            return this;
+        }
+
+        public LiveContactControlServiceBuilder sessionStore(CacheSessionStore v) {
+            this.sessionStore = v;
+            return this;
+        }
+
+        public LiveContactControlServiceBuilder wakeService(ScheduledWakeService v) {
+            this.wakeService = v;
+            return this;
+        }
+
+        public LiveContactControlServiceBuilder tgCadenceReadOnly(TgCadenceReadOnlyOperations v) {
+            this.tgCadenceReadOnly = v;
+            return this;
+        }
+
+        public LiveContactControlServiceBuilder controlClient(TgCadenceControlClient v) {
+            this.controlClient = v;
+            return this;
+        }
+
+        public LiveContactControlServiceBuilder connectorActivityCache(ConnectorActivityCache v) {
+            this.connectorActivityCache = v;
+            return this;
+        }
+
+        public LiveContactControlServiceBuilder liveMonitorEventBus(LiveMonitorEventBus v) {
+            this.liveMonitorEventBus = v;
+            return this;
+        }
+
+        public LiveContactControlServiceBuilder composingHoldRegistry(ComposingHoldRegistry v) {
+            this.composingHoldRegistry = v;
+            return this;
+        }
+
+        public LiveContactControlServiceBuilder takeoverBlackoutRegistry(TakeoverBlackoutRegistry v) {
+            this.takeoverBlackoutRegistry = v;
+            return this;
+        }
+
+        public LiveContactControlServiceBuilder jsonMapper(JsonMapper v) {
+            this.jsonMapper = v;
+            return this;
+        }
+
+        public LiveContactControlServiceBuilder clock(Clock v) {
+            this.clock = v;
+            return this;
+        }
+
+        public LiveContactControlService build() {
+            Clock effectiveClock = clock != null ? clock : Clock.systemUTC();
+            JsonMapper effectiveMapper = jsonMapper != null ? jsonMapper : JsonMapper.builder().build();
             LiveMonitorEventBus effectiveBus = liveMonitorEventBus != null
                     ? liveMonitorEventBus
                     : new LiveMonitorEventBus();
@@ -730,11 +904,6 @@ public final class LiveContactFixtures {
             TakeoverBlackoutRegistry effectiveBlackout = takeoverBlackoutRegistry != null
                     ? takeoverBlackoutRegistry
                     : new TakeoverBlackoutRegistry(effectiveClock, effectiveBus);
-            MacroAvailabilityPlanner effectivePlanner = availabilityPlanner != null
-                    ? availabilityPlanner
-                    : new MacroAvailabilityPlanner(
-                            Objects.requireNonNull(policyResolver, "policyResolver must be set").catalogProvider(),
-                            effectiveRunnerProps);
             TgCadenceReadOnlyOperations effectiveRo = tgCadenceReadOnly != null
                     ? tgCadenceReadOnly
                     : unsupportedReadOnly();
@@ -742,29 +911,19 @@ public final class LiveContactFixtures {
                     ? controlClient
                     : unconfiguredControlClient(effectiveMapper);
 
-            return new LiveContactService(
+            return new LiveContactControlService(
                     contactSettingsService,
                     policyResolver,
                     coordinator,
-                    activityTracker != null ? activityTracker : new ChatActivityTracker(effectiveClock),
                     burstSettler,
                     sessionStore != null ? sessionStore : new CacheSessionStore(),
-                    promptSnapshotStore != null ? promptSnapshotStore : new LastPromptSnapshotStore(),
-                    focusPacingEngine,
                     wakeService,
-                    wakeRepository,
-                    shadowDraftRepository,
-                    directiveRepository,
-                    turnTelemetryRepository,
-                    mediaArtifactRepository,
                     effectiveRo,
                     effectiveControl,
                     effectiveCache,
                     effectiveBus,
                     effectiveHold,
                     effectiveBlackout,
-                    effectivePlanner,
-                    effectiveRunnerProps,
                     effectiveMapper,
                     effectiveClock);
         }
