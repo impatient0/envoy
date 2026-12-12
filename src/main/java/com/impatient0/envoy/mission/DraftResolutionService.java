@@ -3,11 +3,10 @@ package com.impatient0.envoy.mission;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.mcp.DialogClient;
+import com.impatient0.envoy.mcp.McpTransportSupport;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
 import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
-import com.impatient0.envoy.mcp.TgCadenceControlClient;
-import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
 import com.impatient0.envoy.runner.DialogClientOpener;
 import com.impatient0.envoy.runner.DialogTurnRunner;
 import com.impatient0.envoy.runner.DirectiveOutcomeRecorder;
@@ -43,117 +42,6 @@ public class DraftResolutionService {
 
     public DraftResolutionService(
             ShadowDraftRepository shadowDraftRepository,
-            TgCadenceControlClient controlClient,
-            DialogClientOpener dialogClientOpener,
-            TgCadenceMcpProperties mcpProperties,
-            int tokenTtlSec,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                shadowDraftRepository,
-                controlClient,
-                dialogClientOpener,
-                mcpProperties,
-                tokenTtlSec,
-                null,
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public DraftResolutionService(
-            ShadowDraftRepository shadowDraftRepository,
-            TgCadenceControlClient controlClient,
-            DialogClientOpener dialogClientOpener,
-            TgCadenceMcpProperties mcpProperties,
-            int tokenTtlSec,
-            DirectiveRepository directiveRepository,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                shadowDraftRepository,
-                controlClient,
-                dialogClientOpener,
-                mcpProperties,
-                tokenTtlSec,
-                directiveRepository,
-                directiveOutcomeRecorder,
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public DraftResolutionService(
-            ShadowDraftRepository shadowDraftRepository,
-            TgCadenceControlClient controlClient,
-            DialogClientOpener dialogClientOpener,
-            TgCadenceMcpProperties mcpProperties,
-            int tokenTtlSec,
-            DirectiveRepository directiveRepository,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
-            LiveMonitorEventBus liveMonitorEventBus,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                shadowDraftRepository,
-                Objects.requireNonNull(controlClient, "controlClient must not be null")::mintDialogToken,
-                dialogClientOpener,
-                Objects.requireNonNull(mcpProperties, "mcpProperties must not be null").baseUrl(),
-                tokenTtlSec,
-                directiveRepository,
-                directiveOutcomeRecorder,
-                liveMonitorEventBus,
-                jsonMapper,
-                clock);
-    }
-
-    public DraftResolutionService(
-            ShadowDraftRepository shadowDraftRepository,
-            DialogTurnRunner.DialogTokenMinter tokenMinter,
-            DialogClientOpener dialogClientOpener,
-            String defaultBaseUrl,
-            int tokenTtlSec,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                shadowDraftRepository,
-                tokenMinter,
-                dialogClientOpener,
-                defaultBaseUrl,
-                tokenTtlSec,
-                null,
-                null,
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public DraftResolutionService(
-            ShadowDraftRepository shadowDraftRepository,
-            DialogTurnRunner.DialogTokenMinter tokenMinter,
-            DialogClientOpener dialogClientOpener,
-            String defaultBaseUrl,
-            int tokenTtlSec,
-            DirectiveRepository directiveRepository,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                shadowDraftRepository,
-                tokenMinter,
-                dialogClientOpener,
-                defaultBaseUrl,
-                tokenTtlSec,
-                directiveRepository,
-                directiveOutcomeRecorder,
-                null,
-                jsonMapper,
-                clock);
-    }
-
-    public DraftResolutionService(
-            ShadowDraftRepository shadowDraftRepository,
             DialogTurnRunner.DialogTokenMinter tokenMinter,
             DialogClientOpener dialogClientOpener,
             String defaultBaseUrl,
@@ -170,9 +58,10 @@ public class DraftResolutionService {
                 ? "http://127.0.0.1:8765"
                 : defaultBaseUrl.strip();
         this.tokenTtlSec = tokenTtlSec > 0 ? tokenTtlSec : 900;
-        this.directiveRepository = directiveRepository;
-        this.directiveOutcomeRecorder = directiveOutcomeRecorder;
-        this.liveMonitorEventBus = liveMonitorEventBus;
+        this.directiveRepository = Objects.requireNonNull(directiveRepository, "directiveRepository must not be null");
+        this.directiveOutcomeRecorder = Objects.requireNonNull(
+                directiveOutcomeRecorder, "directiveOutcomeRecorder must not be null");
+        this.liveMonitorEventBus = Objects.requireNonNull(liveMonitorEventBus, "liveMonitorEventBus must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
@@ -197,7 +86,7 @@ public class DraftResolutionService {
         MintedDialogTokenResponse minted = tokenMinter.mintDialogToken(draft.chatId(), "rw", tokenTtlSec);
         String dialogUrl = (minted.dialogMcpUrl() != null && !minted.dialogMcpUrl().isBlank())
                 ? minted.dialogMcpUrl()
-                : joinDialogUrl(defaultBaseUrl);
+                : McpTransportSupport.joinEndpointUrl(defaultBaseUrl, "/mcp/dialog");
 
         OutboundJobQueuedResponse queued;
         try (DialogClient dialogClient = dialogClientOpener.open(dialogUrl, minted.dialogMcpToken())) {
@@ -211,9 +100,7 @@ public class DraftResolutionService {
             throw new DraftAlreadyResolvedException("Shadow draft " + cleanId + " was resolved concurrently");
         }
         resolveActiveOneShotDirectives(draft.chatId(), queued);
-        if (liveMonitorEventBus != null) {
-            liveMonitorEventBus.publishSnapshotChanged(draft.chatId());
-        }
+        liveMonitorEventBus.publishSnapshotChanged(draft.chatId());
         return new ApproveDraftResult(
                 cleanId,
                 draft.chatId(),
@@ -226,9 +113,6 @@ public class DraftResolutionService {
     }
 
     private void resolveActiveOneShotDirectives(long chatId, OutboundJobQueuedResponse queued) {
-        if (directiveRepository == null || directiveOutcomeRecorder == null) {
-            return;
-        }
         // ADR 0004 §5: resolve fire-and-forget one_shot directives only after shadow-draft sendMessage succeeds.
         List<Directive> activeDirectives = directiveRepository.findActiveByChatId(chatId);
         String summary = "One-shot message queued (job_id=" + queued.jobId() + ")";
@@ -254,9 +138,7 @@ public class DraftResolutionService {
         if (updated == 0) {
             throw new DraftAlreadyResolvedException("Shadow draft " + cleanId + " was resolved concurrently");
         }
-        if (liveMonitorEventBus != null) {
-            liveMonitorEventBus.publishSnapshotChanged(draft.chatId());
-        }
+        liveMonitorEventBus.publishSnapshotChanged(draft.chatId());
         return new DiscardDraftResult(cleanId, draft.chatId(), "discarded");
     }
 
@@ -278,14 +160,6 @@ public class DraftResolutionService {
         } catch (JacksonException ex) {
             throw new IllegalStateException("Corrupt bubbles_json stored for shadow draft", ex);
         }
-    }
-
-    private static String joinDialogUrl(String baseUrl) {
-        String trimmed = baseUrl;
-        while (trimmed.endsWith("/")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
-        }
-        return trimmed + "/mcp/dialog";
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

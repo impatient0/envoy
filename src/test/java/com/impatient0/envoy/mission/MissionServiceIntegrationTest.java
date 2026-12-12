@@ -41,6 +41,7 @@ import com.impatient0.envoy.state.ScheduledWake;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.MissionFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
@@ -261,10 +262,10 @@ class MissionServiceIntegrationTest {
         assertThat(contactSettingsService.getOrDefault(102L).autonomyPaused()).isFalse();
 
         // Reject all-or-nothing if 104 (shadow) is included without allow_shadow_drafts=true
-        assertThatThrownBy(() -> missionService.dispatchOutreach(new MissionService.DispatchOutreachRequest(
+        assertThatThrownBy(() -> missionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
                 List.of(
-                        new MissionService.OutreachTarget(101L, null, null),
-                        new MissionService.OutreachTarget(104L, null, null)),
+                        MissionFixtures.outreachTarget(101L, null, null),
+                        MissionFixtures.outreachTarget(104L, null, null)),
                 "Ask about Sunday brunch",
                 "Explicit yes/no",
                 "collect_all",
@@ -279,10 +280,10 @@ class MissionServiceIntegrationTest {
         assertThat(wakeRepo.countPending()).isZero();
 
         // Succeeds when allow_shadow_drafts=true for 104 & 105
-        MissionService.MissionDetails details = missionService.dispatchOutreach(new MissionService.DispatchOutreachRequest(
+        MissionService.MissionDetails details = missionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
                 List.of(
-                        new MissionService.OutreachTarget(101L, null, null),
-                        new MissionService.OutreachTarget(104L, "Draft message for Sam", null)),
+                        MissionFixtures.outreachTarget(101L, null, null),
+                        MissionFixtures.outreachTarget(104L, "Draft message for Sam", null)),
                 "Ask about Sunday brunch",
                 "Explicit yes/no",
                 "collect_all",
@@ -299,11 +300,11 @@ class MissionServiceIntegrationTest {
 
     @Test
     void quorumConfirmedCancelsUnsentWakesAndFlipsAlreadyDispatchedTargetsToWrapUpOnly() throws Exception {
-        MissionService.MissionDetails details = missionService.dispatchOutreach(new MissionService.DispatchOutreachRequest(
+        MissionService.MissionDetails details = missionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
                 List.of(
-                        new MissionService.OutreachTarget(101L, null, null),
-                        new MissionService.OutreachTarget(102L, null, null),
-                        new MissionService.OutreachTarget(103L, null, null)),
+                        MissionFixtures.outreachTarget(101L, null, null),
+                        MissionFixtures.outreachTarget(102L, null, null),
+                        MissionFixtures.outreachTarget(103L, null, null)),
                 "Find 1 person to cover Friday shift",
                 "Peer confirms they can cover Friday shift",
                 "first_confirmed",
@@ -353,10 +354,10 @@ class MissionServiceIntegrationTest {
 
     @Test
     void requireAllConfirmedFailsImmediatelyOnFirstDecline() {
-        MissionService.MissionDetails details = missionService.dispatchOutreach(new MissionService.DispatchOutreachRequest(
+        MissionService.MissionDetails details = missionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
                 List.of(
-                        new MissionService.OutreachTarget(101L, null, null),
-                        new MissionService.OutreachTarget(102L, null, null)),
+                        MissionFixtures.outreachTarget(101L, null, null),
+                        MissionFixtures.outreachTarget(102L, null, null)),
                 "Book doubles tennis",
                 "Both confirm Tuesday 18:00",
                 "require_all_confirmed",
@@ -383,10 +384,10 @@ class MissionServiceIntegrationTest {
     @Test
     void continueMissionCancelMissionDirectivesAndDeadlineSweep() throws Exception {
         Instant deadline = clock.instant().plusSeconds(600);
-        MissionService.MissionDetails m1 = missionService.dispatchOutreach(new MissionService.DispatchOutreachRequest(
+        MissionService.MissionDetails m1 = missionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
                 List.of(
-                        new MissionService.OutreachTarget(101L, null, null),
-                        new MissionService.OutreachTarget(102L, null, null)),
+                        MissionFixtures.outreachTarget(101L, null, null),
+                        MissionFixtures.outreachTarget(102L, null, null)),
                 "Propose Thursday 19:00",
                 "Yes or alternative time",
                 "collect_all",
@@ -403,7 +404,7 @@ class MissionServiceIntegrationTest {
         // Round 2 follow-up via continue_mission on chat 102
         MissionService.MissionDetails continued = missionService.continueMission(
                 m1.missionId(),
-                List.of(new MissionService.ContinuationUpdate(102L, "Ask if Bob prefers 20:00", "Bob confirms 20:00")),
+                List.of(MissionFixtures.continuationUpdate(102L, "Ask if Bob prefers 20:00", "Bob confirms 20:00")),
                 deadline.plusSeconds(600),
                 "urgent",
                 false);
@@ -420,8 +421,8 @@ class MissionServiceIntegrationTest {
         assertThat(afterSweep.reportSummary()).isEqualTo("1 confirmed, 1 no_response, 1 cancelled");
 
         // Test cancel_mission & standalone directive lifecycle
-        MissionService.MissionDetails m2 = missionService.dispatchOutreach(new MissionService.DispatchOutreachRequest(
-                List.of(new MissionService.OutreachTarget(103L, null, null)),
+        MissionService.MissionDetails m2 = missionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
+                List.of(MissionFixtures.outreachTarget(103L, null, null)),
                 "Ask Charlie for slides",
                 "Charlie sends slides",
                 "collect_all",
@@ -449,7 +450,7 @@ class MissionServiceIntegrationTest {
     void enforcesNonBlankDefinitionOfDonePropagatesOneShotAndInheritsDodOnContinueMission() {
         // 1. Blank / null definition_of_done rejected on dispatch_outreach and set_chat_directive
         assertThatThrownBy(() -> missionService.dispatchOutreach(new MissionService.DispatchOutreachRequest(
-                List.of(new MissionService.OutreachTarget(101L, null, null)),
+                List.of(MissionFixtures.outreachTarget(101L, null, null)),
                 "Ask Alice",
                 "   ",
                 false,

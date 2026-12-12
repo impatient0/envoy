@@ -20,6 +20,7 @@ import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.MissionFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -114,8 +115,13 @@ class ContactControlServiceTest {
             }
         };
 
-        ContactControlService service = new ContactControlService(
-                contactSettingsService, policyResolver, paginatedRo, null, null);
+        ContactControlService service = MissionFixtures.contactControlServiceBuilder()
+                .contactSettingsService(contactSettingsService)
+                .policyResolver(policyResolver)
+                .tgCadenceReadOnly(paginatedRo)
+                .mediaArtifactRepository(mediaArtifactRepository)
+                .clock(Clock.fixed(NOW, ZoneOffset.UTC))
+                .build();
         List<ContactControlService.ContactSummary> contacts = service.listContacts(null, null, false, true);
 
         assertThat(contacts).hasSize(2);
@@ -143,12 +149,14 @@ class ContactControlServiceTest {
             }
         };
 
-        ContactControlService service = new ContactControlService(
-                contactSettingsService,
-                policyResolver,
-                null,
-                cancelledTimerChats::add,
-                failingControlClient);
+        ContactControlService service = MissionFixtures.contactControlServiceBuilder()
+                .contactSettingsService(contactSettingsService)
+                .policyResolver(policyResolver)
+                .pendingTimerCanceller(cancelledTimerChats::add)
+                .controlClient(failingControlClient)
+                .mediaArtifactRepository(mediaArtifactRepository)
+                .clock(Clock.fixed(NOW, ZoneOffset.UTC))
+                .build();
 
         ContactControlService.ContactSummary paused = service.pauseChat(501L, "escalated");
         assertThat(paused.autonomyPaused()).isTrue();
@@ -203,8 +211,13 @@ class ContactControlServiceTest {
             }
         };
 
-        ContactControlService service = new ContactControlService(
-                contactSettingsService, policyResolver, ro, null, null);
+        ContactControlService service = MissionFixtures.contactControlServiceBuilder()
+                .contactSettingsService(contactSettingsService)
+                .policyResolver(policyResolver)
+                .tgCadenceReadOnly(ro)
+                .mediaArtifactRepository(mediaArtifactRepository)
+                .clock(Clock.fixed(NOW, ZoneOffset.UTC))
+                .build();
 
         // Configured-only list with enrichMetadata=true populates display_name without pulling in unconfigured 20L
         List<ContactControlService.ContactSummary> enrichedList =
@@ -244,8 +257,13 @@ class ContactControlServiceTest {
                 throw new IllegalStateException("connector offline");
             }
         };
-        ContactControlService degraded = new ContactControlService(
-                contactSettingsService, policyResolver, failingRo, null, null);
+        ContactControlService degraded = MissionFixtures.contactControlServiceBuilder()
+                .contactSettingsService(contactSettingsService)
+                .policyResolver(policyResolver)
+                .tgCadenceReadOnly(failingRo)
+                .mediaArtifactRepository(mediaArtifactRepository)
+                .clock(Clock.fixed(NOW, ZoneOffset.UTC))
+                .build();
         List<ContactControlService.ContactSummary> degradedList =
                 degraded.listContacts(null, null, false, false, true);
         assertThat(degradedList).hasSize(1);
@@ -291,14 +309,15 @@ class ContactControlServiceTest {
             assertThat(turnStarted.await(3, TimeUnit.SECONDS)).isTrue();
             assertThat(coordinator.isRunning(601L)).isTrue();
 
-            ContactControlService service = new ContactControlService(
-                    contactSettingsService,
-                    policyResolver,
-                    null,
-                    null,
-                    cancelledTimerChats::add,
-                    coordinator::cancelChat,
-                    controlClient);
+            ContactControlService service = MissionFixtures.contactControlServiceBuilder()
+                    .contactSettingsService(contactSettingsService)
+                    .policyResolver(policyResolver)
+                    .pendingTimerCanceller(cancelledTimerChats::add)
+                    .inFlightTurnCanceller(coordinator::cancelChat)
+                    .controlClient(controlClient)
+                    .mediaArtifactRepository(mediaArtifactRepository)
+                    .clock(Clock.fixed(NOW, ZoneOffset.UTC))
+                    .build();
 
             ContactControlService.ContactSummary paused = service.pauseChat(601L, "operator_pause");
             assertThat(paused.autonomyPaused()).isTrue();
@@ -373,16 +392,13 @@ class ContactControlServiceTest {
             }
         };
 
-        ContactControlService service = new ContactControlService(
-                contactSettingsService,
-                policyResolver,
-                null,
-                ro,
-                null,
-                null,
-                null,
-                mediaArtifactRepository,
-                Clock.fixed(NOW, ZoneOffset.UTC));
+        ContactControlService service = MissionFixtures.contactControlServiceBuilder()
+                .contactSettingsService(contactSettingsService)
+                .policyResolver(policyResolver)
+                .tgCadenceReadOnly(ro)
+                .mediaArtifactRepository(mediaArtifactRepository)
+                .clock(Clock.fixed(NOW, ZoneOffset.UTC))
+                .build();
 
         // Non-admin /mcp list_contacts path omits volume_window_days and leaves volume_7d_* null.
         List<ContactControlService.ContactSummary> mcpSummaries = service.listContacts(null, null, false, false);

@@ -17,6 +17,7 @@ import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.runner.DirectiveOutcomeRecorder;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.DirectiveRepository;
+import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.Mission;
 import com.impatient0.envoy.state.MissionRepository;
 import com.impatient0.envoy.state.ScheduledWake;
@@ -117,6 +118,7 @@ class DraftResolutionAndStatusTest {
                 900,
                 directiveRepo,
                 recorder,
+                new LiveMonitorEventBus(),
                 JSON_MAPPER,
                 fixedClock);
 

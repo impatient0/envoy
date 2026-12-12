@@ -32,7 +32,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Shared programmatic Streamable HTTP MCP transport builder and tool invocation helper (ADR 0002 §2).
  */
-final class McpTransportSupport {
+public final class McpTransportSupport {
 
     private static final Logger log = LoggerFactory.getLogger(McpTransportSupport.class);
 
@@ -61,7 +61,7 @@ final class McpTransportSupport {
         return new EndpointParts(baseUri, endpoint);
     }
 
-    static String joinEndpointUrl(String baseUrl, String path) {
+    public static String joinEndpointUrl(String baseUrl, String path) {
         Objects.requireNonNull(baseUrl, "baseUrl must not be null");
         Objects.requireNonNull(path, "path must not be null");
         String trimmedBase = baseUrl.strip();
