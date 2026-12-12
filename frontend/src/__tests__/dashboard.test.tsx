@@ -774,27 +774,42 @@ describe('DashboardApp', () => {
     await act(async () => {
       vi.advanceTimersByTime(150);
     });
+    // CollapsibleReveal starts closing immediately and clears retained exit text after ~230ms.
+    expect(
+      screen
+        .getByText(/Reloaded policies\.yaml \(1 profiles, 1 modifiers\)\./i)
+        .closest('.envoy-collapse'),
+    ).toHaveAttribute('data-open', 'false');
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+    });
     expect(
       screen.queryByText(/Reloaded policies\.yaml \(1 profiles, 1 modifiers\)\./i),
     ).not.toBeInTheDocument();
 
-    // 2. Manual dismiss button clears reload banner immediately
+    // 2. Manual dismiss button closes reload banner immediately and clears retained text after collapse
     await user.click(screen.getByRole('button', { name: /Reload YAML/i }));
     expect(
       await screen.findByText(/Reloaded policies\.yaml \(1 profiles, 1 modifiers\)\./i),
     ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Dismiss reload notification' }));
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+    });
     expect(
       screen.queryByText(/Reloaded policies\.yaml \(1 profiles, 1 modifiers\)\./i),
     ).not.toBeInTheDocument();
 
-    // 3. Navigating to another route clears reload banner immediately
+    // 3. Navigating to another route closes reload banner and clears retained text after collapse
     await user.click(screen.getByRole('button', { name: /Reload YAML/i }));
     expect(
       await screen.findByText(/Reloaded policies\.yaml \(1 profiles, 1 modifiers\)\./i),
     ).toBeInTheDocument();
     await user.click(screen.getByRole('link', { name: 'Defaults' }));
     expect(await screen.findByText('Global Defaults')).toBeInTheDocument();
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+    });
     expect(
       screen.queryByText(/Reloaded policies\.yaml \(1 profiles, 1 modifiers\)\./i),
     ).not.toBeInTheDocument();
@@ -844,8 +859,11 @@ describe('DashboardApp', () => {
       screen.getByText(/Reload failed: YAML syntax error on line 12/i),
     ).toBeInTheDocument();
 
-    // Manual dismiss clears danger banner
+    // Manual dismiss closes danger banner and clears retained text after collapse
     await user.click(screen.getByRole('button', { name: 'Dismiss reload notification' }));
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+    });
     expect(
       screen.queryByText(/Reload failed: YAML syntax error on line 12/i),
     ).not.toBeInTheDocument();
@@ -858,6 +876,9 @@ describe('DashboardApp', () => {
 
     await user.click(screen.getByRole('link', { name: 'Defaults' }));
     expect(await screen.findByText('Global Defaults')).toBeInTheDocument();
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+    });
     expect(
       screen.queryByText(/Reload failed: YAML syntax error on line 12/i),
     ).not.toBeInTheDocument();

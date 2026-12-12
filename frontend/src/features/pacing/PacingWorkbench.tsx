@@ -25,6 +25,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  CollapsibleReveal,
   Modal,
   SegmentedTabs,
   SubtlePanel,
@@ -485,27 +486,37 @@ export function PacingWorkbench({
       ) : null}
 
       {/* Advisory Banners */}
-      {simError ? <Banner tone="danger">{simError}</Banner> : null}
-      {saveSuccess ? <Banner tone="ok">{saveSuccess}</Banner> : null}
+      <CollapsibleReveal open={Boolean(simError)}>
+        {simError ? <Banner tone="danger">{simError}</Banner> : null}
+      </CollapsibleReveal>
+      <CollapsibleReveal open={Boolean(saveSuccess)}>
+        {saveSuccess ? <Banner tone="ok">{saveSuccess}</Banner> : null}
+      </CollapsibleReveal>
 
-      {sample?.used_untagged_fallback && sample.fallback_message ? (
-        <Banner tone="info">{sample.fallback_message}</Banner>
-      ) : null}
+      <CollapsibleReveal open={Boolean(sample?.used_untagged_fallback && sample.fallback_message)}>
+        {sample?.used_untagged_fallback && sample.fallback_message ? (
+          <Banner tone="info">{sample.fallback_message}</Banner>
+        ) : null}
+      </CollapsibleReveal>
 
-      {sufficiency && sufficiency.level !== 'good' && sufficiency.warning_message ? (
-        <Banner tone="warn">
-          <div className="space-y-1">
-            <div>{sufficiency.warning_message}</div>
-            {sample && sample.excluded_daemon_sessions > 0 && lookback !== 'all' ? (
-              <div className="text-[11px] opacity-90">
-                Tip: {sample.excluded_daemon_sessions} session
-                {sample.excluded_daemon_sessions === 1 ? ' was' : 's were'} excluded due to Envoy daemon
-                replies — try widening the lookback window (180d or All) to include pre-Envoy history.
-              </div>
-            ) : null}
-          </div>
-        </Banner>
-      ) : null}
+      <CollapsibleReveal
+        open={Boolean(sufficiency && sufficiency.level !== 'good' && sufficiency.warning_message)}
+      >
+        {sufficiency && sufficiency.level !== 'good' && sufficiency.warning_message ? (
+          <Banner tone="warn">
+            <div className="space-y-1">
+              <div>{sufficiency.warning_message}</div>
+              {sample && sample.excluded_daemon_sessions > 0 && lookback !== 'all' ? (
+                <div className="text-[11px] opacity-90">
+                  Tip: {sample.excluded_daemon_sessions} session
+                  {sample.excluded_daemon_sessions === 1 ? ' was' : 's were'} excluded due to Envoy daemon
+                  replies — try widening the lookback window (180d or All) to include pre-Envoy history.
+                </div>
+              ) : null}
+            </div>
+          </Banner>
+        ) : null}
+      </CollapsibleReveal>
 
       {/* Main 2-column Workbench Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
@@ -781,27 +792,29 @@ export function PacingWorkbench({
                 )}
                 <span>Advanced / Raw Parameters ({rawInspectFields.length})</span>
               </button>
-              {showAdvanced ? (
-                <div className="mt-2.5 space-y-1.5 text-[11px] font-mono">
-                  {rawInspectFields.map((item) => (
-                    <div
-                      key={item.path}
-                      className="flex items-center justify-between gap-2 py-1 px-2 rounded bg-[var(--surface-subtle)]"
-                    >
-                      <span className="text-[var(--ink-muted)] truncate">{item.path}</span>
-                      <span
-                        className={
-                          item.dirty
-                            ? 'text-[var(--override-ink)] font-semibold'
-                            : 'text-[var(--ink-primary)]'
-                        }
+              <CollapsibleReveal open={showAdvanced} innerClassName="pt-2.5">
+                {showAdvanced ? (
+                  <div className="space-y-1.5 text-[11px] font-mono">
+                    {rawInspectFields.map((item) => (
+                      <div
+                        key={item.path}
+                        className="flex items-center justify-between gap-2 py-1 px-2 rounded bg-[var(--surface-subtle)]"
                       >
-                        {formatLeafValue(item.current)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
+                        <span className="text-[var(--ink-muted)] truncate">{item.path}</span>
+                        <span
+                          className={
+                            item.dirty
+                              ? 'text-[var(--override-ink)] font-semibold'
+                              : 'text-[var(--ink-primary)]'
+                          }
+                        >
+                          {formatLeafValue(item.current)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </CollapsibleReveal>
             </div>
           </CardBody>
         </Card>
@@ -857,21 +870,23 @@ export function PacingWorkbench({
             </Button>
           }
         />
-        {showTimeline ? (
-          <CardBody>
-            {simResult?.trace ? (
-              <TimelineInspector
-                trace={simResult.trace}
-                selectedChatId={traceChatId}
-                onSelectChatId={(nextId) => setTraceChatId(nextId)}
-              />
-            ) : (
-              <div className="py-8 text-center text-xs text-[var(--ink-muted)]">
-                {simLoading ? 'Loading single-seed timeline trace…' : 'No timeline trace loaded.'}
-              </div>
-            )}
-          </CardBody>
-        ) : null}
+        <CollapsibleReveal open={showTimeline}>
+          {showTimeline ? (
+            <CardBody>
+              {simResult?.trace ? (
+                <TimelineInspector
+                  trace={simResult.trace}
+                  selectedChatId={traceChatId}
+                  onSelectChatId={(nextId) => setTraceChatId(nextId)}
+                />
+              ) : (
+                <div className="py-8 text-center text-xs text-[var(--ink-muted)]">
+                  {simLoading ? 'Loading single-seed timeline trace…' : 'No timeline trace loaded.'}
+                </div>
+              )}
+            </CardBody>
+          ) : null}
+        </CollapsibleReveal>
       </Card>
 
       {/* Save Confirmation Modal with Exact Canonical Leaf Diff */}
@@ -896,8 +911,10 @@ export function PacingWorkbench({
           </>
         }
       >
-        <div className="space-y-3">
-          {saveError ? <Banner tone="danger">{saveError}</Banner> : null}
+        <div>
+          <CollapsibleReveal open={Boolean(saveError)} innerClassName="pb-3">
+            {saveError ? <Banner tone="danger">{saveError}</Banner> : null}
+          </CollapsibleReveal>
           <div className="space-y-1.5 text-xs font-mono">
             {pendingDiffs.map((diff) => (
               <div

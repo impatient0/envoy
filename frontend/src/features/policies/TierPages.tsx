@@ -11,6 +11,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  CollapsibleReveal,
   EmptyState,
   SegmentedTabs,
   UnderlineTabs,
@@ -283,7 +284,9 @@ export function QuarantinePage({
         </p>
       </div>
 
-      {error ? <Banner tone="danger">{error}</Banner> : null}
+      <CollapsibleReveal open={Boolean(error)}>
+        {error ? <Banner tone="danger">{error}</Banner> : null}
+      </CollapsibleReveal>
 
       {warnings.length === 0 ? (
         <EmptyState

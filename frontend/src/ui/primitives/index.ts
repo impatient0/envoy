@@ -9,6 +9,7 @@ export { SegmentedTabs, type SegmentedTabsProps, type TabOption } from './Segmen
 export { UnderlineTabs, type UnderlineTabsProps, type UnderlineTabOption } from './UnderlineTabs';
 export { RadioGroup, type RadioGroupProps, type RadioOption } from './RadioGroup';
 export { Banner, type BannerTone } from './Banner';
+export { CollapsibleReveal, type CollapsibleRevealProps } from './CollapsibleReveal';
 export { Modal, type ModalProps } from './Modal';
 export { Chip, type ChipProps } from './Chip';
 export { EmptyState } from './EmptyState';

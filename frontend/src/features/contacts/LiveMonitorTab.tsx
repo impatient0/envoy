@@ -40,6 +40,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  CollapsibleReveal,
   EmptyState,
   Modal,
   SubtlePanel,
@@ -1011,72 +1012,87 @@ export function LiveMonitorTab({
   );
 
   return (
-    <div className="space-y-5">
-      {liveError ? <Banner tone="danger">{liveError}</Banner> : null}
+    <div>
+      <div>
+        <CollapsibleReveal open={Boolean(liveError)} innerClassName="pb-5">
+          {liveError ? <Banner tone="danger">{liveError}</Banner> : null}
+        </CollapsibleReveal>
 
-      {live && !live.connector.reachable ? (
-        <Banner tone="warn">
-          <strong>Connector unreachable</strong> — {live.connector.error ?? 'tg-cadence /mcp/ro offline'}.
-          Envoy-local runtime state, wakes, shadow drafts, and controls remain available.
-        </Banner>
-      ) : null}
+        <CollapsibleReveal open={Boolean(live && !live.connector.reachable)} innerClassName="pb-5">
+          {live && !live.connector.reachable ? (
+            <Banner tone="warn">
+              <strong>Connector unreachable</strong> — {live.connector.error ?? 'tg-cadence /mcp/ro offline'}.
+              Envoy-local runtime state, wakes, shadow drafts, and controls remain available.
+            </Banner>
+          ) : null}
+        </CollapsibleReveal>
 
-      {actionFeedback ? (
-        <Banner tone={actionFeedback.tone}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              {actionFeedback.code ? (
-                <Badge tone={actionFeedback.tone === 'danger' ? 'danger' : 'warn'} mono>
-                  {actionFeedback.code}
-                </Badge>
-              ) : null}
-              <span>{actionFeedback.message}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActionFeedback(null)}
-              className="text-xs underline opacity-80 hover:opacity-100 cursor-pointer"
-            >
-              Dismiss
-            </button>
-          </div>
-        </Banner>
-      ) : null}
-
-      {isTakeoverBlackoutActive && live?.takeover_blackout_until ? (
-        <Banner tone="warn">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold">Takeover blackout active</span>
-                <Badge tone="warn" mono>
-                  {takeoverBlackoutCountdown && takeoverBlackoutCountdown !== 'due now'
-                    ? `${takeoverBlackoutCountdown} left`
-                    : 'active'}
-                </Badge>
-                <Badge tone="neutral">
-                  {formatTakeoverReason(live.takeover_blackout_reason)}
-                </Badge>
+        <CollapsibleReveal open={Boolean(actionFeedback)} innerClassName="pb-5">
+          {actionFeedback ? (
+            <Banner tone={actionFeedback.tone}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {actionFeedback.code ? (
+                    <Badge tone={actionFeedback.tone === 'danger' ? 'danger' : 'warn'} mono>
+                      {actionFeedback.code}
+                    </Badge>
+                  ) : null}
+                  <span>{actionFeedback.message}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActionFeedback(null)}
+                  className="text-xs underline opacity-80 hover:opacity-100 cursor-pointer"
+                >
+                  Dismiss
+                </button>
               </div>
-              <div className="text-xs opacity-90">
-                Non-emergency autonomous wakes deferred until{' '}
-                {formatShortTimestamp(live.takeover_blackout_until)}. Force Wake clears this
-                blackout automatically.
+            </Banner>
+          ) : null}
+        </CollapsibleReveal>
+
+        <CollapsibleReveal
+          open={Boolean(isTakeoverBlackoutActive && live?.takeover_blackout_until)}
+          innerClassName="pb-5"
+        >
+          {isTakeoverBlackoutActive && live?.takeover_blackout_until ? (
+            <Banner tone="warn">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold">Takeover blackout active</span>
+                    <Badge tone="warn" mono>
+                      {takeoverBlackoutCountdown && takeoverBlackoutCountdown !== 'due now'
+                        ? `${takeoverBlackoutCountdown} left`
+                        : 'active'}
+                    </Badge>
+                    <Badge tone="neutral">
+                      {formatTakeoverReason(live.takeover_blackout_reason)}
+                    </Badge>
+                  </div>
+                  <div className="text-xs opacity-90">
+                    Non-emergency autonomous wakes deferred until{' '}
+                    {formatShortTimestamp(live.takeover_blackout_until)}. Force Wake clears this
+                    blackout automatically.
+                  </div>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="whitespace-nowrap shrink-0"
+                  loading={actionBusy === 'clear_blackout'}
+                  disabled={actionBusy !== null}
+                  onClick={() => void handleClearBlackout()}
+                >
+                  Clear Blackout
+                </Button>
               </div>
-            </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="whitespace-nowrap shrink-0"
-              loading={actionBusy === 'clear_blackout'}
-              disabled={actionBusy !== null}
-              onClick={() => void handleClearBlackout()}
-            >
-              Clear Blackout
-            </Button>
-          </div>
-        </Banner>
-      ) : null}
+            </Banner>
+          ) : null}
+        </CollapsibleReveal>
+      </div>
+
+      <div className="space-y-5">
 
       {/* Top Status, Telemetry & Controls Strip (ADR 0009 §3 Option A) */}
       {live ? (
@@ -1341,13 +1357,19 @@ export function LiveMonitorTab({
                 </Button>
               }
             />
-            <CardBody className="space-y-3">
-              {messagesError && live?.connector.reachable !== false ? (
-                <Banner tone="danger">{messagesError}</Banner>
-              ) : null}
+            <CardBody className="flex flex-col h-[560px]">
+              <CollapsibleReveal
+                open={Boolean(messagesError && live?.connector.reachable !== false)}
+                className="shrink-0"
+                innerClassName="pb-3"
+              >
+                {messagesError && live?.connector.reachable !== false ? (
+                  <Banner tone="danger">{messagesError}</Banner>
+                ) : null}
+              </CollapsibleReveal>
 
               {hasMoreOlder ? (
-                <div className="flex justify-center">
+                <div className="flex justify-center shrink-0 pb-3">
                   <Button
                     variant="ghost"
                     size="sm"
@@ -1360,6 +1382,7 @@ export function LiveMonitorTab({
               ) : null}
 
               {messages.length === 0 && !activeOutboundJob && !isPeerTyping ? (
+                <div className="flex-1 min-h-0 flex items-center justify-center">
                 <EmptyState
                   title={
                     live?.connector.reachable === false
@@ -1374,10 +1397,11 @@ export function LiveMonitorTab({
                         : 'Once messages arrive in tg-cadence, they will appear here without emitting read receipts.'
                   }
                 />
+                </div>
               ) : (
                 <div
                   ref={chatScrollRef}
-                  className="max-h-[540px] overflow-y-auto pr-1.5 space-y-2.5"
+                  className="flex-1 min-h-0 overflow-y-auto pr-1.5 pb-3 space-y-2.5"
                 >
                   {messages.map((msg) => {
                     const enrich = msg.media_enrichment;
@@ -1549,20 +1573,22 @@ export function LiveMonitorTab({
               )}
 
               {/* Last aborted draft callout */}
-              {lastAbortedDraft ? (
-                <Banner tone="warn">
-                  <div className="space-y-1 text-xs">
-                    <div className="font-medium">
-                      Last outbound draft aborted ({lastAbortedDraft.status ?? 'aborted'})
-                    </div>
-                    {lastAbortedDraft.unsent_bubbles && lastAbortedDraft.unsent_bubbles.length > 0 ? (
-                      <div className={masked ? 'blur-sm select-none' : ''}>
-                        Unsent: {lastAbortedDraft.unsent_bubbles.join(' / ')}
+              <CollapsibleReveal open={Boolean(lastAbortedDraft)} className="shrink-0" innerClassName="pb-3">
+                {lastAbortedDraft ? (
+                  <Banner tone="warn">
+                    <div className="space-y-1 text-xs">
+                      <div className="font-medium">
+                        Last outbound draft aborted ({lastAbortedDraft.status ?? 'aborted'})
                       </div>
-                    ) : null}
-                  </div>
-                </Banner>
-              ) : null}
+                      {lastAbortedDraft.unsent_bubbles && lastAbortedDraft.unsent_bubbles.length > 0 ? (
+                        <div className={masked ? 'blur-sm select-none' : ''}>
+                          Unsent: {lastAbortedDraft.unsent_bubbles.join(' / ')}
+                        </div>
+                      ) : null}
+                    </div>
+                  </Banner>
+                ) : null}
+              </CollapsibleReveal>
 
               {/* Brief manual takeover composer (ADR 0010 §4) */}
               <div
@@ -1577,64 +1603,46 @@ export function LiveMonitorTab({
                     void releaseComposeHold();
                   }
                 }}
-                className="pt-3 border-t border-[var(--border-subtle)]"
+                className="shrink-0 pt-3 border-t border-[var(--border-subtle)]"
               >
-                <div
-                  aria-hidden={!isComposingHoldActive}
-                  className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out ${
-                    isComposingHoldActive
-                      ? 'grid-rows-[1fr] opacity-100 mb-2'
-                      : 'grid-rows-[0fr] opacity-0 mb-0 pointer-events-none'
-                  }`}
-                >
-                  <div className="overflow-hidden">
-                    <div className="flex items-center gap-1.5 rounded-md border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--warn-ink)]">
-                      <Lock className="w-3 h-3 shrink-0" />
-                      <span>Composing hold active — Envoy replies deferred while focused</span>
-                    </div>
+                <CollapsibleReveal open={isComposingHoldActive} innerClassName="pb-2">
+                  <div className="flex items-center gap-1.5 rounded-md border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--warn-ink)]">
+                    <Lock className="w-3 h-3 shrink-0" />
+                    <span>Composing hold active — Envoy replies deferred while focused</span>
                   </div>
-                </div>
+                </CollapsibleReveal>
 
-                <div
-                  aria-hidden={!replyToMsg}
-                  className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out ${
-                    replyToMsg
-                      ? 'grid-rows-[1fr] opacity-100 mb-2'
-                      : 'grid-rows-[0fr] opacity-0 mb-0 pointer-events-none'
-                  }`}
-                >
-                  <div className="overflow-hidden">
-                    {replyToMsg ? (
-                      <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-[11px]">
-                        <div className="min-w-0 flex items-center gap-1.5">
-                          <CornerUpLeft className="w-3 h-3 shrink-0 text-[var(--ink-muted)]" />
-                          <span className="font-mono text-[var(--ink-muted)] shrink-0">
-                            Replying to #{replyToMsg.msg_id} ({originLabel(replyToMsg.origin)})
-                          </span>
-                          <span
-                            className={`truncate text-[var(--ink-primary)] ${
-                              masked ? 'blur-sm select-none' : ''
-                            }`}
-                          >
-                            {replyToMsg.text && replyToMsg.text.trim().length > 0
-                              ? replyToMsg.text
-                              : replyToMsg.media_type
-                                ? `[${replyToMsg.media_type}]`
-                                : '(empty message)'}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          aria-label="Clear reply target"
-                          onClick={() => setReplyToMsg(null)}
-                          className="p-0.5 rounded text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer shrink-0"
+                <CollapsibleReveal open={Boolean(replyToMsg)} innerClassName="pb-2">
+                  {replyToMsg ? (
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-[11px]">
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <CornerUpLeft className="w-3 h-3 shrink-0 text-[var(--ink-muted)]" />
+                        <span className="font-mono text-[var(--ink-muted)] shrink-0">
+                          Replying to #{replyToMsg.msg_id} ({originLabel(replyToMsg.origin)})
+                        </span>
+                        <span
+                          className={`truncate text-[var(--ink-primary)] ${
+                            masked ? 'blur-sm select-none' : ''
+                          }`}
                         >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
+                          {replyToMsg.text && replyToMsg.text.trim().length > 0
+                            ? replyToMsg.text
+                            : replyToMsg.media_type
+                              ? `[${replyToMsg.media_type}]`
+                              : '(empty message)'}
+                        </span>
                       </div>
-                    ) : null}
-                  </div>
-                </div>
+                      <button
+                        type="button"
+                        aria-label="Clear reply target"
+                        onClick={() => setReplyToMsg(null)}
+                        className="p-0.5 rounded text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : null}
+                </CollapsibleReveal>
 
                 <div className="space-y-2">
                   <textarea
@@ -1963,6 +1971,7 @@ export function LiveMonitorTab({
           </span>
         </label>
       </Modal>
+      </div>
     </div>
   );
 }
