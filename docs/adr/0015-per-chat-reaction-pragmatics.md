@@ -79,6 +79,21 @@ Envoy updates the canonical specification in [`docs/cadence-protocol.md`](../cad
      - Add a badge tone for the new `reaction` slot in `slotBadgeTone`, relax `trimBubble` so pure reaction-only excerpts remain valid when retaining at least one message with a `chosen: true` reaction, and keep the read-only `Top reactions:` badge strip inside the Deterministic Style Metrics card (matching `Top emojis:`).
      - Update `scripts/preview-dashboard.sh` to seed sample `reactions_json` data for local UI preview.
 
+### 4. Unified Per-Item Disable Toggles & Atomic Batch Save (Amendment)
+
+1. **Per-emoji & per-reaction `disabled` persistence (`CuratedEmojiEntry`, `CuratedReactionEntry`):**
+   - Extend `CuratedEmojiEntry` and `CuratedReactionEntry` with `@JsonProperty("disabled") boolean disabled` (and `withDisabled(boolean)` helper matching `CuratedStickerEntry`), requiring zero Flyway migration because Jackson deserializes missing `"disabled"` fields in existing `emojis_json` / `reactions_json` rows as `false`.
+   - `StickerEmojiPragmaticsService.resolvePersistedPragmatics` filters `!entry.disabled()` on emojis and reactions **before** applying `maxEmojisPerChat` / `maxReactionsPerChat` caps (matching stickers), while `validateAndBuild` / `extractPriorDisabledFlags` preserves prior `disabled` flags for stickers, emojis, and reactions across refreshes.
+2. **Single atomic `PUT /admin/api/contacts/{chatId}/pragmatics` mutation contract & `PATCH` retirement:**
+   - Extend `StickerHintUpdate`, `EmojiHintUpdate`, and `ReactionHintUpdate` with optional `@JsonProperty("disabled") Boolean disabled` (making `meaning_and_register` / `when_to_use` optional when `disabled` is provided, while still rejecting blank text when present and rejecting entries that provide neither text nor `disabled`).
+   - Distinguish **text edits** (which auto-pin unless `pinned` is explicitly provided) from **toggle-only edits** (which do **not** auto-pin, since `disabled` flags are preserved across refreshes);
+     persist once and evict active `CacheSession` **once** whenever any text or `disabled` flag changed.
+   - Retire `PATCH /admin/api/contacts/{chatId}/pragmatics/stickers/{stickerId}` (`StickerDisabledRequest`, `StickerEmojiPragmaticsService.setStickerDisabled`, and `adminApi.setContactPragmaticsStickerDisabled`) so `PUT /admin/api/contacts/{chatId}/pragmatics` is the sole mutation contract with zero dead `/admin/api/**` surface.
+3. **Unified explicit-Save `StyleProfileTab` UX (human-authorized):**
+   - Add per-row `Switch` toggles to **Emoji Pragmatics** and **Reaction Pragmatics** (with dimmed disabled rows `opacity-60`, `disabled` badge, and `{enabled} / {total} enabled` header badges matching **Sticker Library**).
+   - Move **Sticker Library** `Switch` toggles from immediate per-click requests to buffered local draft state alongside emoji and reaction switches and text inputs, saved atomically via the existing animated Save / Discard bar (relabeled `Save Changes` / `unsaved pragmatics change(s)`) so editing multiple items triggers a single `PUT /pragmatics` write and a single `CacheSession` eviction.
+   - Update card description and pinned-refresh confirmation copy in `StyleProfileTab.tsx` to reflect preserved sticker, emoji, and reaction `disabled` flags and explicit save semantics.
+
 ## Rejected Alternatives
 
 - **Keeping Cadence Protocol at `v1.8` (no minor version bump) and/or adding a dedicated `daemon_reactions` table in `tg-cadence`:**
@@ -86,8 +101,9 @@ Envoy updates the canonical specification in [`docs/cadence-protocol.md`](../cad
   a dedicated `daemon_reactions` table is unnecessary in `v1.9` because `outbound_jobs` already records every completed `send_reaction` job and can be swapped internally behind the `v1.9` wire contract later if `outbound_jobs` pruning is ever introduced.
 - **Creating a separate `chat_reaction_pragmatics` SQLite table in Flyway `V10`:**
   Rejected because splitting reactions out of `chat_pragmatics_profiles` would fragment Run 2's `status`, `pinned`, `curated_at`, Admin API, and Dashboard refresh lifecycle across two tables for no operational gain.
-- **Adding per-reaction `disabled` toggles and `PATCH /admin/api/contacts/{chatId}/pragmatics/reactions/{emoji}` in `v1`:**
-  Deferred alongside per-emoji disabling so `CuratedReactionEntry` stays symmetric with `CuratedEmojiEntry` and avoids premature URL-encoded emoji route surface.
+- **Keeping per-item `PATCH /admin/api/contacts/{chatId}/pragmatics/{stickers,emojis,reactions}/...` endpoints and immediate per-click sticker toggles:**
+  Rejected because multi-codepoint Unicode emojis and ZWJ sequences are fragile in URL path segments, and immediate per-click toggles cause redundant `CacheSession` evictions when editing multiple pragmatics items in one pass;
+  a single batch `PUT /admin/api/contacts/{chatId}/pragmatics` with explicit **Save Changes** handles all sticker, emoji, and reaction text and `disabled` edits atomically.
 - **Auto-triggering one-time cold-wake Run 2 refreshes for all existing `V9` rows (`reactions_json IS NULL`) on upgrade:**
   Rejected to avoid a surprise burst of curator LLM calls across active chats upon upgrade and to stay rolling-deploy safe if Envoy upgrades before `tg-cadence` `v1.9` (which would otherwise persist `"[]"` and silently drop bare `Top reactions:`).
 - **Prompt-only Run 1 instructions without `tg-cadence` `kind: "reaction"` candidates:**
