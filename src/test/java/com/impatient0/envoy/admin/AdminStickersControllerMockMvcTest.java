@@ -72,6 +72,11 @@ class AdminStickersControllerMockMvcTest {
         }
 
         @Bean
+        com.impatient0.envoy.mission.LiveContactService liveContactService() {
+            return mock(com.impatient0.envoy.mission.LiveContactService.class);
+        }
+
+        @Bean
         TgCadenceMcpProperties tgCadenceMcpProperties() {
             return new TgCadenceMcpProperties(
                     "http://127.0.0.1:8765",

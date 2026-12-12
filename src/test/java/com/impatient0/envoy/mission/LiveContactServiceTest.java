@@ -57,6 +57,7 @@ import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.testsupport.LiveContactFixtures;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import com.impatient0.envoy.webhook.DaemonActivityWebhookPayload;
 import com.impatient0.envoy.webhook.HumanTakeoverWebhookPayload;
@@ -112,6 +113,7 @@ class LiveContactServiceTest {
     private FocusPacingEngine focusPacingEngine;
     private RunnerProperties runnerProperties;
     private TgCadenceMcpProperties mcpProperties;
+    private final List<AutoCloseable> autoCloseables = new ArrayList<>();
 
     @BeforeEach
     void setUp() throws Exception {
@@ -160,7 +162,11 @@ class LiveContactServiceTest {
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws Exception {
+        for (AutoCloseable c : autoCloseables) {
+            c.close();
+        }
+        autoCloseables.clear();
         if (dataSource != null) {
             dataSource.close();
         }
@@ -691,28 +697,11 @@ class LiveContactServiceTest {
             settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 701L, true, 6.0));
             settler.submitPeerTyping(new PeerTypingWebhookPayload("peer_typing", 702L, true, 5.0));
 
-            LiveContactService cachedService = new LiveContactService(
-                    contactSettingsService,
-                    policyResolver,
-                    coordinator,
-                    activityTracker,
-                    settler,
-                    sessionStore,
-                    promptSnapshotStore,
-                    focusPacingEngine,
-                    null,
-                    wakeRepository,
-                    shadowDraftRepository,
-                    directiveRepository,
-                    telemetryRepository,
-                    mediaArtifactRepository,
-                    forbiddenRo,
-                    null,
-                    cache,
-                    null,
-                    runnerProperties,
-                    JSON_MAPPER,
-                    clock);
+            LiveContactService cachedService = serviceBuilder(coordinator)
+                    .burstSettler(settler)
+                    .tgCadenceReadOnly(forbiddenRo)
+                    .connectorActivityCache(cache)
+                    .build();
 
             // GlobalLiveSummary reflects ConnectorActivityCache with zero connector RPCs
             LiveContactService.GlobalLiveSummary summary = cachedService.getGlobalLiveSummary();
@@ -755,28 +744,11 @@ class LiveContactServiceTest {
                             false, "viewport_hold", 19.0);
                 }
             };
-            LiveContactService liveService = new LiveContactService(
-                    contactSettingsService,
-                    policyResolver,
-                    coordinator,
-                    activityTracker,
-                    settler,
-                    sessionStore,
-                    promptSnapshotStore,
-                    focusPacingEngine,
-                    null,
-                    wakeRepository,
-                    shadowDraftRepository,
-                    directiveRepository,
-                    telemetryRepository,
-                    mediaArtifactRepository,
-                    reconcilingRo,
-                    null,
-                    cache,
-                    null,
-                    runnerProperties,
-                    JSON_MAPPER,
-                    clock);
+            LiveContactService liveService = serviceBuilder(coordinator)
+                    .burstSettler(settler)
+                    .tgCadenceReadOnly(reconcilingRo)
+                    .connectorActivityCache(cache)
+                    .build();
             LiveContactService.ContactLiveSnapshot reconciled = liveService.getContactLive(701L);
             assertThat(reconciled.connector().daemonTyping()).isFalse();
             assertThat(reconciled.connector().motorPhase()).isEqualTo("viewport_hold");
@@ -849,29 +821,12 @@ class LiveContactServiceTest {
                         null,
                         bus,
                         holdRegistry)) {
-            LiveContactService service = new LiveContactService(
-                    contactSettingsService,
-                    policyResolver,
-                    coordinator,
-                    activityTracker,
-                    settler,
-                    sessionStore,
-                    promptSnapshotStore,
-                    focusPacingEngine,
-                    wakeService,
-                    wakeRepository,
-                    shadowDraftRepository,
-                    directiveRepository,
-                    telemetryRepository,
-                    mediaArtifactRepository,
-                    null,
-                    null,
-                    null,
-                    bus,
-                    holdRegistry,
-                    runnerProperties,
-                    JSON_MAPPER,
-                    clock);
+            LiveContactService service = serviceBuilder(coordinator)
+                    .burstSettler(settler)
+                    .wakeService(wakeService)
+                    .liveMonitorEventBus(bus)
+                    .composingHoldRegistry(holdRegistry)
+                    .build();
 
             // Start an active pre-commit turn.
             assertThat(wakeService.dispatchImmediateProactiveTurn(801L, "test_turn", null)).isTrue();
@@ -1001,29 +956,13 @@ class LiveContactServiceTest {
                         null,
                         bus,
                         holdRegistry)) {
-            LiveContactService service = new LiveContactService(
-                    contactSettingsService,
-                    policyResolver,
-                    coordinator,
-                    activityTracker,
-                    settler,
-                    sessionStore,
-                    promptSnapshotStore,
-                    focusPacingEngine,
-                    wakeService,
-                    wakeRepository,
-                    shadowDraftRepository,
-                    directiveRepository,
-                    telemetryRepository,
-                    mediaArtifactRepository,
-                    null,
-                    stubControl,
-                    null,
-                    bus,
-                    holdRegistry,
-                    runnerProperties,
-                    JSON_MAPPER,
-                    clock);
+            LiveContactService service = serviceBuilder(coordinator)
+                    .burstSettler(settler)
+                    .wakeService(wakeService)
+                    .controlClient(stubControl)
+                    .liveMonitorEventBus(bus)
+                    .composingHoldRegistry(holdRegistry)
+                    .build();
 
             // Seed a stale pre-send burst (msg 499 <= 500), a newer concurrent peer message (msg 501 > 500),
             // a stale incoming_burst wake (msg 498 <= 500), and an unrelated proactive mission wake.
@@ -1120,31 +1059,11 @@ class LiveContactServiceTest {
         try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
             MacroAvailabilityPlanner planner = new MacroAvailabilityPlanner(
                     policyResolver.catalogProvider(), runnerProperties);
-            LiveContactService service = new LiveContactService(
-                    contactSettingsService,
-                    policyResolver,
-                    coordinator,
-                    activityTracker,
-                    null,
-                    sessionStore,
-                    promptSnapshotStore,
-                    focusPacingEngine,
-                    null,
-                    wakeRepository,
-                    shadowDraftRepository,
-                    directiveRepository,
-                    telemetryRepository,
-                    mediaArtifactRepository,
-                    forbiddenRo,
-                    null,
-                    new ConnectorActivityCache(clock),
-                    null,
-                    null,
-                    blackoutRegistry,
-                    planner,
-                    runnerProperties,
-                    JSON_MAPPER,
-                    clock);
+            LiveContactService service = serviceBuilder(coordinator)
+                    .tgCadenceReadOnly(forbiddenRo)
+                    .takeoverBlackoutRegistry(blackoutRegistry)
+                    .availabilityPlanner(planner)
+                    .build();
 
             LiveContactService.GlobalLiveSummary summary = service.getGlobalLiveSummary();
             assertThat(summary.activeChats())
@@ -1256,31 +1175,13 @@ class LiveContactServiceTest {
                     blackoutRegistry,
                     null)) {
 
-                LiveContactService service = new LiveContactService(
-                        contactSettingsService,
-                        policyResolver,
-                        coordinator,
-                        activityTracker,
-                        null,
-                        sessionStore,
-                        promptSnapshotStore,
-                        focusPacingEngine,
-                        wakeService,
-                        wakeRepository,
-                        shadowDraftRepository,
-                        directiveRepository,
-                        telemetryRepository,
-                        mediaArtifactRepository,
-                        ro,
-                        null,
-                        null,
-                        eventBus,
-                        null,
-                        blackoutRegistry,
-                        planner,
-                        runnerProperties,
-                        JSON_MAPPER,
-                        clock);
+                LiveContactService service = serviceBuilder(coordinator)
+                        .wakeService(wakeService)
+                        .tgCadenceReadOnly(ro)
+                        .liveMonitorEventBus(eventBus)
+                        .takeoverBlackoutRegistry(blackoutRegistry)
+                        .availabilityPlanner(planner)
+                        .build();
 
                 // 911: mechanical fuse hot -> 409 human_active_recently, blackout preserved.
                 assertConflictCode(() -> service.forceWake(911L, null), "human_active_recently");
@@ -1334,9 +1235,9 @@ class LiveContactServiceTest {
         };
 
         try (DialogActorCoordinator coordinator = new DialogActorCoordinator(ctx -> {})) {
-            // 1) Direct ReadChatResponse path (connectorActivityCache == null)
-            LiveContactService noCacheService = newService(coordinator, null, null, ro, null);
-            LiveContactService.ContactLiveSnapshot readChatSnap = noCacheService.getContactLive(920L);
+            // 1) Live read_chat reconciliation path (via production ConnectorActivityCache)
+            LiveContactService readChatService = newService(coordinator, null, null, ro, null);
+            LiveContactService.ContactLiveSnapshot readChatSnap = readChatService.getContactLive(920L);
             assertThat(readChatSnap.connector().reachable()).isTrue();
             assertThat(readChatSnap.connector().humanActiveInChatRecently()).isTrue();
             assertThat(readChatSnap.connector().humanTakeoverUntil()).isEqualTo(fuseUntil);
@@ -1346,7 +1247,7 @@ class LiveContactServiceTest {
                     .isEqualTo(fuseUntil);
 
             // Null human_takeover_until omitted from JSON (@JsonInclude(NON_NULL))
-            LiveContactService.ContactLiveSnapshot nullTakeoverSnap = noCacheService.getContactLive(921L);
+            LiveContactService.ContactLiveSnapshot nullTakeoverSnap = readChatService.getContactLive(921L);
             assertThat(nullTakeoverSnap.connector().humanTakeoverUntil()).isNull();
             var nullTakeoverJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(nullTakeoverSnap));
             assertThat(nullTakeoverJson.path("connector").has("human_takeover_until")).isFalse();
@@ -1362,28 +1263,10 @@ class LiveContactServiceTest {
             ConnectorActivityCache activityCache = new ConnectorActivityCache(clock);
             activityCache.recordHumanTakeover(new HumanTakeoverWebhookPayload(
                     "human_takeover", 920L, "draft", T0.getEpochSecond(), fuseUntil));
-            LiveContactService cachedService = new LiveContactService(
-                    contactSettingsService,
-                    policyResolver,
-                    coordinator,
-                    activityTracker,
-                    null,
-                    sessionStore,
-                    promptSnapshotStore,
-                    focusPacingEngine,
-                    null,
-                    wakeRepository,
-                    shadowDraftRepository,
-                    directiveRepository,
-                    telemetryRepository,
-                    mediaArtifactRepository,
-                    ro,
-                    null,
-                    activityCache,
-                    null,
-                    runnerProperties,
-                    JSON_MAPPER,
-                    clock);
+            LiveContactService cachedService = serviceBuilder(coordinator)
+                    .tgCadenceReadOnly(ro)
+                    .connectorActivityCache(activityCache)
+                    .build();
 
             LiveContactService.ContactLiveSnapshot activeCachedSnap =
                     cachedService.getContactLiveSnapshotCached(920L);
@@ -1441,16 +1324,58 @@ class LiveContactServiceTest {
             assertThat(nullPage.humanTakeoverUntil()).isNull();
             var nullJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(nullPage));
             assertThat(nullJson.has("human_takeover_until")).isFalse();
-
-            // Backward-compatible 14-arg constructor defaults humanTakeoverUntil to null.
-            LiveContactService.ContactMessagesPage legacyConstructed =
-                    new LiveContactService.ContactMessagesPage(
-                            924L, "Legacy", "legacy", 0, false, null, false, null,
-                            false, null, null, null, null, List.of());
-            assertThat(legacyConstructed.humanTakeoverUntil()).isNull();
-            var legacyJson = JSON_MAPPER.readTree(JSON_MAPPER.writeValueAsString(legacyConstructed));
-            assertThat(legacyJson.has("human_takeover_until")).isFalse();
         }
+    }
+
+    private LiveContactFixtures.LiveContactServiceBuilder serviceBuilder(DialogActorCoordinator coordinator) {
+        IncomingBurstSettler defaultSettler = new IncomingBurstSettler(
+                new NoopDispatcher(),
+                WebhookProperties.BurstSettleConfig::defaults,
+                clock,
+                contactSettingsService);
+        autoCloseables.add(defaultSettler);
+        MacroAvailabilityPlanner defaultPlanner = new MacroAvailabilityPlanner(
+                policyResolver.catalogProvider(), runnerProperties);
+        ScheduledWakeService defaultWakeService = new ScheduledWakeService(
+                new SchedulerProperties(),
+                policyResolver,
+                sessionStore,
+                wakeRepository,
+                coordinator,
+                focusPacingEngine,
+                defaultPlanner,
+                new LlmUrgencyClassifier(
+                        new com.impatient0.envoy.llm.LlmRouter(
+                                new com.impatient0.envoy.llm.LlmProperties(),
+                                new com.impatient0.envoy.llm.OpenAiCompletionsLlmClient(
+                                        java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1)),
+                                new com.impatient0.envoy.llm.AnthropicMessagesLlmClient(
+                                        java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1))),
+                        policyResolver.catalogProvider()),
+                mcpProperties,
+                JSON_MAPPER,
+                clock,
+                contactSettingsService);
+        autoCloseables.add(defaultWakeService);
+        return LiveContactFixtures.serviceBuilder()
+                .contactSettingsService(contactSettingsService)
+                .policyResolver(policyResolver)
+                .coordinator(coordinator)
+                .activityTracker(activityTracker)
+                .burstSettler(defaultSettler)
+                .sessionStore(sessionStore)
+                .promptSnapshotStore(promptSnapshotStore)
+                .focusPacingEngine(focusPacingEngine)
+                .wakeService(defaultWakeService)
+                .wakeRepository(wakeRepository)
+                .shadowDraftRepository(shadowDraftRepository)
+                .directiveRepository(directiveRepository)
+                .turnTelemetryRepository(telemetryRepository)
+                .mediaArtifactRepository(mediaArtifactRepository)
+                .availabilityPlanner(defaultPlanner)
+                .runnerProperties(runnerProperties)
+                .jsonMapper(JSON_MAPPER)
+                .clock(clock);
     }
 
     private LiveContactService newService(
@@ -1459,26 +1384,20 @@ class LiveContactServiceTest {
             ScheduledWakeService wakeService,
             TgCadenceReadOnlyOperations ro,
             TgCadenceControlClient controlClient) {
-        return new LiveContactService(
-                contactSettingsService,
-                policyResolver,
-                coordinator,
-                activityTracker,
-                settler,
-                sessionStore,
-                promptSnapshotStore,
-                focusPacingEngine,
-                wakeService,
-                wakeRepository,
-                shadowDraftRepository,
-                directiveRepository,
-                telemetryRepository,
-                mediaArtifactRepository,
-                ro,
-                controlClient,
-                runnerProperties,
-                JSON_MAPPER,
-                clock);
+        LiveContactFixtures.LiveContactServiceBuilder builder = serviceBuilder(coordinator);
+        if (settler != null) {
+            builder.burstSettler(settler);
+        }
+        if (wakeService != null) {
+            builder.wakeService(wakeService);
+        }
+        if (ro != null) {
+            builder.tgCadenceReadOnly(ro);
+        }
+        if (controlClient != null) {
+            builder.controlClient(controlClient);
+        }
+        return builder.build();
     }
 
     private CacheSession warmSession(long chatId, Instant createdAt) {

@@ -120,17 +120,17 @@ public class AdminConfiguration {
     @Bean
     @ConditionalOnMissingBean(LiveMonitorSseHub.class)
     public LiveMonitorSseHub liveMonitorSseHub(
-            ObjectProvider<LiveContactService> liveContactServiceProvider,
-            ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider,
+            LiveContactService liveContactService,
+            LiveMonitorEventBus liveMonitorEventBus,
             EnvoyAdminProperties properties,
-            ObjectProvider<JsonMapper> jsonMapperProvider,
-            ObjectProvider<Clock> clockProvider) {
+            JsonMapper jsonMapper,
+            Clock clock) {
         return new LiveMonitorSseHub(
-                liveContactServiceProvider,
-                liveMonitorEventBusProvider.getIfAvailable(),
+                liveContactService,
+                liveMonitorEventBus,
                 properties,
-                jsonMapperProvider.getIfAvailable(() -> JsonMapper.builder().build()),
-                clockProvider.getIfAvailable(Clock::systemUTC));
+                jsonMapper,
+                clock);
     }
 
     @Bean
