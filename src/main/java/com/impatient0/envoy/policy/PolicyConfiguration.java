@@ -38,7 +38,8 @@ public class PolicyConfiguration {
         ReloadingPolicyCatalogProvider reloadingProvider = ReloadingPolicyCatalogProvider.fromConfigPath(
                 properties.getConfigPath(), loader, resourceLoader, clock);
 
-        // Ensure Flyway migrations (including V6 policy_overrides) have completed before initial composition.
+        // FlywayMigrationInitializer is conditionally registered by Spring Boot Flyway auto-configuration
+        // (spring.flyway.enabled and DataSource present); ensure V6 policy_overrides migrations have completed.
         flywayInitializerProvider.getIfAvailable();
         CompositePolicyCatalogProvider composite = new CompositePolicyCatalogProvider(
                 reloadingProvider, overrideRepository, loader, jsonMapper, clock);
