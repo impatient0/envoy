@@ -2,6 +2,7 @@ package com.impatient0.envoy.admin;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.impatient0.envoy.testsupport.AdminTestFixtures;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -31,7 +32,7 @@ class AdminLoginRateLimiterTest {
             }
         };
 
-        AdminLoginRateLimiter limiter = new AdminLoginRateLimiter(clock);
+        AdminLoginRateLimiter limiter = AdminTestFixtures.loginRateLimiter(clock);
         for (int i = 0; i < 5; i++) {
             assertThat(limiter.isBlocked("10.0.0.5")).isFalse();
             limiter.recordFailure("10.0.0.5");
