@@ -675,7 +675,9 @@ describe('LiveMonitorTab', () => {
     );
     expect(deleteCall).toBeTruthy();
     expect((deleteCall?.[1]?.headers as Record<string, string>)['X-Envoy-Admin-Request']).toBe('1');
-    expect(screen.queryByText('Takeover blackout active')).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByText('Takeover blackout active')).toBeNull();
+    });
   });
 
   it('blocks Force Wake when connector ~5s mechanical fuse is hot', async () => {

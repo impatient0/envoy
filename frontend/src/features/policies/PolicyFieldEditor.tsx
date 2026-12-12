@@ -15,6 +15,7 @@ import {
 import {
   Badge,
   Button,
+  CollapsibleReveal,
   NumberInput,
   Select,
   Switch,
@@ -136,7 +137,7 @@ export function PolicyFieldRow({
         ...names.map((name) => ({ value: name, label: name })),
       ];
       return (
-        <div className="space-y-1.5 min-w-[200px]">
+        <div className="min-w-[200px]">
           <Select
             ariaLabel={meta.field_path}
             disabled={disabled || stagedForClear}
@@ -147,11 +148,13 @@ export function PolicyFieldRow({
             }}
             className="w-full"
           />
-          {tools ? (
-            <div className="text-[11px] text-[var(--ink-muted)] font-mono leading-snug">
-              {tools.length > 0 ? tools.join(', ') : 'No tools'}
-            </div>
-          ) : null}
+          <CollapsibleReveal open={Boolean(tools)} innerClassName="pt-1.5">
+            {tools ? (
+              <div className="text-[11px] text-[var(--ink-muted)] font-mono leading-snug">
+                {tools.length > 0 ? tools.join(', ') : 'No tools'}
+              </div>
+            ) : null}
+          </CollapsibleReveal>
         </div>
       );
     }

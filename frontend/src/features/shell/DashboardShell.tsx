@@ -22,7 +22,7 @@ import type {
 import { formatRemainingDuration, formatShortTimestamp } from '../../api/policySections';
 import { useRefreshSpin } from '../../hooks/useRefreshSpin';
 import { ThemePicker } from '../../ui/composites';
-import { Badge, Banner, Button } from '../../ui/primitives';
+import { Badge, Banner, Button, CollapsibleReveal } from '../../ui/primitives';
 import { YamlExportModal } from '../policies/YamlExportModal';
 
 export interface DashboardShellProps {
@@ -241,11 +241,11 @@ export function DashboardShell({
       </header>
 
       {/* Mobile Nav Drawer */}
-      {mobileNavOpen ? (
-        <div className="lg:hidden border-b border-[var(--border-subtle)] bg-[var(--surface-card)] px-4 py-4">
+      <CollapsibleReveal open={mobileNavOpen} className="lg:hidden">
+        <div className="border-b border-[var(--border-subtle)] bg-[var(--surface-card)] px-4 py-4">
           {renderNav()}
         </div>
-      ) : null}
+      </CollapsibleReveal>
 
       {/* Main Content Area */}
       <div className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 flex gap-6">
@@ -255,32 +255,36 @@ export function DashboardShell({
           </div>
         </aside>
 
-        <main className="flex-1 min-w-0 space-y-5">
-          {quarantineCount > 0 ? (
-            <Banner
-              tone="warn"
-              action={
-                <Button variant="secondary" size="sm" onClick={() => navigate('/quarantine')}>
-                  Review Quarantine
-                </Button>
-              }
-            >
-              <strong>
-                {quarantineCount} quarantined policy override{quarantineCount === 1 ? '' : 's'}
-              </strong>{' '}
-              skipped after YAML validation to keep Envoy bootable.
-            </Banner>
-          ) : null}
+        <main className="flex-1 min-w-0">
+          <CollapsibleReveal open={quarantineCount > 0} innerClassName="pb-5">
+            {quarantineCount > 0 ? (
+              <Banner
+                tone="warn"
+                action={
+                  <Button variant="secondary" size="sm" onClick={() => navigate('/quarantine')}>
+                    Review Quarantine
+                  </Button>
+                }
+              >
+                <strong>
+                  {quarantineCount} quarantined policy override{quarantineCount === 1 ? '' : 's'}
+                </strong>{' '}
+                skipped after YAML validation to keep Envoy bootable.
+              </Banner>
+            ) : null}
+          </CollapsibleReveal>
 
-          {reloadFeedback ? (
-            <Banner
-              tone={reloadFeedback.tone}
-              onDismiss={onDismissReloadFeedback}
-              dismissLabel="Dismiss reload notification"
-            >
-              {reloadFeedback.message}
-            </Banner>
-          ) : null}
+          <CollapsibleReveal open={Boolean(reloadFeedback)} innerClassName="pb-5">
+            {reloadFeedback ? (
+              <Banner
+                tone={reloadFeedback.tone}
+                onDismiss={onDismissReloadFeedback}
+                dismissLabel="Dismiss reload notification"
+              >
+                {reloadFeedback.message}
+              </Banner>
+            ) : null}
+          </CollapsibleReveal>
 
           {children}
         </main>

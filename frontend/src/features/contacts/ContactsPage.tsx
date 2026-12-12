@@ -40,6 +40,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  CollapsibleReveal,
   EmptyState,
   Modal,
   Select,
@@ -375,8 +376,10 @@ export function ContactsPage({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
-  const loadContacts = useCallback(async () => {
-    setLoading(true);
+  const loadContacts = useCallback(async (opts?: { initial?: boolean }) => {
+    if (opts?.initial) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const resp = await adminApi.listContacts({ includeUnconfigured: true });
@@ -392,7 +395,7 @@ export function ContactsPage({
   }, []);
 
   useEffect(() => {
-    void loadContacts();
+    void loadContacts({ initial: true });
   }, [loadContacts]);
 
   const loadLiveSummary = useCallback(async () => {
@@ -693,7 +696,9 @@ export function ContactsPage({
             </Button>
           </div>
 
-          {error ? <Banner tone="danger">{error}</Banner> : null}
+          <CollapsibleReveal open={Boolean(error)} innerClassName="pt-3">
+            {error ? <Banner tone="danger">{error}</Banner> : null}
+          </CollapsibleReveal>
         </CardBody>
 
         <div className="border-t border-[var(--border-subtle)]">

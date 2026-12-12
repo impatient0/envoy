@@ -3,7 +3,7 @@ import { Eye, EyeOff, Lock } from 'lucide-react';
 import { adminApi, AdminApiError } from '../../api/client';
 import type { SessionResponse } from '../../api/types';
 import { ThemePicker } from '../../ui/composites';
-import { Banner, Button, Card, CardBody, TextInput } from '../../ui/primitives';
+import { Banner, Button, Card, CardBody, CollapsibleReveal, TextInput } from '../../ui/primitives';
 
 export function LoginView({
   unavailableMessage,
@@ -68,10 +68,13 @@ export function LoginView({
                 sign-in.
               </Banner>
             ) : (
-              <form onSubmit={handleSubmit} className="space-y-4">
-                {error ? <Banner tone="danger">{error}</Banner> : null}
+              <form onSubmit={handleSubmit}>
+                <CollapsibleReveal open={Boolean(error)} innerClassName="pb-4">
+                  {error ? <Banner tone="danger">{error}</Banner> : null}
+                </CollapsibleReveal>
 
-                <div className="space-y-1.5">
+                <div className="space-y-4">
+                  <div className="space-y-1.5">
                   <label
                     htmlFor="admin-token-input"
                     className="block text-xs font-medium text-[var(--ink-primary)]"
@@ -100,15 +103,16 @@ export function LoginView({
                   </div>
                 </div>
 
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="md"
-                  loading={submitting}
-                  className="w-full"
-                >
-                  Sign In
-                </Button>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="md"
+                    loading={submitting}
+                    className="w-full"
+                  >
+                    Sign In
+                  </Button>
+                </div>
               </form>
             )}
           </CardBody>

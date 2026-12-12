@@ -32,6 +32,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  CollapsibleReveal,
   EmptyState,
   SubtlePanel,
   Switch,
@@ -1128,36 +1129,15 @@ function AnimatedFeedbackBanner({
   onDismiss: () => void;
   openMarginClass?: string;
 }) {
-  const [rendered, setRendered] = useState(feedback);
   const open = feedback !== null;
-  const displayed = feedback ?? rendered;
-
-  useEffect(() => {
-    if (feedback) {
-      setRendered(feedback);
-      return;
-    }
-    const timer = window.setTimeout(() => setRendered(null), 220);
-    return () => window.clearTimeout(timer);
-  }, [feedback]);
-
   return (
-    <div
-      aria-hidden={!open}
-      className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out ${
-        open
-          ? `grid-rows-[1fr] opacity-100 ${openMarginClass}`
-          : 'grid-rows-[0fr] opacity-0 mb-0 pointer-events-none'
-      }`}
-    >
-      <div className="overflow-hidden">
-        {displayed ? (
-          <Banner tone={displayed.tone} onDismiss={onDismiss}>
-            {displayed.message}
-          </Banner>
-        ) : null}
-      </div>
-    </div>
+    <CollapsibleReveal open={open} className={open ? openMarginClass : 'mb-0'}>
+      {feedback ? (
+        <Banner tone={feedback.tone} onDismiss={onDismiss}>
+          {feedback.message}
+        </Banner>
+      ) : null}
+    </CollapsibleReveal>
   );
 }
 
@@ -1860,61 +1840,43 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
 
               </div>
 
-              <div
-                aria-hidden={!saveHintsError}
-                className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out ${
-                  saveHintsError
-                    ? 'grid-rows-[1fr] opacity-100 mt-3'
-                    : 'grid-rows-[0fr] opacity-0 mt-0 pointer-events-none'
-                }`}
-              >
-                <div className="overflow-hidden">
-                  {saveHintsError ? (
-                    <Banner tone="danger" onDismiss={() => setSaveHintsError(null)}>
-                      {saveHintsError}
-                    </Banner>
-                  ) : null}
-                </div>
-              </div>
+              <CollapsibleReveal open={Boolean(saveHintsError)} innerClassName="pt-3">
+                {saveHintsError ? (
+                  <Banner tone="danger" onDismiss={() => setSaveHintsError(null)}>
+                    {saveHintsError}
+                  </Banner>
+                ) : null}
+              </CollapsibleReveal>
 
-              <div
-                aria-hidden={dirtyHintCount === 0}
-                className={`grid transition-[grid-template-rows,opacity,margin] duration-200 ease-out ${
-                  dirtyHintCount > 0
-                    ? 'grid-rows-[1fr] opacity-100 mt-3'
-                    : 'grid-rows-[0fr] opacity-0 mt-0 pointer-events-none'
-                }`}
-              >
-                <div className="overflow-hidden">
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
-                    <span className="text-xs text-[var(--ink-secondary)]">
-                      <span className="font-mono font-semibold text-[var(--ink-primary)]">
-                        {dirtyHintCount}
-                      </span>{' '}
-                      unsaved pragmatics hint edit{dirtyHintCount === 1 ? '' : 's'}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={savingHints || dirtyHintCount === 0}
-                        onClick={clearHintDrafts}
-                      >
-                        Discard
-                      </Button>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        loading={savingHints}
-                        disabled={dirtyHintCount === 0}
-                        onClick={() => void handleSaveHints()}
-                      >
-                        Save Hints
-                      </Button>
-                    </div>
+              <CollapsibleReveal open={dirtyHintCount > 0} innerClassName="pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                  <span className="text-xs text-[var(--ink-secondary)]">
+                    <span className="font-mono font-semibold text-[var(--ink-primary)]">
+                      {dirtyHintCount}
+                    </span>{' '}
+                    unsaved pragmatics hint edit{dirtyHintCount === 1 ? '' : 's'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={savingHints || dirtyHintCount === 0}
+                      onClick={clearHintDrafts}
+                    >
+                      Discard
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      loading={savingHints}
+                      disabled={dirtyHintCount === 0}
+                      onClick={() => void handleSaveHints()}
+                    >
+                      Save Hints
+                    </Button>
                   </div>
                 </div>
-              </div>
+              </CollapsibleReveal>
             </div>
           )}
         </CardBody>

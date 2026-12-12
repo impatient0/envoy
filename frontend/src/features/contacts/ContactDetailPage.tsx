@@ -13,6 +13,7 @@ import {
   CardBody,
   CardHeader,
   Chip,
+  CollapsibleReveal,
   Modal,
   Select,
   TextInput,
@@ -90,13 +91,15 @@ export function ContactDetailPage({
   const [pauseReason, setPauseReason] = useState('');
   const [pauseBusy, setPauseBusy] = useState(false);
 
-  const loadDetail = useCallback(async () => {
+  const loadDetail = useCallback(async (opts?: { initial?: boolean }) => {
     if (!Number.isFinite(chatId) || chatId <= 0) {
       setError('Invalid chat_id in URL.');
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (opts?.initial) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const resp = await adminApi.getContact(chatId);
@@ -112,7 +115,8 @@ export function ContactDetailPage({
   }, [chatId]);
 
   useEffect(() => {
-    void loadDetail();
+    setDetail(null);
+    void loadDetail({ initial: true });
   }, [loadDetail]);
 
   const primaryNames = useMemo(
@@ -231,7 +235,7 @@ export function ContactDetailPage({
     }
   };
 
-  if (loading) {
+  if (loading && !detail) {
     return <div className="py-12 text-center text-xs text-[var(--ink-muted)]">Loading contact…</div>;
   }
 
@@ -314,13 +318,15 @@ export function ContactDetailPage({
         </div>
       </div>
 
-      {contact.autonomy_paused ? (
-        <Banner tone="warn">
-          <strong>Autonomy paused</strong>
-          {contact.autonomy_paused_reason ? ` — ${contact.autonomy_paused_reason}` : ''}
-          {contact.paused_at ? ` (since ${formatShortTimestamp(contact.paused_at)})` : ''}.
-        </Banner>
-      ) : null}
+      <CollapsibleReveal open={Boolean(contact.autonomy_paused)}>
+        {contact.autonomy_paused ? (
+          <Banner tone="warn">
+            <strong>Autonomy paused</strong>
+            {contact.autonomy_paused_reason ? ` — ${contact.autonomy_paused_reason}` : ''}
+            {contact.paused_at ? ` (since ${formatShortTimestamp(contact.paused_at)})` : ''}.
+          </Banner>
+        ) : null}
+      </CollapsibleReveal>
 
       {/* Page-level underline tab bar (ADR 0007 §7, ADR 0008 §4, ADR 0009 §3) */}
       <UnderlineTabs
@@ -369,9 +375,12 @@ export function ContactDetailPage({
           title="Identity, Tags & Mode Override"
           description="Committed atomically across chat_settings and chat policy_overrides."
         />
-        <CardBody className="space-y-4">
-          {identityError ? <Banner tone="danger">{identityError}</Banner> : null}
+        <CardBody>
+          <CollapsibleReveal open={Boolean(identityError)} innerClassName="pb-4">
+            {identityError ? <Banner tone="danger">{identityError}</Banner> : null}
+          </CollapsibleReveal>
 
+          <div className="space-y-4">
           <div className="space-y-2">
             <div className="text-xs font-medium text-[var(--ink-primary)]">Primary Profile Tags</div>
             <div className="flex flex-wrap gap-1.5">
@@ -456,34 +465,34 @@ export function ContactDetailPage({
             </div>
           </div>
 
-          <div className="envoy-collapse" data-open={identityDirty} aria-hidden={!identityDirty}>
-            <div className="envoy-collapse-inner">
-              <div className="flex items-center justify-end gap-2 pt-3 mt-1 border-t border-[var(--border-subtle)]">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={!identityDirty || identitySaving}
-                  onClick={() => {
-                    setDraftTags(contact.tags);
-                    setDraftExternalPeerId(contact.external_peer_id ?? '');
-                    setDraftModeOverride(contact.mode_override ?? '');
-                    setIdentityError(null);
-                  }}
-                >
-                  Discard
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={!identityDirty}
-                  loading={identitySaving}
-                  onClick={handleSaveIdentity}
-                >
-                  Save Identity
-                </Button>
-              </div>
-            </div>
           </div>
+
+          <CollapsibleReveal open={identityDirty} innerClassName="pt-4">
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--border-subtle)]">
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={!identityDirty || identitySaving}
+                onClick={() => {
+                  setDraftTags(contact.tags);
+                  setDraftExternalPeerId(contact.external_peer_id ?? '');
+                  setDraftModeOverride(contact.mode_override ?? '');
+                  setIdentityError(null);
+                }}
+              >
+                Discard
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={!identityDirty}
+                loading={identitySaving}
+                onClick={handleSaveIdentity}
+              >
+                Save Identity
+              </Button>
+            </div>
+          </CollapsibleReveal>
         </CardBody>
       </Card>
 

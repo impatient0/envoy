@@ -16,6 +16,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  CollapsibleReveal,
   EmptyState,
   RadioGroup,
   SegmentedTabs,
@@ -323,32 +324,38 @@ export function PolicyScopeEditor({
             </div>
           </div>
 
-          {!search.trim() ? (
+          <CollapsibleReveal open={!search.trim()}>
             <p className="text-xs text-[var(--ink-muted)]">{currentSectionDef.description}</p>
-          ) : null}
+          </CollapsibleReveal>
 
-          {activeSection === 'persona' &&
-          !search.trim() &&
-          inheritedInstructions &&
-          inheritedInstructions.length > 0 ? (
-            <SubtlePanel className="p-3.5 space-y-2">
-              <div className="text-xs font-semibold text-[var(--ink-primary)]">
-                Inherited instructions (composed before this chat’s own instructions)
-              </div>
-              <div className="space-y-1.5">
-                {inheritedInstructions.map((group) => (
-                  <div key={group.source} className="space-y-1">
-                    <Badge tone="neutral">{group.source}</Badge>
-                    <ul className="list-disc pl-5 text-xs text-[var(--ink-muted)] space-y-0.5">
-                      {group.lines.map((line, i) => (
-                        <li key={i}>{line}</li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            </SubtlePanel>
-          ) : null}
+          <CollapsibleReveal
+            open={Boolean(
+              activeSection === 'persona' &&
+                !search.trim() &&
+                inheritedInstructions &&
+                inheritedInstructions.length > 0,
+            )}
+          >
+            {inheritedInstructions && inheritedInstructions.length > 0 ? (
+              <SubtlePanel className="p-3.5 space-y-2">
+                <div className="text-xs font-semibold text-[var(--ink-primary)]">
+                  Inherited instructions (composed before this chat’s own instructions)
+                </div>
+                <div className="space-y-1.5">
+                  {inheritedInstructions.map((group) => (
+                    <div key={group.source} className="space-y-1">
+                      <Badge tone="neutral">{group.source}</Badge>
+                      <ul className="list-disc pl-5 text-xs text-[var(--ink-muted)] space-y-0.5">
+                        {group.lines.map((line, i) => (
+                          <li key={i}>{line}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              </SubtlePanel>
+            ) : null}
+          </CollapsibleReveal>
         </CardBody>
 
         <div className="mt-4 border-t border-[var(--border-subtle)]">
