@@ -22,10 +22,199 @@ import java.util.Objects;
  */
 public final class PolicyFixtures {
 
+    public static final List<AvailabilityWindow> DEFAULT_AVAILABILITY_WINDOWS =
+            List.of(AvailabilityWindow.parse("08:00-23:30"));
+    public static final int DEFAULT_STYLE_SAMPLE_TURNS = 8;
+    public static final String DEFAULT_STT_MODEL = "google/gemini-3-flash-preview";
+    public static final boolean DEFAULT_STT_EXTRACT_TONE = false;
+    public static final String DEFAULT_VISION_SUMMARY_MODEL = "same";
+    public static final int DEFAULT_INITIAL_HISTORY_BUDGET_TOKENS = 20_000;
+    public static final int DEFAULT_DYNAMIC_CONTEXT_BUDGET_TOKENS = 35_000;
+    public static final double DEFAULT_TYPING_PATIENCE = 0.65;
+
+    private static final String BASELINE_DEFAULTS_YAML = """
+            defaults:
+              allow_untagged_active_mode: false
+              typing_patience: 0.65
+              availability_windows:
+                - "08:00-23:30"
+              allow_emergency_quiet_hours_bypass: false
+              availability_jitter: 20m
+              takeover_cooldown:
+                outgoing_message: 15m
+                read_receipt: 2m
+                draft: 3m
+              burst_settle:
+                base_min: 1s
+                base_max: 2500ms
+                typing_extend: 4s
+                max_wait: 20s
+                media_grace: 2500ms
+              focus:
+                half_life: 150s
+                peer_message_boost: 0.10
+                ack_boost: 0.15
+                in_chat_reconcile_focus: 0.75
+                pickup_exponent: 1.0
+                warm_min_delay: 1s
+                warm_max_delay: 4s
+                high_focus_mean_hold: 75s
+                low_focus_mean_hold: 8s
+                max_hold: 240s
+                hold_shape: 1.8
+                low_focus_mean_offline: 10s
+                high_focus_mean_offline: 30s
+                min_offline: 5s
+                max_offline: 60s
+                early_read_headroom: 45s
+                read_beat_min: 1200ms
+                read_beat_max: 4500ms
+                read_beat_cps: 35.0
+              urgent_min_delay: 1s
+              urgent_max_delay: 60s
+              emergency_min_delay: 0s
+              emergency_max_delay: 5s
+              semantic_classifier:
+                model: ""
+                timeout: 5s
+                max_tokens: 48
+                urgency_enabled: false
+                pacing_enabled: false
+                pacing_timeout: 2s
+                dwell_boosts:
+                  low: 0.05
+                  normal: 0.30
+                  high: 0.60
+                patience_values:
+                  low: 0.25
+                  normal: 0.65
+                  high: 0.90
+              style_curator:
+                model: ""
+                reasoning_effort: low
+                max_candidate_snippets: 40
+                max_prompt_gap: 30m
+                target_excerpts: 8
+                refresh_min_new_turns: 25
+                refresh_interval: 14d
+                max_exchange_turns: 6
+                pragmatics_enabled: true
+                max_stickers_per_chat: 12
+                max_emojis_per_chat: 8
+                max_reactions_per_chat: 8
+                instructions: ""
+              recent_in_chat_window: 10s
+              style_sample_turns: 8
+              stt_model: google/gemini-3-flash-preview
+              stt_extract_tone: false
+              vision_summary_model: same
+              initial_history_budget_tokens: 20000
+              dynamic_context_budget_tokens: 35000
+              cold_start_multiturn_owner_turns: 12
+            """;
+
     private PolicyFixtures() {}
 
+    public static String baselineDefaultsYaml() {
+        return BASELINE_DEFAULTS_YAML;
+    }
+
+    public static PolicyCatalog.Defaults standardDefaults() {
+        return new PolicyCatalog.Defaults(
+                DEFAULT_AVAILABILITY_WINDOWS,
+                false,
+                Duration.ofMinutes(20),
+                standardBurstSettle(),
+                standardFocus(),
+                Duration.ofSeconds(1),
+                Duration.ofSeconds(60),
+                Duration.ZERO,
+                Duration.ofSeconds(5),
+                standardSemanticClassifier(),
+                Duration.ofSeconds(10),
+                DEFAULT_STYLE_SAMPLE_TURNS,
+                DEFAULT_STT_MODEL,
+                DEFAULT_STT_EXTRACT_TONE,
+                DEFAULT_VISION_SUMMARY_MODEL,
+                DEFAULT_INITIAL_HISTORY_BUDGET_TOKENS,
+                DEFAULT_DYNAMIC_CONTEXT_BUDGET_TOKENS,
+                false,
+                DEFAULT_TYPING_PATIENCE,
+                standardTakeoverCooldown(),
+                standardStyleCurator(),
+                12);
+    }
+
+    public static PolicyCatalog.Defaults.BurstSettle standardBurstSettle() {
+        return new PolicyCatalog.Defaults.BurstSettle(
+                Duration.ofSeconds(2),
+                Duration.ofSeconds(4),
+                Duration.ofSeconds(4),
+                Duration.ofSeconds(20),
+                Duration.ofMillis(2500));
+    }
+
+    public static PolicyCatalog.Defaults.Focus standardFocus() {
+        return new PolicyCatalog.Defaults.Focus(
+                Duration.ofMinutes(4),
+                0.25,
+                0.15,
+                0.75,
+                1.5,
+                Duration.ofSeconds(1),
+                Duration.ofSeconds(4),
+                Duration.ofSeconds(75),
+                Duration.ofSeconds(8),
+                Duration.ofSeconds(240),
+                Duration.ofSeconds(10),
+                Duration.ofSeconds(30),
+                Duration.ofSeconds(5),
+                Duration.ofSeconds(60),
+                Duration.ofSeconds(45),
+                1.8,
+                Duration.ofMillis(1200),
+                Duration.ofMillis(4500),
+                35.0);
+    }
+
+    public static PolicyCatalog.Defaults.SemanticClassifier standardSemanticClassifier() {
+        return new PolicyCatalog.Defaults.SemanticClassifier(
+                "",
+                Duration.ofSeconds(5),
+                48,
+                false,
+                false,
+                Duration.ofSeconds(2),
+                new PolicyCatalog.Defaults.SemanticClassifier.LabelWeights(0.05, 0.30, 0.60),
+                new PolicyCatalog.Defaults.SemanticClassifier.LabelWeights(0.25, 0.65, 0.90));
+    }
+
+    public static PolicyCatalog.Defaults.StyleCurator standardStyleCurator() {
+        return new PolicyCatalog.Defaults.StyleCurator(
+                "",
+                ReasoningEffort.LOW,
+                40,
+                Duration.ofMinutes(30),
+                8,
+                25,
+                Duration.ofDays(14),
+                "",
+                6,
+                true,
+                12,
+                8,
+                8);
+    }
+
+    public static TakeoverCooldown standardTakeoverCooldown() {
+        return new TakeoverCooldown(
+                Duration.ofMinutes(15),
+                Duration.ofMinutes(2),
+                Duration.ofMinutes(3));
+    }
+
     public static DefaultsBuilder defaultsBuilder() {
-        return new DefaultsBuilder(PolicyCatalog.Defaults.standard());
+        return new DefaultsBuilder(standardDefaults());
     }
 
     public static DefaultsBuilder defaultsBuilder(PolicyCatalog.Defaults base) {
@@ -33,7 +222,7 @@ public final class PolicyFixtures {
     }
 
     public static StyleCuratorBuilder styleCuratorBuilder() {
-        return new StyleCuratorBuilder(PolicyCatalog.Defaults.StyleCurator.standard());
+        return new StyleCuratorBuilder(standardStyleCurator());
     }
 
     public static StyleCuratorBuilder styleCuratorBuilder(PolicyCatalog.Defaults.StyleCurator base) {
@@ -54,7 +243,7 @@ public final class PolicyFixtures {
             Map<String, PolicyCatalog.ModifierOverlay> modifiers,
             Map<Long, PolicyCatalog.PolicyPatch> chatOverrides) {
         return new PolicyCatalog(
-                PolicyCatalog.Defaults.standard(),
+                standardDefaults(),
                 toolpacks,
                 primaryProfiles,
                 modifiers,

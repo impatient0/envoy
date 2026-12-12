@@ -52,8 +52,6 @@ public final class PolicyYamlSerializer {
 
         return new PoliciesConfigYaml.Root(
                 defaults,
-                null,
-                null,
                 toolpacks,
                 primaryProfiles,
                 modifiers,
