@@ -268,20 +268,6 @@ export const adminApi = {
     });
   },
 
-  setContactPragmaticsStickerDisabled(
-    chatId: number,
-    stickerId: string,
-    disabled: boolean,
-  ): Promise<ContactPragmaticsResponse> {
-    return requestJson<ContactPragmaticsResponse>(
-      `/admin/api/contacts/${chatId}/pragmatics/stickers/${encodeURIComponent(stickerId)}`,
-      {
-        method: 'PATCH',
-        body: { disabled },
-      },
-    );
-  },
-
   deleteContactPragmatics(chatId: number): Promise<ContactPragmaticsResponse> {
     return requestJson<ContactPragmaticsResponse>(`/admin/api/contacts/${chatId}/pragmatics`, {
       method: 'DELETE',

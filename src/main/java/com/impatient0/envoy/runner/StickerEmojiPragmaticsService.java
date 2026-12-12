@@ -39,7 +39,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -254,23 +253,25 @@ public class StickerEmojiPragmaticsService {
                 ? config.maxReactionsPerChat()
                 : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_REACTIONS_PER_CHAT;
 
-        // Filter disabled stickers before applying maxStickersPerChat cap (ADR 0013 §2–§3, ADR 0014 §2).
+        // Filter disabled stickers, emojis, and reactions before applying per-chat caps (ADR 0013 §2–§3, ADR 0014 §2, ADR 0015 §4).
         List<CuratedStickerEntry> enabledStickers = parsed.stickers().stream()
                 .filter(Objects::nonNull)
                 .filter(s -> !s.disabled())
                 .limit(maxStickers)
                 .toList();
-        List<CuratedEmojiEntry> cappedEmojis = parsed.emojis().stream()
+        List<CuratedEmojiEntry> enabledEmojis = parsed.emojis().stream()
                 .filter(Objects::nonNull)
+                .filter(e -> !e.disabled())
                 .limit(maxEmojis)
                 .toList();
-        List<CuratedReactionEntry> cappedReactions = parsed.reactions().stream()
+        List<CuratedReactionEntry> enabledReactions = parsed.reactions().stream()
                 .filter(Objects::nonNull)
+                .filter(r -> !r.disabled())
                 .limit(maxReactions)
                 .toList();
         boolean reactionsCurated = row.reactionsJson() != null;
 
-        if (enabledStickers.isEmpty() && cappedEmojis.isEmpty() && cappedReactions.isEmpty() && !reactionsCurated) {
+        if (enabledStickers.isEmpty() && enabledEmojis.isEmpty() && enabledReactions.isEmpty() && !reactionsCurated) {
             return Optional.empty();
         }
 
@@ -301,7 +302,7 @@ public class StickerEmojiPragmaticsService {
                     sticker.tone()));
         }
         return Optional.of(new ResolvedPragmaticsProfile(
-                resolvedStickers, cappedEmojis, cappedReactions, reactionsCurated));
+                resolvedStickers, enabledEmojis, enabledReactions, reactionsCurated));
     }
 
     /**
@@ -445,82 +446,16 @@ public class StickerEmojiPragmaticsService {
     }
 
     /**
-     * Toggles the {@code disabled} flag for a single curated sticker on {@code chatId} and
-     * immediately evicts any active {@link CacheSession} when effective content changed (ADR 0013 §2).
-     */
-    public ChatPragmaticsProfile setStickerDisabled(long chatId, String stickerId, boolean disabled) {
-        if (chatId <= 0) {
-            throw new IllegalArgumentException("chat_id must be a positive integer");
-        }
-        if (stickerId == null || stickerId.isBlank()) {
-            throw new IllegalArgumentException("sticker_id must not be blank");
-        }
-        String normalizedStickerId = stickerId.strip();
-        ChatPragmaticsProfile existing = pragmaticsRepository.findByChatId(chatId)
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "No curated pragmatics profile exists for chat_id=" + chatId));
-        CuratedPragmaticsProfile parsed = parsePersistedProfile(existing)
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "No curated pragmatics profile exists for chat_id=" + chatId));
-
-        boolean found = false;
-        boolean changed = false;
-        List<CuratedStickerEntry> updatedStickers = new ArrayList<>(parsed.stickers().size());
-        for (CuratedStickerEntry entry : parsed.stickers()) {
-            if (entry != null && normalizedStickerId.equals(entry.stickerId())) {
-                found = true;
-                if (entry.disabled() != disabled) {
-                    changed = true;
-                    updatedStickers.add(entry.withDisabled(disabled));
-                } else {
-                    updatedStickers.add(entry);
-                }
-            } else {
-                updatedStickers.add(entry);
-            }
-        }
-        if (!found) {
-            throw new IllegalArgumentException(
-                    "Unknown sticker_id '" + normalizedStickerId + "' for chat_id=" + chatId);
-        }
-        if (!changed) {
-            return existing;
-        }
-
-        String nextStickersJson;
-        try {
-            nextStickersJson = jsonMapper.writeValueAsString(updatedStickers);
-        } catch (JacksonException ex) {
-            throw new IllegalStateException("Failed to serialize updated pragmatics stickers", ex);
-        }
-
-        ChatPragmaticsProfile updated = new ChatPragmaticsProfile(
-                chatId,
-                nextStickersJson,
-                existing.emojisJson(),
-                existing.reactionsJson(),
-                existing.status(),
-                existing.sourceSampleMsgs(),
-                existing.sourceLatestMsgId(),
-                existing.curatedModel(),
-                existing.curatedAt(),
-                existing.pinned(),
-                clock.instant());
-        pragmaticsRepository.upsert(updated);
-        if (sessionStore != null) {
-            sessionStore.evict(chatId);
-        }
-        return updated;
-    }
-
-    /**
      * Applies operator edits to persisted sticker usage hints ({@code when_to_use}, {@code tone}),
      * emoji register notes ({@code meaning_and_register}), reaction usage triggers
-     * ({@code when_to_use}), and/or {@code pinned} state (ADR 0013 §2, §3.4; ADR 0015 §3.4).
+     * ({@code when_to_use}), per-item {@code disabled} flags across all three categories, and/or
+     * {@code pinned} state (ADR 0013 §2, §3.4; ADR 0015 §3.4, §4).
      *
      * <p>Rejects unknown {@code sticker_id} or {@code emoji} entries fail-closed so operators never
-     * invent ungrounded entities. Any text edit auto-pins the pragmatics profile (unless
-     * {@code pinned} is explicitly provided) and immediately evicts any active {@link CacheSession}.
+     * invent ungrounded entities. Text edits auto-pin the pragmatics profile (unless {@code pinned}
+     * is explicitly provided), whereas toggle-only {@code disabled} edits do not auto-pin because
+     * {@code disabled} flags are preserved across refreshes; any effective change persists once and
+     * immediately evicts any active {@link CacheSession} once.
      */
     public ChatPragmaticsProfile updatePersistedProfile(
             long chatId,
@@ -542,6 +477,7 @@ public class StickerEmojiPragmaticsService {
         boolean stickersChanged = false;
         boolean emojisChanged = false;
         boolean reactionsChanged = false;
+        boolean textEdited = false;
         String nextStickersJson = existing.stickersJson();
         String nextEmojisJson = existing.emojisJson();
         String nextReactionsJson = existing.reactionsJson();
@@ -558,6 +494,11 @@ public class StickerEmojiPragmaticsService {
                         throw new IllegalArgumentException("sticker_id must not be blank");
                     }
                     String sid = upd.stickerId().strip();
+                    if (upd.whenToUse() == null && upd.tone() == null && upd.disabled() == null) {
+                        throw new IllegalArgumentException(
+                                "At least one of when_to_use, tone, or disabled must be provided for sticker_id '"
+                                        + sid + "'");
+                    }
                     if (upd.whenToUse() != null && upd.whenToUse().isBlank()) {
                         throw new IllegalArgumentException(
                                 "when_to_use must not be blank for sticker_id '" + sid + "'");
@@ -576,8 +517,16 @@ public class StickerEmojiPragmaticsService {
                         String nextTone = upd.tone() != null
                                 ? (upd.tone().isBlank() ? null : upd.tone().strip())
                                 : entry.tone();
-                        if (!Objects.equals(nextWhen, entry.whenToUse())
-                                || !Objects.equals(nextTone, entry.tone())) {
+                        boolean nextDisabled = upd.disabled() != null
+                                ? upd.disabled()
+                                : entry.disabled();
+                        boolean entryTextChanged = !Objects.equals(nextWhen, entry.whenToUse())
+                                || !Objects.equals(nextTone, entry.tone());
+                        boolean entryDisabledChanged = nextDisabled != entry.disabled();
+                        if (entryTextChanged) {
+                            textEdited = true;
+                        }
+                        if (entryTextChanged || entryDisabledChanged) {
                             stickersChanged = true;
                             updatedStickers.add(new CuratedStickerEntry(
                                     entry.stickerId(),
@@ -587,7 +536,7 @@ public class StickerEmojiPragmaticsService {
                                     entry.ownerSendCount(),
                                     nextWhen,
                                     nextTone,
-                                    entry.disabled()));
+                                    nextDisabled));
                         } else {
                             updatedStickers.add(entry);
                         }
@@ -617,7 +566,12 @@ public class StickerEmojiPragmaticsService {
                         throw new IllegalArgumentException("emoji must not be blank");
                     }
                     String em = upd.emoji().strip();
-                    if (upd.meaningAndRegister() == null || upd.meaningAndRegister().isBlank()) {
+                    if (upd.meaningAndRegister() == null && upd.disabled() == null) {
+                        throw new IllegalArgumentException(
+                                "At least one of meaning_and_register or disabled must be provided for emoji '"
+                                        + em + "'");
+                    }
+                    if (upd.meaningAndRegister() != null && upd.meaningAndRegister().isBlank()) {
                         throw new IllegalArgumentException(
                                 "meaning_and_register must not be blank for emoji '" + em + "'");
                     }
@@ -628,11 +582,22 @@ public class StickerEmojiPragmaticsService {
                 for (CuratedEmojiEntry entry : parsed.emojis()) {
                     if (entry != null && updatesByEmoji.containsKey(entry.emoji())) {
                         matchedEmojis.add(entry.emoji());
-                        String nextMeaning = updatesByEmoji.get(entry.emoji()).meaningAndRegister().strip();
-                        if (!Objects.equals(nextMeaning, entry.meaningAndRegister())) {
+                        EmojiHintUpdate upd = updatesByEmoji.get(entry.emoji());
+                        String nextMeaning = upd.meaningAndRegister() != null
+                                ? upd.meaningAndRegister().strip()
+                                : entry.meaningAndRegister();
+                        boolean nextDisabled = upd.disabled() != null
+                                ? upd.disabled()
+                                : entry.disabled();
+                        boolean entryTextChanged = !Objects.equals(nextMeaning, entry.meaningAndRegister());
+                        boolean entryDisabledChanged = nextDisabled != entry.disabled();
+                        if (entryTextChanged) {
+                            textEdited = true;
+                        }
+                        if (entryTextChanged || entryDisabledChanged) {
                             emojisChanged = true;
                             updatedEmojis.add(new CuratedEmojiEntry(
-                                    entry.emoji(), entry.ownerSendCount(), nextMeaning));
+                                    entry.emoji(), entry.ownerSendCount(), nextMeaning, nextDisabled));
                         } else {
                             updatedEmojis.add(entry);
                         }
@@ -662,7 +627,12 @@ public class StickerEmojiPragmaticsService {
                         throw new IllegalArgumentException("reaction emoji must not be blank");
                     }
                     String em = upd.emoji().strip();
-                    if (upd.whenToUse() == null || upd.whenToUse().isBlank()) {
+                    if (upd.whenToUse() == null && upd.disabled() == null) {
+                        throw new IllegalArgumentException(
+                                "At least one of when_to_use or disabled must be provided for reaction emoji '"
+                                        + em + "'");
+                    }
+                    if (upd.whenToUse() != null && upd.whenToUse().isBlank()) {
                         throw new IllegalArgumentException(
                                 "when_to_use must not be blank for reaction emoji '" + em + "'");
                     }
@@ -673,11 +643,22 @@ public class StickerEmojiPragmaticsService {
                 for (CuratedReactionEntry entry : parsed.reactions()) {
                     if (entry != null && updatesByReaction.containsKey(entry.emoji())) {
                         matchedReactions.add(entry.emoji());
-                        String nextWhen = updatesByReaction.get(entry.emoji()).whenToUse().strip();
-                        if (!Objects.equals(nextWhen, entry.whenToUse())) {
+                        ReactionHintUpdate upd = updatesByReaction.get(entry.emoji());
+                        String nextWhen = upd.whenToUse() != null
+                                ? upd.whenToUse().strip()
+                                : entry.whenToUse();
+                        boolean nextDisabled = upd.disabled() != null
+                                ? upd.disabled()
+                                : entry.disabled();
+                        boolean entryTextChanged = !Objects.equals(nextWhen, entry.whenToUse());
+                        boolean entryDisabledChanged = nextDisabled != entry.disabled();
+                        if (entryTextChanged) {
+                            textEdited = true;
+                        }
+                        if (entryTextChanged || entryDisabledChanged) {
                             reactionsChanged = true;
                             updatedReactions.add(new CuratedReactionEntry(
-                                    entry.emoji(), entry.ownerReactionCount(), nextWhen));
+                                    entry.emoji(), entry.ownerReactionCount(), nextWhen, nextDisabled));
                         } else {
                             updatedReactions.add(entry);
                         }
@@ -703,7 +684,7 @@ public class StickerEmojiPragmaticsService {
         }
 
         boolean contentEdited = stickersChanged || emojisChanged || reactionsChanged;
-        boolean nextPinned = pinned != null ? pinned : (existing.pinned() || contentEdited);
+        boolean nextPinned = pinned != null ? pinned : (existing.pinned() || textEdited);
         if (!contentEdited && existing.pinned() == nextPinned) {
             return existing;
         }
@@ -913,11 +894,11 @@ public class StickerEmojiPragmaticsService {
                     chatId, CurationOutcome.FAILED, false, visionResult.addedCount(), ex.getMessage());
         }
 
-        Map<String, Boolean> priorDisabledById = extractPriorDisabledFlags(existingBefore);
+        PriorDisabledFlags priorDisabled = extractPriorDisabledFlags(existingBefore);
         Optional<CuratedPragmaticsProfile> validated = validateAndBuild(
                 rawLlmText,
                 rawContext,
-                priorDisabledById,
+                priorDisabled,
                 config.maxStickersPerChat(),
                 config.maxEmojisPerChat(),
                 config.maxReactionsPerChat(),
@@ -1343,7 +1324,7 @@ public class StickerEmojiPragmaticsService {
     static Optional<CuratedPragmaticsProfile> validateAndBuild(
             String rawLlmText,
             StickerEmojiContextResponse rawContext,
-            Map<String, Boolean> priorDisabledByStickerId,
+            PriorDisabledFlags priorDisabled,
             int maxStickers,
             int maxEmojis,
             int maxReactions,
@@ -1385,6 +1366,8 @@ public class StickerEmojiPragmaticsService {
             }
         }
 
+        PriorDisabledFlags resolvedPrior = priorDisabled == null ? PriorDisabledFlags.EMPTY : priorDisabled;
+
         int stickerCap = Math.max(1, maxStickers);
         List<CuratedStickerEntry> curatedStickers = new ArrayList<>();
         Set<String> seenStickerIds = new HashSet<>();
@@ -1408,8 +1391,7 @@ public class StickerEmojiPragmaticsService {
                 String tone = (candidate.tone() == null || candidate.tone().isBlank())
                         ? null
                         : candidate.tone().strip();
-                boolean disabled = priorDisabledByStickerId != null
-                        && Boolean.TRUE.equals(priorDisabledByStickerId.get(stickerId));
+                boolean disabled = resolvedPrior.disabledStickerIds().contains(stickerId);
                 curatedStickers.add(new CuratedStickerEntry(
                         stickerId,
                         rawSticker.stickerSetName(),
@@ -1442,10 +1424,12 @@ public class StickerEmojiPragmaticsService {
                 if (rawEmoji == null || !seenEmojis.add(emoji)) {
                     continue;
                 }
+                boolean disabled = resolvedPrior.disabledEmojiSymbols().contains(emoji);
                 curatedEmojis.add(new CuratedEmojiEntry(
                         emoji,
                         rawEmoji.ownerSendCount(),
-                        candidate.meaningAndRegister().strip()));
+                        candidate.meaningAndRegister().strip(),
+                        disabled));
             }
         }
 
@@ -1469,10 +1453,12 @@ public class StickerEmojiPragmaticsService {
                 if (rawReaction == null || !seenReactions.add(emoji)) {
                     continue;
                 }
+                boolean disabled = resolvedPrior.disabledReactionEmojis().contains(emoji);
                 curatedReactions.add(new CuratedReactionEntry(
                         emoji,
                         rawReaction.ownerReactionCount(),
-                        candidate.whenToUse().strip()));
+                        candidate.whenToUse().strip(),
+                        disabled));
             }
         }
 
@@ -1482,25 +1468,50 @@ public class StickerEmojiPragmaticsService {
         return Optional.of(new CuratedPragmaticsProfile(curatedStickers, curatedEmojis, curatedReactions));
     }
 
-    private Map<String, Boolean> extractPriorDisabledFlags(ChatPragmaticsProfile existingBefore) {
-        if (existingBefore == null || existingBefore.stickersJson() == null || existingBefore.stickersJson().isBlank()) {
-            return Map.of();
+    private PriorDisabledFlags extractPriorDisabledFlags(ChatPragmaticsProfile existingBefore) {
+        if (existingBefore == null) {
+            return PriorDisabledFlags.EMPTY;
+        }
+        Set<String> disabledStickers = extractDisabledKeys(
+                existingBefore.stickersJson(),
+                STICKER_LIST_TYPE,
+                entry -> entry.disabled() ? entry.stickerId() : null);
+        Set<String> disabledEmojis = extractDisabledKeys(
+                existingBefore.emojisJson(),
+                EMOJI_LIST_TYPE,
+                entry -> entry.disabled() ? entry.emoji() : null);
+        Set<String> disabledReactions = extractDisabledKeys(
+                existingBefore.reactionsJson(),
+                REACTION_LIST_TYPE,
+                entry -> entry.disabled() ? entry.emoji() : null);
+        return new PriorDisabledFlags(disabledStickers, disabledEmojis, disabledReactions);
+    }
+
+    private <T> Set<String> extractDisabledKeys(
+            String rawJson,
+            TypeReference<List<T>> typeRef,
+            Function<T, String> disabledKeyExtractor) {
+        if (rawJson == null || rawJson.isBlank()) {
+            return Set.of();
         }
         try {
-            List<CuratedStickerEntry> prior = jsonMapper.readValue(
-                    existingBefore.stickersJson(), STICKER_LIST_TYPE);
+            List<T> prior = jsonMapper.readValue(rawJson, typeRef);
             if (prior == null || prior.isEmpty()) {
-                return Map.of();
+                return Set.of();
             }
-            Map<String, Boolean> flags = new HashMap<>(prior.size());
-            for (CuratedStickerEntry entry : prior) {
-                if (entry != null && entry.stickerId() != null && !entry.stickerId().isBlank() && entry.disabled()) {
-                    flags.put(entry.stickerId().strip(), true);
+            Set<String> keys = new HashSet<>(prior.size());
+            for (T entry : prior) {
+                if (entry == null) {
+                    continue;
+                }
+                String key = disabledKeyExtractor.apply(entry);
+                if (key != null && !key.isBlank()) {
+                    keys.add(key.strip());
                 }
             }
-            return flags;
+            return keys;
         } catch (JacksonException ex) {
-            return Map.of();
+            return Set.of();
         }
     }
 
@@ -1561,18 +1572,28 @@ public class StickerEmojiPragmaticsService {
         return isSupportedRasterImageMime(lower) ? lower : defaultMime;
     }
 
+    public record PriorDisabledFlags(
+            Set<String> disabledStickerIds,
+            Set<String> disabledEmojiSymbols,
+            Set<String> disabledReactionEmojis) {
+        public static final PriorDisabledFlags EMPTY = new PriorDisabledFlags(Set.of(), Set.of(), Set.of());
+    }
+
     public record StickerHintUpdate(
             @JsonProperty("sticker_id") String stickerId,
             @JsonProperty("when_to_use") String whenToUse,
-            @JsonProperty("tone") String tone) {}
+            @JsonProperty("tone") String tone,
+            @JsonProperty("disabled") Boolean disabled) {}
 
     public record EmojiHintUpdate(
             @JsonProperty("emoji") String emoji,
-            @JsonProperty("meaning_and_register") String meaningAndRegister) {}
+            @JsonProperty("meaning_and_register") String meaningAndRegister,
+            @JsonProperty("disabled") Boolean disabled) {}
 
     public record ReactionHintUpdate(
             @JsonProperty("emoji") String emoji,
-            @JsonProperty("when_to_use") String whenToUse) {}
+            @JsonProperty("when_to_use") String whenToUse,
+            @JsonProperty("disabled") Boolean disabled) {}
 
     public record PragmaticsCurationResult(
             long chatId,

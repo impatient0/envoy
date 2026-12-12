@@ -20,6 +20,9 @@ import type {
   ContactPragmaticsResponse,
   ContactStyleProfileResponse,
   CuratedStyleExcerpt,
+  PragmaticsEmojiHintUpdate,
+  PragmaticsReactionHintUpdate,
+  PragmaticsStickerHintUpdate,
   StyleCandidateMessage,
   StyleProfileStatus,
 } from '../../api/types';
@@ -1147,15 +1150,17 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'danger'; message: string } | null>(null);
   const [emojiDrafts, setEmojiDrafts] = useState<Record<string, string>>({});
+  const [emojiDisabledDrafts, setEmojiDisabledDrafts] = useState<Record<string, boolean>>({});
   const [reactionDrafts, setReactionDrafts] = useState<Record<string, string>>({});
+  const [reactionDisabledDrafts, setReactionDisabledDrafts] = useState<Record<string, boolean>>({});
   const [stickerWhenDrafts, setStickerWhenDrafts] = useState<Record<string, string>>({});
   const [stickerToneDrafts, setStickerToneDrafts] = useState<Record<string, string>>({});
+  const [stickerDisabledDrafts, setStickerDisabledDrafts] = useState<Record<string, boolean>>({});
   const [savingHints, setSavingHints] = useState(false);
   const [saveHintsError, setSaveHintsError] = useState<string | null>(null);
   const [pinBusy, setPinBusy] = useState(false);
   const [refreshBusy, setRefreshBusy] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
-  const [busyStickerId, setBusyStickerId] = useState<string | null>(null);
   const [confirmPinnedRefresh, setConfirmPinnedRefresh] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
 
@@ -1164,9 +1169,12 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
 
   const clearHintDrafts = useCallback(() => {
     setEmojiDrafts({});
+    setEmojiDisabledDrafts({});
     setReactionDrafts({});
+    setReactionDisabledDrafts({});
     setStickerWhenDrafts({});
     setStickerToneDrafts({});
+    setStickerDisabledDrafts({});
     setSaveHintsError(null);
   }, []);
 
@@ -1216,53 +1224,75 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
 
   const dirtyEmojiUpdates = useMemo(() => {
     if (!pragmatics) return [];
-    const updates: { emoji: string; meaning_and_register: string }[] = [];
+    const updates: PragmaticsEmojiHintUpdate[] = [];
     for (const entry of pragmatics.emojis) {
-      if (entry.emoji in emojiDrafts) {
-        const next = emojiDrafts[entry.emoji];
-        if (next.trim() !== entry.meaning_and_register.trim()) {
-          updates.push({ emoji: entry.emoji, meaning_and_register: next });
-        }
-      }
-    }
-    return updates;
-  }, [pragmatics, emojiDrafts]);
-
-  const dirtyReactionUpdates = useMemo(() => {
-    if (!pragmatics) return [];
-    const updates: { emoji: string; when_to_use: string }[] = [];
-    for (const entry of pragmatics.reactions ?? []) {
-      if (entry.emoji in reactionDrafts) {
-        const next = reactionDrafts[entry.emoji];
-        if (next.trim() !== entry.when_to_use.trim()) {
-          updates.push({ emoji: entry.emoji, when_to_use: next });
-        }
-      }
-    }
-    return updates;
-  }, [pragmatics, reactionDrafts]);
-
-  const dirtyStickerUpdates = useMemo(() => {
-    if (!pragmatics) return [];
-    const updates: { sticker_id: string; when_to_use?: string; tone?: string }[] = [];
-    for (const sticker of pragmatics.stickers) {
-      const hasWhen = sticker.sticker_id in stickerWhenDrafts;
-      const hasTone = sticker.sticker_id in stickerToneDrafts;
-      if (!hasWhen && !hasTone) continue;
-      const nextWhen = hasWhen ? stickerWhenDrafts[sticker.sticker_id] : (sticker.when_to_use ?? '');
-      const nextTone = hasTone ? stickerToneDrafts[sticker.sticker_id] : (sticker.tone ?? '');
-      const whenChanged = nextWhen.trim() !== (sticker.when_to_use ?? '').trim();
-      const toneChanged = nextTone.trim() !== (sticker.tone ?? '').trim();
-      if (whenChanged || toneChanged) {
+      const hasText = entry.emoji in emojiDrafts;
+      const hasDisabled = entry.emoji in emojiDisabledDrafts;
+      if (!hasText && !hasDisabled) continue;
+      const nextText = hasText ? emojiDrafts[entry.emoji] : entry.meaning_and_register;
+      const nextDisabled = hasDisabled ? emojiDisabledDrafts[entry.emoji] : Boolean(entry.disabled);
+      const textChanged = nextText.trim() !== entry.meaning_and_register.trim();
+      const disabledChanged = nextDisabled !== Boolean(entry.disabled);
+      if (textChanged || disabledChanged) {
         updates.push({
-          sticker_id: sticker.sticker_id,
-          ...(whenChanged ? { when_to_use: nextWhen } : {}),
-          ...(toneChanged ? { tone: nextTone } : {}),
+          emoji: entry.emoji,
+          ...(textChanged ? { meaning_and_register: nextText } : {}),
+          ...(disabledChanged ? { disabled: nextDisabled } : {}),
         });
       }
     }
     return updates;
-  }, [pragmatics, stickerWhenDrafts, stickerToneDrafts]);
+  }, [pragmatics, emojiDrafts, emojiDisabledDrafts]);
+
+  const dirtyReactionUpdates = useMemo(() => {
+    if (!pragmatics) return [];
+    const updates: PragmaticsReactionHintUpdate[] = [];
+    for (const entry of pragmatics.reactions ?? []) {
+      const hasText = entry.emoji in reactionDrafts;
+      const hasDisabled = entry.emoji in reactionDisabledDrafts;
+      if (!hasText && !hasDisabled) continue;
+      const nextText = hasText ? reactionDrafts[entry.emoji] : entry.when_to_use;
+      const nextDisabled = hasDisabled ? reactionDisabledDrafts[entry.emoji] : Boolean(entry.disabled);
+      const textChanged = nextText.trim() !== entry.when_to_use.trim();
+      const disabledChanged = nextDisabled !== Boolean(entry.disabled);
+      if (textChanged || disabledChanged) {
+        updates.push({
+          emoji: entry.emoji,
+          ...(textChanged ? { when_to_use: nextText } : {}),
+          ...(disabledChanged ? { disabled: nextDisabled } : {}),
+        });
+      }
+    }
+    return updates;
+  }, [pragmatics, reactionDrafts, reactionDisabledDrafts]);
+
+  const dirtyStickerUpdates = useMemo(() => {
+    if (!pragmatics) return [];
+    const updates: PragmaticsStickerHintUpdate[] = [];
+    for (const sticker of pragmatics.stickers) {
+      const hasWhen = sticker.sticker_id in stickerWhenDrafts;
+      const hasTone = sticker.sticker_id in stickerToneDrafts;
+      const hasDisabled = sticker.sticker_id in stickerDisabledDrafts;
+      if (!hasWhen && !hasTone && !hasDisabled) continue;
+      const nextWhen = hasWhen ? stickerWhenDrafts[sticker.sticker_id] : (sticker.when_to_use ?? '');
+      const nextTone = hasTone ? stickerToneDrafts[sticker.sticker_id] : (sticker.tone ?? '');
+      const nextDisabled = hasDisabled
+        ? stickerDisabledDrafts[sticker.sticker_id]
+        : Boolean(sticker.disabled);
+      const whenChanged = nextWhen.trim() !== (sticker.when_to_use ?? '').trim();
+      const toneChanged = nextTone.trim() !== (sticker.tone ?? '').trim();
+      const disabledChanged = nextDisabled !== Boolean(sticker.disabled);
+      if (whenChanged || toneChanged || disabledChanged) {
+        updates.push({
+          sticker_id: sticker.sticker_id,
+          ...(whenChanged ? { when_to_use: nextWhen } : {}),
+          ...(toneChanged ? { tone: nextTone } : {}),
+          ...(disabledChanged ? { disabled: nextDisabled } : {}),
+        });
+      }
+    }
+    return updates;
+  }, [pragmatics, stickerWhenDrafts, stickerToneDrafts, stickerDisabledDrafts]);
 
   const dirtyHintCount =
     dirtyEmojiUpdates.length + dirtyReactionUpdates.length + dirtyStickerUpdates.length;
@@ -1284,13 +1314,13 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
   const handleSaveHints = async () => {
     if (!pragmatics || dirtyHintCount === 0) return;
     for (const upd of dirtyEmojiUpdates) {
-      if (!upd.meaning_and_register.trim()) {
+      if (upd.meaning_and_register !== undefined && !upd.meaning_and_register.trim()) {
         setSaveHintsError(`Usage hint for emoji ${upd.emoji} cannot be empty.`);
         return;
       }
     }
     for (const upd of dirtyReactionUpdates) {
-      if (!upd.when_to_use.trim()) {
+      if (upd.when_to_use !== undefined && !upd.when_to_use.trim()) {
         setSaveHintsError(`Usage hint for reaction ${upd.emoji} cannot be empty.`);
         return;
       }
@@ -1301,6 +1331,10 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
         return;
       }
     }
+    const hadTextEdit =
+      dirtyEmojiUpdates.some((u) => u.meaning_and_register !== undefined) ||
+      dirtyReactionUpdates.some((u) => u.when_to_use !== undefined) ||
+      dirtyStickerUpdates.some((u) => u.when_to_use !== undefined || u.tone !== undefined);
     setSavingHints(true);
     setSaveHintsError(null);
     try {
@@ -1313,13 +1347,14 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
       clearHintDrafts();
       setFeedback({
         tone: 'ok',
-        message: updated.pinned
-          ? 'Saved pragmatics hint edits, pinned against auto-refresh, and evicted active session cache.'
-          : 'Saved pragmatics hint edits and evicted active session cache.',
+        message:
+          hadTextEdit && updated.pinned
+            ? 'Saved pragmatics changes, pinned against auto-refresh, and evicted active session cache.'
+            : 'Saved pragmatics changes and evicted active session cache.',
       });
     } catch (err) {
       setSaveHintsError(
-        err instanceof AdminApiError ? err.message : 'Failed to save pragmatics hint edits',
+        err instanceof AdminApiError ? err.message : 'Failed to save pragmatics changes',
       );
     } finally {
       setSavingHints(false);
@@ -1381,31 +1416,6 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
     void executeRefresh();
   };
 
-  const handleToggleSticker = async (stickerId: string, nextDisabled: boolean) => {
-    setBusyStickerId(stickerId);
-    try {
-      const updated = await adminApi.setContactPragmaticsStickerDisabled(
-        chatId,
-        stickerId,
-        nextDisabled,
-      );
-      setPragmatics(updated);
-      setFeedback({
-        tone: 'ok',
-        message: nextDisabled
-          ? 'Disabled sticker in Block 2 library and evicted active session cache.'
-          : 'Enabled sticker in Block 2 library and evicted active session cache.',
-      });
-    } catch (err) {
-      setFeedback({
-        tone: 'danger',
-        message: err instanceof AdminApiError ? err.message : 'Failed to update sticker state',
-      });
-    } finally {
-      setBusyStickerId(null);
-    }
-  };
-
   const handleReset = async () => {
     setResetBusy(true);
     try {
@@ -1433,7 +1443,15 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
   const stickers = pragmatics?.stickers ?? [];
   const emojis = pragmatics?.emojis ?? [];
   const reactions = pragmatics?.reactions ?? [];
-  const enabledStickerCount = stickers.filter((s) => !s.disabled).length;
+  const isEmojiDisabled = (emoji: string, persisted?: boolean) =>
+    emoji in emojiDisabledDrafts ? emojiDisabledDrafts[emoji] : Boolean(persisted);
+  const isReactionDisabled = (emoji: string, persisted?: boolean) =>
+    emoji in reactionDisabledDrafts ? reactionDisabledDrafts[emoji] : Boolean(persisted);
+  const isStickerDisabled = (stickerId: string, persisted: boolean) =>
+    stickerId in stickerDisabledDrafts ? stickerDisabledDrafts[stickerId] : Boolean(persisted);
+  const enabledEmojiCount = emojis.filter((e) => !isEmojiDisabled(e.emoji, e.disabled)).length;
+  const enabledReactionCount = reactions.filter((r) => !isReactionDisabled(r.emoji, r.disabled)).length;
+  const enabledStickerCount = stickers.filter((s) => !isStickerDisabled(s.sticker_id, s.disabled)).length;
 
   return (
     <section
@@ -1460,7 +1478,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
               ) : null}
             </span>
           }
-          description="Decoupled per-chat sticker library, inline emoji register notes, and owner reaction triggers rendered in Block 2. Sticker toggles take effect immediately and evict active session cache."
+          description="Decoupled per-chat sticker library, inline emoji register notes, and owner reaction triggers rendered in Block 2. Usage hint edits auto-pin against background refreshes; enable/disable toggles are preserved across refreshes and applied on Save Changes."
           actions={
             pragmatics ? (
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1469,7 +1487,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                     variant={pragmatics.pinned ? 'secondary' : 'ghost'}
                     size="sm"
                     loading={pinBusy}
-                    disabled={refreshBusy || resetBusy || busyStickerId !== null}
+                    disabled={savingHints || refreshBusy || resetBusy}
                     aria-label={pragmatics.pinned ? 'Unpin pragmatics' : 'Pin pragmatics'}
                     icon={
                       pragmatics.pinned ? (
@@ -1486,7 +1504,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                 <Button
                   variant="secondary"
                   size="sm"
-                  disabled={refreshBusy || resetBusy || busyStickerId !== null}
+                  disabled={savingHints || refreshBusy || resetBusy}
                   aria-label="Refresh pragmatics"
                   icon={
                     <RefreshCw
@@ -1508,7 +1526,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                   <Button
                     variant="ghost"
                     size="sm"
-                    disabled={resetBusy || refreshBusy || busyStickerId !== null}
+                    disabled={savingHints || resetBusy || refreshBusy}
                     aria-label="Reset pragmatics"
                     icon={<RotateCcw className="w-3.5 h-3.5" />}
                     onClick={() => setConfirmReset(true)}
@@ -1617,7 +1635,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                       Emoji Pragmatics
                     </h4>
                     <Badge tone="neutral" mono>
-                      {emojis.length}
+                      {enabledEmojiCount} / {emojis.length} enabled
                     </Badge>
                   </div>
                   <div className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-ctrl)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)]">
@@ -1626,16 +1644,21 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                         entry.emoji in emojiDrafts
                           ? emojiDrafts[entry.emoji]
                           : entry.meaning_and_register;
+                      const disabled = isEmojiDisabled(entry.emoji, entry.disabled);
                       return (
                         <div
                           key={entry.emoji}
                           data-testid={`pragmatics-emoji-${entry.emoji}`}
-                          className="flex items-center gap-2.5 px-3 py-2 text-xs"
+                          className={[
+                            'flex items-center gap-2.5 px-3 py-2 text-xs transition-opacity',
+                            disabled ? 'opacity-60' : '',
+                          ].join(' ')}
                         >
                           <span className="text-base leading-none shrink-0">{entry.emoji}</span>
                           <Badge tone="neutral" mono>
                             ×{entry.owner_send_count}
                           </Badge>
+                          {disabled ? <Badge tone="warn">disabled</Badge> : null}
                           <div className="flex-1 min-w-0">
                             <TextInput
                               value={draftValue}
@@ -1645,6 +1668,20 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                                 setEmojiDrafts((prev) => ({
                                   ...prev,
                                   [entry.emoji]: e.target.value,
+                                }));
+                                setSaveHintsError(null);
+                              }}
+                            />
+                          </div>
+                          <div className="shrink-0">
+                            <Switch
+                              ariaLabel={`Enable emoji ${entry.emoji}`}
+                              checked={!disabled}
+                              disabled={savingHints || refreshBusy || resetBusy}
+                              onChange={(nextEnabled) => {
+                                setEmojiDisabledDrafts((prev) => ({
+                                  ...prev,
+                                  [entry.emoji]: !nextEnabled,
                                 }));
                                 setSaveHintsError(null);
                               }}
@@ -1664,7 +1701,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                       Reaction Pragmatics
                     </h4>
                     <Badge tone="neutral" mono>
-                      {reactions.length}
+                      {enabledReactionCount} / {reactions.length} enabled
                     </Badge>
                   </div>
                   <div className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-ctrl)] border border-[var(--border-subtle)] bg-[var(--surface-subtle)]">
@@ -1673,16 +1710,21 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                         entry.emoji in reactionDrafts
                           ? reactionDrafts[entry.emoji]
                           : entry.when_to_use;
+                      const disabled = isReactionDisabled(entry.emoji, entry.disabled);
                       return (
                         <div
                           key={entry.emoji}
                           data-testid={`pragmatics-reaction-${entry.emoji}`}
-                          className="flex items-center gap-2.5 px-3 py-2 text-xs"
+                          className={[
+                            'flex items-center gap-2.5 px-3 py-2 text-xs transition-opacity',
+                            disabled ? 'opacity-60' : '',
+                          ].join(' ')}
                         >
                           <span className="text-base leading-none shrink-0">{entry.emoji}</span>
                           <Badge tone="neutral" mono>
                             ×{entry.owner_reaction_count}
                           </Badge>
+                          {disabled ? <Badge tone="warn">disabled</Badge> : null}
                           <div className="flex-1 min-w-0">
                             <TextInput
                               value={draftValue}
@@ -1692,6 +1734,20 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                                 setReactionDrafts((prev) => ({
                                   ...prev,
                                   [entry.emoji]: e.target.value,
+                                }));
+                                setSaveHintsError(null);
+                              }}
+                            />
+                          </div>
+                          <div className="shrink-0">
+                            <Switch
+                              ariaLabel={`Enable reaction ${entry.emoji}`}
+                              checked={!disabled}
+                              disabled={savingHints || refreshBusy || resetBusy}
+                              onChange={(nextEnabled) => {
+                                setReactionDisabledDrafts((prev) => ({
+                                  ...prev,
+                                  [entry.emoji]: !nextEnabled,
                                 }));
                                 setSaveHintsError(null);
                               }}
@@ -1716,7 +1772,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                   </div>
                   <div className="space-y-2">
                     {stickers.map((sticker) => {
-                      const isRowBusy = busyStickerId === sticker.sticker_id;
+                      const disabled = isStickerDisabled(sticker.sticker_id, sticker.disabled);
                       const whenDraft =
                         sticker.sticker_id in stickerWhenDrafts
                           ? stickerWhenDrafts[sticker.sticker_id]
@@ -1731,7 +1787,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                           data-testid={`pragmatics-sticker-${sticker.sticker_id}`}
                           className={[
                             'flex items-start justify-between gap-3 rounded-[var(--radius-ctrl)] border px-3 py-2.5 transition-opacity',
-                            sticker.disabled
+                            disabled
                               ? 'border-[var(--border-subtle)] bg-[var(--surface-subtle)] opacity-60'
                               : 'border-[var(--border-subtle)] bg-[var(--surface-card)]',
                           ].join(' ')}
@@ -1762,7 +1818,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                               <Badge tone="neutral" mono>
                                 ×{sticker.owner_send_count}
                               </Badge>
-                              {sticker.disabled ? (
+                              {disabled ? (
                                 <Badge tone="warn">disabled</Badge>
                               ) : null}
                               <span className="font-mono text-[10px] text-[var(--ink-muted)] truncate">
@@ -1824,11 +1880,15 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                           <div className="pt-0.5 shrink-0">
                             <Switch
                               ariaLabel={`Enable sticker ${sticker.sticker_id}`}
-                              checked={!sticker.disabled}
-                              disabled={isRowBusy || savingHints || refreshBusy || resetBusy}
-                              onChange={(nextEnabled) =>
-                                void handleToggleSticker(sticker.sticker_id, !nextEnabled)
-                              }
+                              checked={!disabled}
+                              disabled={savingHints || refreshBusy || resetBusy}
+                              onChange={(nextEnabled) => {
+                                setStickerDisabledDrafts((prev) => ({
+                                  ...prev,
+                                  [sticker.sticker_id]: !nextEnabled,
+                                }));
+                                setSaveHintsError(null);
+                              }}
                             />
                           </div>
                         </div>
@@ -1854,7 +1914,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                     <span className="font-mono font-semibold text-[var(--ink-primary)]">
                       {dirtyHintCount}
                     </span>{' '}
-                    unsaved pragmatics hint edit{dirtyHintCount === 1 ? '' : 's'}
+                    unsaved pragmatics change{dirtyHintCount === 1 ? '' : 's'}
                   </span>
                   <div className="flex items-center gap-2">
                     <Button
@@ -1872,7 +1932,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                       disabled={dirtyHintCount === 0}
                       onClick={() => void handleSaveHints()}
                     >
-                      Save Hints
+                      Save Changes
                     </Button>
                   </div>
                 </div>
@@ -1885,7 +1945,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
       <ConfirmDialog
         open={confirmPinnedRefresh}
         title="Overwrite pinned pragmatics profile?"
-        description="This contact's sticker, emoji & reaction pragmatics profile is currently pinned. Running a manual refresh will replace the curated entries (preserving per-sticker disabled flags and keeping pinned set) and evict any active session cache."
+        description="This contact's sticker, emoji & reaction pragmatics profile is currently pinned. Running a manual refresh will replace the curated entries (preserving sticker, emoji, and reaction disabled flags and keeping pinned set) and evict any active session cache."
         confirmLabel="Refresh & Overwrite"
         loading={refreshBusy}
         onCancel={() => setConfirmPinnedRefresh(false)}

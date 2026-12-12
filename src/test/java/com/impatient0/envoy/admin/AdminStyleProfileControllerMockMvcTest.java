@@ -361,9 +361,9 @@ class AdminStyleProfileControllerMockMvcTest {
                 new CuratedStickerEntry("stk-1", "ShibaPack", "🐶", false, 7, "when agreeing enthusiastically", "playful", false),
                 new CuratedStickerEntry("stk-2", "CatPack", "😼", true, 3, "teasing after a dry joke", "ironic", true));
         List<CuratedEmojiEntry> emojis = List.of(
-                new CuratedEmojiEntry("✨", 14, "dry ironic emphasis rather than sincere sparkle"));
+                new CuratedEmojiEntry("✨", 14, "dry ironic emphasis rather than sincere sparkle", false));
         List<CuratedReactionEntry> reactions = List.of(
-                new CuratedReactionEntry("🔥", 11, "genuine hype on food spots or weekend plans"));
+                new CuratedReactionEntry("🔥", 11, "genuine hype on food spots or weekend plans", false));
         ChatPragmaticsProfile readyRow = new ChatPragmaticsProfile(
                 101L,
                 JSON_MAPPER.writeValueAsString(stickers),
@@ -399,10 +399,12 @@ class AdminStyleProfileControllerMockMvcTest {
                 .andExpect(jsonPath("$.emojis[0].emoji").value("✨"))
                 .andExpect(jsonPath("$.emojis[0].meaning_and_register")
                         .value("dry ironic emphasis rather than sincere sparkle"))
+                .andExpect(jsonPath("$.emojis[0].disabled").value(false))
                 .andExpect(jsonPath("$.reactions[0].emoji").value("🔥"))
                 .andExpect(jsonPath("$.reactions[0].owner_reaction_count").value(11))
                 .andExpect(jsonPath("$.reactions[0].when_to_use")
-                        .value("genuine hype on food spots or weekend plans"));
+                        .value("genuine hype on food spots or weekend plans"))
+                .andExpect(jsonPath("$.reactions[0].disabled").value(false));
 
         // Manual refresh returns 202 Accepted and delegates to StickerEmojiPragmaticsService.
         when(contactSettingsService.getOrDefault(101L))
@@ -430,7 +432,7 @@ class AdminStyleProfileControllerMockMvcTest {
                 .andExpect(jsonPath("$.status").value("refreshing"));
         verify(pragmaticsService).triggerManualRefresh(eq(101L), any());
 
-        // PUT /pragmatics updates pinned flag.
+        // PUT /pragmatics updates pinned flag, hints, and per-item disabled toggles atomically.
         mockMvc.perform(put("/admin/api/contacts/101/pragmatics")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"pinned\":true}"))
@@ -456,8 +458,8 @@ class AdminStyleProfileControllerMockMvcTest {
                 NOW);
         when(pragmaticsService.updatePersistedProfile(
                         eq(101L),
-                        eq(List.of(new StickerHintUpdate("stk-1", "confirming dinner plans", "warm"))),
-                        eq(List.of(new EmojiHintUpdate("✨", "deadpan sarcasm"))),
+                        eq(List.of(new StickerHintUpdate("stk-1", "confirming dinner plans", "warm", null))),
+                        eq(List.of(new EmojiHintUpdate("✨", "deadpan sarcasm", null))),
                         eq(null),
                         eq(true)))
                 .thenReturn(pinnedRow);
@@ -474,41 +476,53 @@ class AdminStyleProfileControllerMockMvcTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.pinned").value(true));
 
-        // PATCH /pragmatics/stickers/{stickerId} toggles disabled flag.
-        mockMvc.perform(patch("/admin/api/contacts/101/pragmatics/stickers/stk-1")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"disabled\":true}"))
-                .andExpect(status().isUnauthorized());
-
-        mockMvc.perform(patch("/admin/api/contacts/101/pragmatics/stickers/stk-1")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{}"))
-                .andExpect(status().isBadRequest());
-
+        // Batch toggle-only PUT updates sticker, emoji, and reaction disabled flags without requiring text fields.
         List<CuratedStickerEntry> toggledStickers = List.of(
                 stickers.get(0).withDisabled(true),
                 stickers.get(1));
-        ChatPragmaticsProfile toggledRow = StateWebhookFixtures.chatPragmaticsProfile(
+        List<CuratedEmojiEntry> toggledEmojis = List.of(emojis.get(0).withDisabled(true));
+        List<CuratedReactionEntry> toggledReactions = List.of(reactions.get(0).withDisabled(true));
+        ChatPragmaticsProfile toggledRow = new ChatPragmaticsProfile(
                 101L,
                 JSON_MAPPER.writeValueAsString(toggledStickers),
-                readyRow.emojisJson(),
+                JSON_MAPPER.writeValueAsString(toggledEmojis),
+                JSON_MAPPER.writeValueAsString(toggledReactions),
                 "ready",
                 22,
                 509L,
                 readyRow.curatedModel(),
                 readyRow.curatedAt(),
-                true,
+                false,
                 NOW);
-        when(pragmaticsService.setStickerDisabled(101L, "stk-1", true)).thenReturn(toggledRow);
+        when(pragmaticsService.updatePersistedProfile(
+                        eq(101L),
+                        eq(List.of(new StickerHintUpdate("stk-1", null, null, true))),
+                        eq(List.of(new EmojiHintUpdate("✨", null, true))),
+                        eq(List.of(new ReactionHintUpdate("🔥", null, true))),
+                        eq(null)))
+                .thenReturn(toggledRow);
+        mockMvc.perform(put("/admin/api/contacts/101/pragmatics")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "stickers": [{"sticker_id": "stk-1", "disabled": true}],
+                                  "emojis": [{"emoji": "✨", "disabled": true}],
+                                  "reactions": [{"emoji": "🔥", "disabled": true}]
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pinned").value(false))
+                .andExpect(jsonPath("$.stickers[0].disabled").value(true))
+                .andExpect(jsonPath("$.emojis[0].disabled").value(true))
+                .andExpect(jsonPath("$.reactions[0].disabled").value(true));
+
+        // Legacy PATCH /pragmatics/stickers/{stickerId} is retired.
         mockMvc.perform(patch("/admin/api/contacts/101/pragmatics/stickers/stk-1")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"disabled\":true}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.stickers[0].sticker_id").value("stk-1"))
-                .andExpect(jsonPath("$.stickers[0].disabled").value(true));
-        verify(pragmaticsService).setStickerDisabled(101L, "stk-1", true);
+                .andExpect(status().is4xxClientError());
 
         // DELETE /pragmatics resets persisted profile.
         mockMvc.perform(delete("/admin/api/contacts/101/pragmatics"))
@@ -528,7 +542,7 @@ class AdminStyleProfileControllerMockMvcTest {
     @Test
     void servesAndUpdatesReactionOnlyPragmaticsAndPropagatesValidationFailures() throws Exception {
         List<CuratedReactionEntry> reactionsOnly = List.of(
-                new CuratedReactionEntry("👍", 9, "brisk logistics acknowledgment with no reply needed"));
+                new CuratedReactionEntry("👍", 9, "brisk logistics acknowledgment with no reply needed", false));
         ChatPragmaticsProfile reactionOnlyRow = new ChatPragmaticsProfile(
                 202L,
                 "[]",
@@ -556,7 +570,7 @@ class AdminStyleProfileControllerMockMvcTest {
                         .value("brisk logistics acknowledgment with no reply needed"));
 
         List<CuratedReactionEntry> updatedReactions = List.of(
-                new CuratedReactionEntry("👍", 9, "confirming schedule updates silently"));
+                new CuratedReactionEntry("👍", 9, "confirming schedule updates silently", false));
         ChatPragmaticsProfile updatedRow = new ChatPragmaticsProfile(
                 202L,
                 "[]",
@@ -573,7 +587,7 @@ class AdminStyleProfileControllerMockMvcTest {
                         eq(202L),
                         eq(null),
                         eq(null),
-                        eq(List.of(new ReactionHintUpdate("👍", "confirming schedule updates silently"))),
+                        eq(List.of(new ReactionHintUpdate("👍", "confirming schedule updates silently", null))),
                         eq(null)))
                 .thenReturn(updatedRow);
 
@@ -597,7 +611,7 @@ class AdminStyleProfileControllerMockMvcTest {
                         eq(202L),
                         eq(null),
                         eq(null),
-                        eq(List.of(new ReactionHintUpdate("🥳", "unknown"))),
+                        eq(List.of(new ReactionHintUpdate("🥳", "unknown", null))),
                         eq(null)))
                 .thenThrow(new IllegalArgumentException("Unknown reaction emoji '🥳' for chat_id=202"));
 
@@ -615,7 +629,7 @@ class AdminStyleProfileControllerMockMvcTest {
                         eq(202L),
                         eq(null),
                         eq(null),
-                        eq(List.of(new ReactionHintUpdate("👍", "   "))),
+                        eq(List.of(new ReactionHintUpdate("👍", "   ", null))),
                         eq(null)))
                 .thenThrow(new IllegalArgumentException("when_to_use must not be blank for reaction emoji '👍'"));
 

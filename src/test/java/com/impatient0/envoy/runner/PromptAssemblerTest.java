@@ -512,7 +512,7 @@ class PromptAssemblerTest {
                                 "Coffee mug steaming",
                                 null,
                                 null)),
-                List.of(new CuratedEmojiEntry("✨", 9, "Ironic deadpan sarcasm on bad news")));
+                List.of(new CuratedEmojiEntry("✨", 9, "Ironic deadpan sarcasm on bad news", false)));
 
         // Curated style + pragmatics active + send_sticker active: renders Emoji pragmatics & Sticker library, omits bare Top emojis.
         PromptAssembler.AssembledBlock withStickerTool = assembler.buildBlock2ResolvedWithSpans(
@@ -749,8 +749,8 @@ class PromptAssemblerTest {
         // and places [reaction] slot after [quote_reply] and before [concise_or_reaction].
         ResolvedPragmaticsProfile withReactions = new ResolvedPragmaticsProfile(
                 List.of(),
-                List.of(new CuratedEmojiEntry("✨", 9, "Ironic hype")),
-                List.of(new CuratedReactionEntry("🔥", 6, "Genuine hype on good news or plans")),
+                List.of(new CuratedEmojiEntry("✨", 9, "Ironic hype", false)),
+                List.of(new CuratedReactionEntry("🔥", 6, "Genuine hype on good news or plans", false)),
                 true);
         PromptAssembler.AssembledBlock rendered = assembler.buildBlock2ResolvedWithSpans(
                 101L,
@@ -799,7 +799,7 @@ class PromptAssemblerTest {
         // even when pragmatics curation is active and style is curated.
         ResolvedPragmaticsProfile legacyV9 = new ResolvedPragmaticsProfile(
                 List.of(),
-                List.of(new CuratedEmojiEntry("✨", 9, "Ironic hype")),
+                List.of(new CuratedEmojiEntry("✨", 9, "Ironic hype", false)),
                 List.of(),
                 false);
         String v9Retained = assembler.buildBlock2Resolved(

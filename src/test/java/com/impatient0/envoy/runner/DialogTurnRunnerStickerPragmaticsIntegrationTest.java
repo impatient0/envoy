@@ -460,7 +460,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                 JSON_MAPPER.writeValueAsString(List.of(
                         new CuratedStickerEntry("s_enabled", "pack_a", "👍", false, 4, "Quick yes", "chill", false),
                         new CuratedStickerEntry("s_disabled", "pack_a", "🙄", false, 3, "Eye roll", "dry", true))),
-                JSON_MAPPER.writeValueAsString(List.of(new CuratedEmojiEntry("👍", 5, "Sincere approval"))),
+                JSON_MAPPER.writeValueAsString(List.of(new CuratedEmojiEntry("👍", 5, "Sincere approval", false))),
                 7,
                 100L,
                 "curator-model",
