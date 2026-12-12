@@ -20,6 +20,7 @@ import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
@@ -284,20 +285,21 @@ class ScheduledWakeServiceFastPathTest {
     void defaultWakeupSchedulerDispatchesImmediateAndSubPollWakesWithoutPollerAndClosesCleanly()
             throws Exception {
         Clock systemClock = Clock.systemUTC();
-        try (ScheduledWakeService liveFastService = new ScheduledWakeService(
-                schedulerProps,
-                policyResolver,
-                new CacheSessionStore(),
-                wakeRepo,
-                coordinator,
-                new FocusPacingEngine(catalogProvider, () -> 0.5),
-                new MacroAvailabilityPlanner(catalogProvider, runnerProps, () -> 0.0),
-                new LlmUrgencyClassifier(dummyRouter(), catalogProvider),
-                new TgCadenceMcpProperties(
-                        "http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
-                JSON_MAPPER,
-                systemClock,
-                contactSettingsService)) {
+        try (ScheduledWakeService liveFastService = SchedulerFixtures.scheduledWakeServiceBuilder(
+                        schedulerProps,
+                        policyResolver,
+                        new CacheSessionStore(),
+                        wakeRepo,
+                        coordinator,
+                        new FocusPacingEngine(catalogProvider, () -> 0.5),
+                        new MacroAvailabilityPlanner(catalogProvider, runnerProps, () -> 0.0),
+                        SchedulerFixtures.llmUrgencyClassifier(dummyRouter(), catalogProvider),
+                        new TgCadenceMcpProperties(
+                                "http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
+                        JSON_MAPPER,
+                        systemClock)
+                .contactSettingsService(contactSettingsService)
+                .build()) {
 
             Instant now = systemClock.instant();
             long immediateId = liveFastService.scheduleProactiveWake(
@@ -330,7 +332,8 @@ class ScheduledWakeServiceFastPathTest {
         long chatId = 204L;
         AtomicInteger classifyCalls = new AtomicInteger();
         CountDownLatch firstClassifyDone = new CountDownLatch(1);
-        LlmUrgencyClassifier countingClassifier = new LlmUrgencyClassifier(dummyRouter(), catalogProvider) {
+        LlmUrgencyClassifier countingClassifier = new LlmUrgencyClassifier(
+                dummyRouter(), catalogProvider, com.impatient0.envoy.observability.EnvoyMetrics.noop()) {
             @Override
             public boolean isAvailable() {
                 return true;
@@ -344,21 +347,22 @@ class ScheduledWakeServiceFastPathTest {
             }
         };
 
-        try (ScheduledWakeService service = new ScheduledWakeService(
-                schedulerProps,
-                policyResolver,
-                new CacheSessionStore(),
-                wakeRepo,
-                coordinator,
-                new FocusPacingEngine(catalogProvider, () -> 1.0),
-                new MacroAvailabilityPlanner(catalogProvider, runnerProps, () -> 1.0),
-                countingClassifier,
-                new TgCadenceMcpProperties(
-                        "http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
-                JSON_MAPPER,
-                clock,
-                recordingScheduler,
-                contactSettingsService)) {
+        try (ScheduledWakeService service = SchedulerFixtures.scheduledWakeServiceBuilder(
+                        schedulerProps,
+                        policyResolver,
+                        new CacheSessionStore(),
+                        wakeRepo,
+                        coordinator,
+                        new FocusPacingEngine(catalogProvider, () -> 1.0),
+                        new MacroAvailabilityPlanner(catalogProvider, runnerProps, () -> 1.0),
+                        countingClassifier,
+                        new TgCadenceMcpProperties(
+                                "http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
+                        JSON_MAPPER,
+                        clock)
+                .wakeupScheduler(recordingScheduler)
+                .contactSettingsService(contactSettingsService)
+                .build()) {
             // First burst schedules a NORMAL wake and runs urgency classification once -> upgrades to EMERGENCY.
             assertThat(service.submitIncomingBurst(burst(chatId, List.of("friend"), 1L, "locked out!"))).isTrue();
             assertThat(firstClassifyDone.await(2, TimeUnit.SECONDS)).isTrue();
@@ -379,7 +383,8 @@ class ScheduledWakeServiceFastPathTest {
     }
 
     private ScheduledWakeService createService(Clock serviceClock, ScheduledWakeService.WakeupScheduler wakeup) {
-        LlmUrgencyClassifier classifier = new LlmUrgencyClassifier(dummyRouter(), catalogProvider) {
+        LlmUrgencyClassifier classifier = new LlmUrgencyClassifier(
+                dummyRouter(), catalogProvider, com.impatient0.envoy.observability.EnvoyMetrics.noop()) {
             @Override
             public boolean isAvailable() {
                 return false;
@@ -390,21 +395,22 @@ class ScheduledWakeServiceFastPathTest {
                 return stubUrgency.get();
             }
         };
-        return new ScheduledWakeService(
-                schedulerProps,
-                policyResolver,
-                new CacheSessionStore(),
-                wakeRepo,
-                coordinator,
-                new FocusPacingEngine(catalogProvider, () -> randomValue.get()),
-                new MacroAvailabilityPlanner(catalogProvider, runnerProps, () -> randomValue.get()),
-                classifier,
-                new TgCadenceMcpProperties(
-                        "http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
-                JSON_MAPPER,
-                serviceClock,
-                wakeup,
-                contactSettingsService);
+        return SchedulerFixtures.scheduledWakeServiceBuilder(
+                        schedulerProps,
+                        policyResolver,
+                        new CacheSessionStore(),
+                        wakeRepo,
+                        coordinator,
+                        new FocusPacingEngine(catalogProvider, () -> randomValue.get()),
+                        new MacroAvailabilityPlanner(catalogProvider, runnerProps, () -> randomValue.get()),
+                        classifier,
+                        new TgCadenceMcpProperties(
+                                "http://tg-cadence:8765", null, null, Duration.ofSeconds(5), Duration.ofSeconds(5)),
+                        JSON_MAPPER,
+                        serviceClock)
+                .wakeupScheduler(wakeup)
+                .contactSettingsService(contactSettingsService)
+                .build();
     }
 
     private static LlmRouter dummyRouter() {

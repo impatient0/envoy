@@ -16,6 +16,7 @@ import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import java.time.Clock;
+import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -37,7 +38,7 @@ public class SchedulerConfiguration {
     @Bean
     @ConditionalOnMissingBean(FocusPacingEngine.class)
     public FocusPacingEngine focusPacingEngine(PolicyCatalogProvider policyCatalogProvider) {
-        return new FocusPacingEngine(policyCatalogProvider);
+        return new FocusPacingEngine(policyCatalogProvider, () -> ThreadLocalRandom.current().nextDouble());
     }
 
     @Bean
@@ -45,9 +46,8 @@ public class SchedulerConfiguration {
     public LlmUrgencyClassifier llmUrgencyClassifier(
             LlmRouter llmRouter,
             PolicyCatalogProvider policyCatalogProvider,
-            ObjectProvider<EnvoyMetrics> envoyMetricsProvider) {
-        return new LlmUrgencyClassifier(
-                llmRouter, policyCatalogProvider, envoyMetricsProvider.getIfAvailable(EnvoyMetrics::noop));
+            EnvoyMetrics envoyMetrics) {
+        return new LlmUrgencyClassifier(llmRouter, policyCatalogProvider, envoyMetrics);
     }
 
     @Bean
@@ -56,16 +56,16 @@ public class SchedulerConfiguration {
             LlmRouter llmRouter,
             PolicyCatalogProvider policyCatalogProvider,
             JsonMapper jsonMapper,
-            ObjectProvider<EnvoyMetrics> envoyMetricsProvider) {
-        return new TurnPacingClassifier(
-                llmRouter, policyCatalogProvider, jsonMapper, envoyMetricsProvider.getIfAvailable(EnvoyMetrics::noop));
+            EnvoyMetrics envoyMetrics) {
+        return new TurnPacingClassifier(llmRouter, policyCatalogProvider, jsonMapper, envoyMetrics);
     }
 
     @Bean
     @ConditionalOnMissingBean(MacroAvailabilityPlanner.class)
     public MacroAvailabilityPlanner macroAvailabilityPlanner(
             PolicyCatalogProvider policyCatalogProvider, RunnerProperties runnerProperties) {
-        return new MacroAvailabilityPlanner(policyCatalogProvider, runnerProperties);
+        return new MacroAvailabilityPlanner(
+                policyCatalogProvider, runnerProperties, () -> ThreadLocalRandom.current().nextDouble());
     }
 
     @Bean
@@ -80,12 +80,12 @@ public class SchedulerConfiguration {
             MacroAvailabilityPlanner availabilityPlanner,
             LlmUrgencyClassifier urgencyClassifier,
             TgCadenceMcpProperties mcpProperties,
-            ObjectProvider<ContactSettingsService> contactSettingsServiceProvider,
-            ObjectProvider<EnvoyMetrics> envoyMetricsProvider,
-            ObjectProvider<LiveMonitorEventBus> liveMonitorEventBusProvider,
-            ObjectProvider<ComposingHoldRegistry> composingHoldRegistryProvider,
-            ObjectProvider<TakeoverBlackoutRegistry> takeoverBlackoutRegistryProvider,
-            ObjectProvider<ConnectorActivityCache> connectorActivityCacheProvider,
+            ContactSettingsService contactSettingsService,
+            EnvoyMetrics envoyMetrics,
+            LiveMonitorEventBus liveMonitorEventBus,
+            ComposingHoldRegistry composingHoldRegistry,
+            TakeoverBlackoutRegistry takeoverBlackoutRegistry,
+            ConnectorActivityCache connectorActivityCache,
             JsonMapper jsonMapper,
             Clock clock) {
         return new ScheduledWakeService(
@@ -100,12 +100,13 @@ public class SchedulerConfiguration {
                 mcpProperties,
                 jsonMapper,
                 clock,
-                contactSettingsServiceProvider.getIfAvailable(),
-                envoyMetricsProvider.getIfAvailable(EnvoyMetrics::noop),
-                liveMonitorEventBusProvider.getIfAvailable(),
-                composingHoldRegistryProvider.getIfAvailable(),
-                takeoverBlackoutRegistryProvider.getIfAvailable(),
-                connectorActivityCacheProvider.getIfAvailable());
+                ScheduledWakeService.defaultWakeupScheduler(),
+                contactSettingsService,
+                envoyMetrics,
+                liveMonitorEventBus,
+                composingHoldRegistry,
+                takeoverBlackoutRegistry,
+                connectorActivityCache);
     }
 
     /**
@@ -115,12 +116,7 @@ public class SchedulerConfiguration {
     @Bean
     public PolicyChangeListener wakeReclampPolicyChangeListener(
             ObjectProvider<ScheduledWakeService> wakeServiceProvider) {
-        return event -> {
-            ScheduledWakeService wakeService = wakeServiceProvider.getIfAvailable();
-            if (wakeService != null) {
-                wakeService.onPolicyChanged(event);
-            }
-        };
+        return event -> wakeServiceProvider.getObject().onPolicyChanged(event);
     }
 
     @Configuration(proxyBeanMethods = false)

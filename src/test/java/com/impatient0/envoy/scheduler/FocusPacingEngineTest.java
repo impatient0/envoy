@@ -8,6 +8,7 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.testsupport.PolicyFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -21,7 +22,7 @@ class FocusPacingEngineTest {
 
     @Test
     void decaysExponentiallyReconcilesViewportAndResetsOnTakeover() {
-        FocusPacingEngine engine = new FocusPacingEngine(catalog, () -> 0.5);
+        FocusPacingEngine engine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.5);
         Instant t0 = Instant.parse("2026-12-01T12:00:00Z");
 
         assertThat(engine.currentFocus(1L, t0)).isZero();
@@ -60,7 +61,7 @@ class FocusPacingEngineTest {
 
     @Test
     void interpolatesPickupDelaySmoothlyAndReturnsZeroWhenDaemonInChat() {
-        FocusPacingEngine engine = new FocusPacingEngine(catalog, () -> 1.0);
+        FocusPacingEngine engine = SchedulerFixtures.focusPacingEngine(catalog, () -> 1.0);
         ResolvedPolicy friend = resolver.resolve(10L, List.of("friend")); // 30s..20m
 
         // Active viewport -> 0s pickup delay
@@ -77,7 +78,7 @@ class FocusPacingEngineTest {
         assertThat(mid).isGreaterThan(Duration.ofSeconds(4)).isLessThan(Duration.ofMinutes(20));
 
         // Shifted log-uniform at u=0.5 produces geometric-like median (~192s), well below linear midpoint (615s)
-        FocusPacingEngine medianEngine = new FocusPacingEngine(catalog, () -> 0.5);
+        FocusPacingEngine medianEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.5);
         Duration coldMedian = medianEngine.samplePickupDelay(friend, 0.0, false);
         assertThat(coldMedian).isGreaterThan(Duration.ofSeconds(150)).isLessThan(Duration.ofSeconds(240));
 
@@ -95,7 +96,7 @@ class FocusPacingEngineTest {
     @Test
     void samplesExactClosedFormWeibullSurvivalTimesAndReadBeatBounds() {
         double u = Math.exp(-1.0); // -ln(u) = 1.0
-        FocusPacingEngine engine = new FocusPacingEngine(catalog, () -> u);
+        FocusPacingEngine engine = SchedulerFixtures.focusPacingEngine(catalog, () -> u);
 
         // With hold_shape = 1.8 and f0 = 0.0: T = tauLow * (-ln u)^(1/k) / Gamma(1 + 1/k)
         PolicyCatalog.Defaults.Focus cfg = catalog.defaults().focus();
@@ -128,7 +129,7 @@ class FocusPacingEngineTest {
 
         // k = 1.0 reduces cleanly to exponential survival at f0 = 0 (T = tauLow * (-ln u) = 8.0s)
         PolicyCatalog k1Catalog = withFocusOverrides(catalog, 1.0, cfg.halfLife(), Duration.ofSeconds(240));
-        FocusPacingEngine k1Engine = new FocusPacingEngine(k1Catalog, () -> u);
+        FocusPacingEngine k1Engine = SchedulerFixtures.focusPacingEngine(k1Catalog, () -> u);
         assertThat(k1Engine.sampleHoldInChatSec(0.0)).isCloseTo(8.0, within(1e-6));
         double k1High = k1Engine.sampleHoldInChatSec(0.8);
         double k1Lambda1 = (1.0 / (kd * tauLow))
@@ -136,8 +137,8 @@ class FocusPacingEngineTest {
         assertThat(k1Lambda1).isCloseTo(1.0, within(1e-6));
 
         // Monotonicity in uniform draw U (smaller U -> longer survival)
-        FocusPacingEngine p90Engine = new FocusPacingEngine(catalog, () -> 0.1);
-        FocusPacingEngine p10Engine = new FocusPacingEngine(catalog, () -> 0.9);
+        FocusPacingEngine p90Engine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.1);
+        FocusPacingEngine p10Engine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.9);
         assertThat(p90Engine.sampleHoldInChatSec(0.5)).isGreaterThan(p10Engine.sampleHoldInChatSec(0.5));
 
         // Empirical constant-focus mean at f0 = 0 matches tauLow = 8.0s via Gamma(1 + 1/k) normalization
@@ -145,14 +146,14 @@ class FocusPacingEngineTest {
         int n = 1000;
         for (int i = 0; i < n; i++) {
             double ui = (i + 0.5) / n;
-            FocusPacingEngine sampleEngine = new FocusPacingEngine(catalog, () -> ui);
+            FocusPacingEngine sampleEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> ui);
             sum += sampleEngine.sampleHoldInChatSec(0.0);
         }
         assertThat(sum / n).isCloseTo(8.0, within(0.15));
 
         // Overflow safety under extreme tail u = 1e-12 and fast half-life (kd * tauLow * eEff >> 1000)
         PolicyCatalog extremeCatalog = withFocusOverrides(catalog, 1.8, Duration.ofMillis(10), Duration.ofSeconds(100_000));
-        FocusPacingEngine extremeTailEngine = new FocusPacingEngine(extremeCatalog, () -> 1e-12);
+        FocusPacingEngine extremeTailEngine = SchedulerFixtures.focusPacingEngine(extremeCatalog, () -> 1e-12);
         double extremeHold = extremeTailEngine.sampleHoldInChatSec(1.0);
         assertThat(extremeHold).isFinite().isPositive().isLessThanOrEqualTo(100_000.0);
 
@@ -266,7 +267,7 @@ class FocusPacingEngineTest {
         ResolvedPolicy defaultChat = customResolver.resolve(101L, List.of("friend"));
         ResolvedPolicy stickyChat = customResolver.resolve(201L, List.of("friend"));
 
-        FocusPacingEngine engine = new FocusPacingEngine(customCatalog, () -> Math.exp(-1.0));
+        FocusPacingEngine engine = SchedulerFixtures.focusPacingEngine(customCatalog, () -> Math.exp(-1.0));
         Instant t0 = Instant.parse("2026-12-01T12:00:00Z");
 
         assertThat(engine.recordPeerMessages(defaultChat, 101L, 1, false, null, t0)).isCloseTo(0.10, within(1e-9));
@@ -288,7 +289,7 @@ class FocusPacingEngineTest {
                 .isCloseTo(1.0 - (1.0 - 0.20) * (1.0 - 0.15), within(1e-9));
 
         // Warm pickup bounds and exponent come from resolved policy.focus()
-        FocusPacingEngine maxEngine = new FocusPacingEngine(customCatalog, () -> 1.0);
+        FocusPacingEngine maxEngine = SchedulerFixtures.focusPacingEngine(customCatalog, () -> 1.0);
         assertThat(maxEngine.samplePickupDelay(defaultChat, 1.0, false)).isEqualTo(Duration.ofSeconds(4));
         assertThat(maxEngine.samplePickupDelay(stickyChat, 1.0, false)).isEqualTo(Duration.ofSeconds(20));
 
@@ -309,7 +310,7 @@ class FocusPacingEngineTest {
 
     @Test
     void readOnlySnapshotComputesDecayedFocusPickupBoundsAndExpectedHoldWithoutMutatingState() {
-        FocusPacingEngine engine = new FocusPacingEngine(catalog, () -> 0.5);
+        FocusPacingEngine engine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.5);
         ResolvedPolicy friend = resolver.resolve(10L, List.of("friend")); // 30s..20m
         Instant t0 = Instant.parse("2026-12-01T12:00:00Z");
 
@@ -339,7 +340,7 @@ class FocusPacingEngineTest {
 
     @Test
     void recordsCumulativeSaturatingBatchBoostsAcrossSendMessageStickerAndAck() {
-        FocusPacingEngine engine = new FocusPacingEngine(catalog, () -> 0.5);
+        FocusPacingEngine engine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.5);
         Instant t0 = Instant.parse("2026-12-01T12:00:00Z");
         PolicyCatalog.Defaults.Focus cfg = catalog.defaults().focus();
 

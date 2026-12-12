@@ -49,6 +49,7 @@ import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
@@ -126,7 +127,7 @@ class DialogTurnRunnerFocusPacingTest {
         contactSettingsService.updateSettings(9010L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(9011L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(9012L, List.of("friend"), null, true, null, true);
-        focusEngine = new FocusPacingEngine(catalog, () -> Math.exp(-1.0));
+        focusEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> Math.exp(-1.0));
         fakeDialog = new RecordingDialogClient();
         fakeRo = new RecordingReadOnlyClient();
         pacingClassifyCalls = new AtomicInteger();
@@ -142,7 +143,11 @@ class DialogTurnRunnerFocusPacingTest {
 
         LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(5));
 
-        TurnPacingClassifier recordingClassifier = new TurnPacingClassifier(null, catalog, JSON_MAPPER) {
+        TurnPacingClassifier recordingClassifier = new TurnPacingClassifier(
+                null,
+                com.impatient0.envoy.policy.PolicyCatalogProvider.staticCatalog(catalog),
+                JSON_MAPPER,
+                com.impatient0.envoy.observability.EnvoyMetrics.noop()) {
             @Override
             public PacingDecision classify(
                     long chatId, List<TurnContextLine> recentTurns, List<String> outgoingBubbles) {

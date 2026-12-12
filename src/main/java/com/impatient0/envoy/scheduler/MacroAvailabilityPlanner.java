@@ -14,7 +14,6 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.DoubleSupplier;
 
 /**
@@ -32,31 +31,12 @@ public class MacroAvailabilityPlanner {
     private final DoubleSupplier randomDouble;
 
     public MacroAvailabilityPlanner(
-            PolicyCatalogProvider catalogProvider, RunnerProperties runnerProperties) {
-        this(catalogProvider, runnerProperties, () -> ThreadLocalRandom.current().nextDouble());
-    }
-
-    public MacroAvailabilityPlanner(
             PolicyCatalogProvider catalogProvider,
             RunnerProperties runnerProperties,
             DoubleSupplier randomDouble) {
         this.catalogProvider = Objects.requireNonNull(catalogProvider, "catalogProvider must not be null");
         this.runnerProperties = Objects.requireNonNull(runnerProperties, "runnerProperties must not be null");
         this.randomDouble = Objects.requireNonNull(randomDouble, "randomDouble must not be null");
-    }
-
-    public MacroAvailabilityPlanner(PolicyCatalog catalog, RunnerProperties runnerProperties) {
-        this(
-                PolicyCatalogProvider.staticCatalog(Objects.requireNonNull(catalog, "catalog must not be null")),
-                runnerProperties);
-    }
-
-    public MacroAvailabilityPlanner(
-            PolicyCatalog catalog, RunnerProperties runnerProperties, DoubleSupplier randomDouble) {
-        this(
-                PolicyCatalogProvider.staticCatalog(Objects.requireNonNull(catalog, "catalog must not be null")),
-                runnerProperties,
-                randomDouble);
     }
 
     public boolean isInsideAvailability(ResolvedPolicy policy, long chatId, Instant instant) {

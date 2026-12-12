@@ -42,6 +42,7 @@ import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.testsupport.MissionFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
@@ -137,7 +138,7 @@ class MissionServiceIntegrationTest {
         SchedulerProperties schedProps = new SchedulerProperties();
         RunnerProperties runnerProps = new RunnerProperties();
         runnerProps.setTimezone("+03:00");
-        MacroAvailabilityPlanner planner = new MacroAvailabilityPlanner(catalog, runnerProps, () -> 0.5);
+        MacroAvailabilityPlanner planner = SchedulerFixtures.macroAvailabilityPlanner(catalog, runnerProps, () -> 0.5);
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
@@ -145,19 +146,21 @@ class MissionServiceIntegrationTest {
         HttpClient httpClient = HttpClient.newHttpClient();
 
         coordinator = new DialogActorCoordinator(ctx -> {});
-        wakeService = new ScheduledWakeService(
-                schedProps,
-                policyResolver,
-                new CacheSessionStore(),
-                wakeRepo,
-                coordinator,
-                new FocusPacingEngine(catalog),
-                planner,
-                new LlmUrgencyClassifier(llmRouter, catalog),
-                new TgCadenceMcpProperties("http://127.0.0.1:8765", null, null, Duration.ofSeconds(2), Duration.ofSeconds(5)),
-                JSON_MAPPER,
-                clock,
-                contactSettingsService);
+        wakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
+                        schedProps,
+                        policyResolver,
+                        new CacheSessionStore(),
+                        wakeRepo,
+                        coordinator,
+                        SchedulerFixtures.focusPacingEngine(catalog),
+                        planner,
+                        SchedulerFixtures.llmUrgencyClassifier(llmRouter, catalog),
+                        new TgCadenceMcpProperties(
+                                "http://127.0.0.1:8765", null, null, Duration.ofSeconds(2), Duration.ofSeconds(5)),
+                        JSON_MAPPER,
+                        clock)
+                .contactSettingsService(contactSettingsService)
+                .build();
 
         HermesWebhookClient hermesClient = StateWebhookFixtures.hermesWebhookClient(
                 new HermesWebhookProperties(

@@ -57,6 +57,7 @@ import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
@@ -157,7 +158,7 @@ class EnvoyMetricsAndTelemetryTest {
 
     @Test
     void dialogTurnRunnerPersistsV5TelemetryAndRecordsLowCardinalityMetersAcrossTurnTypes() throws Exception {
-        FocusPacingEngine focusEngine = new FocusPacingEngine(catalog, () -> Math.exp(-1.0));
+        FocusPacingEngine focusEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> Math.exp(-1.0));
         TurnPacingClassifier pacingClassifier = new TurnPacingClassifier(
                 null, PolicyCatalogProvider.staticCatalog(catalog), JSON_MAPPER, envoyMetrics) {
             @Override
@@ -401,21 +402,23 @@ class EnvoyMetricsAndTelemetryTest {
             @Override
             public void scheduleOnce(Instant wakeAt, Duration delay, Runnable task) {}
         };
-        try (ScheduledWakeService wakeService = new ScheduledWakeService(
-                schedProps,
-                PolicyResolver.forStaticCatalog(enabledCatalog),
-                new CacheSessionStore(),
-                wakeRepo,
-                coordinator,
-                new FocusPacingEngine(enabledCatalog),
-                new MacroAvailabilityPlanner(catalogProvider, new RunnerProperties()),
-                urgencyClassifier,
-                new TgCadenceMcpProperties("http://127.0.0.1:8765", "ctrl", "ro", Duration.ofSeconds(1), Duration.ofSeconds(5)),
-                JSON_MAPPER,
-                clock,
-                manualWakeup,
-                contactSettingsService,
-                envoyMetrics)) {
+        try (ScheduledWakeService wakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
+                        schedProps,
+                        PolicyResolver.forStaticCatalog(enabledCatalog),
+                        new CacheSessionStore(),
+                        wakeRepo,
+                        coordinator,
+                        SchedulerFixtures.focusPacingEngine(enabledCatalog),
+                        SchedulerFixtures.macroAvailabilityPlanner(catalogProvider, new RunnerProperties()),
+                        urgencyClassifier,
+                        new TgCadenceMcpProperties(
+                                "http://127.0.0.1:8765", "ctrl", "ro", Duration.ofSeconds(1), Duration.ofSeconds(5)),
+                        JSON_MAPPER,
+                        clock)
+                .wakeupScheduler(manualWakeup)
+                .contactSettingsService(contactSettingsService)
+                .metrics(envoyMetrics)
+                .build()) {
             wakeService.scheduleProactiveWake(7701L, "mission:m1", clock.instant().minusSeconds(5), "normal", null, null, "{}");
             assertThat(wakeService.pollDueWakes()).isEqualTo(1);
             wakeService.scheduleProactiveWake(7701L, "mission:m2", clock.instant().plusSeconds(300), "normal", null, null, "{}");

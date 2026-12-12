@@ -75,6 +75,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.LongPredicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -1069,7 +1070,8 @@ public final class DialogTurnRunner implements TurnHandler {
         this.mediaArtifactRepository = mediaArtifactRepository;
         this.focusPacingEngine = focusPacingEngine != null
                 ? focusPacingEngine
-                : new FocusPacingEngine(this.policyResolver.catalogProvider());
+                : new FocusPacingEngine(
+                        this.policyResolver.catalogProvider(), () -> ThreadLocalRandom.current().nextDouble());
         this.turnPacingClassifier = turnPacingClassifier != null
                 ? turnPacingClassifier
                 : TurnPacingClassifier.deterministicOnly(this.policyResolver.catalogProvider());

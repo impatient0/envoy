@@ -106,376 +106,6 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             LlmUrgencyClassifier urgencyClassifier,
             TgCadenceMcpProperties mcpProperties,
             JsonMapper jsonMapper,
-            Clock clock) {
-        this(
-                properties,
-                policyResolver,
-                sessionStore,
-                wakeRepository,
-                coordinator,
-                focusPacingEngine,
-                availabilityPlanner,
-                urgencyClassifier,
-                mcpProperties,
-                jsonMapper,
-                clock,
-                new DefaultWakeupScheduler(),
-                null,
-                EnvoyMetrics.noop());
-    }
-
-    public ScheduledWakeService(
-            SchedulerProperties properties,
-            PolicyResolver policyResolver,
-            CacheSessionStore sessionStore,
-            ScheduledWakeRepository wakeRepository,
-            DialogActorCoordinator coordinator,
-            FocusPacingEngine focusPacingEngine,
-            MacroAvailabilityPlanner availabilityPlanner,
-            LlmUrgencyClassifier urgencyClassifier,
-            TgCadenceMcpProperties mcpProperties,
-            JsonMapper jsonMapper,
-            Clock clock,
-            ContactSettingsService contactSettingsService) {
-        this(
-                properties,
-                policyResolver,
-                sessionStore,
-                wakeRepository,
-                coordinator,
-                focusPacingEngine,
-                availabilityPlanner,
-                urgencyClassifier,
-                mcpProperties,
-                jsonMapper,
-                clock,
-                new DefaultWakeupScheduler(),
-                contactSettingsService,
-                EnvoyMetrics.noop());
-    }
-
-    public ScheduledWakeService(
-            SchedulerProperties properties,
-            PolicyResolver policyResolver,
-            CacheSessionStore sessionStore,
-            ScheduledWakeRepository wakeRepository,
-            DialogActorCoordinator coordinator,
-            FocusPacingEngine focusPacingEngine,
-            MacroAvailabilityPlanner availabilityPlanner,
-            LlmUrgencyClassifier urgencyClassifier,
-            TgCadenceMcpProperties mcpProperties,
-            JsonMapper jsonMapper,
-            Clock clock,
-            ContactSettingsService contactSettingsService,
-            EnvoyMetrics metrics) {
-        this(
-                properties,
-                policyResolver,
-                sessionStore,
-                wakeRepository,
-                coordinator,
-                focusPacingEngine,
-                availabilityPlanner,
-                urgencyClassifier,
-                mcpProperties,
-                jsonMapper,
-                clock,
-                new DefaultWakeupScheduler(),
-                contactSettingsService,
-                metrics,
-                null);
-    }
-
-    public ScheduledWakeService(
-            SchedulerProperties properties,
-            PolicyResolver policyResolver,
-            CacheSessionStore sessionStore,
-            ScheduledWakeRepository wakeRepository,
-            DialogActorCoordinator coordinator,
-            FocusPacingEngine focusPacingEngine,
-            MacroAvailabilityPlanner availabilityPlanner,
-            LlmUrgencyClassifier urgencyClassifier,
-            TgCadenceMcpProperties mcpProperties,
-            JsonMapper jsonMapper,
-            Clock clock,
-            ContactSettingsService contactSettingsService,
-            EnvoyMetrics metrics,
-            LiveMonitorEventBus liveMonitorEventBus) {
-        this(
-                properties,
-                policyResolver,
-                sessionStore,
-                wakeRepository,
-                coordinator,
-                focusPacingEngine,
-                availabilityPlanner,
-                urgencyClassifier,
-                mcpProperties,
-                jsonMapper,
-                clock,
-                new DefaultWakeupScheduler(),
-                contactSettingsService,
-                metrics,
-                liveMonitorEventBus,
-                null);
-    }
-
-    public ScheduledWakeService(
-            SchedulerProperties properties,
-            PolicyResolver policyResolver,
-            CacheSessionStore sessionStore,
-            ScheduledWakeRepository wakeRepository,
-            DialogActorCoordinator coordinator,
-            FocusPacingEngine focusPacingEngine,
-            MacroAvailabilityPlanner availabilityPlanner,
-            LlmUrgencyClassifier urgencyClassifier,
-            TgCadenceMcpProperties mcpProperties,
-            JsonMapper jsonMapper,
-            Clock clock,
-            ContactSettingsService contactSettingsService,
-            EnvoyMetrics metrics,
-            LiveMonitorEventBus liveMonitorEventBus,
-            ComposingHoldRegistry composingHoldRegistry) {
-        this(
-                properties,
-                policyResolver,
-                sessionStore,
-                wakeRepository,
-                coordinator,
-                focusPacingEngine,
-                availabilityPlanner,
-                urgencyClassifier,
-                mcpProperties,
-                jsonMapper,
-                clock,
-                new DefaultWakeupScheduler(),
-                contactSettingsService,
-                metrics,
-                liveMonitorEventBus,
-                composingHoldRegistry,
-                null,
-                null);
-    }
-
-    public ScheduledWakeService(
-            SchedulerProperties properties,
-            PolicyResolver policyResolver,
-            CacheSessionStore sessionStore,
-            ScheduledWakeRepository wakeRepository,
-            DialogActorCoordinator coordinator,
-            FocusPacingEngine focusPacingEngine,
-            MacroAvailabilityPlanner availabilityPlanner,
-            LlmUrgencyClassifier urgencyClassifier,
-            TgCadenceMcpProperties mcpProperties,
-            JsonMapper jsonMapper,
-            Clock clock,
-            ContactSettingsService contactSettingsService,
-            EnvoyMetrics metrics,
-            LiveMonitorEventBus liveMonitorEventBus,
-            ComposingHoldRegistry composingHoldRegistry,
-            TakeoverBlackoutRegistry takeoverBlackoutRegistry,
-            ConnectorActivityCache connectorActivityCache) {
-        this(
-                properties,
-                policyResolver,
-                sessionStore,
-                wakeRepository,
-                coordinator,
-                focusPacingEngine,
-                availabilityPlanner,
-                urgencyClassifier,
-                mcpProperties,
-                jsonMapper,
-                clock,
-                new DefaultWakeupScheduler(),
-                contactSettingsService,
-                metrics,
-                liveMonitorEventBus,
-                composingHoldRegistry,
-                takeoverBlackoutRegistry,
-                connectorActivityCache);
-    }
-
-    public ScheduledWakeService(
-            SchedulerProperties properties,
-            PolicyResolver policyResolver,
-            CacheSessionStore sessionStore,
-            ScheduledWakeRepository wakeRepository,
-            DialogActorCoordinator coordinator,
-            FocusPacingEngine focusPacingEngine,
-            MacroAvailabilityPlanner availabilityPlanner,
-            LlmUrgencyClassifier urgencyClassifier,
-            TgCadenceMcpProperties mcpProperties,
-            JsonMapper jsonMapper,
-            Clock clock,
-            WakeupScheduler wakeupScheduler) {
-        this(
-                properties,
-                policyResolver,
-                sessionStore,
-                wakeRepository,
-                coordinator,
-                focusPacingEngine,
-                availabilityPlanner,
-                urgencyClassifier,
-                mcpProperties,
-                jsonMapper,
-                clock,
-                wakeupScheduler,
-                null,
-                EnvoyMetrics.noop(),
-                null);
-    }
-
-    public ScheduledWakeService(
-            SchedulerProperties properties,
-            PolicyResolver policyResolver,
-            CacheSessionStore sessionStore,
-            ScheduledWakeRepository wakeRepository,
-            DialogActorCoordinator coordinator,
-            FocusPacingEngine focusPacingEngine,
-            MacroAvailabilityPlanner availabilityPlanner,
-            LlmUrgencyClassifier urgencyClassifier,
-            TgCadenceMcpProperties mcpProperties,
-            JsonMapper jsonMapper,
-            Clock clock,
-            WakeupScheduler wakeupScheduler,
-            ContactSettingsService contactSettingsService) {
-        this(
-                properties,
-                policyResolver,
-                sessionStore,
-                wakeRepository,
-                coordinator,
-                focusPacingEngine,
-                availabilityPlanner,
-                urgencyClassifier,
-                mcpProperties,
-                jsonMapper,
-                clock,
-                wakeupScheduler,
-                contactSettingsService,
-                EnvoyMetrics.noop(),
-                null);
-    }
-
-    public ScheduledWakeService(
-            SchedulerProperties properties,
-            PolicyResolver policyResolver,
-            CacheSessionStore sessionStore,
-            ScheduledWakeRepository wakeRepository,
-            DialogActorCoordinator coordinator,
-            FocusPacingEngine focusPacingEngine,
-            MacroAvailabilityPlanner availabilityPlanner,
-            LlmUrgencyClassifier urgencyClassifier,
-            TgCadenceMcpProperties mcpProperties,
-            JsonMapper jsonMapper,
-            Clock clock,
-            WakeupScheduler wakeupScheduler,
-            ContactSettingsService contactSettingsService,
-            EnvoyMetrics metrics) {
-        this(
-                properties,
-                policyResolver,
-                sessionStore,
-                wakeRepository,
-                coordinator,
-                focusPacingEngine,
-                availabilityPlanner,
-                urgencyClassifier,
-                mcpProperties,
-                jsonMapper,
-                clock,
-                wakeupScheduler,
-                contactSettingsService,
-                metrics,
-                null);
-    }
-
-    public ScheduledWakeService(
-            SchedulerProperties properties,
-            PolicyResolver policyResolver,
-            CacheSessionStore sessionStore,
-            ScheduledWakeRepository wakeRepository,
-            DialogActorCoordinator coordinator,
-            FocusPacingEngine focusPacingEngine,
-            MacroAvailabilityPlanner availabilityPlanner,
-            LlmUrgencyClassifier urgencyClassifier,
-            TgCadenceMcpProperties mcpProperties,
-            JsonMapper jsonMapper,
-            Clock clock,
-            WakeupScheduler wakeupScheduler,
-            ContactSettingsService contactSettingsService,
-            EnvoyMetrics metrics,
-            LiveMonitorEventBus liveMonitorEventBus) {
-        this(
-                properties,
-                policyResolver,
-                sessionStore,
-                wakeRepository,
-                coordinator,
-                focusPacingEngine,
-                availabilityPlanner,
-                urgencyClassifier,
-                mcpProperties,
-                jsonMapper,
-                clock,
-                wakeupScheduler,
-                contactSettingsService,
-                metrics,
-                liveMonitorEventBus,
-                null);
-    }
-
-    public ScheduledWakeService(
-            SchedulerProperties properties,
-            PolicyResolver policyResolver,
-            CacheSessionStore sessionStore,
-            ScheduledWakeRepository wakeRepository,
-            DialogActorCoordinator coordinator,
-            FocusPacingEngine focusPacingEngine,
-            MacroAvailabilityPlanner availabilityPlanner,
-            LlmUrgencyClassifier urgencyClassifier,
-            TgCadenceMcpProperties mcpProperties,
-            JsonMapper jsonMapper,
-            Clock clock,
-            WakeupScheduler wakeupScheduler,
-            ContactSettingsService contactSettingsService,
-            EnvoyMetrics metrics,
-            LiveMonitorEventBus liveMonitorEventBus,
-            ComposingHoldRegistry composingHoldRegistry) {
-        this(
-                properties,
-                policyResolver,
-                sessionStore,
-                wakeRepository,
-                coordinator,
-                focusPacingEngine,
-                availabilityPlanner,
-                urgencyClassifier,
-                mcpProperties,
-                jsonMapper,
-                clock,
-                wakeupScheduler,
-                contactSettingsService,
-                metrics,
-                liveMonitorEventBus,
-                composingHoldRegistry,
-                null,
-                null);
-    }
-
-    public ScheduledWakeService(
-            SchedulerProperties properties,
-            PolicyResolver policyResolver,
-            CacheSessionStore sessionStore,
-            ScheduledWakeRepository wakeRepository,
-            DialogActorCoordinator coordinator,
-            FocusPacingEngine focusPacingEngine,
-            MacroAvailabilityPlanner availabilityPlanner,
-            LlmUrgencyClassifier urgencyClassifier,
-            TgCadenceMcpProperties mcpProperties,
-            JsonMapper jsonMapper,
             Clock clock,
             WakeupScheduler wakeupScheduler,
             ContactSettingsService contactSettingsService,
@@ -496,15 +126,22 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.wakeupScheduler = Objects.requireNonNull(wakeupScheduler, "wakeupScheduler must not be null");
-        this.contactSettingsService = contactSettingsService;
-        this.metrics = metrics == null ? EnvoyMetrics.noop() : metrics;
-        this.liveMonitorEventBus = liveMonitorEventBus;
-        this.composingHoldRegistry = composingHoldRegistry;
-        this.takeoverBlackoutRegistry = takeoverBlackoutRegistry;
-        this.connectorActivityCache = connectorActivityCache;
-        if (this.composingHoldRegistry != null) {
-            this.composingHoldRegistry.addReleaseListener(composingHoldReleaseListener);
-        }
+        this.contactSettingsService =
+                Objects.requireNonNull(contactSettingsService, "contactSettingsService must not be null");
+        this.metrics = Objects.requireNonNull(metrics, "metrics must not be null");
+        this.liveMonitorEventBus =
+                Objects.requireNonNull(liveMonitorEventBus, "liveMonitorEventBus must not be null");
+        this.composingHoldRegistry =
+                Objects.requireNonNull(composingHoldRegistry, "composingHoldRegistry must not be null");
+        this.takeoverBlackoutRegistry =
+                Objects.requireNonNull(takeoverBlackoutRegistry, "takeoverBlackoutRegistry must not be null");
+        this.connectorActivityCache =
+                Objects.requireNonNull(connectorActivityCache, "connectorActivityCache must not be null");
+        this.composingHoldRegistry.addReleaseListener(composingHoldReleaseListener);
+    }
+
+    public static WakeupScheduler defaultWakeupScheduler() {
+        return new DefaultWakeupScheduler();
     }
 
     @Override
@@ -515,9 +152,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
         }
 
         long chatId = payload.chatId();
-        ContactSettings settings = contactSettingsService != null
-                ? contactSettingsService.getOrDefault(chatId)
-                : ContactSettings.defaultFor(chatId);
+        ContactSettings settings = contactSettingsService.getOrDefault(chatId);
         if (settings.autonomyPaused()) {
             log.debug("Ignoring incoming_burst for chat_id={}: autonomy_paused=true", chatId);
             return true;
@@ -553,7 +188,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                     && availabilityPlanner.isAvailable(policy, chatId, now, blackoutUntil);
             // ADR 0010 §4: Never take the immediate bypass while a Dashboard composing hold is active;
             // persist/coalesce into scheduled_wakes so pollDueWakes holds it until release/expiry.
-            boolean composingHoldActive = composingHoldRegistry != null && composingHoldRegistry.isHeld(chatId);
+            boolean composingHoldActive = composingHoldRegistry.isHeld(chatId);
 
             if (!composingHoldActive && (immediateInChat || immediateZeroDelay)) {
                 int cancelled = wakeRepository.cancelPendingByChatIdAndReason(chatId, REASON_INCOMING_BURST, now);
@@ -692,23 +327,18 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             cancelledInFlightTurn = coordinator.cancelIfPreemptible(
                     chatId, DialogTurnContext.CancelReason.HUMAN_TAKEOVER);
 
-            ContactSettings settings = contactSettingsService != null
-                    ? contactSettingsService.getOrDefault(chatId)
-                    : ContactSettings.defaultFor(chatId);
-            if (contactSettingsService != null
-                    && payload.triggerReason() != null
+            ContactSettings settings = contactSettingsService.getOrDefault(chatId);
+            if (payload.triggerReason() != null
                     && "outgoing_message".equalsIgnoreCase(payload.triggerReason().strip())) {
                 contactSettingsService.resumeChat(chatId);
                 settings = contactSettingsService.getOrDefault(chatId);
             }
 
-            if (takeoverBlackoutRegistry != null) {
-                ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
-                Duration cooldown = policy.takeoverCooldownFor(payload.triggerReason());
-                if (cooldown != null && !cooldown.isZero() && !cooldown.isNegative()) {
-                    takeoverBlackoutRegistry.record(chatId, cooldown, payload.triggerReason());
-                    activatedBlackout = true;
-                }
+            ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
+            Duration cooldown = policy.takeoverCooldownFor(payload.triggerReason());
+            if (cooldown != null && !cooldown.isZero() && !cooldown.isNegative()) {
+                takeoverBlackoutRegistry.record(chatId, cooldown, payload.triggerReason());
+                activatedBlackout = true;
             }
         }
         if (cancelledAnyWake || cancelledInFlightTurn || !activatedBlackout) {
@@ -813,9 +443,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             if (pending.isEmpty()) {
                 return 0;
             }
-            ContactSettings settings = contactSettingsService != null
-                    ? contactSettingsService.getOrDefault(chatId)
-                    : ContactSettings.defaultFor(chatId);
+            ContactSettings settings = contactSettingsService.getOrDefault(chatId);
             ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
             Instant blackoutUntil = activeBlackoutUntil(chatId);
 
@@ -1079,9 +707,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
 
         synchronized (lockFor(chatId)) {
             Instant now = clock.instant();
-            ContactSettings settings = contactSettingsService != null
-                    ? contactSettingsService.getOrDefault(chatId)
-                    : ContactSettings.defaultFor(chatId);
+            ContactSettings settings = contactSettingsService.getOrDefault(chatId);
             ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
             focusPacingEngine.recordPeerMessages(
                     policy,
@@ -1171,9 +797,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                     continue;
                 }
                 // ADR 0010 §4: Defer claiming due wakes while a Dashboard composing hold is active on chat_id.
-                Optional<Instant> holdUntil = composingHoldRegistry != null
-                        ? composingHoldRegistry.activeExpiresAt(current.chatId())
-                        : Optional.empty();
+                Optional<Instant> holdUntil = composingHoldRegistry.activeExpiresAt(current.chatId());
                 if (holdUntil.isPresent()) {
                     deferredHoldUntil = holdUntil.get();
                     deferredNow = claimTime;
@@ -1183,9 +807,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
                 // quiet hours or active Envoy behavioral takeover blackouts re-clamp non-bypass
                 // wakes; emergency bypass wakes still honor tg-cadence's ~5s mechanical fuse
                 // (ADR 0007 §3, ADR 0009 §1, ADR 0011 §3 Invariant 2).
-                ContactSettings settings = contactSettingsService != null
-                        ? contactSettingsService.getOrDefault(current.chatId())
-                        : ContactSettings.defaultFor(current.chatId());
+                ContactSettings settings = contactSettingsService.getOrDefault(current.chatId());
                 ResolvedPolicy policy = policyResolver.resolve(current.chatId(), settings.tags());
                 WakeUrgency urgency = WakeUrgency.fromDbValue(current.urgency());
                 boolean availabilityBypass = shouldBypassAvailability(current.reason(), urgency, policy);
@@ -1379,9 +1001,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             }
             Instant now = clock.instant();
             Instant nextRawWakeAt = now.plus(properties.getProactiveTakeoverDeferDelay());
-            ContactSettings settings = contactSettingsService != null
-                    ? contactSettingsService.getOrDefault(chatId)
-                    : ContactSettings.defaultFor(chatId);
+            ContactSettings settings = contactSettingsService.getOrDefault(chatId);
             ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
             WakeUrgency urgency = WakeUrgency.fromDbValue(current.urgency());
             Instant blackoutUntil = activeBlackoutUntil(chatId);
@@ -1409,21 +1029,15 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
     }
 
     private void publishSnapshotChanged(long chatId) {
-        if (liveMonitorEventBus != null) {
-            liveMonitorEventBus.publishSnapshotChanged(chatId);
-        }
+        liveMonitorEventBus.publishSnapshotChanged(chatId);
     }
 
     private Instant activeBlackoutUntil(long chatId) {
-        return takeoverBlackoutRegistry != null
-                ? takeoverBlackoutRegistry.activeUntil(chatId).orElse(null)
-                : null;
+        return takeoverBlackoutRegistry.activeUntil(chatId).orElse(null);
     }
 
     private Instant activeMechanicalTakeoverFloor(long chatId, String reason, Instant now) {
-        if (connectorActivityCache == null
-                || reason == null
-                || !REASON_INCOMING_BURST.equals(reason.strip())) {
+        if (reason == null || !REASON_INCOMING_BURST.equals(reason.strip())) {
             return null;
         }
         return connectorActivityCache.activeMechanicalTakeoverUntil(chatId, now).orElse(null);
@@ -1465,9 +1079,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
     @Override
     public void close() {
         if (closed.compareAndSet(false, true)) {
-            if (composingHoldRegistry != null) {
-                composingHoldRegistry.removeReleaseListener(composingHoldReleaseListener);
-            }
+            composingHoldRegistry.removeReleaseListener(composingHoldReleaseListener);
             wakeupScheduler.close();
         }
     }

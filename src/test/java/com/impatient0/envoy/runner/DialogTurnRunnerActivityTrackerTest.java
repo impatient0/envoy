@@ -30,6 +30,7 @@ import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.SchedulerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.zaxxer.hikari.HikariConfig;
@@ -235,7 +236,7 @@ class DialogTurnRunnerActivityTrackerTest {
                 null,
                 InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
                 stateConfig.mediaArtifactRepository(jdbi),
-                new FocusPacingEngine(policyResolver.catalogProvider()),
+                SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()),
                 TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
                 contactSettingsService,
                 EnvoyMetrics.noop(),
@@ -452,7 +453,7 @@ class DialogTurnRunnerActivityTrackerTest {
                 null,
                 InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
                 stateConfig.mediaArtifactRepository(jdbi),
-                new FocusPacingEngine(policyResolver.catalogProvider()),
+                SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()),
                 TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
                 contactSettingsService,
                 EnvoyMetrics.noop(),
@@ -618,7 +619,7 @@ class DialogTurnRunnerActivityTrackerTest {
                 null,
                 InboundMediaPipeline.metadataOnly(new MediaPolicyEvaluator(), new MediaProperties(), clock),
                 stateConfig.mediaArtifactRepository(jdbi),
-                new FocusPacingEngine(policyResolver.catalogProvider()),
+                SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()),
                 TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
                 contactSettingsService,
                 EnvoyMetrics.noop(),

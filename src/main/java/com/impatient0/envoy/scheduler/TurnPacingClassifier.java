@@ -53,37 +53,16 @@ public class TurnPacingClassifier {
     private final String systemPrompt;
 
     public TurnPacingClassifier(
-            LlmRouter llmRouter, PolicyCatalogProvider catalogProvider, JsonMapper jsonMapper) {
-        this(llmRouter, catalogProvider, jsonMapper, EnvoyMetrics.noop());
-    }
-
-    public TurnPacingClassifier(
             LlmRouter llmRouter,
             PolicyCatalogProvider catalogProvider,
             JsonMapper jsonMapper,
             EnvoyMetrics metrics) {
+        // Nullable solely for deterministicOnly(...) offline simulation in OfflinePacingSimulator (ADR 0005 §4).
         this.llmRouter = llmRouter;
         this.catalogProvider = Objects.requireNonNull(catalogProvider, "catalogProvider must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
-        this.metrics = metrics == null ? EnvoyMetrics.noop() : metrics;
+        this.metrics = Objects.requireNonNull(metrics, "metrics must not be null");
         this.systemPrompt = PromptResourceLoader.loadClasspathResource(SYSTEM_PROMPT_CLASSPATH);
-    }
-
-    public TurnPacingClassifier(LlmRouter llmRouter, PolicyCatalog catalog, JsonMapper jsonMapper) {
-        this(
-                llmRouter,
-                PolicyCatalogProvider.staticCatalog(Objects.requireNonNull(catalog, "catalog must not be null")),
-                jsonMapper,
-                EnvoyMetrics.noop());
-    }
-
-    public TurnPacingClassifier(
-            LlmRouter llmRouter, PolicyCatalog catalog, JsonMapper jsonMapper, EnvoyMetrics metrics) {
-        this(
-                llmRouter,
-                PolicyCatalogProvider.staticCatalog(Objects.requireNonNull(catalog, "catalog must not be null")),
-                jsonMapper,
-                metrics);
     }
 
     /**
