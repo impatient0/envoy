@@ -13,13 +13,21 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
-- **Audit Admin Dashboard frontend for instant non-animated layout shifts** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md); **Gear 1 Interactive Pairing**):
+- **Strip future `chosen == true` owner reactions in mid-turn `HistoricalReplayEvaluator.executeReadChatInMemory`** ([ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [ADR 0016](adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md)):
   - **Core files:**
-    [`frontend/src/ui/primitives/Banner.tsx`](../frontend/src/ui/primitives/Banner.tsx), [`frontend/src/features/contacts/LiveMonitorTab.tsx`](../frontend/src/features/contacts/LiveMonitorTab.tsx), [`frontend/src/features/contacts/StyleProfileTab.tsx`](../frontend/src/features/contacts/StyleProfileTab.tsx), [`frontend/src/features/contacts/ContactDetailPage.tsx`](../frontend/src/features/contacts/ContactDetailPage.tsx), [`frontend/src/features/contacts/ContactsPage.tsx`](../frontend/src/features/contacts/ContactsPage.tsx), [`frontend/src/features/pacing/PacingWorkbench.tsx`](../frontend/src/features/pacing/PacingWorkbench.tsx), [`frontend/src/features/policies/TierPages.tsx`](../frontend/src/features/policies/TierPages.tsx), [`frontend/src/features/shell/DashboardShell.tsx`](../frontend/src/features/shell/DashboardShell.tsx).
+    [`src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java`](../src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java).
   - **Acceptance criteria:**
-    Introduce a standalone `<CollapsibleReveal>` primitive wrapping `.envoy-collapse` / `.envoy-collapse-inner` (keeping `<Banner>` static, placing spacing inside the inner wrapper for zero phantom collapsed margins, respecting `prefers-reduced-motion`, and retaining last non-empty content during close transitions), audit interactive state transitions across the Admin Dashboard (inline feedback/error banners, warning callouts, filter/action bars, expandable cards/panels, and save bars) that mount or unmount abruptly, migrate them to smooth height/opacity transitions, and add Vitest regression coverage.
+    When an evaluated turn invokes `read_chat` mid-turn, strip `chosen == true` owner reactions from the currently evaluated `turn.peerBurst()` messages inside `executeReadChatInMemory` before `PromptAssembler.renderReadChatCompact` runs (preserving peer-origin reactions and prior-turn owner reactions), with unit/WireMock regression coverage.
   - **Verification:**
-    `npm --prefix frontend test && npm --prefix frontend run build && rig check-docs && rig reflow-docs --check`.
+    `./mvnw test`.
+
+- **Remove remaining test-only overloads in `HistoricalReplayEvaluator`, `ReplayMessagesDbReader`, and `StickerEmojiPragmaticsService`** ([`AGENTS.md`](../AGENTS.md#domain--java-25-engineering-invariants)):
+  - **Core files:**
+    [`src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java`](../src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java), [`src/main/java/com/impatient0/envoy/eval/ReplayMessagesDbReader.java`](../src/main/java/com/impatient0/envoy/eval/ReplayMessagesDbReader.java), [`src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java`](../src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java).
+  - **Acceptance criteria:**
+    Delete the unused 0-arg `ReplayMessagesDbReader()` constructor and test-only `load(Path)` overload, the test-only telescoping `HistoricalReplayEvaluator.executeInMemoryTool(...)` overloads, and the test-only `StickerEmojiPragmaticsService.setPinned(long, boolean)` wrapper, migrating test callers directly to canonical signatures or test fixtures with zero compatibility shims.
+  - **Verification:**
+    `./mvnw test`.
 
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
