@@ -327,9 +327,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             cancelledInFlightTurn = coordinator.cancelIfPreemptible(
                     chatId, DialogTurnContext.CancelReason.HUMAN_TAKEOVER);
 
-            ContactSettings settings = contactSettingsService != null
-                    ? contactSettingsService.getOrDefault(chatId)
-                    : ContactSettings.defaultFor(chatId);
+            ContactSettings settings = contactSettingsService.getOrDefault(chatId);
             if (payload.triggerReason() != null
                     && "outgoing_message".equalsIgnoreCase(payload.triggerReason().strip())) {
                 contactSettingsService.resumeChat(chatId);
@@ -445,9 +443,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             if (pending.isEmpty()) {
                 return 0;
             }
-            ContactSettings settings = contactSettingsService != null
-                    ? contactSettingsService.getOrDefault(chatId)
-                    : ContactSettings.defaultFor(chatId);
+            ContactSettings settings = contactSettingsService.getOrDefault(chatId);
             ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
             Instant blackoutUntil = activeBlackoutUntil(chatId);
 
@@ -711,9 +707,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
 
         synchronized (lockFor(chatId)) {
             Instant now = clock.instant();
-            ContactSettings settings = contactSettingsService != null
-                    ? contactSettingsService.getOrDefault(chatId)
-                    : ContactSettings.defaultFor(chatId);
+            ContactSettings settings = contactSettingsService.getOrDefault(chatId);
             ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
             focusPacingEngine.recordPeerMessages(
                     policy,
@@ -1007,9 +1001,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             }
             Instant now = clock.instant();
             Instant nextRawWakeAt = now.plus(properties.getProactiveTakeoverDeferDelay());
-            ContactSettings settings = contactSettingsService != null
-                    ? contactSettingsService.getOrDefault(chatId)
-                    : ContactSettings.defaultFor(chatId);
+            ContactSettings settings = contactSettingsService.getOrDefault(chatId);
             ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
             WakeUrgency urgency = WakeUrgency.fromDbValue(current.urgency());
             Instant blackoutUntil = activeBlackoutUntil(chatId);
