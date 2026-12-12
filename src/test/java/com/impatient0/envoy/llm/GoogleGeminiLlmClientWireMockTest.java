@@ -13,6 +13,7 @@ import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.ReasoningEffort;
 import com.impatient0.envoy.runner.DialogToolCatalog;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpTimeoutException;
@@ -62,11 +63,7 @@ class GoogleGeminiLlmClientWireMockTest {
 
         HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
         geminiClient = new GoogleGeminiLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10));
-        router = new LlmRouter(
-                properties,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                geminiClient);
+        router = LlmFixtures.routerWithGemini(properties, geminiClient, Duration.ofSeconds(10));
     }
 
     @Test
@@ -145,7 +142,7 @@ class GoogleGeminiLlmClientWireMockTest {
         DialogToolCatalog catalog = new DialogToolCatalog();
         List<LlmToolDefinition> tools = catalog.resolve(List.of("escalate_to_owner", "send_message"));
 
-        LlmRequest req = new LlmRequest(
+        LlmRequest req = LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "google:gemini-4-hydrogen",
@@ -253,7 +250,7 @@ class GoogleGeminiLlmClientWireMockTest {
         assertThat(allToolNames).hasSize(16);
         List<LlmToolDefinition> allTools = catalog.resolve(allToolNames);
 
-        LlmRequest req = new LlmRequest(
+        LlmRequest req = LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "google:gemini-4-hydrogen",
@@ -377,7 +374,7 @@ class GoogleGeminiLlmClientWireMockTest {
                                 """)));
 
         // Case 1: [USER, USER(block4)] -> single user turn with 2 parts
-        router.complete(new LlmRequest(
+        router.complete(LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "google:gemini-4-hydrogen",
@@ -399,7 +396,7 @@ class GoogleGeminiLlmClientWireMockTest {
 
         // Case 2: [USER, ASSISTANT(functionCall), TOOL_RESULT(functionResponse), USER(newBurst), USER(block4)]
         wireMock.resetRequests();
-        router.complete(new LlmRequest(
+        router.complete(LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "google:gemini-4-hydrogen",
@@ -411,7 +408,7 @@ class GoogleGeminiLlmClientWireMockTest {
                         LlmMessage.userText("Initial burst"),
                         new LlmMessage(
                                 LlmMessage.Role.ASSISTANT,
-                                List.of(new LlmContentPart.ToolUsePart(
+                                List.of(LlmFixtures.toolUse(
                                         "c0", "read_chat", Map.of("limit", 5), "sig_r1")),
                                 false,
                                 null),
@@ -578,7 +575,7 @@ class GoogleGeminiLlmClientWireMockTest {
                                 }
                                 """)));
 
-        LlmRequest round2 = new LlmRequest(
+        LlmRequest round2 = LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "google:gemini-4-hydrogen",
@@ -591,8 +588,8 @@ class GoogleGeminiLlmClientWireMockTest {
                         new LlmMessage(
                                 LlmMessage.Role.ASSISTANT,
                                 List.of(
-                                        new LlmContentPart.ToolUsePart(c0.id(), c0.name(), c0.arguments(), c0.thoughtSignature()),
-                                        new LlmContentPart.ToolUsePart(c1.id(), c1.name(), c1.arguments(), c1.thoughtSignature())),
+                                        LlmFixtures.toolUse(c0.id(), c0.name(), c0.arguments(), c0.thoughtSignature()),
+                                        LlmFixtures.toolUse(c1.id(), c1.name(), c1.arguments(), c1.thoughtSignature())),
                                 false,
                                 null),
                         new LlmMessage(
@@ -730,7 +727,7 @@ class GoogleGeminiLlmClientWireMockTest {
         List<LlmToolDefinition> tools = catalog.resolve(List.of("noop", "send_message"));
 
         // Tool-enabled Turn 2 request (prior functionResponse + new peer message) must emit toolConfig.mode = ANY
-        router.complete(new LlmRequest(
+        router.complete(LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "google:gemini-4-hydrogen",
@@ -742,7 +739,7 @@ class GoogleGeminiLlmClientWireMockTest {
                         LlmMessage.userText("Initial burst"),
                         new LlmMessage(
                                 LlmMessage.Role.ASSISTANT,
-                                List.of(new LlmContentPart.ToolUsePart("c0", "noop", Map.of("reason", "step1"), null)),
+                                List.of(LlmFixtures.toolUse("c0", "noop", Map.of("reason", "step1"), null)),
                                 false,
                                 null),
                         new LlmMessage(
@@ -789,7 +786,7 @@ class GoogleGeminiLlmClientWireMockTest {
         DialogToolCatalog catalog = new DialogToolCatalog();
         List<LlmToolDefinition> tools = catalog.resolve(List.of("noop", "send_message"));
 
-        router.complete(new LlmRequest(
+        router.complete(LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 "google:gemini-4-hydrogen",
@@ -829,7 +826,7 @@ class GoogleGeminiLlmClientWireMockTest {
     }
 
     private static LlmRequest basicRequest(String model, ReasoningEffort effort) {
-        return new LlmRequest(
+        return LlmFixtures.request(
                 42L,
                 "tg-chat-42",
                 model,

@@ -125,7 +125,8 @@ public class TurnPacingClassifier {
                 List.of(),
                 List.of(new PromptBlock(systemPrompt, false)),
                 List.of(LlmMessage.userText(userPrompt)),
-                config.maxTokens());
+                config.maxTokens(),
+                null);
 
         AtomicReference<Thread> workerRef = new AtomicReference<>();
         CompletableFuture<LlmResponse> future = CompletableFuture.supplyAsync(

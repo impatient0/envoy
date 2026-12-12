@@ -22,7 +22,7 @@ class InboundMediaPipelineTest {
     private static final Instant NOW = Instant.parse("2026-11-30T01:00:00Z");
 
     private final PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-    private final PolicyResolver resolver = new PolicyResolver(catalog);
+    private final PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
     private final InboundMediaPipeline pipeline = InboundMediaPipeline.metadataOnly(
             new MediaPolicyEvaluator(), new MediaProperties(), Clock.fixed(NOW, ZoneOffset.UTC));
 

@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test;
 class LlmRequestTest {
 
     @Test
-    void nineArgConstructorDefaultsRequestTimeoutToNull() {
+    void canonicalConstructorAllowsNullRequestTimeout() {
         LlmRequest request = new LlmRequest(
                 42L,
                 "tg-chat-42",
@@ -22,7 +22,8 @@ class LlmRequestTest {
                 List.of(),
                 List.of(new PromptBlock("rules", true)),
                 List.of(LlmMessage.userText("hi")),
-                512);
+                512,
+                null);
 
         assertThat(request.requestTimeout()).isNull();
     }

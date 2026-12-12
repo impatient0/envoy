@@ -12,11 +12,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.MediaMetadata;
@@ -32,7 +31,6 @@ import com.impatient0.envoy.media.InboundMediaPipeline;
 import com.impatient0.envoy.media.JailedDocumentStore;
 import com.impatient0.envoy.media.LlmAudioSpeechToTextClient;
 import com.impatient0.envoy.media.MediaProperties;
-import com.impatient0.envoy.media.PeerDocumentExtractor;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.VideoMediaProcessor;
 import com.impatient0.envoy.media.WebSearchClient;
@@ -50,6 +48,8 @@ import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.testsupport.MediaFixtures;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
 import com.impatient0.envoy.webhook.HermesWebhookProperties;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
@@ -125,8 +125,8 @@ class DialogTurnRunnerMediaIntegrationTest {
         mediaArtifactRepo = stateConfig.mediaArtifactRepository(jdbi);
 
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
-        ToolpackShaper shaper = new ToolpackShaper(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
         clock = new MutableClock(Instant.parse("2026-11-29T12:00:00Z"));
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
@@ -153,11 +153,8 @@ class DialogTurnRunnerMediaIntegrationTest {
         textOnlyRoute.setSupportsVision(false);
         llmProps.getModelRoutes().put("deepseek/text-only-v3", textOnlyRoute);
 
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
         HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(10)));
 
         sessionStore = new CacheSessionStore();
         fakeDialog = new FakeDialogClient();
@@ -214,7 +211,7 @@ class DialogTurnRunnerMediaIntegrationTest {
                 mediaClient,
                 new LlmAudioSpeechToTextClient(llmRouter, JSON_MAPPER),
                 fakeVideoProcessor,
-                new PeerDocumentExtractor(),
+                MediaFixtures.peerDocumentExtractor(),
                 imageSummaryService,
                 mediaArtifactRepo,
                 mediaProps,
@@ -562,17 +559,10 @@ class DialogTurnRunnerMediaIntegrationTest {
 
         PolicyCatalog baseCatalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         long nonVisionChatId = 8005L;
-        var textOnlyPatch = new PolicyCatalog.PolicyPatch(
-                null, null, null, null, "deepseek/text-only-v3",
-                null, null, null, null, null, null, null);
-        var modifiedOverrides = new java.util.HashMap<>(baseCatalog.chatOverrides());
-        modifiedOverrides.put(nonVisionChatId, textOnlyPatch);
-        PolicyCatalog customCatalog = new PolicyCatalog(
-                baseCatalog.defaults(),
-                baseCatalog.toolpacks(),
-                baseCatalog.primaryProfiles(),
-                baseCatalog.modifiers(),
-                modifiedOverrides);
+        var textOnlyPatch = PolicyFixtures.policyPatchBuilder()
+                .model("deepseek/text-only-v3")
+                .build();
+        PolicyCatalog customCatalog = PolicyFixtures.withChatOverride(baseCatalog, nonVisionChatId, textOnlyPatch);
 
         DialogTurnRunner customRunner = buildRunnerWithCatalog(customCatalog);
 
@@ -771,10 +761,7 @@ class DialogTurnRunnerMediaIntegrationTest {
         llmProps.getModelRoutes().put("deepseek/text-only-v3", textOnlyRoute);
 
         HttpClient http = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
         RunnerProperties runnerProps = new RunnerProperties();
         runnerProps.setTimezone("+03:00");
         runnerProps.setSoftStallPollInterval(Duration.ZERO);
@@ -792,14 +779,14 @@ class DialogTurnRunnerMediaIntegrationTest {
                 mediaClient,
                 new LlmAudioSpeechToTextClient(llmRouter, JSON_MAPPER),
                 fakeVideoProcessor,
-                new PeerDocumentExtractor(),
-                new ImageSummaryService(llmRouter, mediaArtifactRepo, mediaProps, clock),
+                MediaFixtures.peerDocumentExtractor(),
+                MediaFixtures.imageSummaryService(llmRouter, mediaArtifactRepo, mediaProps, clock),
                 mediaArtifactRepo,
                 mediaProps,
                 clock);
         return new DialogTurnRunner(
-                new PolicyResolver(customCatalog),
-                new ToolpackShaper(customCatalog),
+                PolicyResolver.forStaticCatalog(customCatalog),
+                ToolpackShaper.forStaticCatalog(customCatalog),
                 new DialogToolCatalog(),
                 (u, t) -> fakeDialog,
                 llmRouter,

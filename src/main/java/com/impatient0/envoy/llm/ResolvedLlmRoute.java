@@ -17,12 +17,4 @@ public record ResolvedLlmRoute(
         Objects.requireNonNull(providerConfig, "providerConfig must not be null");
         Objects.requireNonNull(targetModel, "targetModel must not be null");
     }
-
-    public ResolvedLlmRoute(
-            String providerName,
-            LlmProperties.ProviderConfig providerConfig,
-            String targetModel,
-            OpenRouterProviderRouting openRouterRouting) {
-        this(providerName, providerConfig, targetModel, openRouterRouting, true);
-    }
 }

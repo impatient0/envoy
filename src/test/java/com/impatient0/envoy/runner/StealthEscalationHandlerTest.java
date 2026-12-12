@@ -78,7 +78,7 @@ class StealthEscalationHandlerTest {
                 hermesProps, HttpClient.newHttpClient(), JSON_MAPPER, clock);
 
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         autonomousPolicy = policyResolver.resolve(100L, List.of("client"));
         shadowPolicy = policyResolver.resolve(200L, List.of("friend", "shadow"));
     }

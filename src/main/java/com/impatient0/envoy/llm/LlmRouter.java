@@ -1,6 +1,5 @@
 package com.impatient0.envoy.llm;
 
-import java.net.http.HttpClient;
 import java.util.Objects;
 
 /**
@@ -13,20 +12,6 @@ public class LlmRouter {
     private final OpenAiCompletionsLlmClient openAiClient;
     private final AnthropicMessagesLlmClient anthropicClient;
     private final GoogleGeminiLlmClient googleGeminiClient;
-
-    public LlmRouter(
-            LlmProperties properties,
-            OpenAiCompletionsLlmClient openAiClient,
-            AnthropicMessagesLlmClient anthropicClient) {
-        this(
-                properties,
-                openAiClient,
-                anthropicClient,
-                new GoogleGeminiLlmClient(
-                        HttpClient.newBuilder().connectTimeout(properties.getConnectTimeout()).build(),
-                        LlmConfiguration.deterministicJsonMapper(),
-                        properties.getRequestTimeout()));
-    }
 
     public LlmRouter(
             LlmProperties properties,

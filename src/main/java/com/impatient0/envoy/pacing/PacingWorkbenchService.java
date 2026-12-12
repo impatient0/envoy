@@ -408,7 +408,7 @@ public class PacingWorkbenchService {
                 : Math.max(0L, now.minus(Duration.ofDays(lookbackDays)).getEpochSecond());
 
         PolicyCatalog liveCatalog = catalogProvider.current();
-        PolicyResolver resolver = new PolicyResolver(liveCatalog);
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(liveCatalog);
 
         return switch (scopeType) {
             case CHAT -> {
@@ -630,7 +630,7 @@ public class PacingWorkbenchService {
             }
             case CHAT -> {
                 long chatId = Long.parseLong(canonicalKey);
-                ResolvedPolicy resolved = new PolicyResolver(catalog).resolve(chatId, contactTags);
+                ResolvedPolicy resolved = PolicyResolver.forStaticCatalog(catalog).resolve(chatId, contactTags);
                 MacroProjection proj = PacingMacroMapper.fromFocus(resolved.focus());
                 yield new MacroState(
                         proj.engagement(),

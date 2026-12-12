@@ -59,7 +59,7 @@ class HonchoConfigurationSpringTest {
             assertThat(context.getBeansOfType(HonchoClient.class)).isEmpty();
 
             PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-            var friend = new PolicyResolver(catalog).resolve(101L, List.of("friend"));
+            var friend = PolicyResolver.forStaticCatalog(catalog).resolve(101L, List.of("friend"));
             assertThat(memoryProvider.loadOnWake(101L, null, friend)).isEmpty();
         }
     }

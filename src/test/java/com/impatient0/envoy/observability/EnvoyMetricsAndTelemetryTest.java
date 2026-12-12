@@ -9,11 +9,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.data.Offset.offset;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.LeaveChatResponse;
@@ -127,7 +126,7 @@ class EnvoyMetricsAndTelemetryTest {
 
         clock = Clock.fixed(Instant.parse("2026-12-02T14:00:00Z"), ZoneOffset.UTC);
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
         contactSettingsService.updateSettings(7701L, List.of("friend"), null, true, null, true);
@@ -146,11 +145,7 @@ class EnvoyMetricsAndTelemetryTest {
         cfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", cfg);
 
-        HttpClient httpClient = HttpClient.newHttpClient();
-        llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)));
+        llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(5));
     }
 
     @AfterEach
@@ -179,8 +174,8 @@ class EnvoyMetricsAndTelemetryTest {
         runnerProps.setTimezone("+03:00");
 
         DialogTurnRunner runner = new DialogTurnRunner(
-                new PolicyResolver(catalog),
-                new ToolpackShaper(catalog),
+                PolicyResolver.forStaticCatalog(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> dialogClient,
                 llmRouter,
@@ -408,7 +403,7 @@ class EnvoyMetricsAndTelemetryTest {
         };
         try (ScheduledWakeService wakeService = new ScheduledWakeService(
                 schedProps,
-                new PolicyResolver(enabledCatalog),
+                PolicyResolver.forStaticCatalog(enabledCatalog),
                 new CacheSessionStore(),
                 wakeRepo,
                 coordinator,

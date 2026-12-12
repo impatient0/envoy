@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
 
 import com.impatient0.envoy.llm.LlmMessage;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
@@ -492,12 +493,7 @@ class LiveContactServiceTest {
                     focusPacingEngine,
                     planner,
                     new LlmUrgencyClassifier(
-                            new com.impatient0.envoy.llm.LlmRouter(
-                                    new com.impatient0.envoy.llm.LlmProperties(),
-                                    new com.impatient0.envoy.llm.OpenAiCompletionsLlmClient(
-                                            java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1)),
-                                    new com.impatient0.envoy.llm.AnthropicMessagesLlmClient(
-                                            java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1))),
+                            LlmFixtures.router(new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
                             policyResolver.catalogProvider()),
                     mcpProperties,
                     JSON_MAPPER,
@@ -796,12 +792,7 @@ class LiveContactServiceTest {
                         focusPacingEngine,
                         new MacroAvailabilityPlanner(policyResolver.catalogProvider(), runnerProperties),
                         new LlmUrgencyClassifier(
-                                new com.impatient0.envoy.llm.LlmRouter(
-                                        new com.impatient0.envoy.llm.LlmProperties(),
-                                        new com.impatient0.envoy.llm.OpenAiCompletionsLlmClient(
-                                                java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1)),
-                                        new com.impatient0.envoy.llm.AnthropicMessagesLlmClient(
-                                                java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1))),
+                                LlmFixtures.router(new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
                                 policyResolver.catalogProvider()),
                         mcpProperties,
                         JSON_MAPPER,
@@ -932,12 +923,7 @@ class LiveContactServiceTest {
                         focusPacingEngine,
                         new MacroAvailabilityPlanner(policyResolver.catalogProvider(), runnerProperties),
                         new LlmUrgencyClassifier(
-                                new com.impatient0.envoy.llm.LlmRouter(
-                                        new com.impatient0.envoy.llm.LlmProperties(),
-                                        new com.impatient0.envoy.llm.OpenAiCompletionsLlmClient(
-                                                java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1)),
-                                        new com.impatient0.envoy.llm.AnthropicMessagesLlmClient(
-                                                java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1))),
+                                LlmFixtures.router(new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
                                 policyResolver.catalogProvider()),
                         mcpProperties,
                         JSON_MAPPER,
@@ -1161,12 +1147,7 @@ class LiveContactServiceTest {
                     focusPacingEngine,
                     planner,
                     new LlmUrgencyClassifier(
-                            new com.impatient0.envoy.llm.LlmRouter(
-                                    new com.impatient0.envoy.llm.LlmProperties(),
-                                    new com.impatient0.envoy.llm.OpenAiCompletionsLlmClient(
-                                            java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1)),
-                                    new com.impatient0.envoy.llm.AnthropicMessagesLlmClient(
-                                            java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1))),
+                            LlmFixtures.router(new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
                             policyResolver.catalogProvider()),
                     mcpProperties,
                     JSON_MAPPER,
@@ -1348,12 +1329,7 @@ class LiveContactServiceTest {
                 focusPacingEngine,
                 defaultPlanner,
                 new LlmUrgencyClassifier(
-                        new com.impatient0.envoy.llm.LlmRouter(
-                                new com.impatient0.envoy.llm.LlmProperties(),
-                                new com.impatient0.envoy.llm.OpenAiCompletionsLlmClient(
-                                        java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1)),
-                                new com.impatient0.envoy.llm.AnthropicMessagesLlmClient(
-                                        java.net.http.HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(1))),
+                        LlmFixtures.router(new com.impatient0.envoy.llm.LlmProperties(), Duration.ofSeconds(1)),
                         policyResolver.catalogProvider()),
                 mcpProperties,
                 JSON_MAPPER,

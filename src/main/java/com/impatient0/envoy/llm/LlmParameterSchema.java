@@ -84,24 +84,12 @@ public sealed interface LlmParameterSchema
                 }
             }
         }
-
-        public ObjectSchema(Map<String, LlmParameterSchema> properties, List<String> required) {
-            this(null, properties, required);
-        }
-
-        public ObjectSchema(Map<String, LlmParameterSchema> properties) {
-            this(null, properties, List.of());
-        }
     }
 
     record ArraySchema(String description, LlmParameterSchema items) implements LlmParameterSchema {
 
         public ArraySchema {
             Objects.requireNonNull(items, "ArraySchema items must not be null");
-        }
-
-        public ArraySchema(LlmParameterSchema items) {
-            this(null, items);
         }
     }
 
@@ -119,34 +107,11 @@ public sealed interface LlmParameterSchema
                 enumValues = List.copyOf(enumValues);
             }
         }
-
-        public StringSchema(String description) {
-            this(description, List.of());
-        }
-
-        public StringSchema() {
-            this(null, List.of());
-        }
     }
 
-    record IntegerSchema(String description) implements LlmParameterSchema {
+    record IntegerSchema(String description) implements LlmParameterSchema {}
 
-        public IntegerSchema() {
-            this(null);
-        }
-    }
+    record NumberSchema(String description) implements LlmParameterSchema {}
 
-    record NumberSchema(String description) implements LlmParameterSchema {
-
-        public NumberSchema() {
-            this(null);
-        }
-    }
-
-    record BooleanSchema(String description) implements LlmParameterSchema {
-
-        public BooleanSchema() {
-            this(null);
-        }
-    }
+    record BooleanSchema(String description) implements LlmParameterSchema {}
 }

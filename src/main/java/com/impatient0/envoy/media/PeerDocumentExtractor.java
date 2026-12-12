@@ -35,10 +35,6 @@ public final class PeerDocumentExtractor {
     private final OfficeJailedDocExtractor officeExtractor;
     private final int defaultMaxReadBytes;
 
-    public PeerDocumentExtractor() {
-        this(new PdfJailedDocExtractor(), new OfficeJailedDocExtractor(), 65536);
-    }
-
     public PeerDocumentExtractor(
             PdfJailedDocExtractor pdfExtractor,
             OfficeJailedDocExtractor officeExtractor,

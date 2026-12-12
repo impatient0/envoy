@@ -30,6 +30,7 @@ import com.impatient0.envoy.state.HonchoWatermark;
 import com.impatient0.envoy.state.HonchoWatermarkRepository;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
+import com.impatient0.envoy.testsupport.HonchoFixtures;
 import com.impatient0.envoy.testsupport.McpFixtures;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
@@ -120,7 +121,7 @@ class PassiveHonchoSyncServiceIntegrationTest {
 
         HonchoPeerIdResolver idResolver = new HonchoPeerIdResolver();
         HonchoMessageMapper mapper = new HonchoMessageMapper(props, idResolver);
-        HttpHonchoClient honchoClient = new HttpHonchoClient(
+        HttpHonchoClient honchoClient = HonchoFixtures.httpHonchoClient(
                 HttpClient.newHttpClient(), jsonMapper, wireMock.baseUrl(), null, Duration.ofSeconds(5));
 
         syncService = new PassiveHonchoSyncService(

@@ -93,7 +93,8 @@ public class LlmUrgencyClassifier {
                 List.of(),
                 List.of(new PromptBlock(systemPrompt, false)),
                 List.of(LlmMessage.userText(formattedBurst)),
-                config.maxTokens());
+                config.maxTokens(),
+                null);
 
         AtomicReference<Thread> workerRef = new AtomicReference<>();
         CompletableFuture<LlmResponse> future = CompletableFuture.supplyAsync(

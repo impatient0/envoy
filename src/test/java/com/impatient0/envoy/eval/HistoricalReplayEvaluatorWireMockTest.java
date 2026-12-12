@@ -15,11 +15,10 @@ import com.impatient0.envoy.eval.HistoricalReplayEvaluator.StyleProfileSource;
 import com.impatient0.envoy.eval.ReplayMessagesDbReader.ContactHistory;
 import com.impatient0.envoy.eval.ReplayMessagesDbReader.ReplayDataset;
 import com.impatient0.envoy.eval.ReplayReport.BubbleSummary;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.MessageRecord;
@@ -87,11 +86,7 @@ class HistoricalReplayEvaluatorWireMockTest {
         or.setApiKey("test-or-key");
         props.getProviders().put("openrouter", or);
 
-        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-        router = new LlmRouter(
-                props,
-                new OpenAiCompletionsLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10)),
-                new AnthropicMessagesLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10)));
+        router = LlmFixtures.router(props, Duration.ofSeconds(10));
     }
 
     @Test
@@ -605,7 +600,7 @@ class HistoricalReplayEvaluatorWireMockTest {
                 Map.of());
 
         var ok = evaluator.executeInMemoryTool(
-                new com.impatient0.envoy.llm.LlmToolCall(
+                LlmFixtures.toolCall(
                         "call_s1", "send_sticker", Map.of("sticker_id", "AgAD_cat_1", "reply_to_msg_id", 10L)),
                 contact,
                 10L,
@@ -619,7 +614,7 @@ class HistoricalReplayEvaluatorWireMockTest {
         assertThat(ok.resultJson()).contains("\"status\":\"queued\"").contains("eval-sticker");
 
         var ungrounded = evaluator.executeInMemoryTool(
-                new com.impatient0.envoy.llm.LlmToolCall(
+                LlmFixtures.toolCall(
                         "call_s_bad", "send_sticker", Map.of("sticker_id", "hallucinated_id")),
                 contact,
                 10L,
@@ -630,7 +625,7 @@ class HistoricalReplayEvaluatorWireMockTest {
         assertThat(ungrounded.resultJson()).contains("active grounded Sticker library");
 
         var missingId = evaluator.executeInMemoryTool(
-                new com.impatient0.envoy.llm.LlmToolCall("call_s2", "send_sticker", Map.of("sticker_id", "  ")),
+                LlmFixtures.toolCall("call_s2", "send_sticker", Map.of("sticker_id", "  ")),
                 contact,
                 10L,
                 Set.of("AgAD_cat_1"));
@@ -640,7 +635,7 @@ class HistoricalReplayEvaluatorWireMockTest {
         assertThat(missingId.resultJson()).contains("sticker_id is required");
 
         var badReply = evaluator.executeInMemoryTool(
-                new com.impatient0.envoy.llm.LlmToolCall(
+                LlmFixtures.toolCall(
                         "call_s3", "send_sticker", Map.of("sticker_id", "AgAD_cat_1", "reply_to_msg_id", 0)),
                 contact,
                 10L,

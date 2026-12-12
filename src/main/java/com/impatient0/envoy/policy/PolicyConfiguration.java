@@ -30,28 +30,19 @@ public class PolicyConfiguration {
             PolicyProperties properties,
             PolicyLoader loader,
             ResourceLoader resourceLoader,
-            ObjectProvider<Clock> clockProvider,
-            ObjectProvider<PolicyOverrideRepository> overrideRepositoryProvider,
+            Clock clock,
+            PolicyOverrideRepository overrideRepository,
             ObjectProvider<FlywayMigrationInitializer> flywayInitializerProvider,
-            ObjectProvider<JsonMapper> jsonMapperProvider,
-            ObjectProvider<List<PolicyChangeListener>> listenersProvider) {
-        Clock clock = clockProvider.getIfAvailable(Clock::systemUTC);
+            JsonMapper jsonMapper,
+            List<PolicyChangeListener> listeners) {
         ReloadingPolicyCatalogProvider reloadingProvider = ReloadingPolicyCatalogProvider.fromConfigPath(
                 properties.getConfigPath(), loader, resourceLoader, clock);
 
-        PolicyOverrideRepository overrideRepository = overrideRepositoryProvider.getIfAvailable();
-        if (overrideRepository == null) {
-            return reloadingProvider;
-        }
         // Ensure Flyway migrations (including V6 policy_overrides) have completed before initial composition.
         flywayInitializerProvider.getIfAvailable();
-        JsonMapper jsonMapper = jsonMapperProvider.getIfAvailable(() -> JsonMapper.builder().build());
         CompositePolicyCatalogProvider composite = new CompositePolicyCatalogProvider(
                 reloadingProvider, overrideRepository, loader, jsonMapper, clock);
-        List<PolicyChangeListener> listeners = listenersProvider.getIfAvailable();
-        if (listeners != null) {
-            listeners.forEach(composite::addListener);
-        }
+        listeners.forEach(composite::addListener);
         return composite;
     }
 

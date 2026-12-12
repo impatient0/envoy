@@ -10,13 +10,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
-import com.impatient0.envoy.llm.AnthropicMessagesLlmClient;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
-import com.impatient0.envoy.llm.LlmRequest;
 import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.llm.OpenAiCompletionsLlmClient;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
@@ -117,7 +115,7 @@ class DialogTurnRunnerFocusPacingTest {
         Jdbi jdbi = stateConfig.jdbi(dataSource);
         clock = Clock.fixed(Instant.parse("2026-12-01T12:00:00Z"), ZoneOffset.UTC);
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
-        PolicyResolver policyResolver = new PolicyResolver(catalog);
+        PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         contactSettingsService = new ContactSettingsService(
                 stateConfig.chatSettingsRepository(jdbi), policyResolver, JSON_MAPPER, clock);
         contactSettingsService.updateSettings(9001L, List.of("friend"), null, true, null, true);
@@ -142,11 +140,7 @@ class DialogTurnRunnerFocusPacingTest {
         cfg.setMaxTokens(1024);
         llmProps.getProviders().put("openrouter", cfg);
 
-        HttpClient httpClient = HttpClient.newHttpClient();
-        LlmRouter llmRouter = new LlmRouter(
-                llmProps,
-                new OpenAiCompletionsLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)),
-                new AnthropicMessagesLlmClient(httpClient, JSON_MAPPER, Duration.ofSeconds(5)));
+        LlmRouter llmRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(5));
 
         TurnPacingClassifier recordingClassifier = new TurnPacingClassifier(null, catalog, JSON_MAPPER) {
             @Override
@@ -162,7 +156,7 @@ class DialogTurnRunnerFocusPacingTest {
 
         runner = new DialogTurnRunner(
                 policyResolver,
-                new ToolpackShaper(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 llmRouter,
@@ -266,20 +260,17 @@ class DialogTurnRunnerFocusPacingTest {
                 return virtualNow.get();
             }
         };
-        LlmRouter timingRouter = new LlmRouter(
+        LlmRouter timingRouter = LlmFixtures.interceptingRouter(
                 buildWireMockLlmProps(),
-                new OpenAiCompletionsLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(5)),
-                new AnthropicMessagesLlmClient(HttpClient.newHttpClient(), JSON_MAPPER, Duration.ofSeconds(5))) {
-            @Override
-            public LlmResponse complete(LlmRequest request) throws InterruptedException {
-                LlmResponse resp = super.complete(request);
-                virtualNow.updateAndGet(t -> t.plus(simulatedLlmLatency.get()));
-                return resp;
-            }
-        };
+                Duration.ofSeconds(5),
+                (request, delegate) -> {
+                    LlmResponse resp = delegate.complete(request);
+                    virtualNow.updateAndGet(t -> t.plus(simulatedLlmLatency.get()));
+                    return resp;
+                });
         DialogTurnRunner liveClockRunner = new DialogTurnRunner(
-                new PolicyResolver(catalog),
-                new ToolpackShaper(catalog),
+                PolicyResolver.forStaticCatalog(catalog),
+                ToolpackShaper.forStaticCatalog(catalog),
                 new DialogToolCatalog(),
                 (url, token) -> fakeDialog,
                 timingRouter,

@@ -48,12 +48,6 @@ public class FfmpegMediaProcessor implements VideoMediaProcessor {
     private final MediaProperties.Ffmpeg config;
     private final ProcessExecutor processExecutor;
 
-    public FfmpegMediaProcessor(MediaProperties mediaProperties) {
-        this(
-                Objects.requireNonNull(mediaProperties, "mediaProperties must not be null").getFfmpeg(),
-                FfmpegMediaProcessor::runSystemProcess);
-    }
-
     public FfmpegMediaProcessor(MediaProperties.Ffmpeg config, ProcessExecutor processExecutor) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.processExecutor = Objects.requireNonNull(processExecutor, "processExecutor must not be null");

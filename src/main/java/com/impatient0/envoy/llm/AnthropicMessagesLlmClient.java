@@ -243,7 +243,7 @@ public final class AnthropicMessagesLlmClient implements LlmClient {
                             String id = (block.id() == null || block.id().isBlank())
                                     ? "toolu_" + toolCalls.size()
                                     : block.id();
-                            toolCalls.add(new LlmToolCall(id, block.name(), block.input()));
+                            toolCalls.add(new LlmToolCall(id, block.name(), block.input(), null));
                         }
                     }
                     default -> {

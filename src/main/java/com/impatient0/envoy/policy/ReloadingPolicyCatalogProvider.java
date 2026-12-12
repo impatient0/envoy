@@ -35,32 +35,27 @@ public final class ReloadingPolicyCatalogProvider implements PolicyCatalogProvid
     private volatile FileTime lastAttemptedMtime;
     private volatile boolean lastStatFailed;
 
-    public ReloadingPolicyCatalogProvider(Path path, PolicyLoader loader) {
-        this(path, loader, Clock.systemUTC());
-    }
-
-    public ReloadingPolicyCatalogProvider(Path path, PolicyLoader loader, Clock clock) {
-        this.path = Objects.requireNonNull(path, "path must not be null");
-        this.resource = null;
+    private ReloadingPolicyCatalogProvider(Path path, Resource resource, PolicyLoader loader, Clock clock) {
+        if ((path == null) == (resource == null)) {
+            throw new IllegalArgumentException("Exactly one of path or resource must be provided");
+        }
+        this.path = path;
+        this.resource = resource;
         this.loader = Objects.requireNonNull(loader, "loader must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
-        Snapshot initial = loadFromPath(path, loader);
+        Snapshot initial = path != null ? loadFromPath(path, loader) : loadFromResource(resource, loader);
         this.snapshotRef = new AtomicReference<>(initial);
-        this.lastAttemptedMtime = safeGetMtime(path);
+        this.lastAttemptedMtime = path != null ? safeGetMtime(path) : null;
     }
 
-    public ReloadingPolicyCatalogProvider(Resource resource, PolicyLoader loader) {
-        this(resource, loader, Clock.systemUTC());
+    public static ReloadingPolicyCatalogProvider fromPath(Path path, PolicyLoader loader, Clock clock) {
+        return new ReloadingPolicyCatalogProvider(
+                Objects.requireNonNull(path, "path must not be null"), null, loader, clock);
     }
 
-    public ReloadingPolicyCatalogProvider(Resource resource, PolicyLoader loader, Clock clock) {
-        this.path = null;
-        this.resource = Objects.requireNonNull(resource, "resource must not be null");
-        this.loader = Objects.requireNonNull(loader, "loader must not be null");
-        this.clock = Objects.requireNonNull(clock, "clock must not be null");
-        Snapshot initial = loadFromResource(resource, loader);
-        this.snapshotRef = new AtomicReference<>(initial);
-        this.lastAttemptedMtime = null;
+    public static ReloadingPolicyCatalogProvider fromResource(Resource resource, PolicyLoader loader, Clock clock) {
+        return new ReloadingPolicyCatalogProvider(
+                null, Objects.requireNonNull(resource, "resource must not be null"), loader, clock);
     }
 
     public static ReloadingPolicyCatalogProvider fromConfigPath(
@@ -74,20 +69,20 @@ public final class ReloadingPolicyCatalogProvider implements PolicyCatalogProvid
 
         String trimmed = configPath.trim();
         if (trimmed.startsWith("classpath:")) {
-            return new ReloadingPolicyCatalogProvider(resourceLoader.getResource(trimmed), loader, clock);
+            return fromResource(resourceLoader.getResource(trimmed), loader, clock);
         }
         if (trimmed.startsWith("file:")) {
             Resource res = resourceLoader.getResource(trimmed);
             if (res.isFile()) {
                 try {
-                    return new ReloadingPolicyCatalogProvider(res.getFile().toPath(), loader, clock);
+                    return fromPath(res.getFile().toPath(), loader, clock);
                 } catch (IOException e) {
                     throw new PolicyValidationException("Failed to resolve policy file resource: " + trimmed, e);
                 }
             }
-            return new ReloadingPolicyCatalogProvider(res, loader, clock);
+            return fromResource(res, loader, clock);
         }
-        return new ReloadingPolicyCatalogProvider(Path.of(trimmed), loader, clock);
+        return fromPath(Path.of(trimmed), loader, clock);
     }
 
     @Override

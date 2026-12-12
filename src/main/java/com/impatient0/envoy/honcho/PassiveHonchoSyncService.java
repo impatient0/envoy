@@ -64,29 +64,6 @@ public class PassiveHonchoSyncService {
             HonchoPeerIdResolver peerIdResolver,
             HonchoMessageMapper messageMapper,
             HonchoProperties properties,
-            Clock clock) {
-        this(
-                tgCadenceReadOnly,
-                policyResolver,
-                watermarkRepository,
-                mediaArtifactRepository,
-                honchoClient,
-                peerIdResolver,
-                messageMapper,
-                properties,
-                null,
-                clock);
-    }
-
-    public PassiveHonchoSyncService(
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            PolicyResolver policyResolver,
-            HonchoWatermarkRepository watermarkRepository,
-            MediaArtifactRepository mediaArtifactRepository,
-            HonchoClient honchoClient,
-            HonchoPeerIdResolver peerIdResolver,
-            HonchoMessageMapper messageMapper,
-            HonchoProperties properties,
             ContactSettingsService contactSettingsService,
             Clock clock) {
         this.tgCadenceReadOnly = Objects.requireNonNull(tgCadenceReadOnly, "tgCadenceReadOnly must not be null");
@@ -97,7 +74,8 @@ public class PassiveHonchoSyncService {
         this.peerIdResolver = Objects.requireNonNull(peerIdResolver, "peerIdResolver must not be null");
         this.messageMapper = Objects.requireNonNull(messageMapper, "messageMapper must not be null");
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
-        this.contactSettingsService = contactSettingsService;
+        this.contactSettingsService =
+                Objects.requireNonNull(contactSettingsService, "contactSettingsService must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
 
@@ -137,13 +115,11 @@ public class PassiveHonchoSyncService {
                     continue;
                 }
                 // ADR 0006 §4: Reconcile offline manual replies against Envoy chat_settings pause state.
-                if (contactSettingsService != null && dialog.lastHumanMessageAt() != null) {
+                if (dialog.lastHumanMessageAt() != null) {
                     contactSettingsService.reconcileHumanMessage(
                             dialog.chatId(), Instant.ofEpochSecond(dialog.lastHumanMessageAt()));
                 }
-                ContactSettings settings = contactSettingsService != null
-                        ? contactSettingsService.getOrDefault(dialog.chatId())
-                        : ContactSettings.defaultFor(dialog.chatId());
+                ContactSettings settings = contactSettingsService.getOrDefault(dialog.chatId());
                 ResolvedPolicy policy = policyResolver.resolve(
                         dialog.chatId(), settings.tags());
                 if (!policy.honchoSync() || policy.mode() == PolicyMode.IGNORE) {
@@ -215,7 +191,7 @@ public class PassiveHonchoSyncService {
                 break;
             }
 
-            if (contactSettingsService != null && page.lastHumanMessageAt() != null) {
+            if (page.lastHumanMessageAt() != null) {
                 contactSettingsService.reconcileHumanMessage(
                         chatId, Instant.ofEpochSecond(page.lastHumanMessageAt()));
             }

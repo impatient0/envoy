@@ -16,15 +16,6 @@ public record LlmUsage(
 
     public static final LlmUsage ZERO = new LlmUsage(0, 0, 0, 0, null, null, 0);
 
-    public LlmUsage(
-            int inputTokens,
-            int outputTokens,
-            int cacheCreationInputTokens,
-            int cacheReadInputTokens,
-            Double costRub) {
-        this(inputTokens, outputTokens, cacheCreationInputTokens, cacheReadInputTokens, costRub, null, 0);
-    }
-
     public int totalInputTokens() {
         return inputTokens + cacheCreationInputTokens + cacheReadInputTokens;
     }
