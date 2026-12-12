@@ -25,6 +25,7 @@ import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.StateConfiguration;
+import com.impatient0.envoy.testsupport.MediaFixtures;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.net.http.HttpClient;
@@ -99,7 +100,7 @@ class ImageSummaryServiceWireMockTest {
                 new AnthropicMessagesLlmClient(http, JSON_MAPPER, Duration.ofSeconds(10)));
         MediaProperties mediaProps = new MediaProperties();
         mediaProps.getVisionSummary().setContextMessageCount(6);
-        summaryService = new ImageSummaryService(
+        summaryService = MediaFixtures.imageSummaryService(
                 router, artifactRepo, mediaProps, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 

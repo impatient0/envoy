@@ -16,6 +16,7 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.ContactMemorySnapshot;
+import com.impatient0.envoy.testsupport.HonchoFixtures;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -52,7 +53,7 @@ class HonchoContactMemoryProviderTest {
 
         HonchoPeerIdResolver idResolver = new HonchoPeerIdResolver();
         HonchoScopeFirewall scopeFirewall = new HonchoScopeFirewall(idResolver);
-        HttpHonchoClient client = new HttpHonchoClient(
+        HttpHonchoClient client = HonchoFixtures.httpHonchoClient(
                 HttpClient.newHttpClient(), JSON_MAPPER, wireMock.baseUrl(), null, Duration.ofSeconds(5));
         provider = new HonchoContactMemoryProvider(client, props, idResolver, scopeFirewall);
     }

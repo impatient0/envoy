@@ -17,6 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.impatient0.envoy.testsupport.HonchoFixtures;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.List;
@@ -37,7 +38,7 @@ class HttpHonchoClientWireMockTest {
     @Test
     void exercisesAllHonchoV3EndpointsWithBearerAuthAndMutualExclusion() {
         String apiKey = "honcho-secret-key-xyz";
-        HttpHonchoClient client = new HttpHonchoClient(
+        HttpHonchoClient client = HonchoFixtures.httpHonchoClient(
                 HttpClient.newHttpClient(),
                 JSON_MAPPER,
                 wireMock.baseUrl(),
@@ -172,7 +173,7 @@ class HttpHonchoClientWireMockTest {
 
     @Test
     void omitsAuthorizationHeaderWhenApiKeyBlankAndNeverLeaksSecretInExceptions() {
-        HttpHonchoClient client = new HttpHonchoClient(
+        HttpHonchoClient client = HonchoFixtures.httpHonchoClient(
                 HttpClient.newHttpClient(),
                 JSON_MAPPER,
                 wireMock.baseUrl(),
@@ -193,7 +194,7 @@ class HttpHonchoClientWireMockTest {
                 });
 
         String secret = "super-secret-api-key-999";
-        HttpHonchoClient secretClient = new HttpHonchoClient(
+        HttpHonchoClient secretClient = HonchoFixtures.httpHonchoClient(
                 HttpClient.newHttpClient(),
                 JSON_MAPPER,
                 wireMock.baseUrl(),
@@ -222,7 +223,7 @@ class HttpHonchoClientWireMockTest {
         assertThatThrownBy(() -> new HonchoApiModels.ChatRequest("hi", "tg_dm_1", List.of("work"), null, "low", false))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        HttpHonchoClient client = new HttpHonchoClient(
+        HttpHonchoClient client = HonchoFixtures.httpHonchoClient(
                 HttpClient.newHttpClient(), JSON_MAPPER, wireMock.baseUrl(), null, Duration.ofSeconds(5));
 
         List<HonchoApiModels.MessageInput> oversizedBatch = java.util.stream.IntStream.range(0, 101)
