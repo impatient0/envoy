@@ -501,7 +501,7 @@ class AdminRestApiMockMvcTest {
         // Populate bounded in-memory snapshot and verify all 4 blocks & sanitized media placeholder
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         var policy = PolicyResolver.forStaticCatalog(catalog).resolve(1001L, List.of("friend"));
-        lastPromptSnapshotStore.put(LastPromptSnapshotStore.capture(
+        lastPromptSnapshotStore.put(RunnerFixtures.promptSnapshot(
                 1001L,
                 START,
                 "sess-1001",

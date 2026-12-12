@@ -522,18 +522,6 @@ public class StickerEmojiPragmaticsService {
     }
 
     /**
-     * Backwards-compatible 4-argument overload delegating to
-     * {@link #updatePersistedProfile(long, List, List, List, Boolean)}.
-     */
-    public ChatPragmaticsProfile updatePersistedProfile(
-            long chatId,
-            List<StickerHintUpdate> stickerUpdates,
-            List<EmojiHintUpdate> emojiUpdates,
-            Boolean pinned) {
-        return updatePersistedProfile(chatId, stickerUpdates, emojiUpdates, null, pinned);
-    }
-
-    /**
      * Applies operator edits to persisted sticker usage hints ({@code when_to_use}, {@code tone}),
      * emoji register notes ({@code meaning_and_register}), reaction usage triggers
      * ({@code when_to_use}), and/or {@code pinned} state (ADR 0013 §2, §3.4; ADR 0015 §3.4).

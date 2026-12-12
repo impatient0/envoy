@@ -3,6 +3,7 @@ package com.impatient0.envoy.eval;
 import com.impatient0.envoy.eval.HistoricalReplayEvaluator.EvalConfig;
 import com.impatient0.envoy.eval.HistoricalReplayEvaluator.StyleProfileSource;
 import com.impatient0.envoy.eval.ReplayMessagesDbReader.ReplayDataset;
+import com.impatient0.envoy.llm.LlmConfiguration;
 import com.impatient0.envoy.llm.LlmException;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.mcp.StyleProfile;
@@ -104,8 +105,8 @@ public final class ReplayEvalCli {
         }
 
         try {
-            // ADR 0003 §1: preserve LinkedHashMap insertion order matching LlmConfiguration.
-            JsonMapper jsonMapper = JsonMapper.builder().build();
+            // ADR 0003 §1: reuse LlmConfiguration's deterministic LinkedHashMap-order JsonMapper.
+            JsonMapper jsonMapper = LlmConfiguration.deterministicJsonMapper();
 
             if (!parsed.diffPaths().isEmpty()) {
                 List<ReplayReport> reports = new ArrayList<>(parsed.diffPaths().size());
