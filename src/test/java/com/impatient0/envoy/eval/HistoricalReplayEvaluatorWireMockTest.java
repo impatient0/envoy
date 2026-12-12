@@ -1043,6 +1043,12 @@ class HistoricalReplayEvaluatorWireMockTest {
         List<LoggedRequest> requests = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
         assertThat(requests).hasSize(3);
 
+        // Turn 0 must NOT leak or synthesize msg #1's future chosen == true owner reaction before Turn 0 is evaluated
+        JsonNode req0 = JSON_MAPPER.readTree(requests.get(0).getBodyAsString());
+        assertThat(req0.path("messages").toString())
+                .doesNotContain("\"name\":\"send_reaction\"")
+                .doesNotContain("(owner)");
+
         // Verify Round 2 received earlier_calls_already_queued error for bad_stk
         JsonNode req1Msgs = JSON_MAPPER.readTree(requests.get(1).getBodyAsString()).path("messages");
         JsonNode badStkToolResult = req1Msgs.get(req1Msgs.size() - 2);
@@ -1072,6 +1078,260 @@ class HistoricalReplayEvaluatorWireMockTest {
         // Verify teacher-forced <new_messages> delivered #2 & #3
         assertThat(req2Msgs.get(req2Msgs.size() - 2).path("content").get(0).path("text").asString())
                 .contains("[delivered #2, #3]");
+    }
+
+    @Test
+    void stripsFutureChosenReactionsOnEvaluatedPeerBurstsInColdStartAndAdvanceTeacherForcedBlock3()
+            throws Exception {
+        long t0 = Instant.parse("2026-12-01T13:00:00Z").getEpochSecond();
+        List<MessageRecord> msgs = List.of(
+                // Prior session context (>60m earlier): prior peer msg keeps its chosen == true owner reaction
+                new MessageRecord(
+                        909L, 1L, 909L, false, "peer", "привет из прошлого", null, null, null, t0 - 7200L,
+                        null, null, List.of(new MessageReaction("❤️", 1, true)), t0 - 7200L),
+                msg(909L, 2L, true, "human", "привет!", null, null, t0 - 7180L),
+                // Window Turn 0: peer #10 has owner-only 👍, shared owner+peer 🔥(count=2), and peer-only 😂
+                new MessageRecord(
+                        909L, 10L, 909L, false, "peer", "первый вопрос", null, null, null, t0,
+                        null, null,
+                        List.of(
+                                new MessageReaction("👍", 1, true),
+                                new MessageReaction("🔥", 2, true),
+                                new MessageReaction("😂", 1, false)),
+                        t0),
+                msg(909L, 11L, true, "human", "ответ 0", null, null, t0 + 10L),
+                // Window Turn 1: peer #12 has owner-only 👏, shared owner+peer 🎉(count=2), and peer-only 😮
+                new MessageRecord(
+                        909L, 12L, 909L, false, "peer", "второй вопрос", null, null, null, t0 + 60L,
+                        null, null,
+                        List.of(
+                                new MessageReaction("👏", 1, true),
+                                new MessageReaction("🎉", 2, true),
+                                new MessageReaction("😮", 1, false)),
+                        t0 + 60L),
+                msg(909L, 13L, true, "human", "ответ 1", null, null, t0 + 70L),
+                // Window Turn 2: peer #14 -> owner #15
+                msg(909L, 14L, false, "peer", "третий вопрос", null, null, t0 + 120L),
+                msg(909L, 15L, true, "human", "ответ 2", null, null, t0 + 130L));
+
+        ReplayDataset dataset = EvalFixtures.replayDataset(
+                List.of(new ContactHistory(909L, "Nina", "nina", List.of("friend"), null, msgs, Map.of())),
+                msgs.size());
+
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "g-rxn",
+                                  "model": "moonshotai/kimi-k3.1-pro",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": null,
+                                      "tool_calls": [{
+                                        "id": "c_msg",
+                                        "type": "function",
+                                        "function": {
+                                          "name": "send_message",
+                                          "arguments": "{\\"bubbles\\":[{\\"text\\":\\"ок\\"}]}"
+                                        }
+                                      }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                  }],
+                                  "usage": { "prompt_tokens": 200, "completion_tokens": 10 }
+                                }
+                                """)));
+
+        HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
+                catalog, toolCatalog, new PromptAssembler(), promptResources, router, runnerProperties, JSON_MAPPER);
+        EvalConfig config = new EvalConfig(
+                ZoneId.of("+03:00"),
+                1,
+                3,
+                60,
+                42L,
+                null,
+                null,
+                false,
+                StyleProfileSource.empty(),
+                "messages.db",
+                null,
+                null,
+                "config/policies.yaml",
+                PromptFormatVariant.BASELINE);
+
+        ReplayReport report = evaluator.evaluate(dataset, config);
+        assertThat(report.totalTurns()).isEqualTo(3);
+
+        List<LoggedRequest> requests = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
+        assertThat(requests).hasSize(3);
+
+        // Turn 0 (cold start): prior #1 keeps its synthetic send_reaction("❤️"),
+        // while evaluated peerBurst #10 strips 👍 & owner part of 🔥, preserving 🔥(peer) and 😂(peer).
+        JsonNode req0Msgs = JSON_MAPPER.readTree(requests.get(0).getBodyAsString()).path("messages");
+        List<String> req0ColdReactionCalls = collectToolCallSummaries(req0Msgs, "hist_init_", "send_reaction");
+        assertThat(req0ColdReactionCalls).containsExactly("1:❤️");
+        String req0UserText = collectUserTexts(req0Msgs);
+        assertThat(req0UserText)
+                .contains("первый вопрос [reactions: 🔥 (peer), 😂 (peer)]")
+                .doesNotContain("👍")
+                .doesNotContain("(owner+peer)");
+
+        // Turn 1 (after advanceTeacherForcedBlock3): Turn 0 authentic owner reactions on #10 (👍, 🔥) are restored,
+        // while Turn 1's peerBurst #12 in <new_messages> strips 👏 & owner part of 🎉, preserving 🎉(peer) and 😮(peer).
+        JsonNode req1Msgs = JSON_MAPPER.readTree(requests.get(1).getBodyAsString()).path("messages");
+        List<String> turn0TeacherReactions = collectToolCallSummaries(req1Msgs, "hist_turn_0_", "send_reaction");
+        assertThat(turn0TeacherReactions).containsExactly("10:👍", "10:🔥");
+        String req1NewMessages = req1Msgs.get(req1Msgs.size() - 2).path("content").get(0).path("text").asString();
+        assertThat(req1NewMessages)
+                .contains("<new_messages>")
+                .contains("второй вопрос [reactions: 🎉 (peer), 😮 (peer)]")
+                .doesNotContain("👏")
+                .doesNotContain("(owner+peer)");
+
+        // Turn 2 (after advanceTeacherForcedBlock3): Turn 1 authentic owner reactions on #12 (👏, 🎉) are restored.
+        JsonNode req2Msgs = JSON_MAPPER.readTree(requests.get(2).getBodyAsString()).path("messages");
+        List<String> turn1TeacherReactions = collectToolCallSummaries(req2Msgs, "hist_turn_1_", "send_reaction");
+        assertThat(turn1TeacherReactions).containsExactly("12:👏", "12:🎉");
+    }
+
+    @Test
+    void stripsFutureChosenReactionsInFlatColdStartWhilePreservingPriorAndPeerReactions() throws Exception {
+        long t0 = Instant.parse("2026-12-01T13:30:00Z").getEpochSecond();
+        List<MessageRecord> msgs = List.of(
+                new MessageRecord(
+                        910L, 1L, 910L, false, "peer", "раннее сообщение", null, null, null, t0 - 7200L,
+                        null, null, List.of(new MessageReaction("❤️", 1, true)), t0 - 7200L),
+                msg(910L, 2L, true, "human", "ок", null, null, t0 - 7180L),
+                new MessageRecord(
+                        910L, 10L, 910L, false, "peer", "текущий вопрос", null, null, null, t0,
+                        null, null,
+                        List.of(
+                                new MessageReaction("👍", 1, true),
+                                new MessageReaction("🔥", 2, true),
+                                new MessageReaction("😂", 1, false)),
+                        t0),
+                msg(910L, 11L, true, "human", "ответ 0", null, null, t0 + 10L),
+                new MessageRecord(
+                        910L, 12L, 910L, false, "peer", "следующий вопрос", null, null, null, t0 + 60L,
+                        null, null,
+                        List.of(
+                                new MessageReaction("👏", 1, true),
+                                new MessageReaction("🎉", 2, true),
+                                new MessageReaction("😮", 1, false)),
+                        t0 + 60L),
+                msg(910L, 13L, true, "human", "ответ 1", null, null, t0 + 70L));
+
+        ReplayDataset dataset = EvalFixtures.replayDataset(
+                List.of(new ContactHistory(910L, "Oleg", "oleg", List.of("friend"), null, msgs, Map.of())),
+                msgs.size());
+
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "g-flat",
+                                  "model": "moonshotai/kimi-k3.1-pro",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": null,
+                                      "tool_calls": [{
+                                        "id": "c_msg",
+                                        "type": "function",
+                                        "function": {
+                                          "name": "send_message",
+                                          "arguments": "{\\"bubbles\\":[{\\"text\\":\\"понял\\"}]}"
+                                        }
+                                      }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                  }],
+                                  "usage": { "prompt_tokens": 200, "completion_tokens": 10 }
+                                }
+                                """)));
+
+        HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
+                catalog, toolCatalog, new PromptAssembler(), promptResources, router, runnerProperties, JSON_MAPPER);
+        EvalConfig config = new EvalConfig(
+                ZoneId.of("+03:00"),
+                1,
+                2,
+                60,
+                42L,
+                null,
+                null,
+                false,
+                StyleProfileSource.empty(),
+                "messages.db",
+                null,
+                null,
+                "config/policies.yaml",
+                PromptFormatVariant.FLAT_COLD_START);
+
+        ReplayReport report = evaluator.evaluate(dataset, config);
+        assertThat(report.totalTurns()).isEqualTo(2);
+
+        List<LoggedRequest> requests = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
+        assertThat(requests).hasSize(2);
+
+        JsonNode req0Msgs = JSON_MAPPER.readTree(requests.get(0).getBodyAsString()).path("messages");
+        String coldHistory = req0Msgs.get(1).path("content").get(0).path("text").asString();
+        assertThat(coldHistory)
+                .contains("раннее сообщение [reactions: ❤️ (owner)]")
+                .contains("текущий вопрос [reactions: 🔥 (peer), 😂 (peer)]")
+                .doesNotContain("👍")
+                .doesNotContain("текущий вопрос [reactions: 👍")
+                .doesNotContain("(owner+peer)");
+
+        JsonNode req1Msgs = JSON_MAPPER.readTree(requests.get(1).getBodyAsString()).path("messages");
+        assertThat(collectToolCallSummaries(req1Msgs, "hist_turn_0_", "send_reaction"))
+                .containsExactly("10:👍", "10:🔥");
+        String newMessages = req1Msgs.get(req1Msgs.size() - 2).path("content").get(0).path("text").asString();
+        assertThat(newMessages)
+                .contains("следующий вопрос [reactions: 🎉 (peer), 😮 (peer)]")
+                .doesNotContain("👏")
+                .doesNotContain("(owner+peer)");
+    }
+
+    private static List<String> collectToolCallSummaries(
+            JsonNode messages, String idPrefix, String toolName) throws Exception {
+        List<String> summaries = new ArrayList<>();
+        for (JsonNode m : messages) {
+            if ("assistant".equals(m.path("role").asString()) && m.path("tool_calls").isArray()) {
+                for (JsonNode tc : m.path("tool_calls")) {
+                    String id = tc.path("id").asString();
+                    String fn = tc.path("function").path("name").asString();
+                    if (id.startsWith(idPrefix) && toolName.equals(fn)) {
+                        JsonNode args = JSON_MAPPER.readTree(tc.path("function").path("arguments").asString());
+                        summaries.add(args.path("msg_id").asLong() + ":" + args.path("emoji").asString());
+                    }
+                }
+            }
+        }
+        return summaries;
+    }
+
+    private static String collectUserTexts(JsonNode messages) {
+        StringBuilder sb = new StringBuilder();
+        for (JsonNode m : messages) {
+            if ("user".equals(m.path("role").asString())) {
+                JsonNode content = m.path("content");
+                if (content.isArray()) {
+                    for (JsonNode part : content) {
+                        sb.append(part.path("text").asString()).append('\n');
+                    }
+                } else {
+                    sb.append(content.asString()).append('\n');
+                }
+            }
+        }
+        return sb.toString();
     }
 
     private static MessageRecord msg(
