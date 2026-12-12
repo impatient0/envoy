@@ -32,16 +32,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
 
-- **Add architectural ratchet for `ObjectProvider.getIfAvailable()` on unconditionally registered beans (Gear 2)** ([`AGENTS.md`](../AGENTS.md#domain--java-25-engineering-invariants), [`src/test/java/com/impatient0/envoy/SpringWiringAndRecordConstructorRatchetTest.java`](../src/test/java/com/impatient0/envoy/SpringWiringAndRecordConstructorRatchetTest.java)):
-  - **Unblocking condition:**
-    Blocked until **Shim cleanup Slice 10** lands on `main` (completing removal of all 90 unconditional `ObjectProvider.getIfAvailable()` calls and converting the 10 constructor-cycle breakers to `getObject()`).
-  - **Core files:**
-    [`src/test/java/com/impatient0/envoy/SpringWiringAndRecordConstructorRatchetTest.java`](../src/test/java/com/impatient0/envoy/SpringWiringAndRecordConstructorRatchetTest.java), [`src/main/java/com/impatient0/envoy/observability/ObservabilityConfiguration.java`](../src/main/java/com/impatient0/envoy/observability/ObservabilityConfiguration.java).
-  - **Acceptance criteria:**
-    - Extend `SpringWiringAndRecordConstructorRatchetTest` (or add a companion architectural test) to fail if any `src/main` source introduces `ObjectProvider.getIfAvailable()` outside explicitly conditional bean types (such as Actuator's `MeterRegistry` in `ObservabilityConfiguration`, documented with an inline comment citing the conditional auto-configuration) or `@ConditionalOnProperty` / `@Profile` beans.
-  - **Verification:**
-    `./mvnw test`.
-
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
 
