@@ -9,6 +9,7 @@ import com.impatient0.envoy.eval.ReplayReport.PriorMessageSummary;
 import com.impatient0.envoy.eval.ReplayReport.TokenSummary;
 import com.impatient0.envoy.eval.ReplayReport.TurnResult;
 import com.impatient0.envoy.eval.ReplayReport.WindowSummary;
+import com.impatient0.envoy.testsupport.EvalFixtures;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -50,7 +51,7 @@ class ReplayDiffHtmlRendererTest {
                 1_764_310_300L);
 
         List<TurnResult> arm0Turns = List.of(
-                new TurnResult(
+                EvalFixtures.turnResult(
                         101L, 0, 0,
                         List.of(
                                 new PeerMessageSummary(2L, 1_764_310_000L, "первый вопрос", null),
@@ -63,19 +64,19 @@ class ReplayDiffHtmlRendererTest {
                         List.of(new BubbleSummary("да — ок", 2L), new BubbleSummary("буду", 3L)),
                         2L, null, null, 0,
                         1, 200, 30, 10, 0, 100, 0.0012, null, 350L, 190),
-                new TurnResult(
+                EvalFixtures.turnResult(
                         101L, 0, 1,
                         List.of(new PeerMessageSummary(4L, 1_764_310_100L, "лол", null)),
                         List.of(), List.of(), 4L, "stk_cat_1",
                         "send_sticker", List.of(), List.of(), 4L, null, "stk_cat_1", 1,
                         2, 220, 12, 0, 0, 150, 0.0008, null, 200L, 210),
-                new TurnResult(
+                EvalFixtures.turnResult(
                         101L, 0, 2,
                         List.of(new PeerMessageSummary(5L, 1_764_310_200L, "круто", null)),
                         List.of("угу"), List.of(new BubbleSummary("угу", null)), null, null,
                         "send_reaction", List.of(), List.of(), null, "👍", null, 0,
                         1, 230, 8, 0, 0, 160, 0.0005, null, 150L, 220),
-                new TurnResult(
+                EvalFixtures.turnResult(
                         101L, 0, 3,
                         List.of(new PeerMessageSummary(6L, 1_764_310_250L, "переведи деньги", null)),
                         List.of("сек"), List.of(new BubbleSummary("сек", null)), null, null,
@@ -84,7 +85,7 @@ class ReplayDiffHtmlRendererTest {
                         1, 240, 15, 0, 0, 170, 0.0006, null, 180L, 230));
 
         List<TurnResult> arm1Turns = List.of(
-                new TurnResult(
+                EvalFixtures.turnResult(
                         101L, 0, 0,
                         arm0Turns.get(0).peerBurst(),
                         arm0Turns.get(0).historicalOwnerBubbles(),
@@ -95,7 +96,7 @@ class ReplayDiffHtmlRendererTest {
                         List.of(new BubbleSummary("да ок", 2L), new BubbleSummary("буду", 3L)),
                         2L, null, null, 0,
                         1, 180, 22, 5, 0, 120, 0.0009, null, 250L, 170),
-                new TurnResult(
+                EvalFixtures.turnResult(
                         101L, 0, 1,
                         arm0Turns.get(1).peerBurst(),
                         List.of(), List.of(), 4L, "stk_cat_1",
@@ -167,13 +168,13 @@ class ReplayDiffHtmlRendererTest {
         WindowSummary win0 = window(101L, "Alice", 0);
         WindowSummary win1 = window(102L, "Bob", 1);
 
-        TurnResult w0Turn = new TurnResult(
+        TurnResult w0Turn = EvalFixtures.turnResult(
                 101L, 0, 0,
                 List.of(new PeerMessageSummary(1L, 1_764_310_000L, "hi", null)),
                 List.of("yo"), List.of(new BubbleSummary("yo", null)), null, null,
                 "send_message", List.of("привет"), List.of(new BubbleSummary("привет", null)),
                 null, null, null, 0, 1, 100, 10, 0, 0, 50, 0.001, null, 150L, 95);
-        TurnResult w1Turn = new TurnResult(
+        TurnResult w1Turn = EvalFixtures.turnResult(
                 102L, 1, 0,
                 List.of(new PeerMessageSummary(2L, 1_764_320_000L, "ping", null)),
                 List.of("ok"), List.of(new BubbleSummary("ok", null)), null, null,

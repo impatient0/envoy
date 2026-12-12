@@ -6,6 +6,7 @@ import com.impatient0.envoy.pacing.PacingSessionCleaner.CleanedPacingDataset;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader.ContactTrace;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader.TraceDataset;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader.TraceMessage;
+import com.impatient0.envoy.testsupport.SimulatorFixtures;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -30,7 +31,7 @@ class PacingSessionCleanerTest {
                 TraceMessage.metadataOnly(101L, 8L, false, "peer", t0 + 8_600, 20, true),
                 TraceMessage.metadataOnly(101L, 9L, true, "unknown", t0 + 8_640, 16, false));
 
-        TraceDataset raw = new TraceDataset(
+        TraceDataset raw = SimulatorFixtures.traceDataset(
                 List.of(new ContactTrace(101L, "Alice", List.of("friend"), null, messages)),
                 messages.size());
 
@@ -65,7 +66,7 @@ class PacingSessionCleanerTest {
                 TraceMessage.metadataOnly(102L, 3L, false, "peer", t0 + 5_000, 10, false),
                 TraceMessage.metadataOnly(102L, 4L, true, "human", t0 + 5_100, 10, false));
 
-        TraceDataset raw = new TraceDataset(
+        TraceDataset raw = SimulatorFixtures.traceDataset(
                 List.of(new ContactTrace(102L, "Bob", List.of("friend"), null, messages)),
                 messages.size());
 

@@ -12,6 +12,7 @@ import com.impatient0.envoy.simulator.OfflinePacingSimulator.SimulationConfig;
 import com.impatient0.envoy.simulator.SimulationReport.ProfileMetrics;
 import com.impatient0.envoy.simulator.SimulationReport.QuantileStats;
 import com.impatient0.envoy.simulator.SimulationReport.ScenarioResult;
+import com.impatient0.envoy.testsupport.SimulatorFixtures;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -153,7 +154,7 @@ class OfflinePacingSimulatorTest {
         PolicyCatalog catalog = new PolicyLoader().load(DEFAULT_POLICIES);
         TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, envoyDbPath, Filter.none());
         OfflinePacingSimulator simulator = new OfflinePacingSimulator();
-        SimulationConfig config = new SimulationConfig(
+        SimulationConfig config = SimulatorFixtures.simulationConfig(
                 3.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC);
 
         SimulationReport first = simulator.simulate(dataset, catalog, config, dbPath.toString(), DEFAULT_POLICIES.toString());
@@ -216,7 +217,7 @@ class OfflinePacingSimulatorTest {
         }
 
         TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, envoyDbPath, Filter.none());
-        SimulationConfig config = new SimulationConfig(
+        SimulationConfig config = SimulatorFixtures.simulationConfig(
                 3.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC);
         SimulationReport report = new OfflinePacingSimulator().simulate(
                 dataset, catalog, config, dbPath.toString(), policyPath.toString());
@@ -367,7 +368,7 @@ class OfflinePacingSimulatorTest {
 
         PolicyCatalog catalog = new PolicyLoader().load(DEFAULT_POLICIES);
         TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, new Filter(Set.of(), "friend"));
-        SimulationConfig config = new SimulationConfig(
+        SimulationConfig config = SimulatorFixtures.simulationConfig(
                 3.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC);
         OfflinePacingSimulator simulator = new OfflinePacingSimulator();
 
@@ -455,7 +456,7 @@ class OfflinePacingSimulatorTest {
         PolicyCatalog shape3 = new PolicyLoader().loadYaml(baseYaml.replace("hold_shape: 1.8", "hold_shape: 3.0"));
 
         TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, new Filter(Set.of(), "friend"));
-        SimulationConfig config = new SimulationConfig(
+        SimulationConfig config = SimulatorFixtures.simulationConfig(
                 2.0, 77L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC);
         OfflinePacingSimulator simulator = new OfflinePacingSimulator();
 
@@ -492,7 +493,7 @@ class OfflinePacingSimulatorTest {
         MessagesDbTraceReader reader = new MessagesDbTraceReader(JSON_MAPPER);
         TraceDataset shortDataset = reader.load(shortDb, new Filter(Set.of(), "friend"));
         TraceDataset longDataset = reader.load(longDb, new Filter(Set.of(), "friend"));
-        SimulationConfig config = new SimulationConfig(
+        SimulationConfig config = SimulatorFixtures.simulationConfig(
                 6.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC, true);
         OfflinePacingSimulator simulator = new OfflinePacingSimulator();
 
@@ -714,7 +715,7 @@ class OfflinePacingSimulatorTest {
                         """);
         PolicyCatalog catalog = new PolicyLoader().loadYaml(yaml);
         TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, envoyDbPath, Filter.none());
-        SimulationConfig config = new SimulationConfig(
+        SimulationConfig config = SimulatorFixtures.simulationConfig(
                 2.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC);
 
         SimulationTrace trace = new OfflinePacingSimulator()
@@ -772,7 +773,7 @@ class OfflinePacingSimulatorTest {
                 .replace("max_wait: 10s", "max_wait: 4s"));
 
         TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, new Filter(Set.of(), "friend"));
-        SimulationConfig config = new SimulationConfig(
+        SimulationConfig config = SimulatorFixtures.simulationConfig(
                 2.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC);
         OfflinePacingSimulator simulator = new OfflinePacingSimulator();
 
@@ -829,7 +830,7 @@ class OfflinePacingSimulatorTest {
         MessagesDbTraceReader reader = new MessagesDbTraceReader(JSON_MAPPER);
         TraceDataset creditedDataset = reader.load(creditedDb, new Filter(Set.of(), "friend"));
         TraceDataset flooredDataset = reader.load(flooredDb, new Filter(Set.of(), "friend"));
-        SimulationConfig config = new SimulationConfig(
+        SimulationConfig config = SimulatorFixtures.simulationConfig(
                 6.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC, true);
         OfflinePacingSimulator simulator = new OfflinePacingSimulator();
 

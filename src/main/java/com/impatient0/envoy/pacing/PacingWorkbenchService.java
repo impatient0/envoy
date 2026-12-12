@@ -435,7 +435,7 @@ public class PacingWorkbenchService {
                         .map(ContactSettings::chatId)
                         .toList();
                 if (matchingIds.isEmpty()) {
-                    CleanedPacingDataset empty = sessionCleaner.clean(new TraceDataset(List.of(), 0));
+                    CleanedPacingDataset empty = sessionCleaner.clean(new TraceDataset(List.of(), 0, List.of()));
                     yield new CachedHistorySnapshot(
                             empty, false, null, false, now, now.plus(HISTORY_CACHE_TTL));
                 }
@@ -599,7 +599,7 @@ public class PacingWorkbenchService {
                     : chat.displayName();
             contacts.add(new ContactTrace(chat.chatId(), displayName, tags, null, messages));
         }
-        return new TraceDataset(contacts, totalMessages);
+        return new TraceDataset(contacts, totalMessages, List.of());
     }
 
     private static Map<Long, ContactSettings> indexSettings(List<ContactSettings> list) {

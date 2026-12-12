@@ -51,6 +51,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
@@ -303,26 +304,65 @@ public class StickerEmojiPragmaticsService {
         if (rowOpt.isEmpty()) {
             return Optional.empty();
         }
-        ChatPragmaticsProfile row = rowOpt.get();
-        Optional<CuratedPragmaticsProfile> parsedOpt = parsePersistedProfile(row);
+        return resolvePersistedPragmatics(rowOpt.get(), config, this::findVisualSummaries, jsonMapper);
+    }
+
+    /**
+     * Resolves a persisted {@link ChatPragmaticsProfile} row into a {@link ResolvedPragmaticsProfile}
+     * respecting {@code defaults.style_curator} caps, disabled-sticker filtering, and preloaded
+     * {@code sticker_visual_cache} summaries (ADR 0013 §2–§3, ADR 0014 §2).
+     */
+    public static Optional<ResolvedPragmaticsProfile> resolvePragmaticsForBlock2(
+            ChatPragmaticsProfile row,
+            PolicyCatalog.Defaults.StyleCurator config,
+            Map<String, String> stickerVisualSummaries,
+            JsonMapper jsonMapper) {
+        Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
+        if (row == null) {
+            return Optional.empty();
+        }
+        if (config != null
+                && (!config.pragmaticsEnabled()
+                        || (config.model() != null && "none".equalsIgnoreCase(config.model().trim())))) {
+            return Optional.empty();
+        }
+        Map<String, String> safeMap = stickerVisualSummaries == null ? Map.of() : stickerVisualSummaries;
+        return resolvePersistedPragmatics(row, config, ignored -> safeMap, jsonMapper);
+    }
+
+    private static Optional<ResolvedPragmaticsProfile> resolvePersistedPragmatics(
+            ChatPragmaticsProfile row,
+            PolicyCatalog.Defaults.StyleCurator config,
+            Function<List<String>, Map<String, String>> visualSummaryLookup,
+            JsonMapper jsonMapper) {
+        Optional<CuratedPragmaticsProfile> parsedOpt = parsePersistedProfile(row, jsonMapper);
         if (parsedOpt.isEmpty()) {
             return Optional.empty();
         }
         CuratedPragmaticsProfile parsed = parsedOpt.get();
+        int maxStickers = config != null
+                ? config.maxStickersPerChat()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_STICKERS_PER_CHAT;
+        int maxEmojis = config != null
+                ? config.maxEmojisPerChat()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_EMOJIS_PER_CHAT;
+        int maxReactions = config != null
+                ? config.maxReactionsPerChat()
+                : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_REACTIONS_PER_CHAT;
 
-        // Filter disabled stickers before applying maxStickersPerChat cap (ADR 0013 §2–§3).
+        // Filter disabled stickers before applying maxStickersPerChat cap (ADR 0013 §2–§3, ADR 0014 §2).
         List<CuratedStickerEntry> enabledStickers = parsed.stickers().stream()
                 .filter(Objects::nonNull)
                 .filter(s -> !s.disabled())
-                .limit(config.maxStickersPerChat())
+                .limit(maxStickers)
                 .toList();
         List<CuratedEmojiEntry> cappedEmojis = parsed.emojis().stream()
                 .filter(Objects::nonNull)
-                .limit(config.maxEmojisPerChat())
+                .limit(maxEmojis)
                 .toList();
         List<CuratedReactionEntry> cappedReactions = parsed.reactions().stream()
                 .filter(Objects::nonNull)
-                .limit(config.maxReactionsPerChat())
+                .limit(maxReactions)
                 .toList();
         boolean reactionsCurated = row.reactionsJson() != null;
 
@@ -332,17 +372,27 @@ public class StickerEmojiPragmaticsService {
 
         Map<String, String> visualSummaries = enabledStickers.isEmpty()
                 ? Map.of()
-                : findVisualSummaries(enabledStickers.stream().map(CuratedStickerEntry::stickerId).toList());
+                : visualSummaryLookup.apply(
+                        enabledStickers.stream().map(CuratedStickerEntry::stickerId).toList());
+        Map<String, String> safeVisuals = visualSummaries == null ? Map.of() : visualSummaries;
 
         List<ResolvedPragmaticsProfile.ResolvedSticker> resolvedStickers = new ArrayList<>(enabledStickers.size());
         for (CuratedStickerEntry sticker : enabledStickers) {
+            String stickerId = sticker.stickerId();
+            String visualSummary = null;
+            if (stickerId != null) {
+                visualSummary = safeVisuals.get(stickerId);
+                if (visualSummary == null) {
+                    visualSummary = safeVisuals.get(stickerId.strip());
+                }
+            }
             resolvedStickers.add(new ResolvedPragmaticsProfile.ResolvedSticker(
-                    sticker.stickerId(),
+                    stickerId,
                     sticker.stickerSetName(),
                     sticker.stickerEmoji(),
                     sticker.animated(),
                     sticker.ownerSendCount(),
-                    visualSummaries.get(sticker.stickerId()),
+                    visualSummary,
                     sticker.whenToUse(),
                     sticker.tone()));
         }
@@ -389,6 +439,16 @@ public class StickerEmojiPragmaticsService {
      * {@link CuratedPragmaticsProfile} when at least one JSON payload is present and valid.
      */
     public Optional<CuratedPragmaticsProfile> parsePersistedProfile(ChatPragmaticsProfile row) {
+        return parsePersistedProfile(row, jsonMapper);
+    }
+
+    /**
+     * Parses persisted {@code stickers_json}, {@code emojis_json}, and {@code reactions_json} into a
+     * {@link CuratedPragmaticsProfile} when at least one JSON payload is present and valid.
+     */
+    public static Optional<CuratedPragmaticsProfile> parsePersistedProfile(
+            ChatPragmaticsProfile row, JsonMapper jsonMapper) {
+        Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         if (row == null) {
             return Optional.empty();
         }
