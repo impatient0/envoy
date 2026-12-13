@@ -147,22 +147,8 @@ public class MissionService implements DirectiveOutcomeRecorder {
                     .map(AvailabilityWindow::toString)
                     .toList();
 
-            String ineligibleReason = null;
-            boolean outreachEligible = false;
-            boolean shadowDraftEligible = false;
-            if (settings.autonomyPaused()) {
-                ineligibleReason = "autonomy_paused";
-            } else if (policy.mode() == PolicyMode.IGNORE) {
-                ineligibleReason = "policy_mode_ignore";
-            } else if (policy.mode() == PolicyMode.OBSERVE_ONLY) {
-                ineligibleReason = "policy_mode_observe_only";
-            } else if (policy.mode() == PolicyMode.SHADOW_DRAFT) {
-                shadowDraftEligible = true;
-                ineligibleReason = "shadow_draft_only";
-            } else {
-                outreachEligible = true;
-                shadowDraftEligible = true;
-            }
+            ContactControlService.EligibilityStatus eligibility =
+                    ContactControlService.evaluateEligibility(settings.autonomyPaused(), policy.mode());
 
             results.add(new ContactEligibility(
                     chatId,
@@ -176,9 +162,9 @@ public class MissionService implements DirectiveOutcomeRecorder {
                     policy.primaryTag(),
                     policy.mode().yamlValue(),
                     formattedWindows,
-                    outreachEligible,
-                    shadowDraftEligible,
-                    ineligibleReason));
+                    eligibility.outreachEligible(),
+                    eligibility.shadowDraftEligible(),
+                    eligibility.ineligibleReason()));
         }
         return List.copyOf(results);
     }
@@ -527,39 +513,26 @@ public class MissionService implements DirectiveOutcomeRecorder {
         return outcome;
     }
 
-    public List<MissionSummary> listMissions(String status) {
-        List<Mission> rows = (status == null || status.isBlank())
-                ? missionRepository.findAll()
-                : missionRepository.findByStatus(status.strip().toLowerCase(Locale.ROOT));
-        List<MissionSummary> summaries = new ArrayList<>(rows.size());
-        for (Mission mission : rows) {
-            List<Directive> dirs = directiveRepository.findByMissionId(mission.missionId());
-            long activeCount = dirs.stream().filter(d -> "active".equals(d.status())).count();
-            long confirmedCount = dirs.stream().filter(d -> "confirmed".equals(d.status())).count();
-            summaries.add(new MissionSummary(
-                    mission.missionId(),
-                    mission.objective(),
-                    mission.definitionOfDone(),
-                    mission.completionMode(),
-                    mission.quorumCount(),
-                    mission.urgency(),
-                    mission.status(),
-                    mission.reportSummary(),
-                    mission.deadlineAt(),
-                    mission.createdAt(),
-                    mission.completedAt(),
-                    dirs.size(),
-                    activeCount,
-                    confirmedCount));
+    // ADR 0018 §1: Unified get_missions returns MissionDetails[] for single-ID and filtered queries.
+    public List<MissionDetails> getMissions(String missionId, String status) {
+        String cleanMissionId = blankToNull(missionId);
+        String cleanStatus = blankToNull(status);
+        if (cleanMissionId != null && cleanStatus != null) {
+            throw new IllegalArgumentException("mission_id and status are mutually exclusive");
         }
-        return List.copyOf(summaries);
-    }
-
-    public MissionDetails getMissionStatus(String missionId) {
-        String id = requireNonBlank(missionId, "mission_id");
-        Mission mission = missionRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Mission not found: " + id));
-        return toMissionDetails(mission, directiveRepository.findByMissionId(id));
+        if (cleanMissionId != null) {
+            Mission mission = missionRepository.findById(cleanMissionId)
+                    .orElseThrow(() -> new IllegalArgumentException("Mission not found: " + cleanMissionId));
+            return List.of(toMissionDetails(mission, directiveRepository.findByMissionId(cleanMissionId)));
+        }
+        List<Mission> rows = cleanStatus == null
+                ? missionRepository.findAll()
+                : missionRepository.findByStatus(cleanStatus.toLowerCase(Locale.ROOT));
+        List<MissionDetails> details = new ArrayList<>(rows.size());
+        for (Mission mission : rows) {
+            details.add(toMissionDetails(mission, directiveRepository.findByMissionId(mission.missionId())));
+        }
+        return List.copyOf(details);
     }
 
     @Override
@@ -1055,23 +1028,6 @@ public class MissionService implements DirectiveOutcomeRecorder {
             @JsonProperty("updated_at") Instant updatedAt,
             @JsonProperty("completed_at") Instant completedAt,
             @JsonProperty("directives") List<MissionTargetOutcome> directives) {}
-
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record MissionSummary(
-            @JsonProperty("mission_id") String missionId,
-            @JsonProperty("objective") String objective,
-            @JsonProperty("definition_of_done") String definitionOfDone,
-            @JsonProperty("completion_mode") String completionMode,
-            @JsonProperty("quorum_count") Integer quorumCount,
-            @JsonProperty("urgency") String urgency,
-            @JsonProperty("status") String status,
-            @JsonProperty("report_summary") String reportSummary,
-            @JsonProperty("deadline_at") Instant deadlineAt,
-            @JsonProperty("created_at") Instant createdAt,
-            @JsonProperty("completed_at") Instant completedAt,
-            @JsonProperty("directive_count") long directiveCount,
-            @JsonProperty("active_count") long activeCount,
-            @JsonProperty("confirmed_count") long confirmedCount) {}
 
     public static final class MissionEligibilityException extends RuntimeException {
         private final List<ContactEligibility> ineligibleTargets;

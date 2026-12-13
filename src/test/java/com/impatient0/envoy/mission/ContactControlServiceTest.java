@@ -1,6 +1,7 @@
 package com.impatient0.envoy.mission;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.InboxDialogSummary;
@@ -437,5 +438,96 @@ class ContactControlServiceTest {
         assertThat(legacy.volume7dChars()).isNull();
         assertThat(legacy.volume7dTextChars()).isNull();
         assertThat(legacy.volume7dTranscriptChars()).isNull();
+    }
+
+    @Test
+    void listContactsForMcpPopulatesEligibilityHandlesChatIdsAndSetChatPauseValidatesReason() {
+        contactSettingsService.updateSettings(10L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(20L, List.of("friend", "shadow"), null, false, null, false);
+        contactSettingsService.updateSettings(30L, List.of("friend"), null, false, null, false);
+        contactSettingsService.pauseChat(30L, "manual_hold");
+
+        TgCadenceReadOnlyOperations ro = new TgCadenceReadOnlyOperations() {
+            @Override
+            public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                return new InboxStatusResponse(
+                        "offline",
+                        false,
+                        null,
+                        List.of(
+                                McpFixtures.inboxDialogSummary(
+                                        10L, "Alice", "alice", "offline", null, false, 0,
+                                        false, false, null, null, null, null, null),
+                                McpFixtures.inboxDialogSummary(
+                                        30L, "Cara", "cara", "offline", null, false, 1,
+                                        false, false, NOW.plusSeconds(10).getEpochSecond(), null, null, null, null)),
+                        null);
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                throw new UnsupportedOperationException();
+            }
+        };
+
+        ContactControlService service = MissionFixtures.contactControlServiceBuilder()
+                .contactSettingsService(contactSettingsService)
+                .policyResolver(policyResolver)
+                .tgCadenceReadOnly(ro)
+                .mediaArtifactRepository(mediaArtifactRepository)
+                .clock(Clock.fixed(NOW, ZoneOffset.UTC))
+                .build();
+
+        // Filtered browsing mode sets found=true and eligibility for every contact
+        List<ContactControlService.McpContactSummary> browsed =
+                service.listContactsForMcp(null, null, null, false, false);
+        assertThat(browsed).hasSize(3);
+        assertThat(browsed.get(0).found()).isTrue();
+        assertThat(browsed.get(0).outreachEligible()).isTrue();
+        assertThat(browsed.get(0).shadowDraftEligible()).isTrue();
+        assertThat(browsed.get(0).ineligibleReason()).isNull();
+        assertThat(browsed.get(1).outreachEligible()).isFalse();
+        assertThat(browsed.get(1).shadowDraftEligible()).isTrue();
+        assertThat(browsed.get(1).ineligibleReason()).isEqualTo("shadow_draft_only");
+        assertThat(browsed.get(2).ineligibleReason()).isEqualTo("autonomy_paused");
+
+        // Exact chat_ids lookup deduplicates preserving order, reconciles 30L, and marks 999L not_found
+        List<ContactControlService.McpContactSummary> batch =
+                service.listContactsForMcp(List.of(30L, 999L, 10L, 30L), null, null, false, false);
+        assertThat(batch).extracting(ContactControlService.McpContactSummary::chatId)
+                .containsExactly(30L, 999L, 10L);
+        assertThat(batch.get(0).found()).isTrue();
+        assertThat(batch.get(0).autonomyPaused()).isFalse();
+        assertThat(batch.get(0).outreachEligible()).isTrue();
+        assertThat(batch.get(1).found()).isFalse();
+        assertThat(batch.get(1).outreachEligible()).isFalse();
+        assertThat(batch.get(1).shadowDraftEligible()).isFalse();
+        assertThat(batch.get(1).ineligibleReason()).isEqualTo("not_found");
+        assertThat(batch.get(2).found()).isTrue();
+        assertThat(batch.get(2).outreachEligible()).isTrue();
+
+        // Reject combining chat_ids with filter parameters or empty chat_ids
+        assertThatThrownBy(() -> service.listContactsForMcp(List.of(), null, null, false, false))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.listContactsForMcp(List.of(10L), List.of("friend"), null, false, false))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.listContactsForMcp(List.of(10L), null, "autonomous", false, false))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.listContactsForMcp(List.of(10L), null, null, true, false))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.listContactsForMcp(List.of(10L), null, null, false, true))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // setChatPause validates reason presence/absence
+        ContactControlService.ContactSummary paused = service.setChatPause(10L, true, "manual hold");
+        assertThat(paused.autonomyPaused()).isTrue();
+        assertThat(paused.autonomyPausedReason()).isEqualTo("manual hold");
+        assertThatThrownBy(() -> service.setChatPause(10L, false, "should fail"))
+                .isInstanceOf(IllegalArgumentException.class);
+        ContactControlService.ContactSummary resumed = service.setChatPause(10L, false, null);
+        assertThat(resumed.autonomyPaused()).isFalse();
+        ContactControlService.ContactSummary resumedBlankReason = service.setChatPause(10L, false, "   ");
+        assertThat(resumedBlankReason.autonomyPaused()).isFalse();
     }
 }

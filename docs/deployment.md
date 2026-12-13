@@ -171,7 +171,7 @@ they mutate the control plane's own runtime state, restart its gateway (interrup
 | Container path | Mode | Contents & reload semantics |
 | :--- | :--- | :--- |
 | `/app/data` | Read-write, owned by `10001:10001` | `envoy.db` SQLite WAL operational state (including `chat_settings`, sparse `policy_overrides`, `chat_style_profiles`, `chat_pragmatics_profiles`, `style_library_profiles`, `sticker_visual_cache`, and `admin_contact_favorites`, plus `-wal` / `-shm` sidecars); Flyway applies schema migrations automatically on startup. |
-| `/app/config` | Read-only is sufficient; files readable by `10001` | `policies.yaml` (hot-reloaded atomically on file mtime change, `/mcp` `reload_policies`, or `/admin/api/policies/reload` and recomposed with `policy_overrides`, retaining the last valid catalog on parse errors) and optional `owner-profile.md` (read once at startup because it sits in prompt-cache Block 1, so changes require a restart). |
+| `/app/config` | Read-only is sufficient; files readable by `10001` | `policies.yaml` (hot-reloaded atomically on file mtime change or `/admin/api/policies/reload` and recomposed with `policy_overrides`, retaining the last valid catalog on parse errors) and optional `owner-profile.md` (read once at startup because it sits in prompt-cache Block 1, so changes require a restart). |
 
 - **Seed `policies.yaml` when absent:**
   Mounting a host directory over `/app/config` hides the `policies.yaml` baked into the image, so copy a baseline (from [`config/policies.yaml`](../config/policies.yaml) or the image's `/app/config/policies.yaml`) only when the host file is missing, then leave it untouched so on-host edits, private `chat_overrides`, and `owner-profile.md` persist across deployments.
