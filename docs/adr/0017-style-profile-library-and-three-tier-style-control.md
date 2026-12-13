@@ -138,10 +138,13 @@ All endpoints sit behind `EnvoyAdminAuthFilter` (`ENVOY_ADMIN_TOKEN`) under **`/
     Per-chat `Curated Style Profile` and `Sticker, Emoji & Reaction Pragmatics` likewise start read-only by default with **`Pin & Customize`** / **`Edit Pinned`** (`Pencil` icon) unlocking them in place.
   - When effective mode is `curator` on non-contact tiers (`defaults`, `primary_profile`, `modifier`), displays a clear notice that Dynamic Curator runs autonomously per contact and individual curated profiles are viewed inside each Contact's **Style Profile** tab.
   - When effective mode is `off`, displays a compact status `Banner` above a dedicated **`Active Cold-Start Voice Notes`** card (with an **`Edit Voice Notes`** link to `?tab=policy&section=persona`).
-- **Dedicated `Style Library` page (`/style-library`, `SL4`):**
-  - Top-level sidebar entry (`Style Library`) listing saved profiles with referencing-scope badges, **`New Blank Profile`**, **`Extract from Chats…`**, **`Import JSON`**, **`Clone`**, **`Export JSON`** (with opt-in connector-local stickers checkbox), and reference-safe **`Delete`**.
+- **Dedicated `Style Library` page (`/style-library` & `/style-library/:slug`, `SL4`):**
+  - Top-level sidebar entry (`Style Library`) opening a full-width searchable card-grid index of saved profiles with note/reference/pragmatics counts and referencing-scope badges, plus **`New Blank Profile`**, **`Extract from Chats…`**, and **`Import JSON`**.
+  - Clicking any profile (or arriving via `?slug=<slug>` deep-link redirect) opens a full-width detail view (`/style-library/:slug`) with a `← Back to Style Library` breadcrumb, inline profile-switcher dropdown, **`Edit`** (`Pencil` unlock + bottom `StickySaveBar`), **`Clone`**, **`Export JSON`** (opt-in connector-local stickers checkbox defaulting off), and reference-safe **`Delete`** (`409` referencing-scope display + confirmed `?force=true`).
   - Multi-chat Extraction Wizard with searchable chat picker (`1..5` chats via `AdminContactsController` / `get_inbox_status`, including `ignore`/`observe_only`), extraction toggles, and an interactive **Redaction Diff Review** highlighting every deterministic replacement before saving.
-  - Full free-text editor for library profile metadata, `pragmatic_notes`, synthetic excerpts (edit text, reorder, trim, add/remove), and `emojis` / `reactions` / `stickers` (`disabled` toggles and hints).
+  - Full free-text editor for library profile metadata, `pragmatic_notes`, synthetic **Style References** (unified heading across Library and per-chat `StyleProfileTab`: edit text, role, slot, reorder, trim, add/remove with sequential `msg_id` normalization), and `emojis` / `reactions` / `stickers` (`disabled` toggles and hints).
+  - Shared Dashboard primitive polish landed alongside `SL4`:
+    custom C2 `Checkbox` (`6px` radius, recessed `75%` `--surface-subtle`/`--surface-canvas` well, exact-length `220ms` stroke-draw check) adopted across all checkbox sites, R2 smooth-gliding `RadioGroup` (`210ms` ease-out, zero overshoot), and default `5000ms` `autoDismissMs` on dismissible `tone="ok"` `Banner`s.
 
 ## Rejected Alternatives
 

@@ -80,6 +80,13 @@ concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative
 
 ## Completed Milestones
 
+- **Reusable Style Profile Library, 3-Tier `style_profile` Control, & Multi-Chat De-Identifying Extraction (Waves 1–4, `SL1`–`SL4`)** ([ADR 0017](adr/0017-style-profile-library-and-three-tier-style-control.md), [ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0013](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), [ADR 0015](adr/0015-per-chat-reaction-pragmatics.md)):
+  Completed across two Gear 2 backend waves and two Gear 1 Dashboard waves with zero Cadence Protocol changes:
+  Flyway `V12__style_library.sql` (`style_library_profiles`), single atomic 3-tier `style_profile` policy leaf (`curator` | `off` | `library:<slug>`) with nearest-parent quarantine and targeted `CacheSession` eviction, reference-template Block 2 anti-bleed framing, and `ReplayEvalCli` parity (`SL1`);
+  preview-only multi-chat de-identifying `StyleProfileExtractorService` (deterministic exact-substring redactions with highlight spans), portable `.envoy-style.json` `v1` `StyleLibraryTransferService` (with local sticker probing), and 9 `/admin/api/style-library/**` REST endpoints (`SL2`);
+  3-tier `Style Profile` tabs across Global Defaults, Primary Profiles, Modifiers, and Contacts with inline read-only-by-default 4-card preview + **`Clone & Customize`** (`SL3`);
+  and the dedicated `/style-library` Index → `/style-library/:slug` full-width Detail UI with full free-text editing (`Style References`, notes, pragmatics), Multi-Chat Extraction Wizard + interactive Redaction Diff Review, two-step dry-run `.envoy-style.json` Import/Export, reference-safe Delete, and shared C2 `Checkbox` / R2 sliding `RadioGroup` / `Banner` TTL primitives (`SL4`).
+
 - **Ordered Multi-Tool Write Batching & Cadence Protocol `v1.10` (Waves 1–2, `B1`–`B3`)** ([ADR 0016](adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md), [ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
   Completed across two Gear 2 waves alongside sibling `tg-cadence` `v1.10`:
   composable ordered batches of up to `10` tools from `DIALOG_WRITE_TOOLS` per turn with hybrid prefix pre-validation, single `markCommitted()` lock, failed-tail retry (`1 <= P < M`) with strict-prefix deduplication, single turn-level cumulative saturating focus/patience pacing with `5.0s` intermediate bridge holds, full-batch active-job drain, Flyway `V11__turn_telemetry_actions.sql` (`executed_actions_json`, `terminal_action = "write_batch"` for `>= 2` writes), and updated `dm-runtime-rules.md` / `dialog-tools.yaml` (`B1`);

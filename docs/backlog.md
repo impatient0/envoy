@@ -10,15 +10,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **SL4 (Wave 4, Gear 1) — Dedicated `Style Library` Page (`/style-library`), Multi-Chat Extraction Wizard, Redaction Review, & `.envoy-style.json` Import/Export UI** ([ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4)):
-  - **Core files:**
-    [`frontend/src/App.tsx`](../frontend/src/App.tsx), [`frontend/src/features/shell/DashboardShell.tsx`](../frontend/src/features/shell/DashboardShell.tsx), [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), [`frontend/src/features/style/StyleLibraryDocument.tsx`](../frontend/src/features/style/StyleLibraryDocument.tsx), plus new `StyleLibraryPage` and extraction/redaction/import-export components under `frontend/src/features/style/`.
-  - **Acceptance criteria:**
-    Implement the [ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4) `/style-library` UI in Gear 1 (reusing the `/admin/api/style-library/**` client bindings and `StyleLibraryDocument` patterns landed in `SL3`):
-    top-level `Style Library` sidebar entry, profile list with referencing-scope badges, `New Blank Profile`, `Clone`, reference-safe `Delete` (with force-clear confirmation when referenced), full free-text editor (metadata, `pragmatic_notes`, synthetic excerpts, and `emojis`/`reactions`/`stickers` with `disabled` toggles), Multi-Chat Extraction Wizard (`1..5` searchable chats including `ignore`/`observe_only`, options, interactive highlighted Redaction Diff Review before saving), and `.envoy-style.json` `v1` Export (opt-in stickers checkbox) & two-step dry-run Import preview modal with unit tests.
-  - **Verification:**
-    `npm --prefix frontend test && npm --prefix frontend run build`.
-
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
