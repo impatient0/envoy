@@ -6,7 +6,7 @@ description: Adopts Cadence Protocol v1.8 (multi-turn get_style_profile exchange
 
 ## Status
 
-Accepted (extends [ADR 0012](0012-prompt-overhaul-and-llm-curated-style-profiles.md) and [`docs/cadence-protocol.md`](../cadence-protocol.md) under Cadence Protocol `v1.8`).
+Accepted (extends [ADR 0012](0012-prompt-overhaul-and-llm-curated-style-profiles.md) and [`docs/cadence-protocol.md`](../cadence-protocol.md) under Cadence Protocol `v1.8`; reaction pragmatics and unified batch `PUT /admin/api/contacts/{chatId}/pragmatics` extended in [ADR 0015](0015-per-chat-reaction-pragmatics.md), and reusable Style Profile Library / 3-tier `style_profile` control added in [ADR 0017](0017-style-profile-library-and-three-tier-style-control.md)).
 
 ## Context
 

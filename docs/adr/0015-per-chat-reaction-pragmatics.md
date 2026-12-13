@@ -6,7 +6,7 @@ description: Adopts Cadence Protocol v1.9 (owner-chosen reactions context on get
 
 ## Status
 
-Accepted (extends [ADR 0012](0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0013](0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), and [`docs/cadence-protocol.md`](../cadence-protocol.md) under Cadence Protocol `v1.9`; immediate prerequisite before M5 Epic 2 in [ADR 0014](0014-dialog-representation-eval-and-ab-framework.md)).
+Accepted (extends [ADR 0012](0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0013](0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), and [`docs/cadence-protocol.md`](../cadence-protocol.md) under Cadence Protocol `v1.9`; immediate prerequisite before M5 Epic 2 in [ADR 0014](0014-dialog-representation-eval-and-ab-framework.md); amended in [§4](#4-unified-per-item-disable-toggles--atomic-batch-save-amendment) and extended by [ADR 0017](0017-style-profile-library-and-three-tier-style-control.md)).
 
 ## Context
 
@@ -45,7 +45,7 @@ Envoy updates the canonical specification in [`docs/cadence-protocol.md`](../cad
    - Extend `chat_pragmatics_profiles` atomically via `ALTER TABLE chat_pragmatics_profiles ADD COLUMN reactions_json TEXT;` (nullable, preserving all existing `V9` rows losslessly).
    - Ungrounded backlog items that previously referenced `V10` (such as the provider-backed model picker) shift to `V11`.
 2. **Lean `CuratedReactionEntry` record:**
-   - Persist validated entries in `reactions_json` as `CuratedReactionEntry(emoji, owner_reaction_count, when_to_use)`, mirroring `CuratedEmojiEntry` without a per-reaction `disabled` toggle in `v1`.
+   - Persist validated entries in `reactions_json` as `CuratedReactionEntry(emoji, owner_reaction_count, when_to_use)`, mirroring `CuratedEmojiEntry` without a per-reaction `disabled` toggle in `v1` (subsequently extended with `disabled: boolean` in [§4](#4-unified-per-item-disable-toggles--atomic-batch-save-amendment)).
 3. **Run 2 (`StickerEmojiPragmaticsService`) curation & staleness tracking:**
    - Extend `src/main/resources/prompts/pragmatics-curator-contract.md` and `StickerEmojiPragmaticsService` to include `max_reactions` and `reactions[]` in the Run 2 LLM payload, validate LLM-emitted `reactions[]` strictly against exact `emoji` strings present in `get_sticker_emoji_context.reactions[]` (capped to `max_reactions_per_chat`), and persist `reactions_json`.
    - Do not skip Run 2 when a chat has zero stickers and zero inline emojis if `reactions` is non-empty (`stickers().isEmpty() && emojis().isEmpty() && reactions().isEmpty()`).
@@ -72,7 +72,7 @@ Envoy updates the canonical specification in [`docs/cadence-protocol.md`](../cad
      `DialogTurnRunner` does NOT fail-closed reject novel Unicode emojis on `send_reaction` (unlike opaque `sticker_id`s on `send_sticker`).
    - `PromptAssembler.formatReactions` remains unchanged in this milestone so [ADR 0014](0014-dialog-representation-eval-and-ab-framework.md)'s `E2b`–`E2c` A/B sweep benchmarks `chosen` attribution (`baseline` vs. `v1_clean`) cleanly across Block 2 and Block 3.
 4. **Admin REST API & Dashboard `StyleProfileTab` UI delta (human-authorized):**
-   - Extend `AdminContactsController.ContactPragmaticsResponse` with `reactions` (`List<CuratedReactionEntry>`) and `PragmaticsUpdateRequest` (`PUT /admin/api/contacts/{chatId}/pragmatics`) with optional `reactions` (`List<ReactionHintUpdate>`), rejecting unknown reaction emojis or blank `when_to_use` fail-closed, auto-pinning on edit, and evicting active `CacheSession`s.
+   - Extend `AdminContactsController.ContactPragmaticsResponse` with `reactions` (`List<CuratedReactionEntry>`) and `PragmaticsUpdateRequest` (`PUT /admin/api/contacts/{chatId}/pragmatics`) with optional `reactions` (`List<ReactionHintUpdate>`), rejecting unknown reaction emojis or blank `when_to_use` fail-closed, auto-pinning on text edit (refined for non-pinning `disabled` toggles in [§4](#4-unified-per-item-disable-toggles--atomic-batch-save-amendment)), and evicting active `CacheSession`s.
    - Update `frontend/src/features/contacts/StyleProfileTab.tsx`:
      - Rename the pragmatics card title to `Sticker, Emoji & Reaction Pragmatics` and the metadata counter label to `Sampled msgs:`.
      - Add an editable **Reaction Pragmatics** subsection right below **Emoji Pragmatics** (and above **Sticker Library**) using the same bordered list row layout (`[emoji glyph] [×count badge] [TextInput for when_to_use]`), wired into the existing animated `Save Hints` / `Discard` bar.
