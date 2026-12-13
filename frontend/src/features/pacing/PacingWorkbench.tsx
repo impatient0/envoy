@@ -25,6 +25,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  Checkbox,
   CollapsibleReveal,
   Modal,
   SegmentedTabs,
@@ -718,11 +719,9 @@ export function PacingWorkbench({
             <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
               {isContact ? (
                 <label className="flex items-center gap-2 text-xs text-[var(--ink-muted)] cursor-pointer select-none">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={fitFocusOnContact}
-                    onChange={(e) => setFitFocusOnContact(e.target.checked)}
-                    className="accent-[var(--accent)]"
+                    onChange={setFitFocusOnContact}
                   />
                   <span>Also tune Engagement &amp; Eagerness (4D — best with ≥ 40 replies)</span>
                 </label>

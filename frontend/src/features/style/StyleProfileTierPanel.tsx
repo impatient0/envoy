@@ -439,7 +439,7 @@ export function StyleProfileTierPanel({
             scopeLabel={scopeLabel}
             existingSlugs={existingSlugs}
             onOpenInLibrary={() =>
-              navigate(`/style-library?slug=${encodeURIComponent(activeDetail.slug)}`)
+              navigate(`/style-library/${encodeURIComponent(activeDetail.slug)}`)
             }
             onEditingChange={setCloneEditing}
             onClonedAndApplied={async (created) => {
@@ -521,7 +521,7 @@ export function StyleProfileTierPanel({
           />
           <CardBody className="space-y-3">
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Sparkles className="w-4 h-4 text-[var(--accent-ink)] shrink-0" />
+              <Sparkles className="w-4 h-4 text-[var(--accent)] shrink-0" />
               <span className="text-[var(--ink-primary)]">
                 Final curated notes, verbatim excerpts, and pragmatics are generated per contact and
                 can be inspected or edited inside each contact&rsquo;s{' '}

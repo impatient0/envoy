@@ -40,6 +40,7 @@ import type {
   StyleLibraryImportResult,
   StyleLibraryListResponse,
   StyleLibrarySaveRequest,
+  StyleLibraryScopeReference,
   StyleProfileUpdateRequest,
 } from './types';
 
@@ -49,12 +50,19 @@ const CSRF_HEADER_VALUE = '1';
 export class AdminApiError extends Error {
   readonly status: number;
   readonly code: string | null;
+  readonly referencingScopes: StyleLibraryScopeReference[];
 
-  constructor(status: number, message: string, code: string | null = null) {
+  constructor(
+    status: number,
+    message: string,
+    code: string | null = null,
+    referencingScopes: StyleLibraryScopeReference[] = [],
+  ) {
     super(message);
     this.name = 'AdminApiError';
     this.status = status;
     this.code = code;
+    this.referencingScopes = referencingScopes;
   }
 }
 
@@ -88,18 +96,26 @@ async function requestJson<T>(
   if (!response.ok) {
     let message = response.statusText || `HTTP ${response.status}`;
     let code: string | null = null;
+    let referencingScopes: StyleLibraryScopeReference[] = [];
     try {
-      const parsed = (await response.json()) as { error?: string; code?: string };
+      const parsed = (await response.json()) as {
+        error?: string;
+        code?: string;
+        referencing_scopes?: StyleLibraryScopeReference[];
+      };
       if (parsed && typeof parsed.error === 'string' && parsed.error.trim().length > 0) {
         message = parsed.error;
       }
       if (parsed && typeof parsed.code === 'string' && parsed.code.trim().length > 0) {
         code = parsed.code;
       }
+      if (parsed && Array.isArray(parsed.referencing_scopes)) {
+        referencingScopes = parsed.referencing_scopes;
+      }
     } catch {
       // Fall back to statusText.
     }
-    throw new AdminApiError(response.status, message, code);
+    throw new AdminApiError(response.status, message, code, referencingScopes);
   }
 
   return (await response.json()) as T;

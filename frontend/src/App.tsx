@@ -18,6 +18,7 @@ import {
   ToolpacksPage,
 } from './features/policies/TierPages';
 import { DashboardShell } from './features/shell/DashboardShell';
+import { StyleLibraryPage } from './features/style/StyleLibraryPage';
 import { ThemeProvider } from './ui/theme';
 
 export function DashboardApp() {
@@ -174,6 +175,14 @@ export function DashboardApp() {
         <Route
           path="/modifiers"
           element={<ModifiersPage policies={policies} onRefresh={refreshData} />}
+        />
+        <Route
+          path="/style-library"
+          element={<StyleLibraryPage onPoliciesRefresh={refreshData} />}
+        />
+        <Route
+          path="/style-library/:slug"
+          element={<StyleLibraryPage onPoliciesRefresh={refreshData} />}
         />
         <Route
           path="/contacts"

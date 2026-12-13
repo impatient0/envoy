@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
+  BookOpen,
   FileCode2,
   Layers,
   LayoutDashboard,
@@ -100,6 +101,16 @@ export function DashboardShell({
           <span className="flex items-center gap-2.5">
             <Sparkles className="w-4 h-4 shrink-0" />
             <span>Modifiers</span>
+          </span>
+        </NavLink>
+        <NavLink
+          to="/style-library"
+          className={navLinkClass}
+          onClick={() => setMobileNavOpen(false)}
+        >
+          <span className="flex items-center gap-2.5">
+            <BookOpen className="w-4 h-4 shrink-0" />
+            <span>Style Library</span>
           </span>
         </NavLink>
       </div>

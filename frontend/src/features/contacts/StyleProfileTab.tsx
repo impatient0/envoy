@@ -911,7 +911,7 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
           <CardHeader
             title={
               <span className="flex items-center gap-2">
-                <span>Verbatim Style Excerpts</span>
+                <span>Style References</span>
                 <Badge tone="neutral" mono>
                   {draftExcerpts.length}
                 </Badge>

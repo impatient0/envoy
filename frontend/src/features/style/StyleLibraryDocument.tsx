@@ -396,7 +396,7 @@ export function StyleLibraryDocument({
               </span>
             </div>
             <div>
-              <span className="text-[var(--ink-muted)]">Excerpts: </span>
+              <span className="text-[var(--ink-muted)]">References: </span>
               <span className="font-mono font-semibold text-[var(--ink-primary)]">
                 {shownExcerpts.length}
               </span>
@@ -662,7 +662,7 @@ export function StyleLibraryDocument({
         <CardHeader
           title={
             <span className="flex items-center gap-2">
-              <span>Reference Style Excerpts</span>
+              <span>Style References</span>
               <Badge tone="neutral" mono>
                 {shownExcerpts.length}
               </Badge>
@@ -674,7 +674,7 @@ export function StyleLibraryDocument({
           {shownExcerpts.length === 0 ? (
             <EmptyState
               title="Notes-only template"
-              description="This library profile does not include few-shot excerpts; Block 2 will rely on its pragmatic notes and metrics."
+              description="This library profile does not include style references; Block 2 will rely on its pragmatic notes and metrics."
             />
           ) : (
             shownExcerpts.map((excerpt, exIdx) => (
