@@ -379,7 +379,11 @@ public class LiveContactQueryService {
             TakeoverBlackoutRegistry.BlackoutState blackout,
             ConnectorActivityCache.CachedConnectorState cachedConnector,
             Instant now) {
-        FocusPacingEngine.FocusSnapshot focusSnapshot = focusPacingEngine.snapshot(policy, chatId, now);
+        // ADR 0018 §2: Apply cached viewport floor so summary rows match getContactLiveSnapshotCached.
+        FocusPacingEngine.FocusSnapshot focusSnapshot = cachedConnector != null
+                ? focusPacingEngine.snapshot(
+                        policy, chatId, cachedConnector.daemonInChat(), cachedConnector.lastDaemonInChatAt(), now)
+                : focusPacingEngine.snapshot(policy, chatId, now);
         ChatActivityTracker.ChatActivity activity = activityTracker.findByChatId(chatId).orElse(null);
         PendingWakeSummary earliestWake = pendingWakes.isEmpty() ? null : pendingWakes.getFirst();
         ConnectorLiveState cachedConnectorLive = (cachedConnector != null && cachedConnector.hasActiveConnectorWork())
