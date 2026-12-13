@@ -362,7 +362,10 @@ export function ContactDetailPage({
             onSaved={async () => {
               await Promise.all([onPoliciesRefresh(), loadDetail()]);
             }}
-            onOpenCuratorSettings={() => navigate('/defaults')}
+            onOpenCuratorSettings={() => navigate('/defaults?tab=style')}
+            onEditColdStartNotes={() =>
+              navigate(`/contacts/${contact.chat_id}?tab=policy&section=persona`)
+            }
           >
             <StyleProfileTab chatId={contact.chat_id} />
           </StyleProfileTierPanel>

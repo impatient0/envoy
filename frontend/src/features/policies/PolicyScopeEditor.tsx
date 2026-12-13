@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { RotateCcw, Search } from 'lucide-react';
 import { adminApi, AdminApiError } from '../../api/client';
-import { buildSectionsForScope } from '../../api/policySections';
+import {
+  buildSectionsForScope,
+  isStyleTabOwnedField,
+  type SectionDef,
+} from '../../api/policySections';
 import type {
   FieldMetadata,
   FieldProvenance,
@@ -42,6 +47,8 @@ export interface PolicyScopeEditorProps {
   toolpacks: Record<string, string[]>;
   /** Optional read-only inherited instructions (e.g. from profile/modifiers) shown on Tier 3 Persona tab. */
   inheritedInstructions?: { source: string; lines: string[] }[];
+  /** Optional single-section mode (e.g. Global Style Curator Settings embedded inside Defaults -> Style Profile). */
+  embeddedSingleSection?: SectionDef;
   onSaved: () => Promise<void>;
 }
 
@@ -55,13 +62,29 @@ export function PolicyScopeEditor({
   schema,
   toolpacks,
   inheritedInstructions,
+  embeddedSingleSection,
   onSaved,
 }: PolicyScopeEditorProps) {
+  const [searchParams] = useSearchParams();
   const sections = useMemo(
-    () => buildSectionsForScope(scopeType, schema.map((s) => s.field_path)),
-    [scopeType, schema],
+    () =>
+      embeddedSingleSection
+        ? [embeddedSingleSection]
+        : buildSectionsForScope(scopeType, schema.map((s) => s.field_path)),
+    [embeddedSingleSection, scopeType, schema],
   );
-  const [activeSection, setActiveSection] = useState<string>(sections[0].id);
+  const requestedSection = searchParams.get('section');
+  const [activeSection, setActiveSection] = useState<string>(() =>
+    requestedSection && sections.some((s) => s.id === requestedSection)
+      ? requestedSection
+      : sections[0].id,
+  );
+
+  useEffect(() => {
+    if (requestedSection && sections.some((s) => s.id === requestedSection)) {
+      setActiveSection(requestedSection);
+    }
+  }, [requestedSection, sections]);
   const [search, setSearch] = useState('');
   const [visibilityMode, setVisibilityMode] = useState<FieldVisibilityMode>(
     scopeType === 'modifier' ? 'active' : 'all',
@@ -161,6 +184,7 @@ export function PolicyScopeEditor({
     const query = search.trim().toLowerCase();
     return fields.filter((f) => {
       if (!schemaByPath.has(f.field_path)) return false;
+      if (!embeddedSingleSection && isStyleTabOwnedField(scopeType, f.field_path)) return false;
       const onThisScope = isOverriddenOnThisScope(f);
       if (effectiveVisibility === 'overridden' && !onThisScope && drafts[f.field_path] === undefined) {
         return false;
@@ -301,7 +325,7 @@ export function PolicyScopeEditor({
           }
           description={subtitle}
           actions={
-            totalScopeOverrides > 0 ? (
+            !embeddedSingleSection && totalScopeOverrides > 0 ? (
               <Button
                 variant="danger-soft"
                 size="sm"
@@ -315,41 +339,45 @@ export function PolicyScopeEditor({
         />
 
         <CardBody className="space-y-4 pb-0">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <SegmentedTabs
-              options={sectionTabs}
-              value={activeSection}
-              onChange={(next) => {
-                setActiveSection(next);
-                setSearch('');
-              }}
-              ariaLabel="Policy field groups"
-            />
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-52">
-                <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <TextInput
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Filter fields…"
-                  aria-label="Filter policy fields"
-                  className="pl-8 h-8 text-xs"
+          {!embeddedSingleSection ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <SegmentedTabs
+                  options={sectionTabs}
+                  value={activeSection}
+                  onChange={(next) => {
+                    setActiveSection(next);
+                    setSearch('');
+                  }}
+                  ariaLabel="Policy field groups"
                 />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-52">
+                    <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <TextInput
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="Filter fields…"
+                      aria-label="Filter policy fields"
+                      className="pl-8 h-8 text-xs"
+                    />
+                  </div>
+
+                  <RadioGroup
+                    options={visibilityOptions}
+                    value={effectiveVisibility}
+                    onChange={setVisibilityMode}
+                    ariaLabel="Field visibility"
+                  />
+                </div>
               </div>
 
-              <RadioGroup
-                options={visibilityOptions}
-                value={effectiveVisibility}
-                onChange={setVisibilityMode}
-                ariaLabel="Field visibility"
-              />
-            </div>
-          </div>
-
-          <CollapsibleReveal open={!search.trim()}>
-            <p className="text-xs text-[var(--ink-muted)]">{currentSectionDef.description}</p>
-          </CollapsibleReveal>
+              <CollapsibleReveal open={!search.trim()}>
+                <p className="text-xs text-[var(--ink-muted)]">{currentSectionDef.description}</p>
+              </CollapsibleReveal>
+            </>
+          ) : null}
 
           <CollapsibleReveal
             open={Boolean(

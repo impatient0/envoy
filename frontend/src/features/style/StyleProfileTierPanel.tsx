@@ -1,12 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Copy,
-  ExternalLink,
-  RotateCcw,
-  Settings2,
-  Sparkles,
-} from 'lucide-react';
+import { Pencil, RotateCcw, Settings2, Sparkles } from 'lucide-react';
 import { adminApi, AdminApiError } from '../../api/client';
 import { formatShortTimestamp } from '../../api/policySections';
 import type {
@@ -27,12 +21,12 @@ import {
   EmptyState,
   RadioGroup,
   Select,
+  SubtlePanel,
   type BadgeTone,
   type RadioOption,
   type SelectOption,
 } from '../../ui/primitives';
-import { CloneCustomizeModal } from './CloneCustomizeModal';
-import { StyleLibraryPreview } from './StyleLibraryPreview';
+import { StyleLibraryDocument } from './StyleLibraryDocument';
 import {
   formatStyleProfileValue,
   parseStyleProfileValue,
@@ -59,8 +53,10 @@ export interface StyleProfileTierPanelProps {
   inheritedSourceLabel?: string;
   /** Called after saving, resetting, or cloning+applying a style_profile change. */
   onSaved: () => Promise<void>;
-  /** Optional callback to jump to Global Defaults -> Style Curator settings. */
+  /** Optional callback to jump to Global Defaults -> Style Profile (Curator settings). */
   onOpenCuratorSettings?: () => void;
+  /** Optional callback to jump directly to cold_start_voice_notes in this scope's Policy tab. */
+  onEditColdStartNotes?: () => void;
   /** Rendered below the header when scopeType === 'chat' and effective mode is 'curator'. */
   children?: React.ReactNode;
 }
@@ -126,6 +122,7 @@ export function StyleProfileTierPanel({
   inheritedSourceLabel,
   onSaved,
   onOpenCuratorSettings,
+  onEditColdStartNotes,
   children,
 }: StyleProfileTierPanelProps) {
   const navigate = useNavigate();
@@ -134,12 +131,17 @@ export function StyleProfileTierPanel({
     () => fields.find((f) => f.field_path === 'style_profile'),
     [fields],
   );
+  const coldStartField = useMemo(
+    () => fields.find((f) => f.field_path === 'cold_start_voice_notes'),
+    [fields],
+  );
   const coldStartNotes = useMemo(() => {
-    const field = fields.find((f) => f.field_path === 'cold_start_voice_notes');
-    return Array.isArray(field?.effective_value)
-      ? field.effective_value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    return Array.isArray(coldStartField?.effective_value)
+      ? coldStartField.effective_value.filter(
+          (v): v is string => typeof v === 'string' && v.trim().length > 0,
+        )
       : [];
-  }, [fields]);
+  }, [coldStartField]);
   const curatorModel = useMemo(() => {
     const source = defaultsFields ?? fields;
     const field = source.find((f) => f.field_path === 'style_curator.model');
@@ -173,9 +175,7 @@ export function StyleProfileTierPanel({
   const [activeDetail, setActiveDetail] = useState<StyleLibraryDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [cloneModalOpen, setCloneModalOpen] = useState(false);
 
-  // Sync draft state whenever effective value changes (e.g., after save, reset, or scope switch)
   useEffect(() => {
     setDraftMode(effectiveParsed.mode);
     setDraftSlug(effectiveParsed.slug ?? '');
@@ -201,7 +201,6 @@ export function StyleProfileTierPanel({
     void loadLibraryList();
   }, [loadLibraryList]);
 
-  // Preview whichever library slug is currently selected (draft or inherited)
   const previewSlug = draftMode === 'library' ? draftSlug.trim() : '';
 
   useEffect(() => {
@@ -268,7 +267,8 @@ export function StyleProfileTierPanel({
   const canSave =
     isDirty &&
     !saving &&
-    (draftMode !== 'library' || (draftSlug.trim().length > 0 && existingSlugs.has(draftSlug.trim())));
+    (draftMode !== 'library' ||
+      (draftSlug.trim().length > 0 && existingSlugs.has(draftSlug.trim())));
 
   const handleModeChange = (nextMode: StyleProfileMode) => {
     setActionError(null);
@@ -444,47 +444,21 @@ export function StyleProfileTierPanel({
         ) : detailError ? (
           <Banner tone="danger">{detailError}</Banner>
         ) : activeDetail ? (
-          <>
-            <StyleLibraryPreview
-              profile={activeDetail}
-              headerActions={
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    icon={<Copy className="w-3.5 h-3.5" />}
-                    onClick={() => setCloneModalOpen(true)}
-                  >
-                    Clone & Customize
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    icon={<ExternalLink className="w-3.5 h-3.5" />}
-                    onClick={() =>
-                      navigate(`/style-library?slug=${encodeURIComponent(activeDetail.slug)}`)
-                    }
-                  >
-                    Open in Style Library
-                  </Button>
-                </div>
-              }
-            />
-            <CloneCustomizeModal
-              open={cloneModalOpen}
-              sourceProfile={activeDetail}
-              scopeType={scopeType}
-              scopeKey={scopeKey}
-              scopeLabel={scopeLabel}
-              existingSlugs={existingSlugs}
-              onClose={() => setCloneModalOpen(false)}
-              onCompleted={async (created) => {
-                await Promise.all([loadLibraryList(), onSaved()]);
-                setDraftMode('library');
-                setDraftSlug(created.slug);
-              }}
-            />
-          </>
+          <StyleLibraryDocument
+            profile={activeDetail}
+            scopeType={scopeType}
+            scopeKey={scopeKey}
+            scopeLabel={scopeLabel}
+            existingSlugs={existingSlugs}
+            onOpenInLibrary={() =>
+              navigate(`/style-library?slug=${encodeURIComponent(activeDetail.slug)}`)
+            }
+            onClonedAndApplied={async (created) => {
+              await Promise.all([loadLibraryList(), onSaved()]);
+              setDraftMode('library');
+              setDraftSlug(created.slug);
+            }}
+          />
         ) : (
           <EmptyState
             title="Select a Style Library profile"
@@ -492,26 +466,62 @@ export function StyleProfileTierPanel({
           />
         )
       ) : draftMode === 'off' ? (
-        <Card>
-          <CardBody className="space-y-4">
-            <EmptyState
-              title="Style profile injection disabled"
-              description={`Per-chat style curation, pragmatics curation, and /mcp/ro style sampling are skipped for ${scopeLabel}. Replies fall back strictly to policy instructions and cold-start voice notes.`}
+        <div className="space-y-4">
+          <Banner tone="info">
+            <strong>Style profile injection disabled</strong> for {scopeLabel}. Per-chat style
+            curation, pragmatics curation, and <code className="font-mono">/mcp/ro</code> style
+            sampling are skipped; replies rely strictly on policy instructions and the cold-start
+            voice notes below.
+          </Banner>
+
+          <Card>
+            <CardHeader
+              title={
+                <span className="flex flex-wrap items-center gap-2">
+                  <span>Active Cold-Start Voice Notes</span>
+                  <Badge tone="neutral" mono>
+                    {coldStartNotes.length}
+                  </Badge>
+                  {coldStartField?.source_tier ? (
+                    <Badge tone="neutral">{coldStartField.source_tier}</Badge>
+                  ) : null}
+                </span>
+              }
+              description="Fallback tone and style guidance injected into Block 2 while style profile injection is off."
+              actions={
+                onEditColdStartNotes && scopeType !== 'defaults' ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={<Pencil className="w-3.5 h-3.5" />}
+                    onClick={onEditColdStartNotes}
+                  >
+                    Edit Voice Notes
+                  </Button>
+                ) : null
+              }
             />
-            {coldStartNotes.length > 0 ? (
-              <div className="pt-3 border-t border-[var(--border-subtle)] space-y-1.5">
-                <div className="text-xs font-semibold text-[var(--ink-primary)]">
-                  Active Cold-Start Voice Notes
+            <CardBody>
+              {coldStartNotes.length === 0 ? (
+                <div className="text-xs italic text-[var(--ink-muted)]">
+                  No cold-start voice notes configured for this scope. Envoy will use a minimal
+                  concise-and-natural fallback instruction.
                 </div>
-                <ul className="list-disc pl-4 space-y-1 text-xs text-[var(--ink-secondary)]">
+              ) : (
+                <div className="space-y-2">
                   {coldStartNotes.map((note, idx) => (
-                    <li key={idx}>{note}</li>
+                    <SubtlePanel
+                      key={idx}
+                      className="px-3.5 py-2.5 text-xs text-[var(--ink-primary)] leading-relaxed"
+                    >
+                      {note}
+                    </SubtlePanel>
                   ))}
-                </ul>
-              </div>
-            ) : null}
-          </CardBody>
-        </Card>
+                </div>
+              )}
+            </CardBody>
+          </Card>
+        </div>
       ) : scopeType === 'chat' ? (
         <>{children}</>
       ) : (

@@ -7,6 +7,7 @@ import {
   buildSectionsForScope,
   LONG_DURATION_FIELDS,
   MULTILINE_STRING_FIELDS,
+  STYLE_CURATOR_DEFAULTS_SECTION,
 } from '../api/policySections';
 import { DurationInput } from '../ui/composites/DurationInput';
 import type {
@@ -189,9 +190,10 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     vi.restoreAllMocks();
   });
 
-  it('groups style_curator.* (including v1.8/v1.9 pragmatics knobs) into its dedicated Defaults section', () => {
+  it('groups style_curator.* (including v1.8/v1.9 pragmatics knobs) into its dedicated Defaults Style Profile section', () => {
     const sections = buildSectionsForScope('defaults', [
       'semantic_classifier.model',
+      'style_profile',
       'style_curator.model',
       'style_curator.instructions',
       'style_curator.max_prompt_gap',
@@ -203,18 +205,20 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
       'style_curator.max_emojis_per_chat',
       'style_curator.max_reactions_per_chat',
     ]);
-    const styleSec = sections.find((s) => s.id === 'style_curator');
-    expect(styleSec).toBeDefined();
-    expect(styleSec?.label).toBe('Style Curator');
-    expect(styleSec?.description).toContain('sticker, emoji & reaction pragmatics');
-    expect(styleSec?.match('style_curator.model')).toBe(true);
-    expect(styleSec?.match('style_curator.instructions')).toBe(true);
-    expect(styleSec?.match('style_curator.max_exchange_turns')).toBe(true);
-    expect(styleSec?.match('style_curator.pragmatics_enabled')).toBe(true);
-    expect(styleSec?.match('style_curator.max_stickers_per_chat')).toBe(true);
-    expect(styleSec?.match('style_curator.max_emojis_per_chat')).toBe(true);
-    expect(styleSec?.match('style_curator.max_reactions_per_chat')).toBe(true);
+    // Style Curator & style_profile live in Defaults -> Style Profile (never duplicated into Policy or Other)
+    expect(sections.some((s) => s.id === 'style_curator')).toBe(false);
     expect(sections.some((s) => s.id === 'other')).toBe(false);
+    expect(STYLE_CURATOR_DEFAULTS_SECTION.label).toBe('Global Style Curator Settings');
+    expect(STYLE_CURATOR_DEFAULTS_SECTION.description).toContain(
+      'sticker, emoji & reaction pragmatics',
+    );
+    expect(STYLE_CURATOR_DEFAULTS_SECTION.match('style_curator.model')).toBe(true);
+    expect(STYLE_CURATOR_DEFAULTS_SECTION.match('style_curator.instructions')).toBe(true);
+    expect(STYLE_CURATOR_DEFAULTS_SECTION.match('style_curator.max_exchange_turns')).toBe(true);
+    expect(STYLE_CURATOR_DEFAULTS_SECTION.match('style_curator.pragmatics_enabled')).toBe(true);
+    expect(STYLE_CURATOR_DEFAULTS_SECTION.match('style_curator.max_stickers_per_chat')).toBe(true);
+    expect(STYLE_CURATOR_DEFAULTS_SECTION.match('style_curator.max_emojis_per_chat')).toBe(true);
+    expect(STYLE_CURATOR_DEFAULTS_SECTION.match('style_curator.max_reactions_per_chat')).toBe(true);
     expect(MULTILINE_STRING_FIELDS.has('style_curator.instructions')).toBe(true);
     expect(LONG_DURATION_FIELDS.has('style_curator.refresh_interval')).toBe(true);
   });
@@ -312,6 +316,8 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
       quarantine_warnings: [],
     };
 
+    vi.spyOn(adminApi, 'listStyleLibrary').mockResolvedValue({ profiles: [] });
+
     render(
       <ThemeProvider>
         <MemoryRouter>
@@ -320,7 +326,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
       </ThemeProvider>,
     );
 
-    await user.click(screen.getByRole('tab', { name: /Style Curator/i }));
+    await user.click(screen.getByRole('tab', { name: 'Style Profile' }));
     expect(screen.getByLabelText('style_curator.max_exchange_turns')).toHaveValue(6);
     expect(screen.getByLabelText('style_curator.pragmatics_enabled')).toHaveAttribute(
       'aria-checked',
@@ -377,6 +383,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
 
     renderTab();
     await screen.findByTestId('style-excerpt-s2');
+    await user.click(screen.getByRole('button', { name: /Pin & Customize/i }));
 
     // In s2, msg #495 is the only owner bubble -> its trim button must be disabled.
     const s2Card = screen.getByTestId('style-excerpt-s2');
@@ -443,6 +450,8 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     expect(slotBadge).toBeInTheDocument();
     expect(slotBadge.className).toContain('bg-[var(--accent-soft)]');
 
+    await user.click(screen.getByRole('button', { name: /Pin & Customize/i }));
+
     // Msg #602 carries the only chosen reaction (no owner messages) -> its trim button is disabled,
     // while context msg #601 can be trimmed.
     expect(within(s3Card).getByLabelText('Trim bubble #602')).toBeDisabled();
@@ -472,6 +481,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
       .mockResolvedValue({ ...SAMPLE_PROFILE, pinned: true });
 
     renderTab();
+    await user.click(await screen.findByRole('button', { name: /Pin & Customize/i }));
     await screen.findByLabelText('New pragmatic note');
 
     await user.type(screen.getByLabelText('New pragmatic note'), 'Prefers short English slang');
@@ -805,10 +815,11 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     ).toBeInTheDocument();
     expect(getSpy).toHaveBeenCalledTimes(1);
 
-    // Edit a draft note halfway through the first 2000ms interval -> must NOT reset poll timer.
+    // Unlock editing and edit a draft note halfway through the first 2000ms interval -> must NOT reset poll timer.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
+    fireEvent.click(screen.getByRole('button', { name: /Pin & Customize/i }));
     fireEvent.change(screen.getByLabelText('Pragmatic note 1'), {
       target: { value: 'Edited draft while polling' },
     });

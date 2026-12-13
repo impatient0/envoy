@@ -241,17 +241,17 @@ describe('StyleProfileTierPanel & TierPages Style Profile tabs', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Client Concise')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /Client Concise/i })).toBeInTheDocument();
     });
     expect(screen.getByText('Opens with a courteous acknowledgment before next steps')).toBeInTheDocument();
     expect(screen.getByText('Hi [Name], 3pm works.')).toBeInTheDocument();
 
-    // Clone & Customize creates a new library profile and applies it atomically to this scope
+    // Clone & Customize unlocks inline editing (no modal) and saves + binds atomically via StickySaveBar
     await user.click(screen.getByRole('button', { name: /Clone & Customize/i }));
-    const nameInput = await screen.findByLabelText('Profile Name');
+    const nameInput = await screen.findByLabelText('New Profile Name');
     await user.clear(nameInput);
     await user.type(nameInput, 'Client Concise (VIP)');
-    await user.click(screen.getByRole('button', { name: /Save to Library & Apply/i }));
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
 
     await waitFor(() => {
       expect(adminApi.createStyleLibraryProfile).toHaveBeenCalledWith(
@@ -265,9 +265,10 @@ describe('StyleProfileTierPanel & TierPages Style Profile tabs', () => {
       });
     });
 
-    // Switch to Off and save
+    // Switch to Off and save (renders dedicated Active Cold-Start Voice Notes card)
     await user.click(screen.getByRole('radio', { name: 'Off' }));
-    expect(screen.getByText('Style profile injection disabled')).toBeInTheDocument();
+    expect(screen.getByText('Active Cold-Start Voice Notes')).toBeInTheDocument();
+    expect(screen.getByText('Clear, courteous business communication.')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => {
       expect(adminApi.patchPolicyScope).toHaveBeenCalledWith('primary_profile', 'client', {
@@ -311,7 +312,7 @@ describe('StyleProfileTierPanel & TierPages Style Profile tabs', () => {
     );
     await user.click(screen.getByRole('tab', { name: 'Style Profile' }));
     await waitFor(() => {
-      expect(screen.getByText('Client Concise')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /Client Concise/i })).toBeInTheDocument();
     });
     unmountProfiles();
 

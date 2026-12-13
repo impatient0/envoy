@@ -1,8 +1,11 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Trash2 } from 'lucide-react';
 import { adminApi, AdminApiError } from '../../api/client';
-import { formatShortTimestamp } from '../../api/policySections';
+import {
+  formatShortTimestamp,
+  STYLE_CURATOR_DEFAULTS_SECTION,
+} from '../../api/policySections';
 import type { PoliciesOverviewResponse, QuarantineWarning } from '../../api/types';
 import { ConfirmDialog } from '../../ui/composites';
 import {
@@ -42,7 +45,21 @@ export function DefaultsPage({
   policies: PoliciesOverviewResponse | null;
   onRefresh: () => Promise<void>;
 }) {
-  const [activeTab, setActiveTab] = useState<TierViewTab>('policy');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get('tab');
+  const activeTab: TierViewTab =
+    rawTab === 'style' || rawTab === 'pacing' || rawTab === 'policy' ? rawTab : 'policy';
+
+  const setActiveTab = (next: TierViewTab) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (next === 'policy') {
+      nextParams.delete('tab');
+    } else {
+      nextParams.set('tab', next);
+      nextParams.delete('section');
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
 
   if (!policies) return null;
   return (
@@ -66,7 +83,7 @@ export function DefaultsPage({
           />
         </div>
       ) : activeTab === 'style' ? (
-        <div role="tabpanel" aria-label="Style Profile">
+        <div role="tabpanel" aria-label="Style Profile" className="space-y-5">
           <StyleProfileTierPanel
             scopeType="defaults"
             scopeKey="global"
@@ -74,7 +91,22 @@ export function DefaultsPage({
             fields={policies.defaults.fields}
             defaultsFields={policies.defaults.fields}
             onSaved={onRefresh}
-            onOpenCuratorSettings={() => setActiveTab('policy')}
+            onEditColdStartNotes={() => setSearchParams({ tab: 'policy' }, { replace: true })}
+          />
+          <PolicyScopeEditor
+            scopeType="defaults"
+            scopeKey="global"
+            title={STYLE_CURATOR_DEFAULTS_SECTION.label}
+            subtitle={STYLE_CURATOR_DEFAULTS_SECTION.description}
+            fields={policies.defaults.fields.filter((f) =>
+              STYLE_CURATOR_DEFAULTS_SECTION.match(f.field_path),
+            )}
+            schema={(policies.schema.defaults ?? []).filter((s) =>
+              STYLE_CURATOR_DEFAULTS_SECTION.match(s.field_path),
+            )}
+            toolpacks={policies.toolpacks}
+            embeddedSingleSection={STYLE_CURATOR_DEFAULTS_SECTION}
+            onSaved={onRefresh}
           />
         </div>
       ) : (
@@ -103,9 +135,22 @@ export function ProfilesPage({
   onRefresh: () => Promise<void>;
 }) {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const names = policies ? Object.keys(policies.primary_profiles) : [];
   const [selected, setSelected] = useState<string>('');
-  const [activeTab, setActiveTab] = useState<TierViewTab>('policy');
+  const rawTab = searchParams.get('tab');
+  const activeTab: TierViewTab =
+    rawTab === 'style' || rawTab === 'pacing' || rawTab === 'policy' ? rawTab : 'policy';
+  const setActiveTab = (next: TierViewTab) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (next === 'policy') {
+      nextParams.delete('tab');
+    } else {
+      nextParams.set('tab', next);
+      nextParams.delete('section');
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
   const activeName = names.includes(selected) ? selected : names[0] ?? '';
 
   if (!policies || !activeName) return null;
@@ -161,7 +206,10 @@ export function ProfilesPage({
             fields={scope.fields}
             defaultsFields={policies.defaults.fields}
             onSaved={onRefresh}
-            onOpenCuratorSettings={() => navigate('/defaults')}
+            onOpenCuratorSettings={() => navigate('/defaults?tab=style')}
+            onEditColdStartNotes={() =>
+              setSearchParams({ tab: 'policy', section: 'persona' }, { replace: true })
+            }
           />
         </div>
       ) : (
@@ -194,9 +242,21 @@ export function ModifiersPage({
   onRefresh: () => Promise<void>;
 }) {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const names = policies ? Object.keys(policies.modifiers) : [];
   const [selected, setSelected] = useState<string>('');
-  const [activeTab, setActiveTab] = useState<ModifierViewTab>('policy');
+  const rawTab = searchParams.get('tab');
+  const activeTab: ModifierViewTab = rawTab === 'style' ? 'style' : 'policy';
+  const setActiveTab = (next: ModifierViewTab) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (next === 'policy') {
+      nextParams.delete('tab');
+    } else {
+      nextParams.set('tab', next);
+      nextParams.delete('section');
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
   const activeName = names.includes(selected) ? selected : names[0] ?? '';
 
   if (!policies || !activeName) return null;
@@ -239,7 +299,10 @@ export function ModifiersPage({
             fields={scope.fields}
             defaultsFields={policies.defaults.fields}
             onSaved={onRefresh}
-            onOpenCuratorSettings={() => navigate('/defaults')}
+            onOpenCuratorSettings={() => navigate('/defaults?tab=style')}
+            onEditColdStartNotes={() =>
+              setSearchParams({ tab: 'policy', section: 'persona' }, { replace: true })
+            }
           />
         </div>
       ) : (
