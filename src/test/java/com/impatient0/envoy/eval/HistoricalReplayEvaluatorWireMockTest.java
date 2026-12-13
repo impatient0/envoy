@@ -470,16 +470,52 @@ class HistoricalReplayEvaluatorWireMockTest {
                 Map.of());
 
         ReadChatResponse around = HistoricalReplayEvaluator.executeReadChatInMemory(
-                contact, 12L, 10, null, 14L, null);
+                contact, 12L, Set.of(), 10, null, 14L, null);
         assertThat(around.messages()).extracting(MessageRecord::msgId).containsExactly(10L, 11L, 12L);
 
         ReadChatResponse after = HistoricalReplayEvaluator.executeReadChatInMemory(
-                contact, 12L, 10, null, null, 10L);
+                contact, 12L, Set.of(), 10, null, null, 10L);
         assertThat(after.messages()).extracting(MessageRecord::msgId).containsExactly(11L, 12L);
 
         SearchChatHistoryResponse search = HistoricalReplayEvaluator.executeSearchInMemory(
                 contact, 12L, "future", 10);
         assertThat(search.matches()).isEmpty();
+    }
+
+    @Test
+    void inMemoryReadChatStripsCurrentTurnChosenReactionsWhilePreservingPriorAndPeer() {
+        long t0 = 1_700_000_000L;
+        ContactHistory contact = new ContactHistory(
+                304L,
+                "Cara",
+                "cara",
+                List.of("friend"),
+                null,
+                List.of(
+                        new MessageRecord(
+                                304L, 10L, 304L, false, "peer", "prior peer", null, null, null, t0,
+                                null, null, List.of(new MessageReaction("❤️", 1, true)), t0),
+                        msg(304L, 11L, true, "human", "prior owner", null, null, t0 + 10),
+                        new MessageRecord(
+                                304L, 12L, 304L, false, "peer", "current peer", null, null, null, t0 + 20,
+                                null, null,
+                                List.of(
+                                        new MessageReaction("👍", 1, true),
+                                        new MessageReaction("🔥", 2, true),
+                                        new MessageReaction("😂", 1, false)),
+                                t0 + 20),
+                        msg(304L, 13L, true, "human", "future owner", null, null, t0 + 30)),
+                Map.of());
+
+        ReadChatResponse resp = HistoricalReplayEvaluator.executeReadChatInMemory(
+                contact, 12L, Set.of(12L), 10, null, null, null);
+        assertThat(resp.messages()).extracting(MessageRecord::msgId).containsExactly(10L, 11L, 12L);
+        assertThat(resp.messages().get(0).reactions())
+                .containsExactly(new MessageReaction("❤️", 1, true));
+        assertThat(resp.messages().get(2).reactions())
+                .containsExactly(
+                        new MessageReaction("🔥", 1, false),
+                        new MessageReaction("😂", 1, false));
     }
 
     @Test
@@ -605,6 +641,7 @@ class HistoricalReplayEvaluatorWireMockTest {
                         "call_s1", "send_sticker", Map.of("sticker_id", "AgAD_cat_1", "reply_to_msg_id", 10L)),
                 contact,
                 10L,
+                Set.of(10L),
                 Set.of("AgAD_cat_1"),
                 PromptFormatVariant.BASELINE,
                 ZoneId.of("+03:00"),
@@ -622,6 +659,7 @@ class HistoricalReplayEvaluatorWireMockTest {
                         "call_s_bad", "send_sticker", Map.of("sticker_id", "hallucinated_id")),
                 contact,
                 10L,
+                Set.of(10L),
                 Set.of("AgAD_cat_1"),
                 PromptFormatVariant.BASELINE,
                 ZoneId.of("+03:00"),
@@ -635,6 +673,7 @@ class HistoricalReplayEvaluatorWireMockTest {
                 LlmFixtures.toolCall("call_s2", "send_sticker", Map.of("sticker_id", "  ")),
                 contact,
                 10L,
+                Set.of(10L),
                 Set.of("AgAD_cat_1"),
                 PromptFormatVariant.BASELINE,
                 ZoneId.of("+03:00"),
@@ -649,6 +688,7 @@ class HistoricalReplayEvaluatorWireMockTest {
                         "call_s3", "send_sticker", Map.of("sticker_id", "AgAD_cat_1", "reply_to_msg_id", 0)),
                 contact,
                 10L,
+                Set.of(10L),
                 Set.of("AgAD_cat_1"),
                 PromptFormatVariant.BASELINE,
                 ZoneId.of("+03:00"),
@@ -1311,6 +1351,165 @@ class HistoricalReplayEvaluatorWireMockTest {
                 .contains("следующий вопрос [reactions: 🎉 (peer), 😮 (peer)]")
                 .doesNotContain("👏")
                 .doesNotContain("(owner+peer)");
+    }
+
+    @Test
+    void midTurnReadChatStripsFutureChosenReactionsOnCurrentPeerBurstWhilePreservingPriorAndPeer()
+            throws Exception {
+        long t0 = Instant.parse("2026-12-01T14:00:00Z").getEpochSecond();
+        List<MessageRecord> msgs = List.of(
+                new MessageRecord(
+                        911L, 1L, 911L, false, "peer", "привет из прошлого", null, null, null, t0 - 7200L,
+                        null, null, List.of(new MessageReaction("❤️", 1, true)), t0 - 7200L),
+                msg(911L, 2L, true, "human", "привет!", null, null, t0 - 7180L),
+                new MessageRecord(
+                        911L, 10L, 911L, false, "peer", "первый вопрос", null, null, null, t0,
+                        null, null,
+                        List.of(
+                                new MessageReaction("👍", 1, true),
+                                new MessageReaction("🔥", 2, true),
+                                new MessageReaction("😂", 1, false)),
+                        t0),
+                msg(911L, 11L, true, "human", "ответ 0", null, null, t0 + 10L),
+                new MessageRecord(
+                        911L, 12L, 911L, false, "peer", "второй вопрос", null, null, null, t0 + 60L,
+                        null, null,
+                        List.of(
+                                new MessageReaction("👏", 1, true),
+                                new MessageReaction("🎉", 2, true),
+                                new MessageReaction("😮", 1, false)),
+                        t0 + 60L),
+                msg(911L, 13L, true, "human", "ответ 1", null, null, t0 + 70L));
+
+        ReplayDataset dataset = EvalFixtures.replayDataset(
+                List.of(new ContactHistory(911L, "Vera", "vera", List.of("friend"), null, msgs, Map.of())),
+                msgs.size());
+
+        String readChatToolResp = """
+                {
+                  "id": "g-rc",
+                  "model": "moonshotai/kimi-k3.1-pro",
+                  "choices": [{
+                    "message": {
+                      "role": "assistant",
+                      "content": null,
+                      "tool_calls": [{
+                        "id": "c_read",
+                        "type": "function",
+                        "function": {
+                          "name": "read_chat",
+                          "arguments": "{\\"limit\\":10}"
+                        }
+                      }]
+                    },
+                    "finish_reason": "tool_calls"
+                  }],
+                  "usage": { "prompt_tokens": 200, "completion_tokens": 10 }
+                }
+                """;
+        String sendMsgResp = """
+                {
+                  "id": "g-send",
+                  "model": "moonshotai/kimi-k3.1-pro",
+                  "choices": [{
+                    "message": {
+                      "role": "assistant",
+                      "content": null,
+                      "tool_calls": [{
+                        "id": "c_send",
+                        "type": "function",
+                        "function": {
+                          "name": "send_message",
+                          "arguments": "{\\"bubbles\\":[{\\"text\\":\\"ок\\"}]}"
+                        }
+                      }]
+                    },
+                    "finish_reason": "tool_calls"
+                  }],
+                  "usage": { "prompt_tokens": 210, "completion_tokens": 10 }
+                }
+                """;
+
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .inScenario("mid-turn-read-chat-reactions")
+                .whenScenarioStateIs(STARTED)
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(readChatToolResp))
+                .willSetStateTo("turn0-round2"));
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .inScenario("mid-turn-read-chat-reactions")
+                .whenScenarioStateIs("turn0-round2")
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(sendMsgResp))
+                .willSetStateTo("turn1-round1"));
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .inScenario("mid-turn-read-chat-reactions")
+                .whenScenarioStateIs("turn1-round1")
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(readChatToolResp))
+                .willSetStateTo("turn1-round2"));
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .inScenario("mid-turn-read-chat-reactions")
+                .whenScenarioStateIs("turn1-round2")
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(sendMsgResp)));
+
+        HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
+                catalog, toolCatalog, new PromptAssembler(), promptResources, router, runnerProperties, JSON_MAPPER);
+        EvalConfig config = new EvalConfig(
+                ZoneId.of("+03:00"),
+                1,
+                2,
+                60,
+                42L,
+                null,
+                null,
+                false,
+                StyleProfileSource.empty(),
+                "messages.db",
+                null,
+                null,
+                "config/policies.yaml",
+                PromptFormatVariant.BASELINE);
+
+        ReplayReport report = evaluator.evaluate(dataset, config);
+        assertThat(report.totalTurns()).isEqualTo(2);
+
+        List<LoggedRequest> requests = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
+        assertThat(requests).hasSize(4);
+
+        // Turn 0 Round 2: <read_chat_result> must preserve prior #1's ❤️ (owner),
+        // while stripping future 👍 & owner half of 🔥 on current Turn 0 peerBurst #10.
+        JsonNode t0r2Msgs = JSON_MAPPER.readTree(requests.get(1).getBodyAsString()).path("messages");
+        String t0ReadChatResult = t0r2Msgs.get(t0r2Msgs.size() - 2).path("content").get(0).path("text").asString();
+        assertThat(t0ReadChatResult)
+                .contains("<read_chat_result")
+                .contains("привет из прошлого [reactions: ❤️ (owner)]")
+                .contains("первый вопрос [reactions: 🔥 (peer), 😂 (peer)]")
+                .doesNotContain("👍")
+                .doesNotContain("(owner+peer)")
+                .doesNotContain("второй вопрос");
+
+        // Turn 1 Round 2: <read_chat_result> must preserve prior Turn 0 #10's restored 👍 (owner) & 🔥x2 (owner+peer),
+        // while stripping future 👏 & owner half of 🎉 on current Turn 1 peerBurst #12.
+        JsonNode t1r2Msgs = JSON_MAPPER.readTree(requests.get(3).getBodyAsString()).path("messages");
+        String t1ReadChatResult = t1r2Msgs.get(t1r2Msgs.size() - 2).path("content").get(0).path("text").asString();
+        assertThat(t1ReadChatResult)
+                .contains("<read_chat_result")
+                .contains("привет из прошлого [reactions: ❤️ (owner)]")
+                .contains("первый вопрос [reactions: 👍 (owner), 🔥x2 (owner+peer), 😂 (peer)]")
+                .contains("второй вопрос [reactions: 🎉 (peer), 😮 (peer)]")
+                .doesNotContain("👏")
+                .doesNotContain("второй вопрос [reactions: 👏")
+                .doesNotContain("🎉x2");
     }
 
     private static List<String> collectToolCallSummaries(
