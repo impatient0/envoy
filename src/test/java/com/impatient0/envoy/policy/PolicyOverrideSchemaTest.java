@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.impatient0.envoy.policy.PolicyOverrideSchema.FieldSpec;
 import com.impatient0.envoy.policy.PolicyOverrideSchema.ScopeType;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -330,5 +331,127 @@ class PolicyOverrideSchemaTest {
         assertThatThrownBy(() -> PolicyOverrideSchema.validateAndNormalizeValue(
                         spec, IntNode.valueOf(2500), JSON_MAPPER))
                 .isInstanceOf(PolicyValidationException.class);
+    }
+
+    @Test
+    void registersStyleProfileAcrossAllFourScopesValidatesSyntaxAndRoundTrips() {
+        for (ScopeType tier : ScopeType.values()) {
+            FieldSpec spec = PolicyOverrideSchema.validateFieldPath(tier, "style_profile");
+            assertThat(spec.type()).isEqualTo(PolicyOverrideSchema.FieldType.STYLE_PROFILE);
+            assertThat(PolicyOverrideSchema.validateAndNormalizeValue(
+                            spec, StringNode.valueOf("  CURATOR "), JSON_MAPPER).asString())
+                    .isEqualTo("curator");
+            assertThat(PolicyOverrideSchema.validateAndNormalizeValue(
+                            spec, StringNode.valueOf("off"), JSON_MAPPER).asString())
+                    .isEqualTo("off");
+            assertThat(PolicyOverrideSchema.validateAndNormalizeValue(
+                            spec, StringNode.valueOf("library:client_formal-1"), JSON_MAPPER).asString())
+                    .isEqualTo("library:client_formal-1");
+            assertThatThrownBy(() -> PolicyOverrideSchema.validateAndNormalizeValue(
+                            spec, StringNode.valueOf("library:INVALID"), JSON_MAPPER))
+                    .isInstanceOf(PolicyValidationException.class);
+            assertThatThrownBy(() -> PolicyOverrideSchema.validateAndNormalizeValue(
+                            spec, StringNode.valueOf("library:"), JSON_MAPPER))
+                    .isInstanceOf(PolicyValidationException.class);
+            assertThatThrownBy(() -> PolicyOverrideSchema.validateAndNormalizeValue(
+                            spec, StringNode.valueOf("custom"), JSON_MAPPER))
+                    .isInstanceOf(PolicyValidationException.class);
+        }
+        assertThat(PolicyOverrideSchema.MCP_WRITABLE_CHAT_FIELDS).doesNotContain("style_profile");
+
+        PolicyLoader loader = new PolicyLoader();
+        PolicyYamlSerializer serializer = new PolicyYamlSerializer();
+        assertThat(baseline.defaults().styleProfile()).isEqualTo("curator");
+        assertThat(baseline.primaryProfiles().get("friend").explicitStyleProfile()).isFalse();
+        assertThat(baseline.primaryProfiles().get("friend").styleProfile()).isEqualTo("curator");
+
+        String layeredYaml = PolicyFixtures.baselineDefaultsYaml()
+                        .replace("  style_profile: curator", "  style_profile: library:global-base")
+                + """
+                toolpacks:
+                  none: { tools: [] }
+                  personal: { tools: [read_chat, send_message] }
+                primary_profiles:
+                  untagged:
+                    priority: 0
+                    mode: ignore
+                    honcho_sync: false
+                    allowed_honcho_scopes: []
+                    toolpack: none
+                    model: none
+                    reasoning_effort: none
+                    cache_ttl: 5m
+                    session_idle_ttl: 5m
+                    pickup_curve: { min_delay: 0s, max_delay: 0s, urgency_multiplier: 1.0 }
+                    media_rules:
+                      unknown_media_action: ignore
+                      photo: { action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      voice: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      audio: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video_note: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      gif: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      sticker: { static_action: ignore, animated_action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      document: { action: ignore, max_size_bytes: 0, allowed_extensions: [], allowed_mime_types: [], exceed_action: ignore, disallowed_action: ignore }
+                  friend:
+                    priority: 20
+                    mode: autonomous
+                    honcho_sync: true
+                    allowed_honcho_scopes: []
+                    toolpack: personal
+                    model: openai/gpt-test
+                    reasoning_effort: low
+                    cache_ttl: 5m
+                    session_idle_ttl: 5m
+                    pickup_curve: { min_delay: 10s, max_delay: 30s, urgency_multiplier: 0.5 }
+                    media_rules:
+                      unknown_media_action: ignore
+                      photo: { action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      voice: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      audio: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video_note: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      gif: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      sticker: { static_action: ignore, animated_action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      document: { action: ignore, max_size_bytes: 0, allowed_extensions: [], allowed_mime_types: [], exceed_action: ignore, disallowed_action: ignore }
+                  client:
+                    priority: 40
+                    mode: autonomous
+                    honcho_sync: true
+                    allowed_honcho_scopes: []
+                    toolpack: personal
+                    model: openai/gpt-test
+                    reasoning_effort: low
+                    cache_ttl: 5m
+                    session_idle_ttl: 5m
+                    style_profile: library:client-voice
+                    pickup_curve: { min_delay: 10s, max_delay: 30s, urgency_multiplier: 0.5 }
+                    media_rules:
+                      unknown_media_action: ignore
+                      photo: { action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      voice: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      audio: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video_note: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      video: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      gif: { action: ignore, max_duration_sec: 0, max_size_bytes: 0, exceed_action: ignore }
+                      sticker: { static_action: ignore, animated_action: ignore, max_size_bytes: 0, exceed_action: ignore }
+                      document: { action: ignore, max_size_bytes: 0, allowed_extensions: [], allowed_mime_types: [], exceed_action: ignore, disallowed_action: ignore }
+                modifiers:
+                  quiet_style:
+                    priority: 10
+                    style_profile: off
+                chat_overrides:
+                  501:
+                    style_profile: curator
+                """;
+        PolicyCatalog loaded = loader.loadYaml(layeredYaml);
+        PolicyCatalog roundTripped = loader.loadYaml(serializer.toYaml(loaded));
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(roundTripped);
+        assertThat(roundTripped.primaryProfiles().get("friend").explicitStyleProfile()).isFalse();
+        assertThat(roundTripped.primaryProfiles().get("client").explicitStyleProfile()).isTrue();
+        assertThat(resolver.resolve(101L, List.of("friend")).styleProfile()).isEqualTo("library:global-base");
+        assertThat(resolver.resolve(101L, List.of("client")).styleProfile()).isEqualTo("library:client-voice");
+        assertThat(resolver.resolve(101L, List.of("client", "quiet_style")).styleProfile()).isEqualTo("off");
+        assertThat(resolver.resolve(501L, List.of("client", "quiet_style")).styleProfile()).isEqualTo("curator");
     }
 }

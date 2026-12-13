@@ -34,6 +34,7 @@ final class PoliciesConfigYaml {
             @JsonProperty("emergency_min_delay") String emergencyMinDelay,
             @JsonProperty("emergency_max_delay") String emergencyMaxDelay,
             @JsonProperty("semantic_classifier") SemanticClassifierYaml semanticClassifier,
+            @JsonProperty("style_profile") String styleProfile,
             @JsonProperty("style_curator") StyleCuratorYaml styleCurator,
             @JsonProperty("recent_in_chat_window") String recentInChatWindow,
             @JsonProperty("style_sample_turns") Integer styleSampleTurns,
@@ -146,7 +147,8 @@ final class PoliciesConfigYaml {
             @JsonProperty("dynamic_context_budget_tokens") Integer dynamicContextBudgetTokens,
             @JsonProperty("typing_patience") Double typingPatience,
             @JsonProperty("focus") FocusPatchYaml focus,
-            @JsonProperty("takeover_cooldown") TakeoverCooldownYaml takeoverCooldown) {}
+            @JsonProperty("takeover_cooldown") TakeoverCooldownYaml takeoverCooldown,
+            @JsonProperty("style_profile") String styleProfile) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record ModifierYaml(
@@ -173,7 +175,8 @@ final class PoliciesConfigYaml {
             @JsonProperty("dynamic_context_budget_tokens") Integer dynamicContextBudgetTokens,
             @JsonProperty("typing_patience") Double typingPatience,
             @JsonProperty("focus") FocusPatchYaml focus,
-            @JsonProperty("takeover_cooldown") TakeoverCooldownYaml takeoverCooldown) {}
+            @JsonProperty("takeover_cooldown") TakeoverCooldownYaml takeoverCooldown,
+            @JsonProperty("style_profile") String styleProfile) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record PolicyPatchYaml(
@@ -198,7 +201,8 @@ final class PoliciesConfigYaml {
             @JsonProperty("dynamic_context_budget_tokens") Integer dynamicContextBudgetTokens,
             @JsonProperty("typing_patience") Double typingPatience,
             @JsonProperty("focus") FocusPatchYaml focus,
-            @JsonProperty("takeover_cooldown") TakeoverCooldownYaml takeoverCooldown) {}
+            @JsonProperty("takeover_cooldown") TakeoverCooldownYaml takeoverCooldown,
+            @JsonProperty("style_profile") String styleProfile) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record PickupCurveYaml(

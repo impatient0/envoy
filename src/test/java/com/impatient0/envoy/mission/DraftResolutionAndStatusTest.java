@@ -182,7 +182,7 @@ class DraftResolutionAndStatusTest {
     void reportsEnvoyStatusWith24hTelemetryAggregatesAndCounts() {
         sessionStore.put(RunnerFixtures.cacheSession(
                 101L, "tg-chat-101-a", "tg-chat-101",
-                new CacheSession.SessionFingerprint("friend", "autonomous", "m", "personal", "5m", List.of(), List.of()),
+                new CacheSession.SessionFingerprint("friend", "autonomous", "m", "personal", "5m", "curator", List.of(), List.of()),
                 null, "b1", "b2", 1L, 1L, null, Map.of(), List.of(), NOW));
         wakeRepo.insert(StateWebhookFixtures.scheduledWake(
                 null, 101L, "mission:m1", NOW.plusSeconds(60), "pending", "normal", null, null, "{}", NOW, NOW));

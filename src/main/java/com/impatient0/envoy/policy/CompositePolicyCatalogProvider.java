@@ -3,10 +3,12 @@ package com.impatient0.envoy.policy;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.state.PolicyOverride;
 import com.impatient0.envoy.state.PolicyOverrideRepository;
+import com.impatient0.envoy.state.StyleLibraryRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +23,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 /**
  * {@link PolicyCatalogProvider} composing the YAML baseline ({@link ReloadingPolicyCatalogProvider}
@@ -36,6 +39,7 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
 
     private final PolicyCatalogProvider baseProvider;
     private final PolicyOverrideRepository overrideRepository;
+    private final StyleLibraryRepository styleLibraryRepository;
     private final PolicyLoader policyLoader;
     private final PolicyYamlSerializer yamlSerializer;
     private final JsonMapper jsonMapper;
@@ -47,11 +51,14 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
     public CompositePolicyCatalogProvider(
             PolicyCatalogProvider baseProvider,
             PolicyOverrideRepository overrideRepository,
+            StyleLibraryRepository styleLibraryRepository,
             PolicyLoader policyLoader,
             JsonMapper jsonMapper,
             Clock clock) {
         this.baseProvider = Objects.requireNonNull(baseProvider, "baseProvider must not be null");
         this.overrideRepository = Objects.requireNonNull(overrideRepository, "overrideRepository must not be null");
+        this.styleLibraryRepository =
+                Objects.requireNonNull(styleLibraryRepository, "styleLibraryRepository must not be null");
         this.policyLoader = Objects.requireNonNull(policyLoader, "policyLoader must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
@@ -63,6 +70,7 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
                 initialBaseline,
                 initialBaselineTree,
                 overrideRepository.findAll(),
+                loadKnownLibrarySlugs(),
                 policyLoader,
                 jsonMapper);
         this.snapshotRef = new AtomicReference<>(new ComposedSnapshot(
@@ -157,6 +165,42 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
         return yamlSerializer.toYaml(current());
     }
 
+    public boolean styleLibraryExists(String slug) {
+        return slug != null && !slug.isBlank() && styleLibraryRepository.existsBySlug(slug.trim());
+    }
+
+    /**
+     * Recomposes the active {@link PolicyCatalog} snapshot after {@code style_library_profiles}
+     * changes so newly created profiles automatically un-quarantine matching overrides (ADR 0017 §2).
+     */
+    public void recompose() {
+        runWithRecompose(() -> null);
+    }
+
+    /**
+     * Runs {@code mutation} under the composition lock and immediately recomposes the active
+     * {@link PolicyCatalog} snapshot before releasing the lock, then notifies listeners outside the lock
+     * (ADR 0017 §1–§2).
+     */
+    public <T> T runWithRecompose(java.util.function.Supplier<T> mutation) {
+        Objects.requireNonNull(mutation, "mutation must not be null");
+        T result;
+        ComposedSnapshot updated;
+        synchronized (composeLock) {
+            result = mutation.get();
+            PolicyCatalog latestBaseline = baseProvider.current();
+            updated = recomposeLocked(latestBaseline);
+        }
+        notifyListeners(new PolicyChangeListener.PolicyChangeEvent(
+                PolicyChangeListener.PolicyChangeEvent.Kind.CATALOG_RELOADED,
+                null,
+                null,
+                null,
+                Set.of(),
+                updated.composedCatalog()));
+        return result;
+    }
+
     /**
      * Composes an in-memory preview {@link PolicyCatalog} by applying candidate overrides/clears for
      * {@code (scopeType, scopeKey)} atop the live snapshot without mutating {@code policy_overrides} or
@@ -248,6 +292,7 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
                 baseSnapshot.baselineCatalog(),
                 baseSnapshot.baselineTree(),
                 overrides,
+                loadKnownLibrarySlugs(),
                 policyLoader,
                 jsonMapper);
         return new ComposedSnapshot(
@@ -266,6 +311,7 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
                 latestBaseline,
                 baselineTree,
                 overrideRepository.findAll(),
+                loadKnownLibrarySlugs(),
                 policyLoader,
                 jsonMapper);
         ComposedSnapshot next = new ComposedSnapshot(
@@ -278,6 +324,10 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
                 clock.instant());
         snapshotRef.set(next);
         return next;
+    }
+
+    private Set<String> loadKnownLibrarySlugs() {
+        return Set.copyOf(styleLibraryRepository.findAllSlugs());
     }
 
     private ObjectNode parseBaselineTree(PolicyCatalog baselineCatalog) {
@@ -302,13 +352,14 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
 
     /**
      * Composes a baseline {@link PolicyCatalog} with offline {@code policy_overrides} rows (and any
-     * legacy pre-V6 {@code chat_settings.mode_override} fallback map) for CLI/simulator tools (ADR 0007 §1).
+     * legacy pre-V6 {@code chat_settings.mode_override} fallback map) for CLI/simulator tools (ADR 0007 §1, ADR 0017 §2).
      */
     public static PolicyCatalog composeOffline(
             PolicyCatalog baselineCatalog,
             ObjectNode baselineTree,
             List<PolicyOverride> overrides,
             Map<Long, PolicyMode> legacyChatModes,
+            Set<String> knownStyleLibrarySlugs,
             PolicyLoader policyLoader,
             JsonMapper jsonMapper) {
         Objects.requireNonNull(baselineCatalog, "baselineCatalog must not be null");
@@ -346,23 +397,24 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
                 }
             }
         }
-        if (combined.isEmpty()) {
-            return baselineCatalog;
-        }
         ObjectNode tree = baselineTree != null
                 ? baselineTree
                 : policyLoader.parseYamlTree(new PolicyYamlSerializer().toYaml(baselineCatalog));
-        return composeCatalog(baselineCatalog, tree, combined, policyLoader, jsonMapper).catalog();
+        return composeCatalog(
+                        baselineCatalog, tree, combined, knownStyleLibrarySlugs, policyLoader, jsonMapper)
+                .catalog();
     }
 
     /**
-     * Pure deterministic composition of a YAML baseline tree with sparse {@code policy_overrides} rows,
-     * isolating and skipping individual invalid rows on upstream YAML drift (ADR 0007 §2).
+     * Pure deterministic composition of a YAML baseline tree with sparse {@code policy_overrides} rows
+     * and {@code style_library_profiles} slug validation, isolating and skipping invalid rows on
+     * upstream YAML drift or deleted style library profiles (ADR 0007 §2, ADR 0017 §2).
      */
     public static CompositionResult composeCatalog(
             PolicyCatalog baselineCatalog,
             ObjectNode baselineTree,
             List<PolicyOverride> overrides,
+            Set<String> knownStyleLibrarySlugs,
             PolicyLoader policyLoader,
             JsonMapper jsonMapper) {
         Objects.requireNonNull(baselineCatalog, "baselineCatalog must not be null");
@@ -370,58 +422,151 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
         Objects.requireNonNull(policyLoader, "policyLoader must not be null");
         Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
 
-        if (overrides == null || overrides.isEmpty()) {
-            return new CompositionResult(baselineCatalog, baselineTree.deepCopy(), Map.of(), List.of());
-        }
-
+        Set<String> knownSlugs = knownStyleLibrarySlugs == null ? Set.of() : knownStyleLibrarySlugs;
         List<QuarantineWarning> warnings = new ArrayList<>();
-        List<ParsedOverride> candidates = new ArrayList<>(overrides.size());
+        List<ParsedOverride> candidates = new ArrayList<>(overrides == null ? 0 : overrides.size());
+        boolean forceDefaultsOff = false;
+        Set<ScopeGroupKey> validSqliteStyleProfileScopes = new HashSet<>();
 
-        for (PolicyOverride row : overrides) {
-            if (row == null) {
-                continue;
-            }
-            try {
-                PolicyOverrideSchema.ScopeType scopeType =
-                        PolicyOverrideSchema.ScopeType.fromWire(row.scopeType());
-                String scopeKey = PolicyOverrideSchema.validateScopeKey(
-                        scopeType, row.scopeKey(), baselineCatalog);
-                PolicyOverrideSchema.FieldSpec spec =
-                        PolicyOverrideSchema.validateFieldPath(scopeType, row.fieldPath());
-                JsonNode rawJson = parseJsonValue(row.valueJson(), jsonMapper);
-                JsonNode normalized = PolicyOverrideSchema.validateAndNormalizeValue(spec, rawJson, jsonMapper);
-                candidates.add(new ParsedOverride(
-                        new OverrideKey(scopeType, scopeKey, spec.fieldPath()),
-                        row,
-                        normalized));
-            } catch (RuntimeException ex) {
-                String reason = safeMessage(ex);
-                QuarantineWarning warning = new QuarantineWarning(
-                        row.scopeType(),
-                        row.scopeKey(),
-                        row.fieldPath(),
-                        row.valueJson(),
-                        reason,
-                        row.updatedAt(),
-                        row.updatedBy());
-                warnings.add(warning);
-                log.error(
-                        "Quarantined invalid policy_overrides row ({}, {}, {}): {}",
-                        row.scopeType(),
-                        row.scopeKey(),
-                        row.fieldPath(),
-                        reason);
+        if (overrides != null) {
+            for (PolicyOverride row : overrides) {
+                if (row == null) {
+                    continue;
+                }
+                try {
+                    PolicyOverrideSchema.ScopeType scopeType =
+                            PolicyOverrideSchema.ScopeType.fromWire(row.scopeType());
+                    String scopeKey = PolicyOverrideSchema.validateScopeKey(
+                            scopeType, row.scopeKey(), baselineCatalog);
+                    PolicyOverrideSchema.FieldSpec spec =
+                            PolicyOverrideSchema.validateFieldPath(scopeType, row.fieldPath());
+                    JsonNode rawJson = parseJsonValue(row.valueJson(), jsonMapper);
+                    JsonNode normalized = PolicyOverrideSchema.validateAndNormalizeValue(spec, rawJson, jsonMapper);
+                    if ("style_profile".equals(spec.fieldPath())) {
+                        String librarySlug = PolicyCatalog.extractStyleLibrarySlug(normalized.asString());
+                        if (librarySlug != null && !knownSlugs.contains(librarySlug)) {
+                            String reason = "Referenced style library profile '" + librarySlug + "' does not exist";
+                            warnings.add(new QuarantineWarning(
+                                    row.scopeType(),
+                                    row.scopeKey(),
+                                    row.fieldPath(),
+                                    row.valueJson(),
+                                    reason,
+                                    row.updatedAt(),
+                                    row.updatedBy()));
+                            log.error(
+                                    "Quarantined missing style library override ({}, {}, {}): {}",
+                                    row.scopeType(),
+                                    row.scopeKey(),
+                                    row.fieldPath(),
+                                    reason);
+                            if (scopeType == PolicyOverrideSchema.ScopeType.DEFAULTS) {
+                                // ADR 0017 §2: invalid defaults.style_profile forces effective defaults to "off".
+                                forceDefaultsOff = true;
+                            }
+                            continue;
+                        }
+                        validSqliteStyleProfileScopes.add(new ScopeGroupKey(scopeType, scopeKey));
+                    }
+                    candidates.add(new ParsedOverride(
+                            new OverrideKey(scopeType, scopeKey, spec.fieldPath()),
+                            row,
+                            normalized));
+                } catch (RuntimeException ex) {
+                    String reason = safeMessage(ex);
+                    QuarantineWarning warning = new QuarantineWarning(
+                            row.scopeType(),
+                            row.scopeKey(),
+                            row.fieldPath(),
+                            row.valueJson(),
+                            reason,
+                            row.updatedAt(),
+                            row.updatedBy());
+                    warnings.add(warning);
+                    log.error(
+                            "Quarantined invalid policy_overrides row ({}, {}, {}): {}",
+                            row.scopeType(),
+                            row.scopeKey(),
+                            row.fieldPath(),
+                            reason);
+                }
             }
         }
+
+        ObjectNode effectiveBaselineTree = baselineTree.deepCopy();
+        boolean baselineMutated = false;
+
+        ScopeGroupKey defaultsKey = new ScopeGroupKey(
+                PolicyOverrideSchema.ScopeType.DEFAULTS, PolicyOverrideSchema.DEFAULTS_SCOPE_KEY);
+        if (!forceDefaultsOff && !validSqliteStyleProfileScopes.contains(defaultsKey)) {
+            JsonNode defStyleNode = PolicyOverrideSchema.readNestedLeaf(
+                    effectiveBaselineTree,
+                    PolicyOverrideSchema.ScopeType.DEFAULTS,
+                    PolicyOverrideSchema.DEFAULTS_SCOPE_KEY,
+                    "style_profile");
+            if (defStyleNode != null && defStyleNode.isString()) {
+                String normalizedDef = PolicyCatalog.validateAndNormalizeStyleProfile(
+                        defStyleNode.asString(), "defaults.style_profile");
+                String slug = PolicyCatalog.extractStyleLibrarySlug(normalizedDef);
+                if (slug != null && !knownSlugs.contains(slug)) {
+                    String reason = "Referenced style library profile '" + slug
+                            + "' in baseline YAML does not exist; forced defaults.style_profile to 'off'";
+                    warnings.add(new QuarantineWarning(
+                            PolicyOverrideSchema.ScopeType.DEFAULTS.dbValue(),
+                            PolicyOverrideSchema.DEFAULTS_SCOPE_KEY,
+                            "style_profile",
+                            serializeJsonNode(defStyleNode, jsonMapper),
+                            reason,
+                            null,
+                            "policies.yaml"));
+                    log.error("Quarantined baseline YAML defaults.style_profile={}: {}", normalizedDef, reason);
+                    forceDefaultsOff = true;
+                }
+            }
+        }
+        if (forceDefaultsOff) {
+            PolicyOverrideSchema.setNestedLeaf(
+                    effectiveBaselineTree,
+                    PolicyOverrideSchema.ScopeType.DEFAULTS,
+                    PolicyOverrideSchema.DEFAULTS_SCOPE_KEY,
+                    "style_profile",
+                    StringNode.valueOf(PolicyCatalog.STYLE_PROFILE_OFF));
+            baselineMutated = true;
+        }
+
+        baselineMutated |= quarantineBaselineNonDefaultsStyleProfiles(
+                effectiveBaselineTree,
+                PolicyOverrideSchema.ScopeType.PRIMARY_PROFILE,
+                knownSlugs,
+                validSqliteStyleProfileScopes,
+                warnings,
+                jsonMapper);
+        baselineMutated |= quarantineBaselineNonDefaultsStyleProfiles(
+                effectiveBaselineTree,
+                PolicyOverrideSchema.ScopeType.MODIFIER,
+                knownSlugs,
+                validSqliteStyleProfileScopes,
+                warnings,
+                jsonMapper);
+        baselineMutated |= quarantineBaselineNonDefaultsStyleProfiles(
+                effectiveBaselineTree,
+                PolicyOverrideSchema.ScopeType.CHAT,
+                knownSlugs,
+                validSqliteStyleProfileScopes,
+                warnings,
+                jsonMapper);
 
         if (candidates.isEmpty()) {
+            PolicyCatalog effectiveCatalog = baselineMutated
+                    ? policyLoader.loadTree(effectiveBaselineTree)
+                    : baselineCatalog;
             return new CompositionResult(
-                    baselineCatalog, baselineTree.deepCopy(), Map.of(), List.copyOf(warnings));
+                    effectiveCatalog, effectiveBaselineTree, Map.of(), List.copyOf(warnings));
         }
 
         // Happy path: apply all pre-validated overrides and validate once via PolicyLoader.
         try {
-            ObjectNode mergedTree = applyAll(baselineTree, candidates);
+            ObjectNode mergedTree = applyAll(effectiveBaselineTree, candidates);
             PolicyCatalog composed = policyLoader.loadTree(mergedTree);
             return new CompositionResult(
                     composed,
@@ -442,8 +587,10 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
             byScope.computeIfAbsent(groupKey, ignored -> new ArrayList<>()).add(candidate);
         }
 
-        ObjectNode acceptedTree = baselineTree.deepCopy();
-        PolicyCatalog acceptedCatalog = baselineCatalog;
+        ObjectNode acceptedTree = effectiveBaselineTree.deepCopy();
+        PolicyCatalog acceptedCatalog = baselineMutated
+                ? policyLoader.loadTree(effectiveBaselineTree)
+                : baselineCatalog;
         List<ParsedOverride> accepted = new ArrayList<>();
 
         for (List<ParsedOverride> group : byScope.values()) {
@@ -502,6 +649,65 @@ public final class CompositePolicyCatalogProvider implements PolicyCatalogProvid
                 acceptedTree,
                 toActiveMap(accepted),
                 List.copyOf(warnings));
+    }
+
+    private static boolean quarantineBaselineNonDefaultsStyleProfiles(
+            ObjectNode effectiveBaselineTree,
+            PolicyOverrideSchema.ScopeType scopeType,
+            Set<String> knownSlugs,
+            Set<ScopeGroupKey> validSqliteStyleProfileScopes,
+            List<QuarantineWarning> warnings,
+            JsonMapper jsonMapper) {
+        JsonNode section = effectiveBaselineTree.get(scopeType.yamlRootSection());
+        if (!(section instanceof ObjectNode sectionObj)) {
+            return false;
+        }
+        boolean mutated = false;
+        for (var entry : sectionObj.properties()) {
+            String scopeKey = entry.getKey();
+            if (validSqliteStyleProfileScopes.contains(new ScopeGroupKey(scopeType, scopeKey))) {
+                continue;
+            }
+            if (!(entry.getValue() instanceof ObjectNode scopeObj)) {
+                continue;
+            }
+            JsonNode styleNode = scopeObj.get("style_profile");
+            if (styleNode == null || !styleNode.isString()) {
+                continue;
+            }
+            String normalized = PolicyCatalog.validateAndNormalizeStyleProfile(
+                    styleNode.asString(), scopeType.yamlRootSection() + "." + scopeKey + ".style_profile");
+            String slug = PolicyCatalog.extractStyleLibrarySlug(normalized);
+            if (slug != null && !knownSlugs.contains(slug)) {
+                String reason = "Referenced style library profile '" + slug
+                        + "' in baseline YAML does not exist; resolved as inherited";
+                warnings.add(new QuarantineWarning(
+                        scopeType.dbValue(),
+                        scopeKey,
+                        "style_profile",
+                        serializeJsonNode(styleNode, jsonMapper),
+                        reason,
+                        null,
+                        "policies.yaml"));
+                log.error(
+                        "Quarantined baseline YAML {}.{}.style_profile={}: {}",
+                        scopeType.yamlRootSection(),
+                        scopeKey,
+                        normalized,
+                        reason);
+                scopeObj.remove("style_profile");
+                mutated = true;
+            }
+        }
+        return mutated;
+    }
+
+    private static String serializeJsonNode(JsonNode node, JsonMapper jsonMapper) {
+        try {
+            return jsonMapper.writeValueAsString(node);
+        } catch (JacksonException ex) {
+            return String.valueOf(node);
+        }
     }
 
     private static String diagnoseSingleFailure(

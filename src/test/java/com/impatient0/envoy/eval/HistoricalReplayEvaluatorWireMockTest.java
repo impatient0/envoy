@@ -704,6 +704,7 @@ class HistoricalReplayEvaluatorWireMockTest {
                 List.of(),
                 Map.of(),
                 Map.of(505L, pragmaticsRow),
+                Map.of(),
                 Map.of("stk_cat_1", "Wide-eyed gray cat staring blankly"));
 
         // Turn 0 Round 1: hallucinated sticker_id -> fail-closed tool error
@@ -903,6 +904,7 @@ class HistoricalReplayEvaluatorWireMockTest {
                 List.of(),
                 Map.of(),
                 Map.of(808L, pragmatics),
+                Map.of(),
                 Map.of("stk_cat_1", "Smiling cat giving thumbs up"));
 
         // Turn 0 Round 1: valid prefix [send_reaction, send_message] + invalid trailing send_sticker ("bad_stk")

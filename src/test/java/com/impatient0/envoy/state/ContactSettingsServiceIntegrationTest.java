@@ -66,7 +66,12 @@ class ContactSettingsServiceIntegrationTest {
         clock = new MutableClock(Instant.parse("2026-12-01T12:00:00Z"));
         JsonMapper jsonMapper = JsonMapper.builder().build();
         CompositePolicyCatalogProvider catalogProvider = new CompositePolicyCatalogProvider(
-                PolicyCatalogProvider.staticCatalog(catalog), overrideRepository, policyLoader, jsonMapper, clock);
+                PolicyCatalogProvider.staticCatalog(catalog),
+                overrideRepository,
+                stateConfig.styleLibraryRepository(jdbi),
+                policyLoader,
+                jsonMapper,
+                clock);
         PolicyOverrideService overrideService = new PolicyOverrideService(
                 catalogProvider, overrideRepository, policyLoader, jdbi, jsonMapper, clock);
         service = StateWebhookFixtures.contactSettingsService(
@@ -246,7 +251,12 @@ class ContactSettingsServiceIntegrationTest {
                 """);
         JsonMapper customMapper = JsonMapper.builder().build();
         CompositePolicyCatalogProvider customProvider = new CompositePolicyCatalogProvider(
-                PolicyCatalogProvider.staticCatalog(customCatalog), overrideRepository, policyLoader, customMapper, clock);
+                PolicyCatalogProvider.staticCatalog(customCatalog),
+                overrideRepository,
+                new StateConfiguration().styleLibraryRepository(jdbi),
+                policyLoader,
+                customMapper,
+                clock);
         PolicyOverrideService customOverrideService = new PolicyOverrideService(
                 customProvider, overrideRepository, policyLoader, jdbi, customMapper, clock);
         ContactSettingsService customService = StateWebhookFixtures.contactSettingsService(

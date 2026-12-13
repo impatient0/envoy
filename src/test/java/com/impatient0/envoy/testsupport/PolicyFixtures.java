@@ -104,6 +104,7 @@ public final class PolicyFixtures {
                 max_reactions_per_chat: 8
                 instructions: ""
               recent_in_chat_window: 10s
+              style_profile: curator
               style_sample_turns: 8
               stt_model: google/gemini-3-flash-preview
               stt_extract_tone: false
@@ -141,6 +142,7 @@ public final class PolicyFixtures {
                 false,
                 DEFAULT_TYPING_PATIENCE,
                 standardTakeoverCooldown(),
+                PolicyCatalog.STYLE_PROFILE_CURATOR,
                 standardStyleCurator(),
                 12);
     }
@@ -292,6 +294,7 @@ public final class PolicyFixtures {
         private boolean allowUntaggedActiveMode;
         private double typingPatience;
         private TakeoverCooldown takeoverCooldown;
+        private String styleProfile;
         private PolicyCatalog.Defaults.StyleCurator styleCurator;
         private int coldStartMultiturnOwnerTurns;
 
@@ -316,6 +319,7 @@ public final class PolicyFixtures {
             this.allowUntaggedActiveMode = base.allowUntaggedActiveMode();
             this.typingPatience = base.typingPatience();
             this.takeoverCooldown = base.takeoverCooldown();
+            this.styleProfile = base.styleProfile();
             this.styleCurator = base.styleCurator();
             this.coldStartMultiturnOwnerTurns = base.coldStartMultiturnOwnerTurns();
         }
@@ -420,6 +424,11 @@ public final class PolicyFixtures {
             return this;
         }
 
+        public DefaultsBuilder styleProfile(String styleProfile) {
+            this.styleProfile = styleProfile;
+            return this;
+        }
+
         public DefaultsBuilder styleCurator(PolicyCatalog.Defaults.StyleCurator styleCurator) {
             this.styleCurator = styleCurator;
             return this;
@@ -452,6 +461,7 @@ public final class PolicyFixtures {
                     allowUntaggedActiveMode,
                     typingPatience,
                     takeoverCooldown,
+                    styleProfile,
                     styleCurator,
                     coldStartMultiturnOwnerTurns);
         }
@@ -594,6 +604,7 @@ public final class PolicyFixtures {
         private Double typingPatience;
         private PolicyCatalog.FocusPatch focus;
         private TakeoverCooldown.Patch takeoverCooldown;
+        private String styleProfile;
 
         private PolicyPatchBuilder() {}
 
@@ -707,6 +718,11 @@ public final class PolicyFixtures {
             return this;
         }
 
+        public PolicyPatchBuilder styleProfile(String styleProfile) {
+            this.styleProfile = styleProfile;
+            return this;
+        }
+
         public PolicyCatalog.PolicyPatch build() {
             return new PolicyCatalog.PolicyPatch(
                     mode,
@@ -730,7 +746,8 @@ public final class PolicyFixtures {
                     dynamicContextBudgetTokens,
                     typingPatience,
                     focus,
-                    takeoverCooldown);
+                    takeoverCooldown,
+                    styleProfile);
         }
     }
 
@@ -761,6 +778,7 @@ public final class PolicyFixtures {
         private double typingPatience;
         private PolicyCatalog.Defaults.Focus focus;
         private TakeoverCooldown takeoverCooldown;
+        private String styleProfile;
 
         private ResolvedPolicyBuilder(ResolvedPolicy base) {
             this.chatId = base.chatId();
@@ -789,6 +807,7 @@ public final class PolicyFixtures {
             this.typingPatience = base.typingPatience();
             this.focus = base.focus();
             this.takeoverCooldown = base.takeoverCooldown();
+            this.styleProfile = base.styleProfile();
         }
 
         public ResolvedPolicyBuilder chatId(long chatId) {
@@ -921,6 +940,11 @@ public final class PolicyFixtures {
             return this;
         }
 
+        public ResolvedPolicyBuilder styleProfile(String styleProfile) {
+            this.styleProfile = styleProfile;
+            return this;
+        }
+
         public ResolvedPolicy build() {
             return new ResolvedPolicy(
                     chatId,
@@ -948,7 +972,8 @@ public final class PolicyFixtures {
                     dynamicContextBudgetTokens,
                     typingPatience,
                     focus,
-                    takeoverCooldown);
+                    takeoverCooldown,
+                    styleProfile);
         }
     }
 }

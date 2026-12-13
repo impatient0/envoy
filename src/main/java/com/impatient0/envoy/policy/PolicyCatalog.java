@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * Validated, immutable in-memory representation of {@code config/policies.yaml} (ADR 0004 §1, ADR 0005).
@@ -16,6 +17,52 @@ public record PolicyCatalog(
         Map<Long, PolicyPatch> chatOverrides) {
 
     public static final String UNTAGGED_PROFILE = "untagged";
+    public static final String STYLE_PROFILE_CURATOR = "curator";
+    public static final String STYLE_PROFILE_OFF = "off";
+    public static final String STYLE_PROFILE_LIBRARY_PREFIX = "library:";
+    public static final Pattern STYLE_LIBRARY_SLUG_PATTERN =
+            Pattern.compile("^[a-z0-9][a-z0-9_-]{0,63}$");
+
+    /**
+     * Validates and normalizes a 3-tier {@code style_profile} selector ({@code curator}, {@code off},
+     * or {@code library:<slug>} matching {@code ^[a-z0-9][a-z0-9_-]{0,63}$}; ADR 0017 §2).
+     */
+    public static String validateAndNormalizeStyleProfile(String raw, String path) {
+        if (raw == null || raw.isBlank()) {
+            throw new PolicyValidationException(
+                    path + " must be 'curator', 'off', or 'library:<slug>'");
+        }
+        String trimmed = raw.trim();
+        if (STYLE_PROFILE_CURATOR.equalsIgnoreCase(trimmed)) {
+            return STYLE_PROFILE_CURATOR;
+        }
+        if (STYLE_PROFILE_OFF.equalsIgnoreCase(trimmed)) {
+            return STYLE_PROFILE_OFF;
+        }
+        if (trimmed.startsWith(STYLE_PROFILE_LIBRARY_PREFIX)) {
+            String slug = trimmed.substring(STYLE_PROFILE_LIBRARY_PREFIX.length());
+            if (STYLE_LIBRARY_SLUG_PATTERN.matcher(slug).matches()) {
+                return STYLE_PROFILE_LIBRARY_PREFIX + slug;
+            }
+            throw new PolicyValidationException(
+                    path + " library slug '" + slug
+                            + "' must match ^[a-z0-9][a-z0-9_-]{0,63}$");
+        }
+        throw new PolicyValidationException(
+                path + " must be 'curator', 'off', or 'library:<slug>', got: '" + trimmed + "'");
+    }
+
+    /**
+     * Extracts the library slug when {@code normalizedStyleProfile} starts with {@code library:},
+     * otherwise returns {@code null}.
+     */
+    public static String extractStyleLibrarySlug(String normalizedStyleProfile) {
+        if (normalizedStyleProfile != null
+                && normalizedStyleProfile.startsWith(STYLE_PROFILE_LIBRARY_PREFIX)) {
+            return normalizedStyleProfile.substring(STYLE_PROFILE_LIBRARY_PREFIX.length());
+        }
+        return null;
+    }
 
     public PolicyCatalog {
         Objects.requireNonNull(defaults, "defaults must not be null");
@@ -65,6 +112,7 @@ public record PolicyCatalog(
             boolean allowUntaggedActiveMode,
             double typingPatience,
             TakeoverCooldown takeoverCooldown,
+            String styleProfile,
             StyleCurator styleCurator,
             int coldStartMultiturnOwnerTurns) {
 
@@ -131,6 +179,7 @@ public record PolicyCatalog(
                 throw new PolicyValidationException("defaults.typing_patience must be in [0.0, 1.0]");
             }
             Objects.requireNonNull(takeoverCooldown, "defaults.takeover_cooldown must not be null");
+            styleProfile = validateAndNormalizeStyleProfile(styleProfile, "defaults.style_profile");
             Objects.requireNonNull(styleCurator, "defaults.style_curator must not be null");
             if (coldStartMultiturnOwnerTurns < MIN_COLD_START_MULTITURN_OWNER_TURNS
                     || coldStartMultiturnOwnerTurns > MAX_COLD_START_MULTITURN_OWNER_TURNS) {
@@ -166,6 +215,7 @@ public record PolicyCatalog(
                     allowUntaggedActiveMode,
                     typingPatience,
                     takeoverCooldown,
+                    styleProfile,
                     styleCurator,
                     coldStartMultiturnOwnerTurns);
         }
@@ -192,6 +242,7 @@ public record PolicyCatalog(
                     allowUntaggedActiveMode,
                     typingPatience,
                     takeoverCooldown,
+                    styleProfile,
                     styleCurator,
                     coldStartMultiturnOwnerTurns);
         }
@@ -218,6 +269,7 @@ public record PolicyCatalog(
                     allowUntaggedActiveMode,
                     typingPatience,
                     takeoverCooldown,
+                    styleProfile,
                     styleCurator,
                     coldStartMultiturnOwnerTurns);
         }
@@ -244,6 +296,7 @@ public record PolicyCatalog(
                     allowUntaggedActiveMode,
                     typingPatience,
                     takeoverCooldown,
+                    styleProfile,
                     styleCurator,
                     coldStartMultiturnOwnerTurns);
         }
@@ -270,6 +323,34 @@ public record PolicyCatalog(
                     allowUntaggedActiveMode,
                     typingPatience,
                     nextTakeoverCooldown,
+                    styleProfile,
+                    styleCurator,
+                    coldStartMultiturnOwnerTurns);
+        }
+
+        public Defaults withStyleProfile(String nextStyleProfile) {
+            return new Defaults(
+                    availabilityWindows,
+                    allowEmergencyQuietHoursBypass,
+                    availabilityJitter,
+                    burstSettle,
+                    focus,
+                    urgentMinDelay,
+                    urgentMaxDelay,
+                    emergencyMinDelay,
+                    emergencyMaxDelay,
+                    semanticClassifier,
+                    recentInChatWindow,
+                    styleSampleTurns,
+                    sttModel,
+                    sttExtractTone,
+                    visionSummaryModel,
+                    initialHistoryBudgetTokens,
+                    dynamicContextBudgetTokens,
+                    allowUntaggedActiveMode,
+                    typingPatience,
+                    takeoverCooldown,
+                    nextStyleProfile,
                     styleCurator,
                     coldStartMultiturnOwnerTurns);
         }
@@ -296,6 +377,7 @@ public record PolicyCatalog(
                     allowUntaggedActiveMode,
                     typingPatience,
                     takeoverCooldown,
+                    styleProfile,
                     nextStyleCurator,
                     coldStartMultiturnOwnerTurns);
         }
@@ -322,6 +404,7 @@ public record PolicyCatalog(
                     allowUntaggedActiveMode,
                     typingPatience,
                     takeoverCooldown,
+                    styleProfile,
                     styleCurator,
                     nextTurns);
         }
@@ -641,7 +724,9 @@ public record PolicyCatalog(
             double typingPatience,
             String description,
             FocusPatch focus,
-            TakeoverCooldown.Patch takeoverCooldown) {
+            TakeoverCooldown.Patch takeoverCooldown,
+            String styleProfile,
+            boolean explicitStyleProfile) {
 
         public PrimaryProfile {
             allowedHonchoScopes = List.copyOf(allowedHonchoScopes);
@@ -673,6 +758,8 @@ public record PolicyCatalog(
             description = (description == null || description.isBlank()) ? null : description.trim();
             focus = focus == null ? FocusPatch.EMPTY : focus;
             takeoverCooldown = takeoverCooldown == null ? TakeoverCooldown.Patch.EMPTY : takeoverCooldown;
+            styleProfile = validateAndNormalizeStyleProfile(
+                    styleProfile, "primary_profiles." + name + ".style_profile");
         }
     }
 
@@ -768,7 +855,8 @@ public record PolicyCatalog(
             Integer dynamicContextBudgetTokens,
             Double typingPatience,
             FocusPatch focus,
-            TakeoverCooldown.Patch takeoverCooldown) {
+            TakeoverCooldown.Patch takeoverCooldown,
+            String styleProfile) {
 
         public PolicyPatch {
             allowedHonchoScopes = allowedHonchoScopes != null ? List.copyOf(allowedHonchoScopes) : null;
@@ -809,6 +897,9 @@ public record PolicyCatalog(
             if (takeoverCooldown != null && takeoverCooldown.isEmpty()) {
                 takeoverCooldown = null;
             }
+            styleProfile = styleProfile == null
+                    ? null
+                    : validateAndNormalizeStyleProfile(styleProfile, "style_profile");
         }
     }
 }

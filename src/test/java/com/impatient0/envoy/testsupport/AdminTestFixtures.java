@@ -27,6 +27,7 @@ import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.PolicyOverrideRepository;
+import com.impatient0.envoy.state.StyleLibraryRepository;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -111,9 +112,12 @@ public final class AdminTestFixtures {
             PolicyCatalog baseline, JsonMapper jsonMapper, Clock clock) {
         PolicyOverrideRepository overrideRepo = mock(PolicyOverrideRepository.class);
         when(overrideRepo.findAll()).thenReturn(List.of());
+        StyleLibraryRepository styleLibraryRepo = mock(StyleLibraryRepository.class);
+        when(styleLibraryRepo.findAllSlugs()).thenReturn(List.of());
         return new CompositePolicyCatalogProvider(
                 PolicyCatalogProvider.staticCatalog(baseline),
                 overrideRepo,
+                styleLibraryRepo,
                 new PolicyLoader(),
                 jsonMapper,
                 clock);

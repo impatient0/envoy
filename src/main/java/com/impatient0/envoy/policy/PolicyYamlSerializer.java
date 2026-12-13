@@ -114,6 +114,7 @@ public final class PolicyYamlSerializer {
                                 d.semanticClassifier().patienceValues().low(),
                                 d.semanticClassifier().patienceValues().normal(),
                                 d.semanticClassifier().patienceValues().high())),
+                d.styleProfile(),
                 new PoliciesConfigYaml.StyleCuratorYaml(
                         d.styleCurator().model(),
                         d.styleCurator().reasoningEffort(),
@@ -170,7 +171,8 @@ public final class PolicyYamlSerializer {
                 p.dynamicContextBudgetTokens(),
                 p.typingPatience(),
                 toFocusPatchYaml(p.focus()),
-                toTakeoverCooldownPatchYaml(p.takeoverCooldown()));
+                toTakeoverCooldownPatchYaml(p.takeoverCooldown()),
+                p.explicitStyleProfile() ? p.styleProfile() : null);
     }
 
     private static PoliciesConfigYaml.ModifierYaml toModifierYaml(PolicyCatalog.ModifierOverlay m) {
@@ -199,7 +201,8 @@ public final class PolicyYamlSerializer {
                 p.dynamicContextBudgetTokens(),
                 p.typingPatience(),
                 toFocusPatchYaml(p.focus()),
-                toTakeoverCooldownPatchYaml(p.takeoverCooldown()));
+                toTakeoverCooldownPatchYaml(p.takeoverCooldown()),
+                p.styleProfile());
     }
 
     private static PoliciesConfigYaml.PolicyPatchYaml toPolicyPatchYaml(PolicyCatalog.PolicyPatch p) {
@@ -225,7 +228,8 @@ public final class PolicyYamlSerializer {
                 p.dynamicContextBudgetTokens(),
                 p.typingPatience(),
                 toFocusPatchYaml(p.focus()),
-                toTakeoverCooldownPatchYaml(p.takeoverCooldown()));
+                toTakeoverCooldownPatchYaml(p.takeoverCooldown()),
+                p.styleProfile());
     }
 
     private static PoliciesConfigYaml.TakeoverCooldownYaml toTakeoverCooldownPatchYaml(TakeoverCooldown.Patch t) {

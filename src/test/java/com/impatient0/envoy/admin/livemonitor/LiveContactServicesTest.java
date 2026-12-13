@@ -159,6 +159,7 @@ class LiveContactServicesTest {
         CompositePolicyCatalogProvider compositeCatalog = new CompositePolicyCatalogProvider(
                 com.impatient0.envoy.policy.PolicyCatalogProvider.staticCatalog(catalog),
                 stateConfig.policyOverrideRepository(jdbi),
+                stateConfig.styleLibraryRepository(jdbi),
                 policyLoader,
                 JSON_MAPPER,
                 clock);

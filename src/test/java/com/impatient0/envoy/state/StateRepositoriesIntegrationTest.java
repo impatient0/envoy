@@ -93,6 +93,7 @@ class StateRepositoriesIntegrationTest {
                 "scheduled_wakes",
                 "shadow_drafts",
                 "sticker_visual_cache",
+                "style_library_profiles",
                 "surfaced_aborts",
                 "turn_telemetry");
     }

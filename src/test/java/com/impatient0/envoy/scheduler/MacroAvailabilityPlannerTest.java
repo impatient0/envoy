@@ -291,6 +291,7 @@ class MacroAvailabilityPlannerTest {
                 PolicyFixtures.DEFAULT_DYNAMIC_CONTEXT_BUDGET_TOKENS,
                 PolicyFixtures.DEFAULT_TYPING_PATIENCE,
                 PolicyFixtures.standardFocus(),
-                PolicyFixtures.standardTakeoverCooldown());
+                PolicyFixtures.standardTakeoverCooldown(),
+                PolicyCatalog.STYLE_PROFILE_CURATOR);
     }
 }

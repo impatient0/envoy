@@ -33,7 +33,8 @@ public record ResolvedPolicy(
         int dynamicContextBudgetTokens,
         double typingPatience,
         PolicyCatalog.Defaults.Focus focus,
-        TakeoverCooldown takeoverCooldown) {
+        TakeoverCooldown takeoverCooldown,
+        String styleProfile) {
 
     public ResolvedPolicy {
         Objects.requireNonNull(primaryTag, "primaryTag must not be null");
@@ -73,6 +74,7 @@ public record ResolvedPolicy(
         }
         Objects.requireNonNull(focus, "focus must not be null");
         Objects.requireNonNull(takeoverCooldown, "takeoverCooldown must not be null");
+        styleProfile = PolicyCatalog.validateAndNormalizeStyleProfile(styleProfile, "styleProfile");
     }
 
     public List<AvailabilityWindow> availabilityWindows() {

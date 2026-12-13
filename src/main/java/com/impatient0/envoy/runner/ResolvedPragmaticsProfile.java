@@ -13,12 +13,18 @@ public record ResolvedPragmaticsProfile(
         List<ResolvedSticker> stickers,
         List<CuratedEmojiEntry> emojis,
         List<CuratedReactionEntry> reactions,
-        boolean reactionsCurated) {
+        boolean reactionsCurated,
+        String librarySlug) {
 
     public ResolvedPragmaticsProfile {
         stickers = stickers == null ? List.of() : List.copyOf(stickers);
         emojis = emojis == null ? List.of() : List.copyOf(emojis);
         reactions = reactions == null ? List.of() : List.copyOf(reactions);
+        librarySlug = (librarySlug == null || librarySlug.isBlank()) ? null : librarySlug.strip();
+    }
+
+    public boolean isLibraryTemplate() {
+        return librarySlug != null;
     }
 
     public boolean isEmpty() {

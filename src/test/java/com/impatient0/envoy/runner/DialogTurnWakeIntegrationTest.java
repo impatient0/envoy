@@ -736,7 +736,7 @@ class DialogTurnWakeIntegrationTest {
 
         // 5. Direct unit checks on resolveBlock4TimeSinceLastMessageSec edge cases
         CacheSession.SessionFingerprint fp = new CacheSession.SessionFingerprint(
-                "friend", "autonomous", "test", "full", "5m", List.of(), List.of());
+                "friend", "autonomous", "test", "full", "5m", "curator", List.of(), List.of());
         CacheSession syntheticTailSession = RunnerFixtures.cacheSession(
                 99L, "s-syn", "s-syn", fp, null, "b1", "b2", 1L, 2L, NOW.minusSeconds(400).getEpochSecond(),
                 Map.of(),

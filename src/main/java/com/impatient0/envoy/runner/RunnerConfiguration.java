@@ -12,6 +12,7 @@ import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.VideoMediaProcessor;
 import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.observability.EnvoyMetrics;
+import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
 import com.impatient0.envoy.policy.MediaPolicyEvaluator;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyOverrideService;
@@ -22,12 +23,15 @@ import com.impatient0.envoy.scheduler.ScheduledWakeService;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
+import com.impatient0.envoy.state.ChatSettingsRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.MediaArtifactRepository;
+import com.impatient0.envoy.state.PolicyOverrideRepository;
 import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.StickerVisualCacheRepository;
+import com.impatient0.envoy.state.StyleLibraryRepository;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
 import com.impatient0.envoy.webhook.HermesWebhookClient;
@@ -35,6 +39,7 @@ import com.impatient0.envoy.webhook.IncomingBurstSettler;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.function.LongPredicate;
+import org.jdbi.v3.core.Jdbi;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -144,6 +149,35 @@ public class RunnerConfiguration {
     }
 
     @Bean
+    @ConditionalOnMissingBean(StyleLibraryService.class)
+    public StyleLibraryService styleLibraryService(
+            StyleLibraryRepository styleLibraryRepository,
+            PolicyCatalogProvider policyCatalogProvider,
+            PolicyOverrideRepository policyOverrideRepository,
+            ChatSettingsRepository chatSettingsRepository,
+            StickerVisualCacheRepository visualCacheRepository,
+            CacheSessionStore sessionStore,
+            Jdbi jdbi,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        if (!(policyCatalogProvider instanceof CompositePolicyCatalogProvider composite)) {
+            throw new IllegalStateException(
+                    "StyleLibraryService requires CompositePolicyCatalogProvider, got: "
+                            + policyCatalogProvider.getClass().getName());
+        }
+        return new StyleLibraryService(
+                styleLibraryRepository,
+                composite,
+                policyOverrideRepository,
+                chatSettingsRepository,
+                visualCacheRepository,
+                sessionStore,
+                jdbi,
+                jsonMapper,
+                clock);
+    }
+
+    @Bean
     public LastPromptSnapshotStore lastPromptSnapshotStore() {
         return new LastPromptSnapshotStore(LastPromptSnapshotStore.DEFAULT_MAX_ENTRIES);
     }
@@ -230,6 +264,7 @@ public class RunnerConfiguration {
             ObjectProvider<IncomingBurstSettler> burstSettlerProvider,
             StyleProfileCuratorService styleCuratorService,
             StickerEmojiPragmaticsService pragmaticsService,
+            StyleLibraryService styleLibraryService,
             @Value("${envoy.scheduler.token-refresh-margin:60s}") Duration tokenRefreshMargin,
             @Value("${envoy.scheduler.token-ttl-sec:900}") int tokenTtlSec,
             JsonMapper jsonMapper,
@@ -279,6 +314,7 @@ public class RunnerConfiguration {
                 pendingBurstChecker,
                 styleCuratorService,
                 pragmaticsService,
+                styleLibraryService,
                 jsonMapper,
                 clock);
     }

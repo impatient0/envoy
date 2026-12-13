@@ -46,9 +46,11 @@ public record ReplayReport(
         @JsonProperty("turns") List<TurnResult> turns) {
 
     public static final String STYLE_SOURCE_CURATED = "curated";
+    public static final String STYLE_SOURCE_LIBRARY = "library";
     public static final String STYLE_SOURCE_JSON = "json";
     public static final String STYLE_SOURCE_COLD_START = "cold_start_voice_notes";
     public static final String PRAGMATICS_SOURCE_CURATED = "curated";
+    public static final String PRAGMATICS_SOURCE_LIBRARY = "library";
     public static final String PRAGMATICS_SOURCE_NONE = "none";
     public static final int MAX_PRIOR_CONTEXT_MESSAGES = 20;
 

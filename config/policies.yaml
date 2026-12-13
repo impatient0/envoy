@@ -82,6 +82,7 @@ defaults:
       - Use `metrics`, `top_emojis`, and `top_reactions` solely to calibrate representativeness across candidate snippets; do NOT restate numeric percentages, averages, or raw metric counts in `pragmatic_notes` (Envoy renders the factual numeric baseline separately).
       - Prefer concrete, actionable habits over generic praise, and never invent biographical claims about the owner.
   recent_in_chat_window: 10s
+  style_profile: curator
   style_sample_turns: 8
   stt_model: google/gemini-3-flash-preview
   stt_extract_tone: false

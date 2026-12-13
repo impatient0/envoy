@@ -682,6 +682,154 @@ class ReplayEvalCliTest {
         }
     }
 
+    @Test
+    void replayHonorsResolvedStyleProfileLibraryAndOffWithEnvoyDb(@TempDir Path tempDir) throws Exception {
+        Path dbPath = tempDir.resolve("messages.db");
+        Path envoyDbPath = tempDir.resolve("envoy.db");
+        long t0 = Instant.parse("2026-12-01T10:00:00Z").getEpochSecond();
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE contacts (
+                        chat_id INTEGER PRIMARY KEY,
+                        username TEXT,
+                        display_name TEXT
+                    )
+                    """);
+            st.execute("""
+                    CREATE TABLE messages (
+                        chat_id INTEGER NOT NULL,
+                        msg_id INTEGER NOT NULL,
+                        is_outgoing INTEGER NOT NULL,
+                        origin TEXT NOT NULL,
+                        text TEXT,
+                        timestamp INTEGER NOT NULL
+                    )
+                    """);
+            st.execute("INSERT INTO contacts VALUES (101, 'alice', 'Alice'), (102, 'bob', 'Bob')");
+            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)")) {
+                insertMsg(ps, 101L, 1L, 0, "peer", "hey", t0);
+                insertMsg(ps, 101L, 2L, 1, "human", "hi!", t0 + 15);
+                insertMsg(ps, 101L, 3L, 0, "peer", "lunch?", t0 + 30);
+                insertMsg(ps, 101L, 4L, 1, "human", "down!", t0 + 45);
+                insertMsg(ps, 102L, 1L, 0, "peer", "quote please", t0 + 60);
+                insertMsg(ps, 102L, 2L, 1, "human", "sending shortly", t0 + 75);
+                insertMsg(ps, 102L, 3L, 0, "peer", "thanks", t0 + 90);
+                insertMsg(ps, 102L, 4L, 1, "human", "np", t0 + 105);
+            }
+        }
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + envoyDbPath.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE chat_settings (chat_id INTEGER PRIMARY KEY, tags_json TEXT NOT NULL)");
+            st.execute("""
+                    CREATE TABLE policy_overrides (
+                        scope_type TEXT NOT NULL,
+                        scope_key TEXT NOT NULL,
+                        field_path TEXT NOT NULL,
+                        value_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        updated_by TEXT NOT NULL,
+                        PRIMARY KEY (scope_type, scope_key, field_path)
+                    )
+                    """);
+            st.execute("""
+                    CREATE TABLE style_library_profiles (
+                        slug TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        description TEXT NOT NULL DEFAULT '',
+                        curated_json TEXT NOT NULL,
+                        metrics_json TEXT,
+                        pragmatics_json TEXT,
+                        source_meta_json TEXT,
+                        curated_model TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """);
+            st.execute("""
+                    CREATE TABLE chat_style_profiles (
+                        chat_id INTEGER PRIMARY KEY,
+                        curated_json TEXT,
+                        metrics_json TEXT,
+                        status TEXT NOT NULL,
+                        source_sample_turns INTEGER NOT NULL DEFAULT 0,
+                        source_latest_msg_id INTEGER,
+                        curated_model TEXT,
+                        curated_at TEXT,
+                        pinned INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL
+                    )
+                    """);
+            st.execute("INSERT INTO chat_settings VALUES (101, '[\"friend\"]'), (102, '[\"client\"]')");
+            st.execute("""
+                    INSERT INTO style_library_profiles VALUES (
+                        'warm-lib',
+                        'Warm Library',
+                        '',
+                        '{"pragmatic_notes":["Library voice note"],"excerpts":[],"top_emojis":[],"top_reactions":[]}',
+                        NULL,
+                        '{"stickers":[{"sticker_id":"stk_ok","sticker_set_name":"cats","sticker_emoji":"😸","animated":false,"owner_send_count":3,"when_to_use":"happy","tone":"warm","disabled":false},{"sticker_id":"stk_off","sticker_set_name":"cats","sticker_emoji":"🙈","animated":false,"owner_send_count":1,"when_to_use":"off","tone":"dry","disabled":true}],"emojis":[{"emoji":"✨","owner_send_count":3,"meaning_and_register":"enabled emoji","disabled":false},{"emoji":"💀","owner_send_count":1,"meaning_and_register":"disabled emoji","disabled":true}],"reactions":[]}',
+                        '{"sample_size_turns":14}',
+                        'manual',
+                        '2026-12-01T00:00:00Z',
+                        '2026-12-01T00:00:00Z'
+                    )
+                    """);
+            st.execute("""
+                    INSERT INTO chat_style_profiles VALUES (
+                        102,
+                        '{"pragmatic_notes":["SHOULD_BE_SUPPRESSED_BY_OFF"],"excerpts":[{"snippet_id":"s1","slot":"reply","why":"x","messages":[{"msg_id":1,"role":"peer","timestamp":1,"text":"hi"},{"msg_id":2,"role":"owner","timestamp":2,"text":"suppressed"}]}]}',
+                        NULL, 'ready', 10, 2, 'm', '2026-12-01T00:00:00Z', 0, '2026-12-01T00:00:00Z'
+                    )
+                    """);
+            st.execute("""
+                    INSERT INTO policy_overrides VALUES
+                    ('chat', '101', 'style_profile', '"library:warm-lib"', '2026-12-01T00:00:00Z', 'admin'),
+                    ('chat', '102', 'style_profile', '"off"', '2026-12-01T00:00:00Z', 'admin')
+                    """);
+        }
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        int code = ReplayEvalCli.run(
+                new String[] {
+                    "--db", dbPath.toString(),
+                    "--envoy-db", envoyDbPath.toString(),
+                    "--windows", "10",
+                    "--turns-per-window", "2",
+                    "--format", "json",
+                    "--dry-run-prompts"
+                },
+                new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
+
+        assertThat(code).isZero();
+        assertThat(err.toString(StandardCharsets.UTF_8)).isEmpty();
+        JsonNode reportJson = JSON_MAPPER.readTree(out.toString(StandardCharsets.UTF_8));
+        assertThat(reportJson.path("total_turns").asInt()).isEqualTo(4);
+        JsonNode win101 = findFirstWindowForChat(reportJson.path("windows"), 101L);
+        JsonNode win102 = findFirstWindowForChat(reportJson.path("windows"), 102L);
+        assertThat(win101.path("style_profile_source").asString()).isEqualTo("library");
+        assertThat(win101.path("pragmatics_source").asString()).isEqualTo("library");
+        assertThat(win101.path("used_frozen_style_profile").asBoolean()).isTrue();
+        assertThat(win101.path("grounded_sticker_count").asInt()).isEqualTo(1);
+        assertThat(win101.path("tool_names").toString()).contains("send_sticker");
+
+        assertThat(win102.path("style_profile_source").asString()).isEqualTo("cold_start_voice_notes");
+        assertThat(win102.path("pragmatics_source").asString()).isEqualTo("none");
+        assertThat(win102.path("used_frozen_style_profile").asBoolean()).isFalse();
+        assertThat(win102.path("grounded_sticker_count").asInt()).isZero();
+    }
+
+    private static JsonNode findFirstWindowForChat(JsonNode windows, long chatId) {
+        for (JsonNode window : windows) {
+            if (window.path("chat_id").asLong() == chatId) {
+                return window;
+            }
+        }
+        throw new AssertionError("Missing window for chat_id=" + chatId);
+    }
+
     private static void insertMsg(
             PreparedStatement ps, long chatId, long msgId, int outgoing, String origin, String text, long ts)
             throws Exception {

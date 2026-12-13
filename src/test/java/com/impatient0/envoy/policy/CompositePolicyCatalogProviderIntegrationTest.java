@@ -91,7 +91,7 @@ class CompositePolicyCatalogProviderIntegrationTest {
         clock = new MutableClock(Instant.parse("2026-12-02T10:00:00Z"));
         reloadingProvider = ReloadingPolicyCatalogProvider.fromPath(policyFile, policyLoader, clock);
         compositeProvider = new CompositePolicyCatalogProvider(
-                reloadingProvider, overrideRepo, policyLoader, JSON_MAPPER, clock);
+                reloadingProvider, overrideRepo, stateConfig.styleLibraryRepository(jdbi), policyLoader, JSON_MAPPER, clock);
         recordedEvents = new ArrayList<>();
         compositeProvider.addListener(recordedEvents::add);
         overrideService = new PolicyOverrideService(
@@ -289,7 +289,7 @@ class CompositePolicyCatalogProviderIntegrationTest {
         ReloadingPolicyCatalogProvider restartedBase =
                 ReloadingPolicyCatalogProvider.fromPath(policyFile, policyLoader, clock);
         CompositePolicyCatalogProvider restartedComposite = new CompositePolicyCatalogProvider(
-                restartedBase, overrideRepo, policyLoader, JSON_MAPPER, clock);
+                restartedBase, overrideRepo, new StateConfiguration().styleLibraryRepository(jdbi), policyLoader, JSON_MAPPER, clock);
         PolicyOverrideService restartedService = new PolicyOverrideService(
                 restartedComposite, overrideRepo, policyLoader, jdbi, JSON_MAPPER, clock);
         PolicyResolver restartedResolver = new PolicyResolver(restartedComposite);
@@ -522,7 +522,7 @@ class CompositePolicyCatalogProviderIntegrationTest {
         ReloadingPolicyCatalogProvider restartedBase =
                 ReloadingPolicyCatalogProvider.fromPath(policyFile, policyLoader, clock);
         CompositePolicyCatalogProvider restartedComposite = new CompositePolicyCatalogProvider(
-                restartedBase, overrideRepo, policyLoader, JSON_MAPPER, clock);
+                restartedBase, overrideRepo, new StateConfiguration().styleLibraryRepository(jdbi), policyLoader, JSON_MAPPER, clock);
         PolicyOverrideService restartedService = new PolicyOverrideService(
                 restartedComposite, overrideRepo, policyLoader, jdbi, JSON_MAPPER, clock);
 
@@ -600,7 +600,7 @@ class CompositePolicyCatalogProviderIntegrationTest {
                 clock.instant(),
                 "legacy"));
         CompositePolicyCatalogProvider quarantinedProvider = new CompositePolicyCatalogProvider(
-                reloadingProvider, overrideRepo, policyLoader, JSON_MAPPER, clock);
+                reloadingProvider, overrideRepo, new StateConfiguration().styleLibraryRepository(jdbi), policyLoader, JSON_MAPPER, clock);
         assertThat(quarantinedProvider.quarantineWarnings())
                 .extracting(w -> w.scopeType() + ":" + w.scopeKey() + ":" + w.fieldPath())
                 .containsExactly("chat:700:takeover_cooldown.draft");
@@ -686,6 +686,81 @@ class CompositePolicyCatalogProviderIntegrationTest {
         overrideService.resetField(ScopeType.DEFAULTS, "global", "burst_settle.media_grace");
         assertThat(compositeProvider.current().defaults().burstSettle().mediaGrace())
                 .isEqualTo(baselineMediaGrace);
+    }
+
+    @Test
+    void enforcesWriteValidationAndNearestParentQuarantineForStyleProfileLibraryReferences() throws Exception {
+        // 1. Write validation fails closed when patching an unknown library:<slug>.
+        assertThatThrownBy(() -> overrideService.patchScope(
+                        ScopeType.CHAT, "101", Map.of("style_profile", StringNode.valueOf("library:missing")), "admin"))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("Unknown style library profile");
+
+        // 2. Nearest-parent quarantine on non-defaults overrides:
+        // defaults -> library:general (valid), friend -> curator (valid), chat 701 -> library:deleted (missing).
+        // Quarantining chat:701 must fall back to friend (curator), never skipping past friend to defaults!
+        var styleLibraryRepo = new StateConfiguration().styleLibraryRepository(jdbi);
+        Instant t0 = clock.instant();
+        styleLibraryRepo.insert(new com.impatient0.envoy.state.StyleLibraryProfile(
+                "general", "General", "", "{\"pragmatic_notes\":[],\"excerpts\":[]}",
+                null, null, null, null, t0, t0));
+        overrideRepo.upsert(new PolicyOverride(
+                "defaults", "global", "style_profile", "\"library:general\"", t0, "admin"));
+        overrideRepo.upsert(new PolicyOverride(
+                "primary_profile", "friend", "style_profile", "\"curator\"", t0, "admin"));
+        overrideRepo.upsert(new PolicyOverride(
+                "chat", "701", "style_profile", "\"library:deleted\"", t0, "admin"));
+        compositeProvider.recompose();
+
+        assertThat(compositeProvider.quarantineWarnings())
+                .extracting(w -> w.scopeType() + ":" + w.scopeKey() + ":" + w.fieldPath())
+                .containsExactly("chat:701:style_profile");
+        assertThat(resolver.resolve(701L, List.of("friend")).styleProfile()).isEqualTo("curator");
+        assertThat(resolver.resolve(702L, List.of("client")).styleProfile()).isEqualTo("library:general");
+
+        // 3. Invalid library:<slug> on top-level defaults (SQLite override) forces effective defaults.style_profile to "off"
+        // instead of reverting to baseline YAML "curator".
+        overrideRepo.deleteScope("chat", "701");
+        overrideRepo.deleteScope("primary_profile", "friend");
+        overrideRepo.upsert(new PolicyOverride(
+                "defaults", "global", "style_profile", "\"library:missing-default\"", t0, "admin"));
+        compositeProvider.recompose();
+
+        assertThat(compositeProvider.quarantineWarnings())
+                .extracting(w -> w.scopeType() + ":" + w.scopeKey() + ":" + w.fieldPath())
+                .containsExactly("defaults:global:style_profile");
+        assertThat(compositeProvider.current().defaults().styleProfile()).isEqualTo("off");
+        assertThat(resolver.resolve(701L, List.of("friend")).styleProfile()).isEqualTo("off");
+
+        // 4. Invalid library:<slug> in baseline YAML on defaults and non-defaults scopes boots safely with QuarantineWarnings.
+        overrideRepo.deleteScope("defaults", "global");
+        String yamlMissingBoth = Files.readString(policyFile, StandardCharsets.UTF_8)
+                .replace("  style_profile: curator", "  style_profile: library:missing-yaml-default")
+                .replace("  friend:\n", "  friend:\n    style_profile: library:missing-yaml-friend\n");
+        Files.writeString(policyFile, yamlMissingBoth, StandardCharsets.UTF_8);
+        Files.setLastModifiedTime(policyFile, FileTime.fromMillis(6_000_000L));
+
+        ReloadingPolicyCatalogProvider yamlBrokenBase =
+                ReloadingPolicyCatalogProvider.fromPath(policyFile, policyLoader, clock);
+        CompositePolicyCatalogProvider yamlBrokenProvider = new CompositePolicyCatalogProvider(
+                yamlBrokenBase, overrideRepo, styleLibraryRepo, policyLoader, JSON_MAPPER, clock);
+        assertThat(yamlBrokenProvider.quarantineWarnings())
+                .extracting(w -> w.scopeType() + ":" + w.scopeKey() + ":" + w.fieldPath())
+                .containsExactlyInAnyOrder(
+                        "defaults:global:style_profile",
+                        "primary_profile:friend:style_profile");
+        PolicyResolver yamlBrokenResolver = new PolicyResolver(yamlBrokenProvider);
+        assertThat(yamlBrokenProvider.current().defaults().styleProfile()).isEqualTo("off");
+        assertThat(yamlBrokenResolver.resolve(701L, List.of("friend")).styleProfile()).isEqualTo("off");
+        // Verify provenance reports friend as inherited (DEFAULT) when its YAML style_profile was quarantined.
+        PolicyOverrideService yamlBrokenSvc = new PolicyOverrideService(
+                yamlBrokenProvider, overrideRepo, policyLoader, jdbi, JSON_MAPPER, clock);
+        FieldProvenance friendStyleProv = findField(
+                yamlBrokenSvc.inspectScope(ScopeType.PRIMARY_PROFILE, "friend").fields(),
+                "style_profile");
+        assertThat(friendStyleProv.quarantined()).isTrue();
+        assertThat(friendStyleProv.effectiveValue().asString()).isEqualTo("off");
+        assertThat(friendStyleProv.sourceTier()).isEqualTo(SourceTier.DEFAULT);
     }
 
     private static FieldProvenance findField(List<FieldProvenance> fields, String path) {
