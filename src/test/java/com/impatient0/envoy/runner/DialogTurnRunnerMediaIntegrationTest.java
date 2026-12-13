@@ -225,7 +225,7 @@ class DialogTurnRunnerMediaIntegrationTest {
                         (url, token) -> fakeDialog,
                         llmRouter,
                         new PromptAssembler(),
-                        new PromptResourceLoader("Runtime rules.", "Name: Ivan"),
+                        PromptResourceLoader.forStatic("Runtime rules.", "Name: Ivan"),
                         sessionStore,
                         ContactMemoryProvider.noop(),
                         new StealthEscalationHandler(
@@ -789,7 +789,7 @@ class DialogTurnRunnerMediaIntegrationTest {
                         (u, t) -> fakeDialog,
                         llmRouter,
                         new PromptAssembler(),
-                        new PromptResourceLoader("Runtime rules.", "Name: Ivan"),
+                        PromptResourceLoader.forStatic("Runtime rules.", "Name: Ivan"),
                         new CacheSessionStore(),
                         ContactMemoryProvider.noop(),
                         new StealthEscalationHandler(

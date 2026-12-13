@@ -20,6 +20,8 @@ import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.runner.CacheSession;
 import com.impatient0.envoy.runner.CacheSessionStore;
+import com.impatient0.envoy.runner.PromptAssembler;
+import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.state.ChatStyleProfile;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
@@ -64,17 +66,21 @@ class AdminRestApiIntegrationTest {
     static Path tempDir;
 
     static Path policiesFile;
+    static Path ownerProfileFile;
 
     @BeforeAll
     static void copyBaselinePolicies() throws Exception {
         policiesFile = tempDir.resolve("policies.yaml");
         Files.copy(Path.of("config/policies.yaml"), policiesFile);
+        ownerProfileFile = tempDir.resolve("owner-profile.md");
+        Files.writeString(ownerProfileFile, "Disk Name: Ivan\nDisk Boundary: No crypto.");
     }
 
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + tempDir.resolve("admin-it.db").toAbsolutePath());
         registry.add("envoy.policy.config-path", () -> policiesFile.toAbsolutePath().toString());
+        registry.add("envoy.runner.owner-profile-path", () -> ownerProfileFile.toAbsolutePath().toString());
         registry.add("envoy.admin.token", () -> ADMIN_TOKEN);
         registry.add("envoy.admin.ui-enabled", () -> "true");
         registry.add("envoy.scheduler.enabled", () -> "false");
@@ -101,6 +107,12 @@ class AdminRestApiIntegrationTest {
 
     @Autowired
     private PolicyResolver policyResolver;
+
+    @Autowired
+    private PromptResourceLoader promptResourceLoader;
+
+    @Autowired
+    private PromptAssembler promptAssembler;
 
     @Autowired
     private JsonMapper jsonMapper;
@@ -485,6 +497,106 @@ class AdminRestApiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.fields[?(@.field_path=='style_curator.instructions')].overridden")
                         .value(hasItem(true)));
+    }
+
+    @Test
+    void endToEndOwnerProfileAdminRestLivePromptResolutionAndOptInSessionEviction() throws Exception {
+        long chatId = 9912L;
+        Instant now = Instant.parse("2026-12-14T00:00:00Z");
+        var policy = policyResolver.resolve(chatId, List.of("friend"));
+        cacheSessionStore.put(RunnerFixtures.cacheSession(
+                chatId,
+                "sess-" + chatId,
+                "sticky-" + chatId,
+                CacheSession.SessionFingerprint.of(policy, List.of()),
+                null,
+                "b1",
+                "b2",
+                1L,
+                1L,
+                1_764_321_000L,
+                Map.of(),
+                List.of(LlmMessage.userText("hi")),
+                now));
+
+        // 1. Baseline GET /admin/api/owner-profile reflects disk file + active cache session
+        mockMvc.perform(get("/admin/api/owner-profile")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.effective_content").value("Disk Name: Ivan\nDisk Boundary: No crypto."))
+                .andExpect(jsonPath("$.baseline_content").value("Disk Name: Ivan\nDisk Boundary: No crypto."))
+                .andExpect(jsonPath("$.baseline_exists").value(true))
+                .andExpect(jsonPath("$.overridden").value(false))
+                .andExpect(jsonPath("$.source").value("file"))
+                .andExpect(jsonPath("$.active_cache_sessions").value(1));
+
+        // 3. PUT without evict_active_sessions preserves warm CacheSession, updates PromptResourceLoader + Block1 span
+        mockMvc.perform(put("/admin/api/owner-profile")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"content\":\"SQLite Name: Ivan\\nSQLite Rule: Keep brief.\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.effective_content").value("SQLite Name: Ivan\nSQLite Rule: Keep brief."))
+                .andExpect(jsonPath("$.overridden").value(true))
+                .andExpect(jsonPath("$.source").value("sqlite"))
+                .andExpect(jsonPath("$.updated_by").value("admin"))
+                .andExpect(jsonPath("$.evicted_sessions").value(0))
+                .andExpect(jsonPath("$.active_cache_sessions").value(1));
+        assertThat(cacheSessionStore.peek(chatId)).isPresent();
+
+        PromptResourceLoader.ResolvedOwnerProfile resolved = promptResourceLoader.resolveOwnerProfile();
+        assertThat(resolved.content()).isEqualTo("SQLite Name: Ivan\nSQLite Rule: Keep brief.");
+        assertThat(resolved.source()).isEqualTo("sqlite");
+        PromptAssembler.AssembledBlock sqliteBlock1 = promptAssembler.buildBlock1WithSpans(
+                promptResourceLoader.runtimeRules(), resolved.content(), resolved.source());
+        assertThat(sqliteBlock1.sources())
+                .anySatisfy(src -> {
+                    assertThat(src.sourceId()).isEqualTo("static:owner_profile");
+                    assertThat(src.label()).isEqualTo("envoy.db · owner_profile (override)");
+                });
+
+        // 4. PUT with evict_active_sessions=true evicts warm CacheSession
+        mockMvc.perform(put("/admin/api/owner-profile")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"content\":\"Urgent SQLite Rule\",\"evict_active_sessions\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.evicted_sessions").value(1))
+                .andExpect(jsonPath("$.active_cache_sessions").value(0));
+        assertThat(cacheSessionStore.peek(chatId)).isEmpty();
+
+        // 5. DELETE restores disk baseline + file provenance and optionally evicts active sessions
+        cacheSessionStore.put(RunnerFixtures.cacheSession(
+                chatId,
+                "sess-" + chatId + "-2",
+                "sticky-" + chatId,
+                CacheSession.SessionFingerprint.of(policy, List.of()),
+                null,
+                "b1",
+                "b2",
+                1L,
+                1L,
+                1_764_321_000L,
+                Map.of(),
+                List.of(LlmMessage.userText("hi")),
+                now));
+        mockMvc.perform(delete("/admin/api/owner-profile?evict_active_sessions=true")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.overridden").value(false))
+                .andExpect(jsonPath("$.source").value("file"))
+                .andExpect(jsonPath("$.effective_content").value("Disk Name: Ivan\nDisk Boundary: No crypto."))
+                .andExpect(jsonPath("$.evicted_sessions").value(1))
+                .andExpect(jsonPath("$.active_cache_sessions").value(0));
+
+        PromptResourceLoader.ResolvedOwnerProfile restored = promptResourceLoader.resolveOwnerProfile();
+        PromptAssembler.AssembledBlock fileBlock1 = promptAssembler.buildBlock1WithSpans(
+                promptResourceLoader.runtimeRules(), restored.content(), restored.source());
+        assertThat(fileBlock1.sources())
+                .anySatisfy(src -> {
+                    assertThat(src.sourceId()).isEqualTo("static:owner_profile");
+                    assertThat(src.label()).isEqualTo("file · config/owner-profile.md");
+                });
     }
 
     private static String extractCookieValue(String setCookieHeader) {

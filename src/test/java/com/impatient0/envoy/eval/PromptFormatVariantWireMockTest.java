@@ -258,7 +258,7 @@ class PromptFormatVariantWireMockTest {
                 "chat", "101", "initial_history_budget_tokens", "500",
                 Instant.ofEpochSecond(t0), "eval");
         ReplayDataset dataset = new ReplayDataset(
-                List.of(contact), messages.size(), List.of(budgetOverride), Map.of(), Map.of(), Map.of(), Map.of());
+                List.of(contact), messages.size(), List.of(budgetOverride), Map.of(), Map.of(), Map.of(), Map.of(), null);
 
         stubSimpleSendMessage();
         ReplayReport report = evaluate(
@@ -464,7 +464,8 @@ class PromptFormatVariantWireMockTest {
                 Map.of(101L, resolvedStyle),
                 Map.of(101L, pragmatics),
                 Map.of(),
-                Map.of("stk_cat_1", "Wide-eyed cat"));
+                Map.of("stk_cat_1", "Wide-eyed cat"),
+                null);
         return new Fixture(dataset);
     }
 

@@ -58,7 +58,7 @@ public final class EvalFixtures {
     }
 
     public static ReplayDataset replayDataset(List<ContactHistory> contacts, int totalMessages) {
-        return new ReplayDataset(contacts, totalMessages, List.of(), Map.of(), Map.of(), Map.of(), Map.of());
+        return new ReplayDataset(contacts, totalMessages, List.of(), Map.of(), Map.of(), Map.of(), Map.of(), null);
     }
 
     public static ReplayReport replayReport(

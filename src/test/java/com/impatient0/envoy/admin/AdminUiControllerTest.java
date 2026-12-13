@@ -41,7 +41,8 @@ class AdminUiControllerTest {
                 .build();
 
         for (String route : new String[] {
-            "/admin", "/admin/", "/admin/defaults", "/admin/profiles", "/admin/modifiers",
+            "/admin", "/admin/", "/admin/owner-profile", "/admin/defaults", "/admin/profiles",
+            "/admin/modifiers", "/admin/style-library", "/admin/style-library/warm-casual",
             "/admin/contacts", "/admin/contacts/123456", "/admin/toolpacks", "/admin/quarantine"
         }) {
             mvc.perform(get(route))
@@ -67,6 +68,8 @@ class AdminUiControllerTest {
                 .build();
 
         mvc.perform(get("/admin")).andExpect(status().isNotFound());
+        mvc.perform(get("/admin/owner-profile")).andExpect(status().isNotFound());
+        mvc.perform(get("/admin/style-library")).andExpect(status().isNotFound());
         mvc.perform(get("/admin/contacts/123456")).andExpect(status().isNotFound());
         mvc.perform(get("/admin/assets/index.js")).andExpect(status().isNotFound());
 

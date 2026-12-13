@@ -13,6 +13,7 @@ import com.impatient0.envoy.simulator.MessagesDbTraceReader.EnvoyChatSettings;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader.Filter;
 import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.ChatStyleProfile;
+import com.impatient0.envoy.state.ConfigOverrideKey;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.PolicyOverride;
 import com.impatient0.envoy.state.StyleLibraryProfile;
@@ -224,7 +225,8 @@ public final class ReplayMessagesDbReader {
                 envoyOverlay.curatedStyleProfiles(),
                 envoyOverlay.curatedPragmaticsProfiles(),
                 envoyOverlay.styleLibraryProfiles(),
-                envoyOverlay.stickerVisualSummaries());
+                envoyOverlay.stickerVisualSummaries(),
+                envoyOverlay.ownerProfileOverride());
     }
 
     private EnvoyOverlay loadEnvoyOverlay(Path envoyDbPath) throws SQLException {
@@ -243,6 +245,7 @@ public final class ReplayMessagesDbReader {
         Map<Long, ChatPragmaticsProfile> curatedPragmaticsProfiles = new LinkedHashMap<>();
         Map<String, StyleLibraryProfile> styleLibraryProfiles = new LinkedHashMap<>();
         Map<String, String> stickerVisualSummaries = new LinkedHashMap<>();
+        String ownerProfileOverride = null;
 
         try (Connection conn = DriverManager.getConnection(jdbcUrl, config.toProperties())) {
             Set<String> tables = MessagesDbTraceReader.readTableNames(conn);
@@ -397,6 +400,21 @@ public final class ReplayMessagesDbReader {
                     }
                 }
             }
+            if (tables.contains("config_overrides")) {
+                try (PreparedStatement stmt = conn.prepareStatement("""
+                        SELECT value_text
+                        FROM config_overrides
+                        WHERE config_key = ?
+                        """)) {
+                    stmt.setString(1, ConfigOverrideKey.OWNER_PROFILE.dbKey());
+                    try (ResultSet rs = stmt.executeQuery()) {
+                        if (rs.next()) {
+                            String raw = rs.getString("value_text");
+                            ownerProfileOverride = raw == null ? "" : raw.trim();
+                        }
+                    }
+                }
+            }
         }
         Map<Long, PolicyMode> chatModeOverrides =
                 MessagesDbTraceReader.extractChatModeOverrides(policyOverrides, jsonMapper);
@@ -408,7 +426,8 @@ public final class ReplayMessagesDbReader {
                 curatedStyleProfiles,
                 curatedPragmaticsProfiles,
                 styleLibraryProfiles,
-                stickerVisualSummaries);
+                stickerVisualSummaries,
+                ownerProfileOverride);
     }
 
     private MediaMetadata parseMediaMeta(String rawJson) {
@@ -492,7 +511,8 @@ public final class ReplayMessagesDbReader {
             Map<Long, ResolvedStyleProfile> curatedStyleProfiles,
             Map<Long, ChatPragmaticsProfile> curatedPragmaticsProfiles,
             Map<String, StyleLibraryProfile> styleLibraryProfiles,
-            Map<String, String> stickerVisualSummaries) {
+            Map<String, String> stickerVisualSummaries,
+            String ownerProfileOverride) {
 
         public ReplayDataset {
             contacts = contacts == null ? List.of() : List.copyOf(contacts);
@@ -504,6 +524,7 @@ public final class ReplayMessagesDbReader {
                     styleLibraryProfiles == null ? Map.of() : Map.copyOf(styleLibraryProfiles);
             stickerVisualSummaries =
                     stickerVisualSummaries == null ? Map.of() : Map.copyOf(stickerVisualSummaries);
+            ownerProfileOverride = ownerProfileOverride == null ? null : ownerProfileOverride.trim();
         }
     }
 
@@ -515,10 +536,11 @@ public final class ReplayMessagesDbReader {
             Map<Long, ResolvedStyleProfile> curatedStyleProfiles,
             Map<Long, ChatPragmaticsProfile> curatedPragmaticsProfiles,
             Map<String, StyleLibraryProfile> styleLibraryProfiles,
-            Map<String, String> stickerVisualSummaries) {
+            Map<String, String> stickerVisualSummaries,
+            String ownerProfileOverride) {
         static EnvoyOverlay empty() {
             return new EnvoyOverlay(
-                    Map.of(), List.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+                    Map.of(), List.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), null);
         }
     }
 }

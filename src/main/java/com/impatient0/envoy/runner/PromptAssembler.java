@@ -72,8 +72,10 @@ public final class PromptAssembler {
 
     private static final OriginSource SRC_RUNTIME_RULES = new OriginSource(
             "static:runtime_rules", "classpath · prompts/dm-runtime-rules.md", "static");
-    private static final OriginSource SRC_OWNER_PROFILE = new OriginSource(
+    private static final OriginSource SRC_OWNER_PROFILE_FILE = new OriginSource(
             "static:owner_profile", "file · config/owner-profile.md", "static");
+    private static final OriginSource SRC_OWNER_PROFILE_SQLITE = new OriginSource(
+            "static:owner_profile", "envoy.db · owner_profile (override)", "db");
     private static final OriginSource SRC_CHAT_CONTEXT = new OriginSource(
             "runtime:chat_context", "envoy.db · chat_settings + tg-cadence", "runtime");
     private static final OriginSource SRC_STYLE_PROFILE = new OriginSource(
@@ -93,13 +95,15 @@ public final class PromptAssembler {
      * Block 1 — Global static prefix shared across all chats using the same toolpack (ADR 0003 §1).
      */
     public String buildBlock1(String runtimeRules, String ownerProfile) {
-        return buildBlock1WithSpans(runtimeRules, ownerProfile).text();
+        return buildBlock1WithSpans(runtimeRules, ownerProfile, PromptResourceLoader.SOURCE_FILE).text();
     }
 
     /**
-     * Block 1 with parallel origin-trace spans (ADR 0007 §7); {@code text()} is byte-identical to {@link #buildBlock1}.
+     * Block 1 with parallel origin-trace spans (ADR 0007 §7, ADR 0019 §1);
+     * {@code text()} is byte-identical to {@link #buildBlock1}.
      */
-    public AssembledBlock buildBlock1WithSpans(String runtimeRules, String ownerProfile) {
+    public AssembledBlock buildBlock1WithSpans(
+            String runtimeRules, String ownerProfile, String ownerProfileSource) {
         String rules = runtimeRules == null ? "" : runtimeRules.trim();
         StringBuilder sb = new StringBuilder();
         List<TextSpan> spans = new ArrayList<>();
@@ -113,8 +117,12 @@ public final class PromptAssembler {
         if (ownerProfile != null && !ownerProfile.isBlank()) {
             String profileSection = "## Owner Profile & Global Guidelines\n" + ownerProfile.trim();
             sb.append("\n\n").append(profileSection);
-            sources.put(SRC_OWNER_PROFILE.sourceId(), SRC_OWNER_PROFILE);
-            spans.add(new TextSpan(profileSection, SRC_OWNER_PROFILE.sourceId()));
+            OriginSource origin = ownerProfileSource != null
+                            && PromptResourceLoader.SOURCE_SQLITE.equalsIgnoreCase(ownerProfileSource.strip())
+                    ? SRC_OWNER_PROFILE_SQLITE
+                    : SRC_OWNER_PROFILE_FILE;
+            sources.put(origin.sourceId(), origin);
+            spans.add(new TextSpan(profileSection, origin.sourceId()));
         }
         return new AssembledBlock(sb.toString(), spans, List.copyOf(sources.values()));
     }

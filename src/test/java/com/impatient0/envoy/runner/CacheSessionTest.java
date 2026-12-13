@@ -155,4 +155,31 @@ class CacheSessionTest {
                 .isNotEqualTo(CacheSession.SessionFingerprint.of(offPolicy, List.of()))
                 .isNotEqualTo(CacheSession.SessionFingerprint.of(libPolicy, List.of()));
     }
+
+    @Test
+    void evictAllClearsEveryActiveSessionAndReturnsCount() {
+        CacheSession.SessionFingerprint fingerprint = new CacheSession.SessionFingerprint(
+                "friend",
+                PolicyMode.AUTONOMOUS.yamlValue(),
+                "google/gemini-3-flash",
+                "personal",
+                CacheTtl.FIVE_MINUTES.yamlValue(),
+                "curator",
+                List.of(),
+                List.of());
+        Instant now = Instant.parse("2026-12-14T00:00:00Z");
+        CacheSessionStore store = new CacheSessionStore();
+        assertThat(store.evictAll()).isZero();
+
+        store.put(RunnerFixtures.cacheSession(
+                101L, "s-1", "tg-1", fingerprint, null, "b1", "b2", 1L, 1L, 10L, Map.of(), List.of(), now));
+        store.put(RunnerFixtures.cacheSession(
+                102L, "s-2", "tg-2", fingerprint, null, "b1", "b2", 1L, 1L, 10L, Map.of(), List.of(), now));
+        assertThat(store.activeCount()).isEqualTo(2);
+
+        assertThat(store.evictAll()).isEqualTo(2);
+        assertThat(store.activeCount()).isZero();
+        assertThat(store.activeChatIds()).isEmpty();
+        assertThat(store.evictAll()).isZero();
+    }
 }

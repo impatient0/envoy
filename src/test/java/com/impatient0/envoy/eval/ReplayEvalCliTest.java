@@ -821,6 +821,149 @@ class ReplayEvalCliTest {
         assertThat(win102.path("grounded_sticker_count").asInt()).isZero();
     }
 
+    @Test
+    void envoyDbConfigOverridesLayersOwnerProfileOverDiskFileInReplayEval() throws Exception {
+        Path dbPath = tempDir.resolve("messages-op.db");
+        Path envoyNoCfg = tempDir.resolve("envoy-no-cfg.db");
+        Path envoyWithOverride = tempDir.resolve("envoy-op-override.db");
+        Path diskOwnerProfile = tempDir.resolve("disk-owner-profile.md");
+        Path appConfigPath = tempDir.resolve("app-op.yaml");
+
+        createSampleDb(dbPath, envoyNoCfg);
+        Files.copy(envoyNoCfg, envoyWithOverride);
+        Files.writeString(diskOwnerProfile, "DISK_BASELINE_OWNER_LINE", StandardCharsets.UTF_8);
+        Files.writeString(appConfigPath, """
+                envoy:
+                  llm:
+                    default-provider: openrouter
+                    providers:
+                      openrouter:
+                        preset: openrouter
+                        base-url: ${EVAL_OPENROUTER_URL}
+                        api-key: ${EVAL_OPENROUTER_KEY}
+                        max-tokens: 256
+                  runner:
+                    owner-profile-path: %s
+                """.formatted(diskOwnerProfile.toAbsolutePath()), StandardCharsets.UTF_8);
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + envoyWithOverride.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE config_overrides (
+                        config_key TEXT PRIMARY KEY,
+                        value_text TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        updated_by TEXT NOT NULL
+                    )
+                    """);
+            st.execute("""
+                    INSERT INTO config_overrides (config_key, value_text, updated_at, updated_by)
+                    VALUES ('owner_profile', 'SQLITE_OVERRIDE_OWNER_LINE', '2026-12-14T00:00:00Z', 'admin')
+                    """);
+        }
+
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-op",
+                                  "model": "moonshotai/kimi-k3.1-pro",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": null,
+                                      "tool_calls": [{
+                                        "id": "call_1",
+                                        "type": "function",
+                                        "function": {
+                                          "name": "send_message",
+                                          "arguments": "{\\"bubbles\\":[{\\"text\\":\\"ok\\"}]}"
+                                        }
+                                      }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                  }],
+                                  "usage": {"prompt_tokens": 100, "completion_tokens": 5}
+                                }
+                                """)));
+
+        Map<String, String> env = Map.of(
+                "EVAL_OPENROUTER_URL", wireMock.baseUrl() + "/openrouter/v1",
+                "EVAL_OPENROUTER_KEY", "test-key");
+
+        // 1. Older envoy.db without config_overrides table falls back to disk baseline
+        int codeNoCfg = ReplayEvalCli.run(
+                new String[] {
+                    "--db", dbPath.toString(),
+                    "--envoy-db", envoyNoCfg.toString(),
+                    "--app-config", appConfigPath.toString(),
+                    "--chat-id", "101",
+                    "--windows", "1",
+                    "--turns-per-window", "1",
+                    "--format", "json"
+                },
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                env::get);
+        assertThat(codeNoCfg).isZero();
+        String reqNoCfg = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")))
+                .getFirst().getBodyAsString();
+        assertThat(reqNoCfg)
+                .contains("DISK_BASELINE_OWNER_LINE")
+                .doesNotContain("SQLITE_OVERRIDE_OWNER_LINE");
+
+        // 2. envoy.db with config_overrides row layers over disk baseline
+        wireMock.resetRequests();
+        int codeOverride = ReplayEvalCli.run(
+                new String[] {
+                    "--db", dbPath.toString(),
+                    "--envoy-db", envoyWithOverride.toString(),
+                    "--app-config", appConfigPath.toString(),
+                    "--chat-id", "101",
+                    "--windows", "1",
+                    "--turns-per-window", "1",
+                    "--format", "json"
+                },
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                env::get);
+        assertThat(codeOverride).isZero();
+        String reqOverride = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")))
+                .getFirst().getBodyAsString();
+        assertThat(reqOverride)
+                .contains("SQLITE_OVERRIDE_OWNER_LINE")
+                .doesNotContain("DISK_BASELINE_OWNER_LINE");
+
+        // 3. Empty string "" override intentionally suppresses disk baseline
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + envoyWithOverride.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("UPDATE config_overrides SET value_text = '' WHERE config_key = 'owner_profile'");
+        }
+        wireMock.resetRequests();
+        int codeSuppressed = ReplayEvalCli.run(
+                new String[] {
+                    "--db", dbPath.toString(),
+                    "--envoy-db", envoyWithOverride.toString(),
+                    "--app-config", appConfigPath.toString(),
+                    "--chat-id", "101",
+                    "--windows", "1",
+                    "--turns-per-window", "1",
+                    "--format", "json"
+                },
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                env::get);
+        assertThat(codeSuppressed).isZero();
+        String reqSuppressed = wireMock.findAll(postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")))
+                .getFirst().getBodyAsString();
+        assertThat(reqSuppressed)
+                .doesNotContain("DISK_BASELINE_OWNER_LINE")
+                .doesNotContain("SQLITE_OVERRIDE_OWNER_LINE")
+                .doesNotContain("## Owner Profile & Global Guidelines");
+    }
+
     private static JsonNode findFirstWindowForChat(JsonNode windows, long chatId) {
         for (JsonNode window : windows) {
             if (window.path("chat_id").asLong() == chatId) {

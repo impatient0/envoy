@@ -31,9 +31,12 @@ public class AdminUiController {
             value = {
                 "/admin",
                 "/admin/",
+                "/admin/owner-profile",
                 "/admin/defaults",
                 "/admin/profiles",
                 "/admin/modifiers",
+                "/admin/style-library",
+                "/admin/style-library/{slug}",
                 "/admin/contacts",
                 "/admin/contacts/{chatId}",
                 "/admin/toolpacks",

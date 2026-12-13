@@ -1898,8 +1898,11 @@ public final class DialogTurnRunner implements TurnHandler {
             List<LlmContentPart.ImagePart> activeImages) {
         StyleProfile styleProfile = wakeStyle == null ? null : wakeStyle.rawStyleProfile();
         ResolvedStyleProfile resolvedStyleProfile = wakeStyle == null ? null : wakeStyle.resolvedStyleProfile();
-        PromptAssembler.AssembledBlock assembledBlock1 =
-                promptAssembler.buildBlock1WithSpans(promptResources.runtimeRules(), promptResources.ownerProfile());
+        PromptResourceLoader.ResolvedOwnerProfile resolvedOwnerProfile = promptResources.resolveOwnerProfile();
+        PromptAssembler.AssembledBlock assembledBlock1 = promptAssembler.buildBlock1WithSpans(
+                promptResources.runtimeRules(),
+                resolvedOwnerProfile.content(),
+                resolvedOwnerProfile.source());
         String block1 = assembledBlock1.text();
         ContactMemorySnapshot memorySnapshot = memoryProvider
                 .loadOnWake(chatId, externalPeerId, policy)

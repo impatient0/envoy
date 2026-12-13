@@ -134,8 +134,6 @@ public final class ReplayEvalCli {
             PolicyLoader policyLoader = new PolicyLoader();
             String rawPoliciesYaml = Files.readString(parsed.policiesPath(), StandardCharsets.UTF_8);
             PolicyCatalog baselineCatalog = policyLoader.loadYaml(rawPoliciesYaml);
-            PromptResourceLoader promptResources =
-                    PromptResourceLoader.loadFromConfig(appConfig.runnerProperties().getOwnerProfilePath());
             DialogToolCatalog toolCatalog = DialogToolCatalog.loadDefault();
             LlmRouter llmRouter = AppConfigLoader.createLlmRouter(appConfig.llmProperties());
 
@@ -145,6 +143,11 @@ public final class ReplayEvalCli {
                     parsed.dbPath(),
                     parsed.envoyDbPath(),
                     new Filter(parsed.chatIds(), parsed.tag()));
+            PromptResourceLoader promptResources =
+                    PromptResourceLoader.loadFromConfig(appConfig.runnerProperties().getOwnerProfilePath());
+            if (dataset.ownerProfileOverride() != null) {
+                promptResources = promptResources.withSqliteOwnerProfileOverride(dataset.ownerProfileOverride());
+            }
             PolicyCatalog catalog = CompositePolicyCatalogProvider.composeOffline(
                     baselineCatalog,
                     policyLoader.parseYamlTree(rawPoliciesYaml),
@@ -517,7 +520,7 @@ public final class ReplayEvalCli {
 
                 Options:
                   --db <path>                               Path to read-only tg-cadence messages.db (required unless --diff)
-                  --envoy-db <path>                         Optional read-only Envoy envoy.db (chat_settings, policy_overrides, media_artifacts, chat_style_profiles, chat_pragmatics_profiles, sticker_visual_cache)
+                  --envoy-db <path>                         Optional read-only Envoy envoy.db (chat_settings, policy_overrides, config_overrides, media_artifacts, chat_style_profiles, chat_pragmatics_profiles, sticker_visual_cache)
                   --style-profile-json <path>               Optional Cadence v1.7/v1.8 JSON StyleProfile exported from tg-cadence
                   --policies <path>                         Path to policies.yaml (default: config/policies.yaml)
                   --app-config <path>                       Optional override for application.yaml LLM routing

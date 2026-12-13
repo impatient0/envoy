@@ -188,7 +188,7 @@ class DialogTurnWakeIntegrationTest {
                         },
                         llmRouter,
                         new PromptAssembler(),
-                        new PromptResourceLoader("Baked runtime rules.", "Name: Ivan"),
+                        PromptResourceLoader.forStatic("Baked runtime rules.", "Name: Ivan"),
                         new CacheSessionStore(),
                         ContactMemoryProvider.noop(),
                         (req, client) -> client.cancelOutboundJobs(req.reason()),

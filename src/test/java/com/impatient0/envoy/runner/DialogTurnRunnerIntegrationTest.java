@@ -186,7 +186,7 @@ class DialogTurnRunnerIntegrationTest {
 
         RunnerProperties runnerProps = new RunnerProperties();
         runnerProps.setTimezone("+03:00");
-        PromptResourceLoader resources = new PromptResourceLoader(
+        PromptResourceLoader resources = PromptResourceLoader.forStatic(
                 "Baked runtime rules.", "Name: Ivan\nNever commit to loans.");
 
         EscalationHandler escalationHandler = (req, client) -> {
@@ -525,7 +525,7 @@ class DialogTurnRunnerIntegrationTest {
                         (url, token) -> fakeDialog,
                         llmRouter,
                         new PromptAssembler(),
-                        new PromptResourceLoader("Rules.", "Owner."),
+                        PromptResourceLoader.forStatic("Rules.", "Owner."),
                         new CacheSessionStore(),
                         ContactMemoryProvider.noop(),
                         (req, client) -> {},
@@ -671,7 +671,7 @@ class DialogTurnRunnerIntegrationTest {
                         (url, token) -> fakeDialog,
                         llmRouter,
                         new PromptAssembler(),
-                        new PromptResourceLoader("Rules.", "Owner."),
+                        PromptResourceLoader.forStatic("Rules.", "Owner."),
                         new CacheSessionStore(),
                         unavailableMemory,
                         (req, client) -> {},
@@ -750,7 +750,7 @@ class DialogTurnRunnerIntegrationTest {
                         (url, token) -> fakeDialog,
                         llmRouter,
                         new PromptAssembler(),
-                        new PromptResourceLoader("Rules.", "Owner."),
+                        PromptResourceLoader.forStatic("Rules.", "Owner."),
                         new CacheSessionStore(),
                         availableMemory,
                         (req, client) -> {},
@@ -839,7 +839,7 @@ class DialogTurnRunnerIntegrationTest {
                         (url, token) -> fakeDialog,
                         llmRouter,
                         new PromptAssembler(),
-                        new PromptResourceLoader("Baked runtime rules.", "Name: Ivan"),
+                        PromptResourceLoader.forStatic("Baked runtime rules.", "Name: Ivan"),
                         new CacheSessionStore(),
                         ContactMemoryProvider.noop(),
                         new StealthEscalationHandler(
@@ -955,7 +955,7 @@ class DialogTurnRunnerIntegrationTest {
                         (url, token) -> fakeDialog,
                         llmRouter,
                         new PromptAssembler(),
-                        new PromptResourceLoader("Baked runtime rules.", "Name: Ivan"),
+                        PromptResourceLoader.forStatic("Baked runtime rules.", "Name: Ivan"),
                         budgetStore,
                         ContactMemoryProvider.noop(),
                         (req, client) -> {},
@@ -1099,7 +1099,7 @@ class DialogTurnRunnerIntegrationTest {
                         (url, token) -> fakeDialog,
                         llmRouter,
                         new PromptAssembler(),
-                        new PromptResourceLoader("Baked runtime rules.", "Name: Ivan"),
+                        PromptResourceLoader.forStatic("Baked runtime rules.", "Name: Ivan"),
                         budgetStore,
                         ContactMemoryProvider.noop(),
                         (req, client) -> {},

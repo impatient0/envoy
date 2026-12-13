@@ -1337,4 +1337,43 @@ class PromptAssemblerTest {
                 .doesNotContain("send_reaction(")
                 .doesNotContain("Uses reaction 👍");
     }
+
+    @Test
+    void buildBlock1WithSpansDistinguishesSqliteOverrideAndFileBaselineProvenance() {
+        String plain = assembler.buildBlock1("Runtime rules.", "Name: Ivan");
+        PromptAssembler.AssembledBlock fileBlock =
+                assembler.buildBlock1WithSpans("Runtime rules.", "Name: Ivan", PromptResourceLoader.SOURCE_FILE);
+        PromptAssembler.AssembledBlock sqliteBlock =
+                assembler.buildBlock1WithSpans("Runtime rules.", "Name: Ivan", PromptResourceLoader.SOURCE_SQLITE);
+
+        assertThat(fileBlock.text()).isEqualTo(plain);
+        assertThat(sqliteBlock.text()).isEqualTo(plain);
+
+        assertThat(fileBlock.sources()).extracting(
+                        LastPromptSnapshotStore.OriginSource::sourceId,
+                        LastPromptSnapshotStore.OriginSource::label,
+                        LastPromptSnapshotStore.OriginSource::kind)
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple(
+                                "static:runtime_rules", "classpath · prompts/dm-runtime-rules.md", "static"),
+                        org.assertj.core.groups.Tuple.tuple(
+                                "static:owner_profile", "file · config/owner-profile.md", "static"));
+
+        assertThat(sqliteBlock.sources()).extracting(
+                        LastPromptSnapshotStore.OriginSource::sourceId,
+                        LastPromptSnapshotStore.OriginSource::label,
+                        LastPromptSnapshotStore.OriginSource::kind)
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple(
+                                "static:runtime_rules", "classpath · prompts/dm-runtime-rules.md", "static"),
+                        org.assertj.core.groups.Tuple.tuple(
+                                "static:owner_profile", "envoy.db · owner_profile (override)", "db"));
+
+        PromptAssembler.AssembledBlock emptyOwner =
+                assembler.buildBlock1WithSpans("Runtime rules.", "", PromptResourceLoader.SOURCE_SQLITE);
+        assertThat(emptyOwner.text()).isEqualTo("Runtime rules.");
+        assertThat(emptyOwner.sources())
+                .extracting(LastPromptSnapshotStore.OriginSource::sourceId)
+                .containsExactly("static:runtime_rules");
+    }
 }

@@ -598,7 +598,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
                         (url, token) -> dialogClient,
                         llmRouter,
                         new PromptAssembler(),
-                        new PromptResourceLoader("Baked rules", null),
+                        PromptResourceLoader.forStatic("Baked rules", null),
                         sessionStore,
                         ContactMemoryProvider.noop(),
                         escalationHandler,
