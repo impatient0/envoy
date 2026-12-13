@@ -870,7 +870,7 @@ public class StyleProfileCuratorService {
         return reconstructed;
     }
 
-    private static boolean isDanglingQuoteReply(String slot, List<StyleCandidateMessage> verbatimMessages) {
+    static boolean isDanglingQuoteReply(String slot, List<StyleCandidateMessage> verbatimMessages) {
         if (!"quote_reply".equals(slot)) {
             return false;
         }
@@ -895,7 +895,7 @@ public class StyleProfileCuratorService {
         return true;
     }
 
-    private static boolean hasOwnerChosenReaction(StyleCandidateMessage msg) {
+    static boolean hasOwnerChosenReaction(StyleCandidateMessage msg) {
         if (msg == null || msg.reactions() == null || msg.reactions().isEmpty()) {
             return false;
         }
@@ -1009,7 +1009,7 @@ public class StyleProfileCuratorService {
         return "none".equalsIgnoreCase(configured) ? null : configured;
     }
 
-    private static List<String> sanitizePragmaticNotes(List<String> rawNotes, int maxNotes) {
+    static List<String> sanitizePragmaticNotes(List<String> rawNotes, int maxNotes) {
         if (rawNotes == null || rawNotes.isEmpty()) {
             return List.of();
         }
@@ -1045,7 +1045,7 @@ public class StyleProfileCuratorService {
         }
     }
 
-    private static String normalizeSlot(String rawSlot, String rawSnippetKind) {
+    static String normalizeSlot(String rawSlot, String rawSnippetKind) {
         if (rawSlot != null && !rawSlot.isBlank()) {
             String normalized = rawSlot.strip().toLowerCase(Locale.ROOT);
             if (KNOWN_SLOTS.contains(normalized)) {

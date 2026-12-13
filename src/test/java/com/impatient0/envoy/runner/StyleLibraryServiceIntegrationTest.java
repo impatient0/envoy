@@ -373,4 +373,44 @@ class StyleLibraryServiceIntegrationTest {
         assertThatThrownBy(() -> customLibSvc.delete("missing", false))
                 .isInstanceOf(StyleLibraryNotFoundException.class);
     }
+
+    @Test
+    void cloneDuplicatesPayloadAndEnforces404And409AndUnquarantinesPendingOverride() {
+        CuratedStyleProfile curated = new CuratedStyleProfile(
+                List.of("Warm and concise"), List.of(), List.of("👍"), List.of("🔥"));
+        StyleMetrics metrics = new StyleMetrics(1.4, 19.0, 0.3, 0.5, 0.1, 0.0, 0.1);
+        CuratedPragmaticsProfile pragmatics = new CuratedPragmaticsProfile(
+                List.of(),
+                List.of(new CuratedEmojiEntry("👍", 4, "Ack", false)),
+                List.of(new CuratedReactionEntry("🔥", 2, "Hype", false)));
+
+        service.create("base-voice", new SaveRequest(
+                "Base Voice",
+                "Original template",
+                curated,
+                metrics,
+                pragmatics,
+                JSON_MAPPER.createObjectNode().put("source_chat_count", 2),
+                "openai/gpt-curator"));
+
+        overrideRepo.upsert(new PolicyOverride(
+                "primary_profile", "colleague", "style_profile", "\"library:cloned-voice\"", T0, "admin"));
+        catalogProvider.recompose();
+        assertThat(catalogProvider.quarantineWarnings()).hasSize(1);
+
+        StyleLibraryDetail cloned = service.cloneProfile("base-voice", "cloned-voice", "Cloned Voice");
+        assertThat(cloned.slug()).isEqualTo("cloned-voice");
+        assertThat(cloned.name()).isEqualTo("Cloned Voice");
+        assertThat(cloned.description()).isEqualTo("Original template");
+        assertThat(cloned.curated()).isEqualTo(curated);
+        assertThat(cloned.metrics()).isEqualTo(metrics);
+        assertThat(cloned.pragmatics()).isEqualTo(pragmatics);
+        assertThat(cloned.curatedModel()).isEqualTo("openai/gpt-curator");
+        assertThat(catalogProvider.quarantineWarnings()).isEmpty();
+
+        assertThatThrownBy(() -> service.cloneProfile("missing-src", "new-slug", "New"))
+                .isInstanceOf(StyleLibraryNotFoundException.class);
+        assertThatThrownBy(() -> service.cloneProfile("base-voice", "cloned-voice", "Dup"))
+                .isInstanceOf(StyleLibraryConflictException.class);
+    }
 }

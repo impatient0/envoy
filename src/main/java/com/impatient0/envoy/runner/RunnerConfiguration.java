@@ -178,6 +178,50 @@ public class RunnerConfiguration {
     }
 
     @Bean
+    @ConditionalOnMissingBean(StyleProfileExtractorService.class)
+    public StyleProfileExtractorService styleProfileExtractorService(
+            TgCadenceReadOnlyOperations readOnlyClient,
+            LlmRouter llmRouter,
+            PolicyCatalogProvider policyCatalogProvider,
+            PolicyResolver policyResolver,
+            ChatSettingsRepository chatSettingsRepository,
+            StickerEmojiPragmaticsService pragmaticsService,
+            StyleCuratorProperties styleCuratorProperties,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        return new StyleProfileExtractorService(
+                readOnlyClient,
+                llmRouter,
+                policyCatalogProvider,
+                policyResolver,
+                chatSettingsRepository,
+                pragmaticsService,
+                jsonMapper,
+                clock,
+                styleCuratorProperties.getTimeout(),
+                styleCuratorProperties.getMaxOutputTokens(),
+                StyleProfileExtractorService.defaultStyleContractPrompt(),
+                StyleProfileCuratorService.defaultInstructionsPrompt(),
+                StyleProfileExtractorService.defaultPragmaticsContractPrompt());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(StyleLibraryTransferService.class)
+    public StyleLibraryTransferService styleLibraryTransferService(
+            StyleLibraryService styleLibraryService,
+            TgCadenceMediaClient mediaClient,
+            TgCadenceMcpProperties cadenceProperties,
+            JsonMapper jsonMapper,
+            Clock clock) {
+        return new StyleLibraryTransferService(
+                styleLibraryService,
+                mediaClient,
+                cadenceProperties,
+                jsonMapper,
+                clock);
+    }
+
+    @Bean
     public LastPromptSnapshotStore lastPromptSnapshotStore() {
         return new LastPromptSnapshotStore(LastPromptSnapshotStore.DEFAULT_MAX_ENTRIES);
     }

@@ -1,5 +1,6 @@
 package com.impatient0.envoy.runner;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.StyleCandidateMessage;
 import com.impatient0.envoy.mcp.StyleMetrics;
@@ -53,6 +54,17 @@ public class StyleLibraryService {
 
     private static final Logger log = LoggerFactory.getLogger(StyleLibraryService.class);
     private static final TypeReference<List<String>> TAGS_LIST_TYPE = new TypeReference<>() {};
+    public static final int MAX_NAME_CHARS = 128;
+    public static final int MAX_DESCRIPTION_CHARS = 1024;
+    public static final int MAX_PRAGMATIC_NOTES = 20;
+    public static final int MAX_NOTE_CHARS = 500;
+    public static final int MAX_EXCERPTS = 20;
+    public static final int MAX_EXCERPT_MESSAGES = 30;
+    public static final int MAX_MESSAGE_TEXT_CHARS = 4000;
+    public static final int MAX_PRAGMATICS_STICKERS = 50;
+    public static final int MAX_PRAGMATICS_EMOJIS = 30;
+    public static final int MAX_PRAGMATICS_REACTIONS = 30;
+    public static final int MAX_PRAGMATICS_HINT_CHARS = 500;
 
     private final StyleLibraryRepository repository;
     private final CompositePolicyCatalogProvider catalogProvider;
@@ -176,6 +188,98 @@ public class StyleLibraryService {
         List<ScopeReference> refs = findReferencingScopes(
                 slug, overrideRepository.findAll(), catalogProvider.baselineCatalog());
         return toDetail(updated, refs);
+    }
+
+    public StyleLibraryDetail cloneProfile(String sourceRawSlug, String targetRawSlug, String targetName) {
+        String sourceSlug = validateSlug(sourceRawSlug);
+        String targetSlug = validateSlug(targetRawSlug);
+        String normalizedName = validateName(targetName);
+        Instant now = clock.instant();
+
+        // ADR 0017 §2, §4: clone + recompose under composeLock so quarantined library:<targetSlug> overrides recover immediately.
+        StyleLibraryProfile cloned = catalogProvider.runWithRecompose(() -> {
+            StyleLibraryProfile source = repository.findBySlug(sourceSlug)
+                    .orElseThrow(() -> new StyleLibraryNotFoundException(
+                            "Style library profile '" + sourceSlug + "' not found"));
+            if (repository.existsBySlug(targetSlug)) {
+                throw new StyleLibraryConflictException(
+                        "Style library profile '" + targetSlug + "' already exists", List.of());
+            }
+            StyleLibraryProfile copy = new StyleLibraryProfile(
+                    targetSlug,
+                    normalizedName,
+                    source.description(),
+                    source.curatedJson(),
+                    source.metricsJson(),
+                    source.pragmaticsJson(),
+                    source.sourceMetaJson(),
+                    source.curatedModel(),
+                    now,
+                    now);
+            repository.insert(copy);
+            return copy;
+        });
+
+        List<ScopeReference> refs = findReferencingScopes(
+                targetSlug, overrideRepository.findAll(), catalogProvider.baselineCatalog());
+        return toDetail(cloned, refs);
+    }
+
+    public StyleLibraryDetail saveImported(String rawSlug, SaveRequest request, boolean overwrite) {
+        String slug = validateSlug(rawSlug);
+        ValidatedPayload payload = validateAndSerializePayload(request);
+        Instant now = clock.instant();
+
+        record ImportOutcome(StyleLibraryProfile saved, boolean updated) {}
+
+        ImportOutcome outcome = catalogProvider.runWithRecompose(() -> {
+            Optional<StyleLibraryProfile> existingOpt = repository.findBySlug(slug);
+            if (existingOpt.isPresent()) {
+                if (!overwrite) {
+                    throw new StyleLibraryConflictException(
+                            "Style library profile '" + slug + "' already exists", List.of());
+                }
+                StyleLibraryProfile existing = existingOpt.get();
+                StyleLibraryProfile updated = new StyleLibraryProfile(
+                        slug,
+                        payload.name(),
+                        payload.description(),
+                        payload.curatedJson(),
+                        payload.metricsJson(),
+                        payload.pragmaticsJson(),
+                        payload.sourceMetaJson(),
+                        payload.curatedModel(),
+                        existing.createdAt(),
+                        now);
+                repository.update(updated);
+                return new ImportOutcome(updated, true);
+            }
+            StyleLibraryProfile inserted = new StyleLibraryProfile(
+                    slug,
+                    payload.name(),
+                    payload.description(),
+                    payload.curatedJson(),
+                    payload.metricsJson(),
+                    payload.pragmaticsJson(),
+                    payload.sourceMetaJson(),
+                    payload.curatedModel(),
+                    now,
+                    now);
+            repository.insert(inserted);
+            return new ImportOutcome(inserted, false);
+        });
+
+        if (outcome.updated()) {
+            evictActiveSessionsForLibrarySlug(slug);
+        }
+        List<ScopeReference> refs = findReferencingScopes(
+                slug, overrideRepository.findAll(), catalogProvider.baselineCatalog());
+        return toDetail(outcome.saved(), refs);
+    }
+
+    public boolean existsBySlug(String rawSlug) {
+        String slug = validateSlug(rawSlug);
+        return repository.existsBySlug(slug);
     }
 
     public DeleteResult delete(String rawSlug, boolean force) {
@@ -469,46 +573,80 @@ public class StyleLibraryService {
         return null;
     }
 
-    private ValidatedPayload validateAndSerializePayload(SaveRequest request) {
+    private static String validateName(String rawName) {
+        if (rawName == null || rawName.isBlank()) {
+            throw new IllegalArgumentException("name must not be blank");
+        }
+        String trimmed = rawName.trim();
+        if (trimmed.length() > MAX_NAME_CHARS) {
+            throw new IllegalArgumentException("name must be <= " + MAX_NAME_CHARS + " characters");
+        }
+        return trimmed;
+    }
+
+    public ValidatedSavePayload validateAndNormalizeSaveRequest(SaveRequest request) {
         if (request == null) {
             throw new IllegalArgumentException("Request body must not be null");
         }
-        if (request.name() == null || request.name().isBlank()) {
-            throw new IllegalArgumentException("name must not be blank");
-        }
-        String name = request.name().trim();
+        String name = validateName(request.name());
         String description = request.description() == null ? "" : request.description().trim();
+        if (description.length() > MAX_DESCRIPTION_CHARS) {
+            throw new IllegalArgumentException(
+                    "description must be <= " + MAX_DESCRIPTION_CHARS + " characters");
+        }
 
         CuratedStyleProfile normalizedCurated = validateAndNormalizeCurated(request.curated());
-        String curatedJson = serializeJson(normalizedCurated, "curated");
 
-        String metricsJson = null;
         if (request.metrics() != null) {
             validateMetrics(request.metrics());
-            metricsJson = serializeJson(request.metrics(), "metrics");
         }
 
-        String pragmaticsJson = null;
-        if (request.pragmatics() != null) {
-            CuratedPragmaticsProfile normalizedPragmatics =
-                    validateAndNormalizePragmatics(request.pragmatics());
-            pragmaticsJson = serializeJson(normalizedPragmatics, "pragmatics");
-        }
+        CuratedPragmaticsProfile normalizedPragmatics = request.pragmatics() == null
+                ? null
+                : validateAndNormalizePragmatics(request.pragmatics());
 
-        String sourceMetaJson = null;
-        if (request.sourceMeta() != null && !request.sourceMeta().isNull()) {
-            if (!request.sourceMeta().isObject()) {
-                throw new IllegalArgumentException("source_meta must be a JSON object");
-            }
-            sourceMetaJson = serializeJson(request.sourceMeta(), "source_meta");
+        if (request.sourceMeta() != null && !request.sourceMeta().isNull() && !request.sourceMeta().isObject()) {
+            throw new IllegalArgumentException("source_meta must be a JSON object");
         }
 
         String curatedModel = (request.curatedModel() == null || request.curatedModel().isBlank())
                 ? null
                 : request.curatedModel().trim();
+        if (curatedModel != null && curatedModel.length() > MAX_NAME_CHARS) {
+            throw new IllegalArgumentException("curated_model must be <= " + MAX_NAME_CHARS + " characters");
+        }
+
+        return new ValidatedSavePayload(
+                name,
+                description,
+                normalizedCurated,
+                request.metrics(),
+                normalizedPragmatics,
+                request.sourceMeta() != null && !request.sourceMeta().isNull() ? request.sourceMeta() : null,
+                curatedModel);
+    }
+
+    private ValidatedPayload validateAndSerializePayload(SaveRequest request) {
+        ValidatedSavePayload normalized = validateAndNormalizeSaveRequest(request);
+        String curatedJson = serializeJson(normalized.curated(), "curated");
+        String metricsJson = normalized.metrics() == null
+                ? null
+                : serializeJson(normalized.metrics(), "metrics");
+        String pragmaticsJson = normalized.pragmatics() == null
+                ? null
+                : serializeJson(normalized.pragmatics(), "pragmatics");
+        String sourceMetaJson = normalized.sourceMeta() == null
+                ? null
+                : serializeJson(normalized.sourceMeta(), "source_meta");
 
         return new ValidatedPayload(
-                name, description, curatedJson, metricsJson, pragmaticsJson, sourceMetaJson, curatedModel);
+                normalized.name(),
+                normalized.description(),
+                curatedJson,
+                metricsJson,
+                pragmaticsJson,
+                sourceMetaJson,
+                normalized.curatedModel());
     }
 
     private static CuratedStyleProfile validateAndNormalizeCurated(CuratedStyleProfile curated) {
@@ -520,8 +658,22 @@ public class StyleLibraryService {
                 .map(String::strip)
                 .filter(s -> !s.isEmpty())
                 .toList();
+        if (notes.size() > MAX_PRAGMATIC_NOTES) {
+            throw new IllegalArgumentException(
+                    "curated.pragmatic_notes must contain at most " + MAX_PRAGMATIC_NOTES + " entries");
+        }
+        for (int i = 0; i < notes.size(); i++) {
+            if (notes.get(i).length() > MAX_NOTE_CHARS) {
+                throw new IllegalArgumentException(
+                        "curated.pragmatic_notes[" + i + "] must be <= " + MAX_NOTE_CHARS + " characters");
+            }
+        }
 
         // ADR 0017 §1: library profiles permit empty excerpts [] and freely editable synthetic msg_ids.
+        if (curated.excerpts().size() > MAX_EXCERPTS) {
+            throw new IllegalArgumentException(
+                    "curated.excerpts must contain at most " + MAX_EXCERPTS + " entries");
+        }
         List<CuratedStyleExcerpt> excerpts = new ArrayList<>(curated.excerpts().size());
         for (int i = 0; i < curated.excerpts().size(); i++) {
             CuratedStyleExcerpt ex = curated.excerpts().get(i);
@@ -530,6 +682,11 @@ public class StyleLibraryService {
             }
             if (ex.messages().isEmpty()) {
                 throw new IllegalArgumentException("excerpts[" + i + "].messages must not be empty");
+            }
+            if (ex.messages().size() > MAX_EXCERPT_MESSAGES) {
+                throw new IllegalArgumentException(
+                        "excerpts[" + i + "].messages must contain at most "
+                                + MAX_EXCERPT_MESSAGES + " messages");
             }
             String snippetId = (ex.snippetId() == null || ex.snippetId().isBlank())
                     ? "excerpt_" + (i + 1)
@@ -556,6 +713,11 @@ public class StyleLibraryService {
                     throw new IllegalArgumentException(
                             "excerpts[" + i + "].messages[" + mIdx + "].msg_id must not be negative");
                 }
+                if (msg.text() != null && msg.text().length() > MAX_MESSAGE_TEXT_CHARS) {
+                    throw new IllegalArgumentException(
+                            "excerpts[" + i + "].messages[" + mIdx
+                                    + "].text must be <= " + MAX_MESSAGE_TEXT_CHARS + " characters");
+                }
                 List<MessageReaction> reactions = msg.reactions().stream()
                         .filter(Objects::nonNull)
                         .toList();
@@ -580,12 +742,14 @@ public class StyleLibraryService {
                 .map(String::strip)
                 .filter(s -> !s.isEmpty())
                 .distinct()
+                .limit(MAX_PRAGMATICS_EMOJIS)
                 .toList();
         List<String> topReactions = curated.topReactions().stream()
                 .filter(Objects::nonNull)
                 .map(String::strip)
                 .filter(s -> !s.isEmpty())
                 .distinct()
+                .limit(MAX_PRAGMATICS_REACTIONS)
                 .toList();
 
         return new CuratedStyleProfile(notes, excerpts, topEmojis, topReactions);
@@ -605,6 +769,19 @@ public class StyleLibraryService {
 
     private static CuratedPragmaticsProfile validateAndNormalizePragmatics(
             CuratedPragmaticsProfile pragmatics) {
+        if (pragmatics.stickers().size() > MAX_PRAGMATICS_STICKERS) {
+            throw new IllegalArgumentException(
+                    "pragmatics.stickers must contain at most " + MAX_PRAGMATICS_STICKERS + " entries");
+        }
+        if (pragmatics.emojis().size() > MAX_PRAGMATICS_EMOJIS) {
+            throw new IllegalArgumentException(
+                    "pragmatics.emojis must contain at most " + MAX_PRAGMATICS_EMOJIS + " entries");
+        }
+        if (pragmatics.reactions().size() > MAX_PRAGMATICS_REACTIONS) {
+            throw new IllegalArgumentException(
+                    "pragmatics.reactions must contain at most " + MAX_PRAGMATICS_REACTIONS + " entries");
+        }
+
         List<CuratedStickerEntry> stickers = new ArrayList<>(pragmatics.stickers().size());
         for (int i = 0; i < pragmatics.stickers().size(); i++) {
             CuratedStickerEntry s = pragmatics.stickers().get(i);
@@ -616,14 +793,25 @@ public class StyleLibraryService {
                 throw new IllegalArgumentException(
                         "pragmatics.stickers[" + i + "].owner_send_count must not be negative");
             }
+            String whenToUse = s.whenToUse() == null ? "" : s.whenToUse().strip();
+            String tone = s.tone() == null ? "" : s.tone().strip();
+            if (whenToUse.length() > MAX_PRAGMATICS_HINT_CHARS) {
+                throw new IllegalArgumentException(
+                        "pragmatics.stickers[" + i + "].when_to_use must be <= "
+                                + MAX_PRAGMATICS_HINT_CHARS + " characters");
+            }
+            if (tone.length() > MAX_NAME_CHARS) {
+                throw new IllegalArgumentException(
+                        "pragmatics.stickers[" + i + "].tone must be <= " + MAX_NAME_CHARS + " characters");
+            }
             stickers.add(new CuratedStickerEntry(
                     s.stickerId().strip(),
                     s.stickerSetName() == null ? null : s.stickerSetName().strip(),
                     s.stickerEmoji() == null ? null : s.stickerEmoji().strip(),
                     s.animated(),
                     s.ownerSendCount(),
-                    s.whenToUse() == null ? "" : s.whenToUse().strip(),
-                    s.tone() == null ? "" : s.tone().strip(),
+                    whenToUse,
+                    tone,
                     s.disabled()));
         }
 
@@ -638,10 +826,16 @@ public class StyleLibraryService {
                 throw new IllegalArgumentException(
                         "pragmatics.emojis[" + i + "].owner_send_count must not be negative");
             }
+            String meaning = e.meaningAndRegister() == null ? "" : e.meaningAndRegister().strip();
+            if (meaning.length() > MAX_PRAGMATICS_HINT_CHARS) {
+                throw new IllegalArgumentException(
+                        "pragmatics.emojis[" + i + "].meaning_and_register must be <= "
+                                + MAX_PRAGMATICS_HINT_CHARS + " characters");
+            }
             emojis.add(new CuratedEmojiEntry(
                     e.emoji().strip(),
                     e.ownerSendCount(),
-                    e.meaningAndRegister() == null ? "" : e.meaningAndRegister().strip(),
+                    meaning,
                     e.disabled()));
         }
 
@@ -656,10 +850,16 @@ public class StyleLibraryService {
                 throw new IllegalArgumentException(
                         "pragmatics.reactions[" + i + "].owner_reaction_count must not be negative");
             }
+            String whenToUse = r.whenToUse() == null ? "" : r.whenToUse().strip();
+            if (whenToUse.length() > MAX_PRAGMATICS_HINT_CHARS) {
+                throw new IllegalArgumentException(
+                        "pragmatics.reactions[" + i + "].when_to_use must be <= "
+                                + MAX_PRAGMATICS_HINT_CHARS + " characters");
+            }
             reactions.add(new CuratedReactionEntry(
                     r.emoji().strip(),
                     r.ownerReactionCount(),
-                    r.whenToUse() == null ? "" : r.whenToUse().strip(),
+                    whenToUse,
                     r.disabled()));
         }
 
@@ -792,7 +992,7 @@ public class StyleLibraryService {
             String sourceMetaJson,
             String curatedModel) {}
 
-    public record SaveRequest(
+    public record ValidatedSavePayload(
             String name,
             String description,
             CuratedStyleProfile curated,
@@ -801,10 +1001,19 @@ public class StyleLibraryService {
             JsonNode sourceMeta,
             String curatedModel) {}
 
+    public record SaveRequest(
+            @JsonProperty("name") String name,
+            @JsonProperty("description") String description,
+            @JsonProperty("curated") CuratedStyleProfile curated,
+            @JsonProperty("metrics") StyleMetrics metrics,
+            @JsonProperty("pragmatics") CuratedPragmaticsProfile pragmatics,
+            @JsonProperty("source_meta") JsonNode sourceMeta,
+            @JsonProperty("curated_model") String curatedModel) {}
+
     public record ScopeReference(
-            ScopeType scopeType,
-            String scopeKey,
-            String source) {
+            @JsonProperty("scope_type") ScopeType scopeType,
+            @JsonProperty("scope_key") String scopeKey,
+            @JsonProperty("source") String source) {
 
         public static final String SOURCE_SQLITE_OVERRIDE = "sqlite_override";
         public static final String SOURCE_POLICIES_YAML = "policies_yaml";
@@ -815,18 +1024,18 @@ public class StyleLibraryService {
     }
 
     public record StyleLibrarySummary(
-            String slug,
-            String name,
-            String description,
-            String curatedModel,
-            int noteCount,
-            int excerptCount,
-            int stickerCount,
-            int emojiCount,
-            int reactionCount,
-            List<ScopeReference> referencingScopes,
-            Instant createdAt,
-            Instant updatedAt) {
+            @JsonProperty("slug") String slug,
+            @JsonProperty("name") String name,
+            @JsonProperty("description") String description,
+            @JsonProperty("curated_model") String curatedModel,
+            @JsonProperty("note_count") int noteCount,
+            @JsonProperty("excerpt_count") int excerptCount,
+            @JsonProperty("sticker_count") int stickerCount,
+            @JsonProperty("emoji_count") int emojiCount,
+            @JsonProperty("reaction_count") int reactionCount,
+            @JsonProperty("referencing_scopes") List<ScopeReference> referencingScopes,
+            @JsonProperty("created_at") Instant createdAt,
+            @JsonProperty("updated_at") Instant updatedAt) {
 
         public StyleLibrarySummary {
             referencingScopes = referencingScopes == null ? List.of() : List.copyOf(referencingScopes);
@@ -834,17 +1043,17 @@ public class StyleLibraryService {
     }
 
     public record StyleLibraryDetail(
-            String slug,
-            String name,
-            String description,
-            CuratedStyleProfile curated,
-            StyleMetrics metrics,
-            CuratedPragmaticsProfile pragmatics,
-            JsonNode sourceMeta,
-            String curatedModel,
-            List<ScopeReference> referencingScopes,
-            Instant createdAt,
-            Instant updatedAt) {
+            @JsonProperty("slug") String slug,
+            @JsonProperty("name") String name,
+            @JsonProperty("description") String description,
+            @JsonProperty("curated") CuratedStyleProfile curated,
+            @JsonProperty("metrics") StyleMetrics metrics,
+            @JsonProperty("pragmatics") CuratedPragmaticsProfile pragmatics,
+            @JsonProperty("source_meta") JsonNode sourceMeta,
+            @JsonProperty("curated_model") String curatedModel,
+            @JsonProperty("referencing_scopes") List<ScopeReference> referencingScopes,
+            @JsonProperty("created_at") Instant createdAt,
+            @JsonProperty("updated_at") Instant updatedAt) {
 
         public StyleLibraryDetail {
             referencingScopes = referencingScopes == null ? List.of() : List.copyOf(referencingScopes);
@@ -852,9 +1061,9 @@ public class StyleLibraryService {
     }
 
     public record DeleteResult(
-            String slug,
-            int clearedOverrideCount,
-            List<ScopeReference> remainingYamlReferences) {
+            @JsonProperty("slug") String slug,
+            @JsonProperty("cleared_override_count") int clearedOverrideCount,
+            @JsonProperty("remaining_yaml_references") List<ScopeReference> remainingYamlReferences) {
 
         public DeleteResult {
             remainingYamlReferences =

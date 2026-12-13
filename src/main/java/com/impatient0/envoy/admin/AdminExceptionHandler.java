@@ -2,6 +2,9 @@ package com.impatient0.envoy.admin;
 
 import com.impatient0.envoy.mcp.TgCadenceToolException;
 import com.impatient0.envoy.policy.PolicyValidationException;
+import com.impatient0.envoy.runner.StyleLibraryService.StyleLibraryConflictException;
+import com.impatient0.envoy.runner.StyleLibraryService.StyleLibraryNotFoundException;
+import com.impatient0.envoy.runner.StyleProfileExtractorService.StyleExtractionException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -57,6 +60,33 @@ public class AdminExceptionHandler {
 
     @ExceptionHandler(AdminConflictException.class)
     public ResponseEntity<Map<String, String>> handleConflict(AdminConflictException ex) {
+        return errorResponse(HttpStatus.CONFLICT, ex.getMessage(), ex.code());
+    }
+
+    // ADR 0017 §1, §4, §5: Style library 404/409 envelopes with referencing_scopes when reference-blocked.
+    @ExceptionHandler(StyleLibraryNotFoundException.class)
+    public ResponseEntity<Map<String, String>> handleStyleLibraryNotFound(StyleLibraryNotFoundException ex) {
+        return errorResponse(HttpStatus.NOT_FOUND, ex.getMessage(), "style_library_not_found");
+    }
+
+    @ExceptionHandler(StyleLibraryConflictException.class)
+    public ResponseEntity<Map<String, Object>> handleStyleLibraryConflict(StyleLibraryConflictException ex) {
+        String safeMessage = (ex.getMessage() == null || ex.getMessage().isBlank())
+                ? HttpStatus.CONFLICT.getReasonPhrase()
+                : ex.getMessage();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", safeMessage);
+        if (!ex.referencingScopes().isEmpty()) {
+            body.put("code", "style_library_referenced");
+            body.put("referencing_scopes", ex.referencingScopes());
+        } else {
+            body.put("code", "style_library_slug_exists");
+        }
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
+    }
+
+    @ExceptionHandler(StyleExtractionException.class)
+    public ResponseEntity<Map<String, String>> handleStyleExtractionError(StyleExtractionException ex) {
         return errorResponse(HttpStatus.CONFLICT, ex.getMessage(), ex.code());
     }
 
