@@ -567,6 +567,7 @@ public final class HistoricalReplayEvaluator {
             Map<String, String> stickerVisualSummaries)
             throws InterruptedException {
         List<LlmMessage> workingHistory = new ArrayList<>(initialBlock3);
+        Set<Long> currentTurnPeerMsgIds = collectMsgIds(turn.peerBurst());
         LlmUsage totalUsage = LlmUsage.ZERO;
         long totalLatencyMs = 0L;
         int toolRounds = 0;
@@ -641,6 +642,7 @@ public final class HistoricalReplayEvaluator {
                         call,
                         contact,
                         currentMaxPeerMsgId,
+                        currentTurnPeerMsgIds,
                         session.groundedStickerIds(),
                         variant,
                         zoneId,
@@ -684,6 +686,7 @@ public final class HistoricalReplayEvaluator {
                                 firstAction,
                                 contact,
                                 currentMaxPeerMsgId,
+                                currentTurnPeerMsgIds,
                                 session.groundedStickerIds(),
                                 variant,
                                 zoneId,
@@ -1077,6 +1080,7 @@ public final class HistoricalReplayEvaluator {
             LlmToolCall call,
             ContactHistory contact,
             long maxAllowedMsgId,
+            Set<Long> currentTurnPeerMsgIds,
             Set<String> groundedStickerIds,
             PromptFormatVariant variant,
             ZoneId zoneId,
@@ -1087,6 +1091,7 @@ public final class HistoricalReplayEvaluator {
                 ReadChatResponse resp = executeReadChatInMemory(
                         contact,
                         maxAllowedMsgId,
+                        currentTurnPeerMsgIds,
                         asInteger(args.get("limit")),
                         asLong(args.get("before_msg_id")),
                         asLong(args.get("around_msg_id")),
@@ -1262,11 +1267,13 @@ public final class HistoricalReplayEvaluator {
 
     /**
      * Serves {@code read_chat} strictly from the in-memory snapshot clamped to {@code msg_id <= maxAllowedMsgId}
-     * to guarantee zero future message leakage (ADR 0003 §2).
+     * to guarantee zero future message leakage (ADR 0003 §2), stripping future {@code chosen == true} owner
+     * reactions from the currently evaluated {@code turn.peerBurst()} (ADR 0014 §3, ADR 0016 §5.1, §5.4).
      */
     static ReadChatResponse executeReadChatInMemory(
             ContactHistory contact,
             long maxAllowedMsgId,
+            Set<Long> currentTurnPeerMsgIds,
             Integer limit,
             Long beforeMsgId,
             Long aroundMsgId,
@@ -1319,8 +1326,17 @@ public final class HistoricalReplayEvaluator {
             hasMore = start > 0;
         }
 
-        Long nextBefore = slice.isEmpty() ? null : slice.getFirst().msgId();
-        Long nextAfter = slice.isEmpty() ? null : slice.getLast().msgId();
+        Set<Long> stripIds = currentTurnPeerMsgIds == null ? Set.of() : currentTurnPeerMsgIds;
+        // ADR 0014 §3, ADR 0016 §5.1, §5.4: strip future chosen == true owner reactions from the
+        // currently evaluated turn's peerBurst before PromptAssembler.renderReadChatCompact renders the slice.
+        List<MessageRecord> sanitizedSlice = stripIds.isEmpty()
+                ? List.copyOf(slice)
+                : slice.stream()
+                        .map(m -> stripIds.contains(m.msgId()) ? withoutChosenReactions(m) : m)
+                        .toList();
+
+        Long nextBefore = sanitizedSlice.isEmpty() ? null : sanitizedSlice.getFirst().msgId();
+        Long nextAfter = sanitizedSlice.isEmpty() ? null : sanitizedSlice.getLast().msgId();
         Long lastHumanAt = visible.stream()
                 .filter(ReplayMessagesDbReader::isAuthenticOwnerReply)
                 .map(MessageRecord::timestamp)
@@ -1339,7 +1355,7 @@ public final class HistoricalReplayEvaluator {
                 lastHumanAt,
                 null,
                 null,
-                slice,
+                sanitizedSlice,
                 hasMore,
                 nextBefore,
                 nextAfter,
