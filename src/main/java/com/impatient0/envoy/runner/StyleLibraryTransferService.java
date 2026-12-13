@@ -52,8 +52,9 @@ public class StyleLibraryTransferService {
             Clock clock) {
         this.styleLibraryService = Objects.requireNonNull(
                 styleLibraryService, "styleLibraryService must not be null");
-        this.mediaClient = mediaClient;
-        this.cadenceProperties = cadenceProperties;
+        this.mediaClient = Objects.requireNonNull(mediaClient, "mediaClient must not be null");
+        this.cadenceProperties = Objects.requireNonNull(
+                cadenceProperties, "cadenceProperties must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
@@ -255,7 +256,7 @@ public class StyleLibraryTransferService {
         }
 
         String token = resolveProbeToken(cadenceProperties);
-        if (token == null || mediaClient == null) {
+        if (token == null) {
             List<CuratedStickerEntry> disabledAll = pragmatics.stickers().stream()
                     .map(s -> s.withDisabled(true))
                     .toList();
@@ -316,9 +317,6 @@ public class StyleLibraryTransferService {
     }
 
     private static String resolveProbeToken(TgCadenceMcpProperties properties) {
-        if (properties == null) {
-            return null;
-        }
         if (properties.hasRoToken()) {
             return properties.roToken().strip();
         }

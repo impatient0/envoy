@@ -76,6 +76,7 @@ class StyleLibraryTransferServiceTest {
     private CacheSessionStore sessionStore;
     private CompositePolicyCatalogProvider catalogProvider;
     private StyleLibraryService libraryService;
+    private TgCadenceMediaClient mediaClient;
     private StyleLibraryTransferService transferService;
 
     @BeforeEach
@@ -112,7 +113,7 @@ class StyleLibraryTransferServiceTest {
                 JSON_MAPPER,
                 clock);
 
-        TgCadenceMediaClient mediaClient = new TgCadenceMediaClient(
+        mediaClient = new TgCadenceMediaClient(
                 HttpClient.newHttpClient(),
                 JSON_MAPPER,
                 wireMock.baseUrl(),
@@ -312,7 +313,7 @@ class StyleLibraryTransferServiceTest {
         // When ro_token and control_token are absent, disables all imported stickers with warning.
         StyleLibraryTransferService noTokenTransfer = new StyleLibraryTransferService(
                 libraryService,
-                null,
+                mediaClient,
                 new TgCadenceMcpProperties(wireMock.baseUrl(), "", "", Duration.ofSeconds(2), Duration.ofSeconds(5)),
                 JSON_MAPPER,
                 Clock.fixed(T0, ZoneOffset.UTC));
