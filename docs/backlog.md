@@ -10,27 +10,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **Wave 1 (parallel) — Strip future `chosen == true` owner reactions in mid-turn `HistoricalReplayEvaluator.executeReadChatInMemory`** ([ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [ADR 0016](adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md)):
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java`](../src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java).
-  - **Acceptance criteria:**
-    When an evaluated turn invokes `read_chat` mid-turn, strip `chosen == true` owner reactions from the currently evaluated `turn.peerBurst()` messages inside `executeReadChatInMemory` before `PromptAssembler.renderReadChatCompact` runs (preserving peer-origin reactions and prior-turn owner reactions), with unit/WireMock regression coverage.
-  - **Verification:**
-    `./mvnw test`.
-- **Wave 1 (parallel) — Align Live Monitor summary-row `focus` with cached `ConnectorActivityCache` viewport state** ([ADR 0018 §2](adr/0018-owner-control-protocol-v2-and-ops-hygiene.md#2-live-monitor-summary-row-focus-viewport-floor-alignment), [ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0010](adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md)):
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/admin/livemonitor/LiveContactQueryService.java`](../src/main/java/com/impatient0/envoy/admin/livemonitor/LiveContactQueryService.java).
-  - **Acceptance criteria:**
-    Update `buildActiveChatSummary` to pass `cachedConnector.daemonInChat()` and `cachedConnector.lastDaemonInChatAt()` to `focusPacingEngine.snapshot(...)` whenever `cachedConnector != null` (matching `getContactLiveSnapshotCached` with zero extra connector RPCs and zero `/admin/api/**` JSON contract changes), with unit tests verifying viewport-floor alignment and null-cache fallback.
-  - **Verification:**
-    `./mvnw test`.
-- **Wave 1 (parallel) — Add decoupled `live-llm` GitHub Actions workflow for `@Tag("live")` LLM provider wire-contract suite** ([ADR 0018 §3](adr/0018-owner-control-protocol-v2-and-ops-hygiene.md#3-decoupled-live-llm-github-actions-wire-contract-workflow), [`.github/workflows/publish-ghcr.yaml`](../.github/workflows/publish-ghcr.yaml), [`src/test/java/com/impatient0/envoy/llm/LlmLiveProviderContractTest.java`](../src/test/java/com/impatient0/envoy/llm/LlmLiveProviderContractTest.java)):
-  - **Core files:**
-    [`.github/workflows/publish-ghcr.yaml`](../.github/workflows/publish-ghcr.yaml) *(reference only — keep untouched)*, [`src/test/java/com/impatient0/envoy/llm/LlmLiveProviderContractTest.java`](../src/test/java/com/impatient0/envoy/llm/LlmLiveProviderContractTest.java).
-  - **Acceptance criteria:**
-    Create `live-llm-contracts.yaml` under `.github/workflows/` bound to `environment: live-llm` with all 5 `LlmPreset` secret/variable mappings, a fail-fast zero-key pre-flight guard, `push` on `main` path filters (`llm/**`, `dialog-tools.yaml`, `LlmLiveProviderContractTest.java`, and the workflow file itself), weekly Monday `06:00 UTC` cron (`0 6 * * 1`), and `workflow_dispatch` with optional `preset` filter, strictly decoupled from `publish-ghcr.yaml`.
-  - **Verification:**
-    `rig check-docs && rig reflow-docs --check` (plus YAML syntax validation via Python `yaml.safe_load` or equivalent).
 - **Wave 2 — Owner Control Protocol `v2.0` `/mcp` Tool-Surface Consolidation (`16 -> 11` tools)** ([ADR 0018 §1](adr/0018-owner-control-protocol-v2-and-ops-hygiene.md#1-owner-control-protocol-v20-mcp-tool-surface-consolidation-16---11-tools), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`skills/envoy/SKILL.md`](../skills/envoy/SKILL.md)):
   - **Core files:**
     [`src/main/java/com/impatient0/envoy/mission/EnvoyMcpServerConfiguration.java`](../src/main/java/com/impatient0/envoy/mission/EnvoyMcpServerConfiguration.java), [`src/main/java/com/impatient0/envoy/mission/ContactControlService.java`](../src/main/java/com/impatient0/envoy/mission/ContactControlService.java), [`src/main/java/com/impatient0/envoy/mission/MissionService.java`](../src/main/java/com/impatient0/envoy/mission/MissionService.java), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`skills/envoy/SKILL.md`](../skills/envoy/SKILL.md).
