@@ -1532,60 +1532,62 @@ describe('policySections', () => {
     });
 
     render(
-      <PolicyScopeEditor
-        scopeType="modifier"
-        scopeKey="instant_pickup"
-        title="Modifier: instant_pickup"
-        fields={[
-          {
-            field_path: 'takeover_cooldown.outgoing_message',
-            effective_value: '0s',
-            baseline_value: '15m',
-            source_tier: 'sqlite_override',
-            overridden: true,
-            updated_by: 'admin',
-            quarantined: false,
-          },
-          {
-            field_path: 'takeover_cooldown.read_receipt',
-            effective_value: '2m',
-            baseline_value: '2m',
-            source_tier: 'default',
-            overridden: false,
-            quarantined: false,
-          },
-          {
-            field_path: 'takeover_cooldown.draft',
-            effective_value: '3m',
-            baseline_value: '3m',
-            source_tier: 'default',
-            overridden: false,
-            quarantined: false,
-          },
-        ]}
-        schema={[
-          {
-            field_path: 'takeover_cooldown.outgoing_message',
-            type: 'duration',
-            mcp_writable: false,
-            description: 'Behavioral blackout cooldown applied after a manual owner outgoing message.',
-          },
-          {
-            field_path: 'takeover_cooldown.read_receipt',
-            type: 'duration',
-            mcp_writable: false,
-            description: 'Behavioral blackout cooldown applied after the owner reads the chat.',
-          },
-          {
-            field_path: 'takeover_cooldown.draft',
-            type: 'duration',
-            mcp_writable: false,
-            description: 'Behavioral blackout cooldown applied after the owner starts typing a draft.',
-          },
-        ]}
-        toolpacks={{}}
-        onSaved={onSaved}
-      />,
+      <MemoryRouter>
+        <PolicyScopeEditor
+          scopeType="modifier"
+          scopeKey="instant_pickup"
+          title="Modifier: instant_pickup"
+          fields={[
+            {
+              field_path: 'takeover_cooldown.outgoing_message',
+              effective_value: '0s',
+              baseline_value: '15m',
+              source_tier: 'sqlite_override',
+              overridden: true,
+              updated_by: 'admin',
+              quarantined: false,
+            },
+            {
+              field_path: 'takeover_cooldown.read_receipt',
+              effective_value: '2m',
+              baseline_value: '2m',
+              source_tier: 'default',
+              overridden: false,
+              quarantined: false,
+            },
+            {
+              field_path: 'takeover_cooldown.draft',
+              effective_value: '3m',
+              baseline_value: '3m',
+              source_tier: 'default',
+              overridden: false,
+              quarantined: false,
+            },
+          ]}
+          schema={[
+            {
+              field_path: 'takeover_cooldown.outgoing_message',
+              type: 'duration',
+              mcp_writable: false,
+              description: 'Behavioral blackout cooldown applied after a manual owner outgoing message.',
+            },
+            {
+              field_path: 'takeover_cooldown.read_receipt',
+              type: 'duration',
+              mcp_writable: false,
+              description: 'Behavioral blackout cooldown applied after the owner reads the chat.',
+            },
+            {
+              field_path: 'takeover_cooldown.draft',
+              type: 'duration',
+              mcp_writable: false,
+              description: 'Behavioral blackout cooldown applied after the owner starts typing a draft.',
+            },
+          ]}
+          toolpacks={{}}
+          onSaved={onSaved}
+        />
+      </MemoryRouter>,
     );
 
     await user.click(screen.getByRole('tab', { name: /Pickup & Windows/i }));

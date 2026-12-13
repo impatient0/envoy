@@ -43,13 +43,6 @@ export const DEFAULTS_SECTIONS: readonly SectionDef[] = [
     match: (p) => p.startsWith('semantic_classifier.'),
   },
   {
-    id: 'style_curator',
-    label: 'Style Curator',
-    description:
-      'Async LLM style curator model, multi-turn candidate depth, sticker, emoji & reaction pragmatics bounds, refresh cadence, and editable curation instructions.',
-    match: (p) => p.startsWith('style_curator.'),
-  },
-  {
     id: 'models',
     label: 'Models & Budgets',
     description: 'Default STT/vision models, style sampling turns, and context token budgets.',
@@ -63,6 +56,19 @@ export const DEFAULTS_SECTIONS: readonly SectionDef[] = [
       p === 'cold_start_multiturn_owner_turns',
   },
 ];
+
+export const STYLE_CURATOR_DEFAULTS_SECTION: SectionDef = {
+  id: 'style_curator',
+  label: 'Global Style Curator Settings',
+  description:
+    'Async LLM style curator model, multi-turn candidate depth, sticker, emoji & reaction pragmatics bounds, refresh cadence, and editable curation instructions. Used by scopes set to Curator and by Style Library extraction.',
+  match: (p) => p.startsWith('style_curator.'),
+};
+
+export function isStyleTabOwnedField(scopeType: ScopeType, fieldPath: string): boolean {
+  if (fieldPath === 'style_profile') return true;
+  return scopeType === 'defaults' && fieldPath.startsWith('style_curator.');
+}
 
 export const TIER_POLICY_SECTIONS: readonly SectionDef[] = [
   {
@@ -84,9 +90,12 @@ export const TIER_POLICY_SECTIONS: readonly SectionDef[] = [
   {
     id: 'persona',
     label: 'Instructions & Persona',
-    description: 'System instructions (composed additively across profile -> modifiers -> chat) and cold-start voice notes.',
+    description:
+      'Additive system instructions (profile -> modifiers -> chat), cold-start voice notes, and mechanical style sample turns.',
     match: (p) =>
-      p === 'instructions' || p === 'cold_start_voice_notes' || p === 'style_sample_turns',
+      p === 'instructions' ||
+      p === 'cold_start_voice_notes' ||
+      p === 'style_sample_turns',
   },
   {
     id: 'pickup',
@@ -131,7 +140,9 @@ export function buildSectionsForScope(
   schemaFieldPaths: readonly string[],
 ): SectionDef[] {
   const base = [...sectionsForScope(scopeType)];
-  const unmatched = schemaFieldPaths.filter((path) => !base.some((sec) => sec.match(path)));
+  const unmatched = schemaFieldPaths.filter(
+    (path) => !isStyleTabOwnedField(scopeType, path) && !base.some((sec) => sec.match(path)),
+  );
   if (unmatched.length > 0) {
     const unmatchedSet = new Set(unmatched);
     base.push({

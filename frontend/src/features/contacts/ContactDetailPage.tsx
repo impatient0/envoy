@@ -22,6 +22,7 @@ import {
 } from '../../ui/primitives';
 import { PacingWorkbench } from '../pacing/PacingWorkbench';
 import { PolicyScopeEditor } from '../policies/PolicyScopeEditor';
+import { StyleProfileTierPanel } from '../style/StyleProfileTierPanel';
 import { LiveMonitorTab } from './LiveMonitorTab';
 import { PromptInspectorTab } from './PromptInspectorTab';
 import { StyleProfileTab } from './StyleProfileTab';
@@ -350,7 +351,24 @@ export function ContactDetailPage({
         </div>
       ) : activeTab === 'style' ? (
         <div role="tabpanel" aria-label="Style Profile">
-          <StyleProfileTab chatId={contact.chat_id} />
+          <StyleProfileTierPanel
+            key={`style:chat:${contact.chat_id}`}
+            scopeType="chat"
+            scopeKey={String(contact.chat_id)}
+            scopeLabel={contact.display_name || `Chat ${contact.chat_id}`}
+            fields={provenance.fields}
+            chatScopeOverrides={policies?.chat_overrides[String(contact.chat_id)] ?? null}
+            defaultsFields={policies?.defaults.fields}
+            onSaved={async () => {
+              await Promise.all([onPoliciesRefresh(), loadDetail()]);
+            }}
+            onOpenCuratorSettings={() => navigate('/defaults?tab=style')}
+            onEditColdStartNotes={() =>
+              navigate(`/contacts/${contact.chat_id}?tab=policy&section=persona`)
+            }
+          >
+            <StyleProfileTab chatId={contact.chat_id} />
+          </StyleProfileTierPanel>
         </div>
       ) : activeTab === 'pacing' ? (
         <div role="tabpanel" aria-label="Pacing Workbench">

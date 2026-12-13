@@ -1,7 +1,11 @@
 import { useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Trash2 } from 'lucide-react';
 import { adminApi, AdminApiError } from '../../api/client';
-import { formatShortTimestamp } from '../../api/policySections';
+import {
+  formatShortTimestamp,
+  STYLE_CURATOR_DEFAULTS_SECTION,
+} from '../../api/policySections';
 import type { PoliciesOverviewResponse, QuarantineWarning } from '../../api/types';
 import { ConfirmDialog } from '../../ui/composites';
 import {
@@ -17,13 +21,21 @@ import {
   UnderlineTabs,
 } from '../../ui/primitives';
 import { PacingWorkbench } from '../pacing/PacingWorkbench';
+import { StyleProfileTierPanel } from '../style/StyleProfileTierPanel';
 import { PolicyScopeEditor } from './PolicyScopeEditor';
 
-type TierViewTab = 'policy' | 'pacing';
+type TierViewTab = 'policy' | 'style' | 'pacing';
+type ModifierViewTab = 'policy' | 'style';
 
 const TIER_VIEW_TABS: readonly { id: TierViewTab; label: string }[] = [
   { id: 'policy', label: 'Policy' },
+  { id: 'style', label: 'Style Profile' },
   { id: 'pacing', label: 'Pacing Workbench' },
+];
+
+const MODIFIER_VIEW_TABS: readonly { id: ModifierViewTab; label: string }[] = [
+  { id: 'policy', label: 'Policy' },
+  { id: 'style', label: 'Style Profile' },
 ];
 
 export function DefaultsPage({
@@ -33,7 +45,21 @@ export function DefaultsPage({
   policies: PoliciesOverviewResponse | null;
   onRefresh: () => Promise<void>;
 }) {
-  const [activeTab, setActiveTab] = useState<TierViewTab>('policy');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get('tab');
+  const activeTab: TierViewTab =
+    rawTab === 'style' || rawTab === 'pacing' || rawTab === 'policy' ? rawTab : 'policy';
+
+  const setActiveTab = (next: TierViewTab) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (next === 'policy') {
+      nextParams.delete('tab');
+    } else {
+      nextParams.set('tab', next);
+      nextParams.delete('section');
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
 
   if (!policies) return null;
   return (
@@ -53,6 +79,33 @@ export function DefaultsPage({
             subtitle="Calibrate shared attention decay and dwell defaults across recent chats."
             fields={policies.defaults.fields}
             defaultsFields={policies.defaults.fields}
+            onSaved={onRefresh}
+          />
+        </div>
+      ) : activeTab === 'style' ? (
+        <div role="tabpanel" aria-label="Style Profile" className="space-y-5">
+          <StyleProfileTierPanel
+            scopeType="defaults"
+            scopeKey="global"
+            scopeLabel="Global Defaults"
+            fields={policies.defaults.fields}
+            defaultsFields={policies.defaults.fields}
+            onSaved={onRefresh}
+            onEditColdStartNotes={() => setSearchParams({ tab: 'policy' }, { replace: true })}
+          />
+          <PolicyScopeEditor
+            scopeType="defaults"
+            scopeKey="global"
+            title={STYLE_CURATOR_DEFAULTS_SECTION.label}
+            subtitle={STYLE_CURATOR_DEFAULTS_SECTION.description}
+            fields={policies.defaults.fields.filter((f) =>
+              STYLE_CURATOR_DEFAULTS_SECTION.match(f.field_path),
+            )}
+            schema={(policies.schema.defaults ?? []).filter((s) =>
+              STYLE_CURATOR_DEFAULTS_SECTION.match(s.field_path),
+            )}
+            toolpacks={policies.toolpacks}
+            embeddedSingleSection={STYLE_CURATOR_DEFAULTS_SECTION}
             onSaved={onRefresh}
           />
         </div>
@@ -81,9 +134,23 @@ export function ProfilesPage({
   policies: PoliciesOverviewResponse | null;
   onRefresh: () => Promise<void>;
 }) {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const names = policies ? Object.keys(policies.primary_profiles) : [];
   const [selected, setSelected] = useState<string>('');
-  const [activeTab, setActiveTab] = useState<TierViewTab>('policy');
+  const rawTab = searchParams.get('tab');
+  const activeTab: TierViewTab =
+    rawTab === 'style' || rawTab === 'pacing' || rawTab === 'policy' ? rawTab : 'policy';
+  const setActiveTab = (next: TierViewTab) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (next === 'policy') {
+      nextParams.delete('tab');
+    } else {
+      nextParams.set('tab', next);
+      nextParams.delete('section');
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
   const activeName = names.includes(selected) ? selected : names[0] ?? '';
 
   if (!policies || !activeName) return null;
@@ -129,6 +196,22 @@ export function ProfilesPage({
             onSaved={onRefresh}
           />
         </div>
+      ) : activeTab === 'style' ? (
+        <div role="tabpanel" aria-label="Style Profile">
+          <StyleProfileTierPanel
+            key={`style:primary_profile:${activeName}`}
+            scopeType="primary_profile"
+            scopeKey={activeName}
+            scopeLabel={`Profile "${activeName}"`}
+            fields={scope.fields}
+            defaultsFields={policies.defaults.fields}
+            onSaved={onRefresh}
+            onOpenCuratorSettings={() => navigate('/defaults?tab=style')}
+            onEditColdStartNotes={() =>
+              setSearchParams({ tab: 'policy', section: 'persona' }, { replace: true })
+            }
+          />
+        </div>
       ) : (
         <div role="tabpanel" aria-label="Policy">
           <PolicyScopeEditor
@@ -158,8 +241,22 @@ export function ModifiersPage({
   policies: PoliciesOverviewResponse | null;
   onRefresh: () => Promise<void>;
 }) {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const names = policies ? Object.keys(policies.modifiers) : [];
   const [selected, setSelected] = useState<string>('');
+  const rawTab = searchParams.get('tab');
+  const activeTab: ModifierViewTab = rawTab === 'style' ? 'style' : 'policy';
+  const setActiveTab = (next: ModifierViewTab) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (next === 'policy') {
+      nextParams.delete('tab');
+    } else {
+      nextParams.set('tab', next);
+      nextParams.delete('section');
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
   const activeName = names.includes(selected) ? selected : names[0] ?? '';
 
   if (!policies || !activeName) return null;
@@ -185,20 +282,47 @@ export function ModifiersPage({
         </span>
       </div>
 
-      <PolicyScopeEditor
-        key={`modifier:${activeName}`}
-        scopeType="modifier"
-        scopeKey={activeName}
-        title={`Modifier: ${activeName}`}
-        subtitle={
-          scope.description?.trim() ||
-          'Only fields explicitly set on this modifier override the contact’s primary profile.'
-        }
-        fields={scope.fields}
-        schema={policies.schema.modifier ?? []}
-        toolpacks={policies.toolpacks}
-        onSaved={onRefresh}
+      <UnderlineTabs
+        options={MODIFIER_VIEW_TABS}
+        value={activeTab}
+        onChange={setActiveTab}
+        ariaLabel="Modifier views"
       />
+
+      {activeTab === 'style' ? (
+        <div role="tabpanel" aria-label="Style Profile">
+          <StyleProfileTierPanel
+            key={`style:modifier:${activeName}`}
+            scopeType="modifier"
+            scopeKey={activeName}
+            scopeLabel={`Modifier "${activeName}"`}
+            fields={scope.fields}
+            defaultsFields={policies.defaults.fields}
+            onSaved={onRefresh}
+            onOpenCuratorSettings={() => navigate('/defaults?tab=style')}
+            onEditColdStartNotes={() =>
+              setSearchParams({ tab: 'policy', section: 'persona' }, { replace: true })
+            }
+          />
+        </div>
+      ) : (
+        <div role="tabpanel" aria-label="Policy">
+          <PolicyScopeEditor
+            key={`modifier:${activeName}`}
+            scopeType="modifier"
+            scopeKey={activeName}
+            title={`Modifier: ${activeName}`}
+            subtitle={
+              scope.description?.trim() ||
+              'Only fields explicitly set on this modifier override the contact’s primary profile.'
+            }
+            fields={scope.fields}
+            schema={policies.schema.modifier ?? []}
+            toolpacks={policies.toolpacks}
+            onSaved={onRefresh}
+          />
+        </div>
+      )}
     </div>
   );
 }

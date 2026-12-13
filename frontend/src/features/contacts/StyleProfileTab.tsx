@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   CornerDownRight,
+  Pencil,
   Pin,
   PinOff,
   Plus,
@@ -205,6 +206,7 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'danger'; message: string } | null>(null);
 
   // Editable draft state for pragmatic_notes and verbatim excerpts (bubble-trim / remove / reorder).
+  const [editing, setEditing] = useState(false);
   const [draftNotes, setDraftNotes] = useState<string[]>([]);
   const [newNoteDraft, setNewNoteDraft] = useState('');
   const [draftExcerpts, setDraftExcerpts] = useState<CuratedStyleExcerpt[]>([]);
@@ -262,6 +264,7 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
 
   useEffect(() => {
     setFeedback(null);
+    setEditing(false);
     void loadProfile();
   }, [loadProfile]);
 
@@ -314,8 +317,10 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
   });
 
   const handleDiscard = () => {
-    if (!profile) return;
-    syncDraftsFromProfile(profile);
+    if (profile) {
+      syncDraftsFromProfile(profile);
+    }
+    setEditing(false);
   };
 
   const handleSave = async () => {
@@ -338,6 +343,7 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
       const updated = await adminApi.updateContactStyleProfile(chatId, payload);
       setProfile(updated);
       syncDraftsFromProfile(updated);
+      setEditing(false);
       setFeedback({
         tone: 'ok',
         message: updated.pinned
@@ -561,25 +567,38 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
                   </span>
                 </Badge>
               ) : null}
+              {profile.available && editing ? (
+                <Badge tone="override">Editing</Badge>
+              ) : null}
             </span>
           }
           description="SQLite-persisted Block 2 owner voice baseline and verbatim excerpts. Manual edits auto-pin and evict active session cache."
           actions={
             <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                variant="ghost"
-                size="sm"
-                icon={<Settings2 className="w-3.5 h-3.5" />}
-                onClick={() => navigate('/defaults')}
-              >
-                Curator prompt
-              </Button>
+              {profile.available ? (
+                !editing ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={saving || refreshBusy || resetBusy || pinBusy}
+                    icon={<Pencil className="w-3.5 h-3.5" />}
+                    onClick={() => setEditing(true)}
+                  >
+                    {profile.pinned ? 'Edit Pinned' : 'Pin & Customize'}
+                  </Button>
+                ) : (
+                  <Button variant="ghost" size="sm" disabled={saving} onClick={handleDiscard}>
+                    Cancel Edit
+                  </Button>
+                )
+              ) : null}
               {profile.available ? (
                 <Button
                   variant={profile.pinned ? 'secondary' : 'ghost'}
                   size="sm"
                   loading={pinBusy}
                   disabled={saving || refreshBusy || resetBusy}
+                  aria-label={profile.pinned ? 'Unpin' : 'Pin'}
                   icon={
                     profile.pinned ? (
                       <PinOff className="w-3.5 h-3.5" />
@@ -593,9 +612,7 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
                       ? 'Unpin to re-enable automatic 14-day background refreshes'
                       : 'Pin to freeze this profile against automatic background refreshes'
                   }
-                >
-                  {profile.pinned ? 'Unpin' : 'Pin'}
-                </Button>
+                />
               ) : null}
               <Button
                 variant="secondary"
@@ -709,7 +726,7 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
                 variant="ghost"
                 size="sm"
                 icon={<Settings2 className="w-3.5 h-3.5" />}
-                onClick={() => navigate('/defaults')}
+                onClick={() => navigate('/defaults?tab=style')}
               >
                 Open Style Curator Defaults
               </Button>
@@ -790,10 +807,12 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
           <CardBody className="space-y-2.5">
             {draftNotes.length === 0 ? (
               <div className="text-xs italic text-[var(--ink-muted)]">
-                No pragmatic notes configured. Add one below or leave empty to rely on metrics and
-                verbatim excerpts.
+                No pragmatic notes configured.
+                {editing
+                  ? ' Add one below or leave empty to rely on metrics and verbatim excerpts.'
+                  : ' Click Pin & Customize to add notes.'}
               </div>
-            ) : (
+            ) : editing ? (
               <div className="space-y-2">
                 {draftNotes.map((note, idx) => (
                   <div key={idx} className="flex items-start gap-2">
@@ -839,36 +858,49 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
                   </div>
                 ))}
               </div>
+            ) : (
+              <div className="space-y-2">
+                {draftNotes.map((note, idx) => (
+                  <SubtlePanel
+                    key={idx}
+                    className="px-3.5 py-2.5 text-xs text-[var(--ink-primary)] leading-relaxed"
+                  >
+                    {note}
+                  </SubtlePanel>
+                ))}
+              </div>
             )}
 
-            <div className="flex items-start gap-2 pt-2 border-t border-[var(--border-subtle)]">
-              <TextArea
-                rows={2}
-                value={newNoteDraft}
-                disabled={saving || draftNotes.length >= MAX_MANUAL_PRAGMATIC_NOTES}
-                placeholder={
-                  draftNotes.length >= MAX_MANUAL_PRAGMATIC_NOTES
-                    ? `Maximum of ${MAX_MANUAL_PRAGMATIC_NOTES} notes reached`
-                    : 'Add a qualitative voice habit (e.g. splits playful banter across 2–3 lowercase bubbles)…'
-                }
-                aria-label="New pragmatic note"
-                onChange={(e) => setNewNoteDraft(e.target.value)}
-              />
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={
-                  saving ||
-                  !newNoteDraft.trim() ||
-                  draftNotes.length >= MAX_MANUAL_PRAGMATIC_NOTES
-                }
-                icon={<Plus className="w-3.5 h-3.5" />}
-                onClick={addNote}
-                className="mt-1 shrink-0"
-              >
-                Add note
-              </Button>
-            </div>
+            {editing ? (
+              <div className="flex items-start gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                <TextArea
+                  rows={2}
+                  value={newNoteDraft}
+                  disabled={saving || draftNotes.length >= MAX_MANUAL_PRAGMATIC_NOTES}
+                  placeholder={
+                    draftNotes.length >= MAX_MANUAL_PRAGMATIC_NOTES
+                      ? `Maximum of ${MAX_MANUAL_PRAGMATIC_NOTES} notes reached`
+                      : 'Add a qualitative voice habit (e.g. splits playful banter across 2–3 lowercase bubbles)…'
+                  }
+                  aria-label="New pragmatic note"
+                  onChange={(e) => setNewNoteDraft(e.target.value)}
+                />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={
+                    saving ||
+                    !newNoteDraft.trim() ||
+                    draftNotes.length >= MAX_MANUAL_PRAGMATIC_NOTES
+                  }
+                  icon={<Plus className="w-3.5 h-3.5" />}
+                  onClick={addNote}
+                  className="mt-1 shrink-0"
+                >
+                  Add note
+                </Button>
+              </div>
+            ) : null}
           </CardBody>
         </Card>
       ) : null}
@@ -917,54 +949,56 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1">
-                      {trimmedCount > 0 ? (
+                    {editing ? (
+                      <div className="flex items-center gap-1">
+                        {trimmedCount > 0 ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={saving}
+                            icon={<Undo2 className="w-3.5 h-3.5" />}
+                            onClick={() => restoreExcerptBubbles(excerpt.snippet_id)}
+                          >
+                            Restore {trimmedCount} trimmed
+                          </Button>
+                        ) : null}
                         <Button
                           variant="ghost"
                           size="sm"
-                          disabled={saving}
-                          icon={<Undo2 className="w-3.5 h-3.5" />}
-                          onClick={() => restoreExcerptBubbles(excerpt.snippet_id)}
+                          disabled={saving || exIdx === 0}
+                          aria-label={`Move excerpt ${excerpt.snippet_id} up`}
+                          onClick={() => moveExcerpt(exIdx, -1)}
+                          className="px-1.5"
                         >
-                          Restore {trimmedCount} trimmed
+                          <ArrowUp className="w-3.5 h-3.5" />
                         </Button>
-                      ) : null}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={saving || exIdx === 0}
-                        aria-label={`Move excerpt ${excerpt.snippet_id} up`}
-                        onClick={() => moveExcerpt(exIdx, -1)}
-                        className="px-1.5"
-                      >
-                        <ArrowUp className="w-3.5 h-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={saving || exIdx === draftExcerpts.length - 1}
-                        aria-label={`Move excerpt ${excerpt.snippet_id} down`}
-                        onClick={() => moveExcerpt(exIdx, 1)}
-                        className="px-1.5"
-                      >
-                        <ArrowDown className="w-3.5 h-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={saving || draftExcerpts.length <= 1}
-                        aria-label={`Remove excerpt ${excerpt.snippet_id}`}
-                        title={
-                          draftExcerpts.length <= 1
-                            ? 'Keep at least 1 excerpt (use Reset to clear the profile)'
-                            : 'Remove excerpt'
-                        }
-                        onClick={() => removeExcerpt(exIdx)}
-                        className="px-1.5"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </Button>
-                    </div>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={saving || exIdx === draftExcerpts.length - 1}
+                          aria-label={`Move excerpt ${excerpt.snippet_id} down`}
+                          onClick={() => moveExcerpt(exIdx, 1)}
+                          className="px-1.5"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={saving || draftExcerpts.length <= 1}
+                          aria-label={`Remove excerpt ${excerpt.snippet_id}`}
+                          title={
+                            draftExcerpts.length <= 1
+                              ? 'Keep at least 1 excerpt (use Reset to clear the profile)'
+                              : 'Remove excerpt'
+                          }
+                          onClick={() => removeExcerpt(exIdx)}
+                          className="px-1.5"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                    ) : null}
                   </div>
 
                   {/* Read-only Curator Rationale (`why`) — strictly for self-validation & debugging */}
@@ -1062,21 +1096,23 @@ export function StyleProfileTab({ chatId }: { chatId: number }) {
                             ) : null}
                           </div>
 
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={saving || cannotTrim}
-                            aria-label={`Trim bubble #${msg.msg_id}`}
-                            title={
-                              cannotTrim
-                                ? 'Each excerpt must retain at least 1 owner bubble or chosen reaction'
-                                : 'Trim this bubble from the excerpt'
-                            }
-                            onClick={() => trimBubble(exIdx, msg.msg_id)}
-                            className="px-1.5 shrink-0"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </Button>
+                          {editing ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={saving || cannotTrim}
+                              aria-label={`Trim bubble #${msg.msg_id}`}
+                              title={
+                                cannotTrim
+                                  ? 'Each excerpt must retain at least 1 owner bubble or chosen reaction'
+                                  : 'Trim this bubble from the excerpt'
+                              }
+                              onClick={() => trimBubble(exIdx, msg.msg_id)}
+                              className="px-1.5 shrink-0"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </Button>
+                          ) : null}
                         </div>
                       );
                     })}
@@ -1149,6 +1185,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'danger'; message: string } | null>(null);
+  const [editing, setEditing] = useState(false);
   const [emojiDrafts, setEmojiDrafts] = useState<Record<string, string>>({});
   const [emojiDisabledDrafts, setEmojiDisabledDrafts] = useState<Record<string, boolean>>({});
   const [reactionDrafts, setReactionDrafts] = useState<Record<string, string>>({});
@@ -1213,6 +1250,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
 
   useEffect(() => {
     setFeedback(null);
+    setEditing(false);
     void loadPragmatics();
   }, [loadPragmatics]);
 
@@ -1345,6 +1383,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
       });
       setPragmatics(updated);
       clearHintDrafts();
+      setEditing(false);
       setFeedback({
         tone: 'ok',
         message:
@@ -1476,12 +1515,43 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                   </span>
                 </Badge>
               ) : null}
+              {pragmatics?.available && editing ? (
+                <Badge tone="override">Editing</Badge>
+              ) : null}
             </span>
           }
           description="Decoupled per-chat sticker library, inline emoji register notes, and owner reaction triggers rendered in Block 2. Usage hint edits auto-pin against background refreshes; enable/disable toggles are preserved across refreshes and applied on Save Changes."
           actions={
             pragmatics ? (
               <div className="flex flex-wrap items-center gap-1.5">
+                {pragmatics.available ? (
+                  !editing ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={savingHints || refreshBusy || resetBusy || pinBusy}
+                      aria-label={
+                        pragmatics.pinned ? 'Edit pinned pragmatics' : 'Pin & Customize pragmatics'
+                      }
+                      icon={<Pencil className="w-3.5 h-3.5" />}
+                      onClick={() => setEditing(true)}
+                    >
+                      {pragmatics.pinned ? 'Edit Pinned' : 'Pin & Customize'}
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={savingHints}
+                      onClick={() => {
+                        clearHintDrafts();
+                        setEditing(false);
+                      }}
+                    >
+                      Cancel Edit
+                    </Button>
+                  )
+                ) : null}
                 {pragmatics.status !== 'none' ? (
                   <Button
                     variant={pragmatics.pinned ? 'secondary' : 'ghost'}
@@ -1489,6 +1559,11 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                     loading={pinBusy}
                     disabled={savingHints || refreshBusy || resetBusy}
                     aria-label={pragmatics.pinned ? 'Unpin pragmatics' : 'Pin pragmatics'}
+                    title={
+                      pragmatics.pinned
+                        ? 'Unpin pragmatics to re-enable automatic refreshes'
+                        : 'Pin pragmatics to freeze against automatic refreshes'
+                    }
                     icon={
                       pragmatics.pinned ? (
                         <PinOff className="w-3.5 h-3.5" />
@@ -1497,9 +1572,7 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                       )
                     }
                     onClick={() => void handleTogglePin()}
-                  >
-                    {pragmatics.pinned ? 'Unpin' : 'Pin'}
-                  </Button>
+                  />
                 ) : null}
                 <Button
                   variant="secondary"
@@ -1660,33 +1733,41 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                           </Badge>
                           {disabled ? <Badge tone="warn">disabled</Badge> : null}
                           <div className="flex-1 min-w-0">
-                            <TextInput
-                              value={draftValue}
-                              disabled={savingHints || refreshBusy || resetBusy}
-                              aria-label={`Emoji ${entry.emoji} usage hint`}
-                              onChange={(e) => {
-                                setEmojiDrafts((prev) => ({
-                                  ...prev,
-                                  [entry.emoji]: e.target.value,
-                                }));
-                                setSaveHintsError(null);
-                              }}
-                            />
+                            {editing ? (
+                              <TextInput
+                                value={draftValue}
+                                disabled={savingHints || refreshBusy || resetBusy}
+                                aria-label={`Emoji ${entry.emoji} usage hint`}
+                                onChange={(e) => {
+                                  setEmojiDrafts((prev) => ({
+                                    ...prev,
+                                    [entry.emoji]: e.target.value,
+                                  }));
+                                  setSaveHintsError(null);
+                                }}
+                              />
+                            ) : (
+                              <div className="text-[var(--ink-primary)] leading-snug">
+                                {draftValue}
+                              </div>
+                            )}
                           </div>
-                          <div className="shrink-0">
-                            <Switch
-                              ariaLabel={`Enable emoji ${entry.emoji}`}
-                              checked={!disabled}
-                              disabled={savingHints || refreshBusy || resetBusy}
-                              onChange={(nextEnabled) => {
-                                setEmojiDisabledDrafts((prev) => ({
-                                  ...prev,
-                                  [entry.emoji]: !nextEnabled,
-                                }));
-                                setSaveHintsError(null);
-                              }}
-                            />
-                          </div>
+                          {editing ? (
+                            <div className="shrink-0">
+                              <Switch
+                                ariaLabel={`Enable emoji ${entry.emoji}`}
+                                checked={!disabled}
+                                disabled={savingHints || refreshBusy || resetBusy}
+                                onChange={(nextEnabled) => {
+                                  setEmojiDisabledDrafts((prev) => ({
+                                    ...prev,
+                                    [entry.emoji]: !nextEnabled,
+                                  }));
+                                  setSaveHintsError(null);
+                                }}
+                              />
+                            </div>
+                          ) : null}
                         </div>
                       );
                     })}
@@ -1726,33 +1807,41 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                           </Badge>
                           {disabled ? <Badge tone="warn">disabled</Badge> : null}
                           <div className="flex-1 min-w-0">
-                            <TextInput
-                              value={draftValue}
-                              disabled={savingHints || refreshBusy || resetBusy}
-                              aria-label={`Reaction ${entry.emoji} usage hint`}
-                              onChange={(e) => {
-                                setReactionDrafts((prev) => ({
-                                  ...prev,
-                                  [entry.emoji]: e.target.value,
-                                }));
-                                setSaveHintsError(null);
-                              }}
-                            />
+                            {editing ? (
+                              <TextInput
+                                value={draftValue}
+                                disabled={savingHints || refreshBusy || resetBusy}
+                                aria-label={`Reaction ${entry.emoji} usage hint`}
+                                onChange={(e) => {
+                                  setReactionDrafts((prev) => ({
+                                    ...prev,
+                                    [entry.emoji]: e.target.value,
+                                  }));
+                                  setSaveHintsError(null);
+                                }}
+                              />
+                            ) : (
+                              <div className="text-[var(--ink-primary)] leading-snug">
+                                {draftValue}
+                              </div>
+                            )}
                           </div>
-                          <div className="shrink-0">
-                            <Switch
-                              ariaLabel={`Enable reaction ${entry.emoji}`}
-                              checked={!disabled}
-                              disabled={savingHints || refreshBusy || resetBusy}
-                              onChange={(nextEnabled) => {
-                                setReactionDisabledDrafts((prev) => ({
-                                  ...prev,
-                                  [entry.emoji]: !nextEnabled,
-                                }));
-                                setSaveHintsError(null);
-                              }}
-                            />
-                          </div>
+                          {editing ? (
+                            <div className="shrink-0">
+                              <Switch
+                                ariaLabel={`Enable reaction ${entry.emoji}`}
+                                checked={!disabled}
+                                disabled={savingHints || refreshBusy || resetBusy}
+                                onChange={(nextEnabled) => {
+                                  setReactionDisabledDrafts((prev) => ({
+                                    ...prev,
+                                    [entry.emoji]: !nextEnabled,
+                                  }));
+                                  setSaveHintsError(null);
+                                }}
+                              />
+                            </div>
+                          ) : null}
                         </div>
                       );
                     })}
@@ -1836,61 +1925,75 @@ function PragmaticsSection({ chatId }: { chatId: number }) {
                               </div>
                             )}
 
-                            <div className="grid grid-cols-1 sm:grid-cols-[1fr_11rem] gap-2 pt-0.5">
-                              <div className="space-y-0.5">
-                                <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--ink-muted)]">
-                                  Use when
+                            {editing ? (
+                              <div className="grid grid-cols-1 sm:grid-cols-[1fr_11rem] gap-2 pt-0.5">
+                                <div className="space-y-0.5">
+                                  <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--ink-muted)]">
+                                    Use when
+                                  </div>
+                                  <TextInput
+                                    value={whenDraft}
+                                    disabled={savingHints || refreshBusy || resetBusy}
+                                    aria-label={`Sticker ${sticker.sticker_id} usage hint`}
+                                    placeholder="When should Envoy send this sticker?"
+                                    onChange={(e) => {
+                                      setStickerWhenDrafts((prev) => ({
+                                        ...prev,
+                                        [sticker.sticker_id]: e.target.value,
+                                      }));
+                                      setSaveHintsError(null);
+                                    }}
+                                  />
                                 </div>
-                                <TextInput
-                                  value={whenDraft}
-                                  disabled={savingHints || refreshBusy || resetBusy}
-                                  aria-label={`Sticker ${sticker.sticker_id} usage hint`}
-                                  placeholder="When should Envoy send this sticker?"
-                                  onChange={(e) => {
-                                    setStickerWhenDrafts((prev) => ({
-                                      ...prev,
-                                      [sticker.sticker_id]: e.target.value,
-                                    }));
-                                    setSaveHintsError(null);
-                                  }}
-                                />
-                              </div>
-                              <div className="space-y-0.5">
-                                <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--ink-muted)]">
-                                  Tone
+                                <div className="space-y-0.5">
+                                  <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--ink-muted)]">
+                                    Tone
+                                  </div>
+                                  <TextInput
+                                    value={toneDraft}
+                                    disabled={savingHints || refreshBusy || resetBusy}
+                                    aria-label={`Sticker ${sticker.sticker_id} tone`}
+                                    placeholder="e.g. playful, ironic"
+                                    onChange={(e) => {
+                                      setStickerToneDrafts((prev) => ({
+                                        ...prev,
+                                        [sticker.sticker_id]: e.target.value,
+                                      }));
+                                      setSaveHintsError(null);
+                                    }}
+                                  />
                                 </div>
-                                <TextInput
-                                  value={toneDraft}
-                                  disabled={savingHints || refreshBusy || resetBusy}
-                                  aria-label={`Sticker ${sticker.sticker_id} tone`}
-                                  placeholder="e.g. playful, ironic"
-                                  onChange={(e) => {
-                                    setStickerToneDrafts((prev) => ({
-                                      ...prev,
-                                      [sticker.sticker_id]: e.target.value,
-                                    }));
-                                    setSaveHintsError(null);
-                                  }}
-                                />
                               </div>
-                            </div>
+                            ) : (
+                              <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
+                                {whenDraft ? (
+                                  <span className="text-[var(--ink-secondary)]">
+                                    <span className="text-[var(--ink-muted)]">Use when: </span>
+                                    {whenDraft}
+                                  </span>
+                                ) : null}
+                                {toneDraft ? <Badge tone="neutral">{toneDraft}</Badge> : null}
+                              </div>
+                            )}
                           </div>
                           </div>
 
-                          <div className="pt-0.5 shrink-0">
-                            <Switch
-                              ariaLabel={`Enable sticker ${sticker.sticker_id}`}
-                              checked={!disabled}
-                              disabled={savingHints || refreshBusy || resetBusy}
-                              onChange={(nextEnabled) => {
-                                setStickerDisabledDrafts((prev) => ({
-                                  ...prev,
-                                  [sticker.sticker_id]: !nextEnabled,
-                                }));
-                                setSaveHintsError(null);
-                              }}
-                            />
-                          </div>
+                          {editing ? (
+                            <div className="pt-0.5 shrink-0">
+                              <Switch
+                                ariaLabel={`Enable sticker ${sticker.sticker_id}`}
+                                checked={!disabled}
+                                disabled={savingHints || refreshBusy || resetBusy}
+                                onChange={(nextEnabled) => {
+                                  setStickerDisabledDrafts((prev) => ({
+                                    ...prev,
+                                    [sticker.sticker_id]: !nextEnabled,
+                                  }));
+                                  setSaveHintsError(null);
+                                }}
+                              />
+                            </div>
+                          ) : null}
                         </div>
                       );
                     })}

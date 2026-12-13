@@ -6,7 +6,18 @@ import {
   MULTILINE_STRING_FIELDS,
   MULTILINE_STRING_LIST_FIELDS,
 } from '../../api/policySections';
-import type { FieldMetadata, FieldProvenance, JsonValue, ScopeType } from '../../api/types';
+import type {
+  FieldMetadata,
+  FieldProvenance,
+  JsonValue,
+  ScopeType,
+  StyleLibrarySummary,
+} from '../../api/types';
+import {
+  formatStyleProfileValue,
+  parseStyleProfileValue,
+  type StyleProfileMode,
+} from '../style/styleProfileValue';
 import {
   AvailabilityWindowsEditor,
   DurationInput,
@@ -17,11 +28,13 @@ import {
   Button,
   CollapsibleReveal,
   NumberInput,
+  RadioGroup,
   Select,
   Switch,
   TextArea,
   TextInput,
   type BadgeTone,
+  type RadioOption,
 } from '../../ui/primitives';
 
 export interface PolicyFieldRowProps {
@@ -37,6 +50,7 @@ export interface PolicyFieldRowProps {
   /** Optional inherited source label for Tier 3 contact provenance clarity. */
   inheritedSourceLabel?: string;
   toolpacks: Record<string, string[]>;
+  styleLibraryProfiles?: StyleLibrarySummary[];
   disabled?: boolean;
   onChangeValue: (fieldPath: string, nextValue: JsonValue) => void;
   onToggleClear: (fieldPath: string) => void;
@@ -104,6 +118,7 @@ export function PolicyFieldRow({
   overriddenOnThisScope,
   inheritedSourceLabel,
   toolpacks,
+  styleLibraryProfiles,
   disabled = false,
   onChangeValue,
   onToggleClear,
@@ -125,9 +140,62 @@ export function PolicyFieldRow({
     meta.field_path === 'stt_model' ||
     meta.field_path === 'vision_summary_model' ||
     meta.field_path === 'semantic_classifier.model' ||
+    meta.field_path === 'style_profile' ||
     meta.field_path === 'style_curator.model';
 
   const renderControl = () => {
+    if (meta.field_path === 'style_profile') {
+      const parsed = parseStyleProfileValue(effectiveValue);
+      const profiles = styleLibraryProfiles ?? [];
+      const slugSet = new Set(profiles.map((p) => p.slug));
+      const modeOptions: readonly RadioOption<StyleProfileMode>[] = [
+        { id: 'curator', label: 'Curator' },
+        { id: 'library', label: 'Library' },
+        { id: 'off', label: 'Off' },
+      ];
+      const slugOptions = [
+        ...(parsed.slug && !slugSet.has(parsed.slug)
+          ? [{ value: parsed.slug, label: `Missing profile (${parsed.slug})` }]
+          : []),
+        ...profiles.map((p) => ({ value: p.slug, label: `${p.name} (${p.slug})` })),
+        ...(profiles.length === 0 && !parsed.slug
+          ? [{ value: '', label: '— No library profiles —' }]
+          : []),
+      ];
+      return (
+        <div className="flex flex-wrap items-center gap-2 min-w-[260px]">
+          <RadioGroup
+            options={modeOptions}
+            value={parsed.mode}
+            ariaLabel="style_profile mode"
+            onChange={(nextMode) => {
+              if (disabled || stagedForClear) return;
+              if (nextMode === 'library') {
+                const nextSlug = parsed.slug || profiles[0]?.slug || '';
+                onChangeValue(meta.field_path, formatStyleProfileValue('library', nextSlug));
+              } else {
+                onChangeValue(meta.field_path, formatStyleProfileValue(nextMode));
+              }
+            }}
+          />
+          {parsed.mode === 'library' ? (
+            <Select
+              ariaLabel="style_profile library slug"
+              disabled={disabled || stagedForClear}
+              value={parsed.slug ?? ''}
+              options={slugOptions}
+              onChange={(nextSlug) => {
+                if (nextSlug) {
+                  onChangeValue(meta.field_path, formatStyleProfileValue('library', nextSlug));
+                }
+              }}
+              className="min-w-[200px] flex-1"
+            />
+          ) : null}
+        </div>
+      );
+    }
+
     if (meta.field_path === 'toolpack') {
       const names = Object.keys(toolpacks);
       const current = typeof effectiveValue === 'string' ? effectiveValue : '';

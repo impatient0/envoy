@@ -30,6 +30,16 @@ import type {
   SendHumanMessageResult,
   SessionEvictResult,
   SessionResponse,
+  StyleLibraryCloneRequest,
+  StyleLibraryCreateRequest,
+  StyleLibraryDeleteResult,
+  StyleLibraryDetail,
+  StyleLibraryExportBundle,
+  StyleLibraryExtractRequest,
+  StyleLibraryExtractionPreview,
+  StyleLibraryImportResult,
+  StyleLibraryListResponse,
+  StyleLibrarySaveRequest,
   StyleProfileUpdateRequest,
 } from './types';
 
@@ -413,5 +423,95 @@ export const adminApi = {
     return requestJson<DiscardDraftResult>(`/admin/api/drafts/${encodeURIComponent(draftId)}`, {
       method: 'DELETE',
     });
+  },
+
+  // Reusable Style Profile Library (ADR 0017 §4–§5)
+  listStyleLibrary(): Promise<StyleLibraryListResponse> {
+    return requestJson<StyleLibraryListResponse>('/admin/api/style-library');
+  },
+
+  getStyleLibraryProfile(slug: string): Promise<StyleLibraryDetail> {
+    return requestJson<StyleLibraryDetail>(`/admin/api/style-library/${encodeURIComponent(slug)}`);
+  },
+
+  createStyleLibraryProfile(payload: StyleLibraryCreateRequest): Promise<StyleLibraryDetail> {
+    return requestJson<StyleLibraryDetail>('/admin/api/style-library', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  updateStyleLibraryProfile(
+    slug: string,
+    payload: StyleLibrarySaveRequest,
+  ): Promise<StyleLibraryDetail> {
+    return requestJson<StyleLibraryDetail>(
+      `/admin/api/style-library/${encodeURIComponent(slug)}`,
+      {
+        method: 'PUT',
+        body: payload,
+      },
+    );
+  },
+
+  cloneStyleLibraryProfile(
+    slug: string,
+    payload: StyleLibraryCloneRequest,
+  ): Promise<StyleLibraryDetail> {
+    return requestJson<StyleLibraryDetail>(
+      `/admin/api/style-library/${encodeURIComponent(slug)}/clone`,
+      {
+        method: 'POST',
+        body: payload,
+      },
+    );
+  },
+
+  deleteStyleLibraryProfile(slug: string, force = false): Promise<StyleLibraryDeleteResult> {
+    const qs = force ? '?force=true' : '';
+    return requestJson<StyleLibraryDeleteResult>(
+      `/admin/api/style-library/${encodeURIComponent(slug)}${qs}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  extractStyleLibraryPreview(
+    payload: StyleLibraryExtractRequest,
+  ): Promise<StyleLibraryExtractionPreview> {
+    return requestJson<StyleLibraryExtractionPreview>('/admin/api/style-library/extract', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  exportStyleLibraryProfile(
+    slug: string,
+    includeStickers = false,
+  ): Promise<StyleLibraryExportBundle> {
+    const qs = includeStickers ? '?include_stickers=true' : '?include_stickers=false';
+    return requestJson<StyleLibraryExportBundle>(
+      `/admin/api/style-library/${encodeURIComponent(slug)}/export${qs}`,
+    );
+  },
+
+  importStyleLibraryProfile(
+    bundle: unknown,
+    options: { dryRun?: boolean; targetSlug?: string; overwrite?: boolean } = {},
+  ): Promise<StyleLibraryImportResult> {
+    const search = new URLSearchParams();
+    search.set('dry_run', options.dryRun ? 'true' : 'false');
+    if (options.targetSlug) {
+      search.set('target_slug', options.targetSlug);
+    }
+    if (options.overwrite !== undefined) {
+      search.set('overwrite', options.overwrite ? 'true' : 'false');
+    }
+    return requestJson<StyleLibraryImportResult>(
+      `/admin/api/style-library/import?${search.toString()}`,
+      {
+        method: 'POST',
+        body: bundle,
+      },
+    );
   },
 };
