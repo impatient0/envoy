@@ -1130,3 +1130,68 @@ export interface StyleLibraryImportResult {
   warnings: string[];
   profile: StyleLibraryDetail;
 }
+
+/* ---------- Owner Profile Editor (ADR 0019 §2, §5) ---------- */
+
+export type OwnerProfileSource = 'sqlite' | 'file' | 'empty';
+
+export interface OwnerProfileResponse {
+  effective_content: string;
+  baseline_content: string;
+  baseline_exists: boolean;
+  overridden: boolean;
+  source: OwnerProfileSource | string;
+  updated_at?: string | null;
+  updated_by?: string | null;
+  estimated_tokens: number;
+  active_cache_sessions: number;
+}
+
+export interface OwnerProfileMutationResponse extends OwnerProfileResponse {
+  evicted_sessions: number;
+}
+
+export interface UpdateOwnerProfileRequest {
+  content: string;
+  evict_active_sessions?: boolean;
+}
+
+/* ---------- Provider-Backed Model Catalog & Picker (ADR 0019 §4–§5) ---------- */
+
+export type ModelCatalogCapability = 'vision' | 'audio' | 'text';
+export type ModelCapabilityMatch = 'supported' | 'unknown' | 'unsupported';
+
+export interface ModelCatalogProviderStatus {
+  provider: string;
+  preset: string;
+  configured: boolean;
+  status: string;
+  model_count: number;
+  fetched_at?: string | null;
+  error?: string | null;
+}
+
+export interface ModelCatalogEntry {
+  policy_value: string;
+  provider: string;
+  model_id: string;
+  display_name?: string | null;
+  is_route_alias: boolean;
+  context_length?: number | null;
+  input_modalities?: string[] | null;
+  output_modalities?: string[] | null;
+  prompt_price_per_million?: number | null;
+  completion_price_per_million?: number | null;
+  capability_match: ModelCapabilityMatch | string;
+}
+
+export interface ModelCatalogResponse {
+  default_provider: string;
+  refreshing: boolean;
+  providers: ModelCatalogProviderStatus[];
+  models: ModelCatalogEntry[];
+}
+
+export interface RefreshModelsResponse {
+  providers: ModelCatalogProviderStatus[];
+}

@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Sliders,
   Sparkles,
+  UserRound,
   Users,
   Wrench,
   X,
@@ -83,6 +84,16 @@ export function DashboardShell({
           <span className="flex items-center gap-2.5">
             <Sliders className="w-4 h-4 shrink-0" />
             <span>Defaults</span>
+          </span>
+        </NavLink>
+        <NavLink
+          to="/owner-profile"
+          className={navLinkClass}
+          onClick={() => setMobileNavOpen(false)}
+        >
+          <span className="flex items-center gap-2.5">
+            <UserRound className="w-4 h-4 shrink-0" />
+            <span>Owner Profile</span>
           </span>
         </NavLink>
       </div>

@@ -18,6 +18,7 @@ import {
   parseStyleProfileValue,
   type StyleProfileMode,
 } from '../style/styleProfileValue';
+import { MODEL_FIELD_PATHS, ModelCombobox } from './ModelCombobox';
 import {
   AvailabilityWindowsEditor,
   DurationInput,
@@ -345,6 +346,17 @@ export function PolicyFieldRow({
           placeholder="Blank falls back to classpath prompts/style-curator-instructions.md…"
           onChange={(e) => onChangeValue(meta.field_path, e.target.value)}
           className="w-full"
+        />
+      );
+    }
+
+    if (MODEL_FIELD_PATHS.has(meta.field_path)) {
+      return (
+        <ModelCombobox
+          fieldPath={meta.field_path}
+          value={currentStr}
+          disabled={disabled || stagedForClear}
+          onChange={(next) => onChangeValue(meta.field_path, next)}
         />
       );
     }

@@ -720,6 +720,80 @@ cur.executemany(
         ),
     ],
 )
+
+con.execute(
+    """INSERT OR REPLACE INTO config_overrides (config_key, value_text, updated_at, updated_by)
+       VALUES (?, ?, ?, ?)""",
+    (
+        "owner_profile",
+        "## Public Identity\n- Name: Alex (Preview)\n- Location / Timezone: UTC+3\n\n## Global Escalation & Communication Boundaries\n- Never commit to financial transfers, loans, or binding deadlines; escalate instead.",
+        t1,
+        "admin",
+    ),
+)
+
+con.executemany(
+    """INSERT OR REPLACE INTO llm_model_catalog_providers
+       (provider_name, preset, status, model_count, fetched_at, error_message)
+       VALUES (?, ?, ?, ?, ?, ?)""",
+    [
+        ("openrouter", "openrouter", "ok", 3, t0, None),
+        ("google", "google", "ok", 1, t0, None),
+    ],
+)
+
+con.executemany(
+    """INSERT OR REPLACE INTO llm_model_catalog_entries
+       (provider_name, model_id, display_name, context_length, input_modalities_json,
+        output_modalities_json, prompt_price_per_million, completion_price_per_million, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+    [
+        (
+            "openrouter",
+            "anthropic/claude-sonnet-5.5",
+            "Anthropic: Claude Sonnet 5.5",
+            200000,
+            json.dumps(["text", "image"]),
+            json.dumps(["text"]),
+            3.0,
+            15.0,
+            t0,
+        ),
+        (
+            "openrouter",
+            "google/gemini-3-flash-preview",
+            "Google: Gemini 3 Flash Preview",
+            1048576,
+            json.dumps(["text", "image", "audio"]),
+            json.dumps(["text"]),
+            0.15,
+            0.60,
+            t0,
+        ),
+        (
+            "openrouter",
+            "moonshotai/kimi-k3.1-pro",
+            "MoonshotAI: Kimi K3.1 Pro",
+            262144,
+            json.dumps(["text", "image"]),
+            json.dumps(["text"]),
+            0.60,
+            2.50,
+            t0,
+        ),
+        (
+            "google",
+            "gemini-3-flash-preview",
+            "Gemini 3 Flash Preview",
+            1048576,
+            None,
+            None,
+            None,
+            None,
+            t0,
+        ),
+    ],
+)
 con.commit()
 con.close()
 PYEOF
