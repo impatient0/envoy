@@ -38,6 +38,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
+import java.util.Set;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -243,7 +244,7 @@ public final class OfflinePacingSimulator {
             }
         }
         PolicyCatalog catalog = CompositePolicyCatalogProvider.composeOffline(
-                baselineCatalog, null, dataset.policyOverrides(), legacyModes, new PolicyLoader(), JsonMapper.builder().build());
+                baselineCatalog, null, dataset.policyOverrides(), legacyModes, Set.of(), new PolicyLoader(), JsonMapper.builder().build());
         PolicyResolver resolver = PolicyResolver.forStaticCatalog(catalog);
         List<ResolvedContact> activeContacts = new ArrayList<>();
         for (ContactTrace contact : dataset.contacts()) {

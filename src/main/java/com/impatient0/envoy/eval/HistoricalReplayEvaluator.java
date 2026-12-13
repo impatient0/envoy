@@ -44,8 +44,10 @@ import com.impatient0.envoy.runner.ResolvedPragmaticsProfile;
 import com.impatient0.envoy.runner.ResolvedStyleProfile;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService;
+import com.impatient0.envoy.runner.StyleLibraryService;
 import com.impatient0.envoy.runner.TokenEstimator;
 import com.impatient0.envoy.state.ChatPragmaticsProfile;
+import com.impatient0.envoy.state.StyleLibraryProfile;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -120,7 +122,13 @@ public final class HistoricalReplayEvaluator {
             }
         }
         PolicyCatalog effectiveCatalog = CompositePolicyCatalogProvider.composeOffline(
-                policyCatalog, null, dataset.policyOverrides(), legacyModes, new PolicyLoader(), jsonMapper);
+                policyCatalog,
+                null,
+                dataset.policyOverrides(),
+                legacyModes,
+                dataset.styleLibraryProfiles().keySet(),
+                new PolicyLoader(),
+                jsonMapper);
         PolicyResolver effectiveResolver = PolicyResolver.forStaticCatalog(effectiveCatalog);
         ToolpackShaper effectiveShaper = ToolpackShaper.forStaticCatalog(effectiveCatalog);
 
@@ -173,6 +181,7 @@ public final class HistoricalReplayEvaluator {
                     coldStartMultiturnOwnerTurns,
                     curatedFromDb,
                     rawPragmatics,
+                    dataset.styleLibraryProfiles(),
                     dataset.stickerVisualSummaries());
             windowSummaries.add(outcome.summary());
             allTurnResults.addAll(outcome.turns());
@@ -216,6 +225,7 @@ public final class HistoricalReplayEvaluator {
             int coldStartMultiturnOwnerTurns,
             ResolvedStyleProfile curatedFromDb,
             ChatPragmaticsProfile rawPragmatics,
+            Map<String, StyleLibraryProfile> styleLibraryProfiles,
             Map<String, String> stickerVisualSummaries)
             throws InterruptedException {
         ContactHistory contact = window.contact().contact();
@@ -224,22 +234,41 @@ public final class HistoricalReplayEvaluator {
         Map<String, String> effectiveStickerVisuals =
                 stickerVisualSummaries == null ? Map.of() : stickerVisualSummaries;
 
-        StyleProfile styleProfile = config.styleProfileSource().forChat(contact.chatId());
-        // ADR 0012 §3.6: explicit --style-profile-json benchmarks mechanical v1.7 fallback;
-        // otherwise use cached chat_style_profiles loaded from --envoy-db when available.
-        ResolvedStyleProfile resolvedStyle = styleProfile != null
-                ? ResolvedStyleProfile.fromMechanical(styleProfile, policy.styleSampleTurns())
-                : curatedFromDb;
+        StyleProfile styleProfile = null;
+        ResolvedStyleProfile resolvedStyle;
+        ResolvedPragmaticsProfile resolvedPragmatics;
+        boolean pragmaticsCurationActive;
+        String styleSelector = policy.styleProfile();
+        if (PolicyCatalog.STYLE_PROFILE_OFF.equals(styleSelector)) {
+            // ADR 0017 §2-§3: style_profile=off disables all style/pragmatics injection in replay too.
+            resolvedStyle = null;
+            resolvedPragmatics = null;
+            pragmaticsCurationActive = false;
+        } else if (PolicyCatalog.extractStyleLibrarySlug(styleSelector) != null) {
+            String slug = PolicyCatalog.extractStyleLibrarySlug(styleSelector);
+            StyleLibraryProfile libraryRow = styleLibraryProfiles == null ? null : styleLibraryProfiles.get(slug);
+            resolvedStyle = StyleLibraryService.toResolvedStyleProfile(libraryRow, jsonMapper).orElse(null);
+            resolvedPragmatics = StyleLibraryService.toResolvedPragmaticsProfile(
+                    libraryRow, styleCuratorConfig, effectiveStickerVisuals, jsonMapper).orElse(null);
+            pragmaticsCurationActive = false;
+        } else {
+            styleProfile = config.styleProfileSource().forChat(contact.chatId());
+            // ADR 0012 §3.6: explicit --style-profile-json benchmarks mechanical v1.7 fallback;
+            // otherwise use cached chat_style_profiles loaded from --envoy-db when available.
+            resolvedStyle = styleProfile != null
+                    ? ResolvedStyleProfile.fromMechanical(styleProfile, policy.styleSampleTurns())
+                    : curatedFromDb;
 
-        // ADR 0014 §2: resolve persisted V9/V10 pragmatics + sticker visual cache identically to DialogTurnRunner.
-        ResolvedPragmaticsProfile resolvedPragmatics = StickerEmojiPragmaticsService.resolvePragmaticsForBlock2(
-                rawPragmatics, styleCuratorConfig, effectiveStickerVisuals, jsonMapper).orElse(null);
-        boolean pragmaticsEnabledInConfig = styleCuratorConfig != null
-                && styleCuratorConfig.pragmaticsEnabled()
-                && (styleCuratorConfig.model() == null
-                        || !"none".equalsIgnoreCase(styleCuratorConfig.model().trim()));
-        boolean pragmaticsCurationActive = pragmaticsEnabledInConfig
-                && (resolvedPragmatics != null || hasCuratorModelConfigured(styleCuratorConfig, policy));
+            // ADR 0014 §2: resolve persisted V9/V10 pragmatics + sticker visual cache identically to DialogTurnRunner.
+            resolvedPragmatics = StickerEmojiPragmaticsService.resolvePragmaticsForBlock2(
+                    rawPragmatics, styleCuratorConfig, effectiveStickerVisuals, jsonMapper).orElse(null);
+            boolean pragmaticsEnabledInConfig = styleCuratorConfig != null
+                    && styleCuratorConfig.pragmaticsEnabled()
+                    && (styleCuratorConfig.model() == null
+                            || !"none".equalsIgnoreCase(styleCuratorConfig.model().trim()));
+            pragmaticsCurationActive = pragmaticsEnabledInConfig
+                    && (resolvedPragmatics != null || hasCuratorModelConfigured(styleCuratorConfig, policy));
+        }
         Set<String> candidateGroundedStickerIds = extractGroundedStickerIds(resolvedPragmatics);
         boolean hasGroundedStickerCatalog = !candidateGroundedStickerIds.isEmpty();
 
@@ -486,12 +515,16 @@ public final class HistoricalReplayEvaluator {
 
         String styleProfileSource = resolvedStyle == null
                 ? ReplayReport.STYLE_SOURCE_COLD_START
-                : (resolvedStyle.curated()
-                        ? ReplayReport.STYLE_SOURCE_CURATED
-                        : ReplayReport.STYLE_SOURCE_JSON);
-        String pragmaticsSource = resolvedPragmatics != null
-                ? ReplayReport.PRAGMATICS_SOURCE_CURATED
-                : ReplayReport.PRAGMATICS_SOURCE_NONE;
+                : (resolvedStyle.isLibraryTemplate()
+                        ? ReplayReport.STYLE_SOURCE_LIBRARY
+                        : (resolvedStyle.curated()
+                                ? ReplayReport.STYLE_SOURCE_CURATED
+                                : ReplayReport.STYLE_SOURCE_JSON));
+        String pragmaticsSource = resolvedPragmatics == null
+                ? ReplayReport.PRAGMATICS_SOURCE_NONE
+                : (resolvedPragmatics.isLibraryTemplate()
+                        ? ReplayReport.PRAGMATICS_SOURCE_LIBRARY
+                        : ReplayReport.PRAGMATICS_SOURCE_CURATED);
         WindowSummary summary = new WindowSummary(
                 contact.chatId(),
                 contact.displayName(),
@@ -1472,7 +1505,8 @@ public final class HistoricalReplayEvaluator {
                 base.dynamicContextBudgetTokens(),
                 base.typingPatience(),
                 base.focus(),
-                base.takeoverCooldown());
+                base.takeoverCooldown(),
+                base.styleProfile());
     }
 
     private static TurnResult buildTurnResult(

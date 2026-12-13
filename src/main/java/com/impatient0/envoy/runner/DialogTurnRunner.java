@@ -141,6 +141,7 @@ public final class DialogTurnRunner implements TurnHandler {
     private final LongPredicate pendingBurstChecker;
     private final StyleProfileCuratorService styleCuratorService;
     private final StickerEmojiPragmaticsService pragmaticsService;
+    private final StyleLibraryService styleLibraryService;
     private final ConcurrentHashMap<Long, Instant> lastVisibleActionByChat = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, CachedDialogEndpoint> cachedEndpointsByChat = new ConcurrentHashMap<>();
     private final JsonMapper jsonMapper;
@@ -192,6 +193,7 @@ public final class DialogTurnRunner implements TurnHandler {
             LongPredicate pendingBurstChecker,
             StyleProfileCuratorService styleCuratorService,
             StickerEmojiPragmaticsService pragmaticsService,
+            StyleLibraryService styleLibraryService,
             JsonMapper jsonMapper,
             Clock clock) {
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
@@ -241,6 +243,7 @@ public final class DialogTurnRunner implements TurnHandler {
         this.styleCuratorService =
                 Objects.requireNonNull(styleCuratorService, "styleCuratorService must not be null");
         this.pragmaticsService = Objects.requireNonNull(pragmaticsService, "pragmaticsService must not be null");
+        this.styleLibraryService = Objects.requireNonNull(styleLibraryService, "styleLibraryService must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.directiveOutcomeRecorder =
@@ -1012,6 +1015,25 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private ResolvedPragmaticsProfile resolvePragmaticsForColdWake(long chatId, ResolvedPolicy policy) {
+        String styleProfile = policy.styleProfile();
+        if (PolicyCatalog.STYLE_PROFILE_OFF.equals(styleProfile)) {
+            return null;
+        }
+        String librarySlug = PolicyCatalog.extractStyleLibrarySlug(styleProfile);
+        if (librarySlug != null) {
+            try {
+                PolicyCatalog.Defaults.StyleCurator config =
+                        policyResolver.catalogProvider().current().defaults().styleCurator();
+                return styleLibraryService.resolvePragmaticsForBlock2(librarySlug, config).orElse(null);
+            } catch (RuntimeException ex) {
+                log.warn(
+                        "Failed to resolve library pragmatics '{}' for chat_id={}: {}",
+                        librarySlug,
+                        chatId,
+                        ex.getMessage());
+                return null;
+            }
+        }
         try {
             return pragmaticsService.resolvePragmaticsForBlock2(chatId).orElse(null);
         } catch (RuntimeException ex) {
@@ -1022,6 +1044,10 @@ public final class DialogTurnRunner implements TurnHandler {
 
     private void triggerColdWakeBackgroundCuration(
             long chatId, ResolvedPolicy policy, WakeStyleResolution effectiveStyle) {
+        // ADR 0017 §3: skip background Run 1/Run 2 curation when style_profile is "off" or "library:<slug>".
+        if (!PolicyCatalog.STYLE_PROFILE_CURATOR.equals(policy.styleProfile())) {
+            return;
+        }
         // ADR 0012 §3.5 / ADR 0013 §3: trigger async style & pragmatics curation strictly after
         // sessionStore.put(session) so fast completions cannot evict before the cold-wake session is stored.
         if (effectiveStyle != null && effectiveStyle.triggerBackgroundCuration()) {
@@ -1040,7 +1066,8 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private boolean isPragmaticsCurationActive(ResolvedPolicy policy) {
-        return pragmaticsService.isEnabledFor(policy);
+        return PolicyCatalog.STYLE_PROFILE_CURATOR.equals(policy.styleProfile())
+                && pragmaticsService.isEnabledFor(policy);
     }
 
     private static Set<String> extractGroundedStickerIds(ResolvedPragmaticsProfile pragmatics) {
@@ -1077,6 +1104,25 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private WakeStyleResolution resolveStyleForColdWake(long chatId, ResolvedPolicy policy) {
+        String styleProfile = policy.styleProfile();
+        if (PolicyCatalog.STYLE_PROFILE_OFF.equals(styleProfile)) {
+            return new WakeStyleResolution(null, null, false);
+        }
+        String librarySlug = PolicyCatalog.extractStyleLibrarySlug(styleProfile);
+        if (librarySlug != null) {
+            Optional<ResolvedStyleProfile> libraryStyle =
+                    styleLibraryService.resolveStyleForBlock2(librarySlug);
+            if (libraryStyle.isEmpty()) {
+                // ADR 0017 §3: degrade safely to cold_start_voice_notes if library row disappeared post-resolution.
+                log.warn(
+                        "Style library profile '{}' referenced by chat_id={} was not found; falling back to cold-start voice notes",
+                        librarySlug,
+                        chatId);
+                return new WakeStyleResolution(null, null, false);
+            }
+            return new WakeStyleResolution(null, libraryStyle.get(), false);
+        }
+
         PolicyCatalog.Defaults.StyleCurator curatorConfig =
                 policyResolver.catalogProvider().current().defaults().styleCurator();
         if (styleCuratorService.isEnabledFor(policy)) {

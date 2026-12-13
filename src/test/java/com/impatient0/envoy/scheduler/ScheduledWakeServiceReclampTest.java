@@ -119,6 +119,7 @@ class ScheduledWakeServiceReclampTest {
         compositeProvider = new CompositePolicyCatalogProvider(
                 reloadingProvider,
                 stateConfig.policyOverrideRepository(jdbi),
+                stateConfig.styleLibraryRepository(jdbi),
                 loader,
                 JSON_MAPPER,
                 clock);

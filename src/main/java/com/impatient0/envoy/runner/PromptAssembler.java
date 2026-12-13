@@ -360,9 +360,33 @@ public final class PromptAssembler {
         boolean reactionsCurated =
                 resolvedPragmaticsProfile != null && resolvedPragmaticsProfile.reactionsCurated();
         StringBuilder styleSb = new StringBuilder();
-        styleSb.append("## Owner's Writing Style in This Chat (Imitate This Voice)\n");
         OriginSource styleSrc;
-        if (resolvedStyleProfile != null) {
+        if (resolvedStyleProfile != null && resolvedStyleProfile.isLibraryTemplate()) {
+            String templateName = (resolvedStyleProfile.libraryName() != null
+                    && !resolvedStyleProfile.libraryName().isBlank())
+                    ? sanitizeSingleLine(resolvedStyleProfile.libraryName())
+                    : sanitizeSingleLine(resolvedStyleProfile.librarySlug());
+            styleSb.append("## Owner's Writing Style (Reference Template: ")
+                    .append(templateName)
+                    .append(")\n");
+            // ADR 0017 §3: explicit anti-bleed guard preventing names, placeholders, or topics from leaking across chats.
+            styleSb.append("Reference voice template only: imitate tone, casing, punctuation, emoji/reaction habits, and bubble rhythm, and NEVER copy names, placeholders, or topics from these reference examples into the current chat.\n");
+            styleSrc = new OriginSource(
+                    "runtime:style_library_profile",
+                    "envoy.db · style_library_profiles (" + resolvedStyleProfile.librarySlug() + ")",
+                    "runtime");
+            boolean omitBareTopEmojis = hasCuratedEmojis;
+            boolean omitBareTopReactions = hasCuratedReactions;
+            renderUnifiedStyleSection(
+                    styleSb,
+                    resolvedStyleProfile,
+                    activeTools,
+                    activeGroundedStickerIds,
+                    activeGroundedStickerVisuals,
+                    omitBareTopEmojis,
+                    omitBareTopReactions);
+        } else if (resolvedStyleProfile != null) {
+            styleSb.append("## Owner's Writing Style in This Chat (Imitate This Voice)\n");
             styleSrc = resolvedStyleProfile.curated() ? SRC_CURATED_STYLE_PROFILE : SRC_STYLE_PROFILE;
             boolean omitBareTopEmojis =
                     hasCuratedEmojis || (resolvedStyleProfile.curated() && pragmaticsCurationActive);
@@ -378,12 +402,14 @@ public final class PromptAssembler {
                     omitBareTopEmojis,
                     omitBareTopReactions);
         } else if (!policy.coldStartVoiceNotes().isEmpty()) {
+            styleSb.append("## Owner's Writing Style in This Chat (Imitate This Voice)\n");
             styleSrc = toOriginSource(effectiveOrigins.fieldOrigins().get("cold_start_voice_notes"), policy);
             styleSb.append("(No prior owner sample turns available; cold-start fallback voice notes:)\n");
             for (String note : policy.coldStartVoiceNotes()) {
                 styleSb.append("- ").append(note).append('\n');
             }
         } else {
+            styleSb.append("## Owner's Writing Style in This Chat (Imitate This Voice)\n");
             styleSrc = SRC_DEFAULT_FALLBACK;
             styleSb.append("(No style profile or cold-start notes configured; keep replies concise and natural.)\n");
         }
@@ -395,8 +421,16 @@ public final class PromptAssembler {
         renderPragmaticsSection(pragmaticsSb, resolvedPragmaticsProfile, activeTools);
         if (!pragmaticsSb.isEmpty()) {
             sb.append(pragmaticsSb);
-            sources.put(SRC_CURATED_PRAGMATICS_PROFILE.sourceId(), SRC_CURATED_PRAGMATICS_PROFILE);
-            spans.add(new TextSpan(pragmaticsSb.toString().trim(), SRC_CURATED_PRAGMATICS_PROFILE.sourceId()));
+            OriginSource pragSrc = (resolvedPragmaticsProfile != null && resolvedPragmaticsProfile.isLibraryTemplate())
+                    ? new OriginSource(
+                            "runtime:pragmatics_library_profile",
+                            "envoy.db · style_library_profiles ("
+                                    + resolvedPragmaticsProfile.librarySlug()
+                                    + " pragmatics)",
+                            "runtime")
+                    : SRC_CURATED_PRAGMATICS_PROFILE;
+            sources.put(pragSrc.sourceId(), pragSrc);
+            spans.add(new TextSpan(pragmaticsSb.toString().trim(), pragSrc.sourceId()));
         }
 
         if (memorySnapshot != null && !memorySnapshot.isEmpty()) {
@@ -1651,7 +1685,7 @@ public final class PromptAssembler {
         if (metrics != null) {
             styleSb.append(formatMetricsBaselineLine(
                     style.sampleSizeTurns(), metrics, hasStickerTool, hasReactionTool)).append('\n');
-        } else {
+        } else if (!style.isLibraryTemplate() || style.sampleSizeTurns() > 0) {
             styleSb.append("Sampled authentic owner turns: ").append(style.sampleSizeTurns()).append('\n');
         }
         // ADR 0015 §3.3: retire bare Top reactions: once curated reactions exist (or curated-empty V10 row).
@@ -1696,15 +1730,26 @@ public final class PromptAssembler {
     static String formatMetricsBaselineLine(
             int sampleSizeTurns, StyleMetrics m, boolean hasStickerTool, boolean hasReactionTool) {
         StringBuilder sb = new StringBuilder();
-        sb.append(String.format(
-                Locale.ROOT,
-                "Observed baseline (%d authentic owner turns): %.2f bubbles/turn, median %.0f chars/bubble, %d%% lowercase, %d%% trailing periods, %d%% emoji rate",
-                sampleSizeTurns,
-                m.meanBubbles(),
-                m.medianBubbleChars(),
-                Math.round(m.lowercaseFrac() * 100.0),
-                Math.round(m.trailingPeriodFrac() * 100.0),
-                Math.round(m.emojiRate() * 100.0)));
+        if (sampleSizeTurns > 0) {
+            sb.append(String.format(
+                    Locale.ROOT,
+                    "Observed baseline (%d authentic owner turns): %.2f bubbles/turn, median %.0f chars/bubble, %d%% lowercase, %d%% trailing periods, %d%% emoji rate",
+                    sampleSizeTurns,
+                    m.meanBubbles(),
+                    m.medianBubbleChars(),
+                    Math.round(m.lowercaseFrac() * 100.0),
+                    Math.round(m.trailingPeriodFrac() * 100.0),
+                    Math.round(m.emojiRate() * 100.0)));
+        } else {
+            sb.append(String.format(
+                    Locale.ROOT,
+                    "Observed baseline: %.2f bubbles/turn, median %.0f chars/bubble, %d%% lowercase, %d%% trailing periods, %d%% emoji rate",
+                    m.meanBubbles(),
+                    m.medianBubbleChars(),
+                    Math.round(m.lowercaseFrac() * 100.0),
+                    Math.round(m.trailingPeriodFrac() * 100.0),
+                    Math.round(m.emojiRate() * 100.0)));
+        }
         if (hasStickerTool) {
             sb.append(String.format(Locale.ROOT, ", %d%% stickers", Math.round(m.stickerShare() * 100.0)));
         }

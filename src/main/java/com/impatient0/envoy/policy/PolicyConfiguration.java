@@ -1,6 +1,7 @@
 package com.impatient0.envoy.policy;
 
 import com.impatient0.envoy.state.PolicyOverrideRepository;
+import com.impatient0.envoy.state.StyleLibraryRepository;
 import java.time.Clock;
 import java.util.List;
 import org.springframework.beans.factory.ObjectProvider;
@@ -32,6 +33,7 @@ public class PolicyConfiguration {
             ResourceLoader resourceLoader,
             Clock clock,
             PolicyOverrideRepository overrideRepository,
+            StyleLibraryRepository styleLibraryRepository,
             ObjectProvider<FlywayMigrationInitializer> flywayInitializerProvider,
             JsonMapper jsonMapper,
             List<PolicyChangeListener> listeners) {
@@ -42,7 +44,7 @@ public class PolicyConfiguration {
         // (spring.flyway.enabled and DataSource present); ensure V6 policy_overrides migrations have completed.
         flywayInitializerProvider.getIfAvailable();
         CompositePolicyCatalogProvider composite = new CompositePolicyCatalogProvider(
-                reloadingProvider, overrideRepository, loader, jsonMapper, clock);
+                reloadingProvider, overrideRepository, styleLibraryRepository, loader, jsonMapper, clock);
         listeners.forEach(composite::addListener);
         return composite;
     }

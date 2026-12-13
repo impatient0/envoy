@@ -136,6 +136,8 @@ public final class PolicyOverrideSchema {
         register(defaults, "semantic_classifier.patience_values.high", FieldType.DOUBLE,
                 "Typing patience (0..1) used when the classifier predicts high patience.");
         // ADR 0012 §3.2: global async LLM Style Curator configuration (blank model disables curation).
+        register(defaults, "style_profile", FieldType.STYLE_PROFILE,
+                "Active style profile source: 'curator' (per-chat Style Curator), 'off' (disabled), or 'library:<slug>'.");
         register(defaults, "style_curator.model", FieldType.STRING_ALLOW_BLANK,
                 "LLM model slug for async per-chat style curation (blank disables, 'same' inherits contact model).");
         register(defaults, "style_curator.reasoning_effort", FieldType.REASONING_EFFORT,
@@ -219,6 +221,8 @@ public final class PolicyOverrideSchema {
                 "Override dynamic context token growth budget before cache rotation.");
         register(chat, "typing_patience", FieldType.DOUBLE,
                 "Override probability (0..1) of pausing while the peer is actively typing.");
+        register(chat, "style_profile", FieldType.STYLE_PROFILE,
+                "Override style profile source: 'curator' (per-chat Style Curator), 'off' (disabled), or 'library:<slug>'.");
         register(chat, "pickup_curve.min_delay", FieldType.DURATION,
                 "Minimum cold-pickup delay before waking to reply to a new message.");
         register(chat, "pickup_curve.max_delay", FieldType.DURATION,
@@ -357,7 +361,8 @@ public final class PolicyOverrideSchema {
         REASONING_EFFORT,
         CACHE_TTL,
         EARLY_READ_MODE,
-        MEDIA_ACTION
+        MEDIA_ACTION,
+        STYLE_PROFILE
     }
 
     public record FieldSpec(String fieldPath, FieldType type, String description) {}
@@ -525,6 +530,13 @@ public final class PolicyOverrideSchema {
                     throw new PolicyValidationException(fieldPath + " must be a media action string");
                 }
                 yield StringNode.valueOf(parseEnum(() -> MediaAction.fromYaml(rawValue.asString()).yamlValue()));
+            }
+            case STYLE_PROFILE -> {
+                if (!rawValue.isString()) {
+                    throw new PolicyValidationException(fieldPath + " must be a style_profile string");
+                }
+                yield StringNode.valueOf(PolicyCatalog.validateAndNormalizeStyleProfile(
+                        rawValue.asString(), fieldPath));
             }
             case STRING_LIST -> {
                 if (!rawValue.isArray()) {

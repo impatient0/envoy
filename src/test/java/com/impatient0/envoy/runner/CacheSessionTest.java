@@ -9,6 +9,7 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.testsupport.PolicyFixtures;
 import com.impatient0.envoy.testsupport.RunnerFixtures;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -27,6 +28,7 @@ class CacheSessionTest {
                 "google/gemini-3-flash",
                 "personal",
                 CacheTtl.FIVE_MINUTES.yamlValue(),
+                "curator",
                 List.of(),
                 List.of());
 
@@ -76,6 +78,7 @@ class CacheSessionTest {
                 "google/gemini-3-flash",
                 "personal",
                 CacheTtl.FIVE_MINUTES.yamlValue(),
+                "curator",
                 List.of(),
                 List.of());
 
@@ -140,5 +143,16 @@ class CacheSessionTest {
 
         assertThat(CacheSession.SessionFingerprint.of(policy, List.of(regular)))
                 .isNotEqualTo(CacheSession.SessionFingerprint.of(policy, List.of(oneShot)));
+
+        // ADR 0017 §2: style_profile participates in SessionFingerprint so changing it rotates warm sessions.
+        ResolvedPolicy offPolicy = PolicyFixtures.resolvedPolicyBuilder(policy)
+                .styleProfile("off")
+                .build();
+        ResolvedPolicy libPolicy = PolicyFixtures.resolvedPolicyBuilder(policy)
+                .styleProfile("library:casual")
+                .build();
+        assertThat(CacheSession.SessionFingerprint.of(policy, List.of()))
+                .isNotEqualTo(CacheSession.SessionFingerprint.of(offPolicy, List.of()))
+                .isNotEqualTo(CacheSession.SessionFingerprint.of(libPolicy, List.of()));
     }
 }

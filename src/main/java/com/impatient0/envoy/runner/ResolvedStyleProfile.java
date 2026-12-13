@@ -10,12 +10,14 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Unified Block 2 style representation shared between LLM-curated profiles
- * ({@code chat_style_profiles}) and the mechanical {@code get_style_profile} fallback
- * (ADR 0012 §3.4).
+ * Unified Block 2 style representation shared between LLM-curated per-chat profiles
+ * ({@code chat_style_profiles}), reusable library reference templates ({@code style_library_profiles}),
+ * and the mechanical {@code get_style_profile} fallback (ADR 0012 §3.4, ADR 0017 §3).
  */
 public record ResolvedStyleProfile(
         boolean curated,
+        String librarySlug,
+        String libraryName,
         int sampleSizeTurns,
         StyleMetrics metrics,
         List<String> topEmojis,
@@ -24,10 +26,16 @@ public record ResolvedStyleProfile(
         List<CuratedStyleExcerpt> excerpts) {
 
     public ResolvedStyleProfile {
+        librarySlug = (librarySlug == null || librarySlug.isBlank()) ? null : librarySlug.strip();
+        libraryName = (libraryName == null || libraryName.isBlank()) ? null : libraryName.strip();
         topEmojis = topEmojis == null ? List.of() : List.copyOf(topEmojis);
         topReactions = topReactions == null ? List.of() : List.copyOf(topReactions);
         pragmaticNotes = pragmaticNotes == null ? List.of() : List.copyOf(pragmaticNotes);
         excerpts = excerpts == null ? List.of() : List.copyOf(excerpts);
+    }
+
+    public boolean isLibraryTemplate() {
+        return librarySlug != null;
     }
 
     public static ResolvedStyleProfile fromCurated(
@@ -37,6 +45,29 @@ public record ResolvedStyleProfile(
         }
         return new ResolvedStyleProfile(
                 true,
+                null,
+                null,
+                sampleSizeTurns,
+                metrics,
+                curated.topEmojis(),
+                curated.topReactions(),
+                curated.pragmaticNotes(),
+                curated.excerpts());
+    }
+
+    public static ResolvedStyleProfile fromLibrary(
+            String librarySlug,
+            String libraryName,
+            int sampleSizeTurns,
+            StyleMetrics metrics,
+            CuratedStyleProfile curated) {
+        if (curated == null || librarySlug == null || librarySlug.isBlank()) {
+            return null;
+        }
+        return new ResolvedStyleProfile(
+                true,
+                librarySlug,
+                libraryName,
                 sampleSizeTurns,
                 metrics,
                 curated.topEmojis(),
@@ -71,6 +102,8 @@ public record ResolvedStyleProfile(
         }
         return new ResolvedStyleProfile(
                 false,
+                null,
+                null,
                 raw.sampleSizeTurns(),
                 raw.metrics(),
                 raw.topEmojis(),

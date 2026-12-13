@@ -761,7 +761,9 @@ public final class PacingAutoFitService {
                             existing.typingPatience(),
                             existing.description(),
                             nextFocusPatch,
-                            existing.takeoverCooldown());
+                            existing.takeoverCooldown(),
+                            existing.styleProfile(),
+                            existing.explicitStyleProfile());
                     Map<String, PrimaryProfile> nextProfiles = new LinkedHashMap<>(baseCatalog.primaryProfiles());
                     nextProfiles.put(scopeKey, updated);
                     yield new PolicyCatalog(
@@ -788,7 +790,7 @@ public final class PacingAutoFitService {
                             ? new PolicyPatch(
                                     null, null, null, null, null, null, null, null, null, null,
                                     nextCurve, null, null, null, null, null, null, null, null, null,
-                                    nextFocusPatch, null)
+                                    nextFocusPatch, null, null)
                             : new PolicyPatch(
                                     existing.mode(),
                                     existing.honchoSync(),
@@ -811,7 +813,8 @@ public final class PacingAutoFitService {
                                     existing.dynamicContextBudgetTokens(),
                                     existing.typingPatience(),
                                     nextFocusPatch,
-                                    existing.takeoverCooldown());
+                                    existing.takeoverCooldown(),
+                                    existing.styleProfile());
                     Map<Long, PolicyPatch> nextChats = new LinkedHashMap<>(baseCatalog.chatOverrides());
                     nextChats.put(chatId, updated);
                     yield new PolicyCatalog(

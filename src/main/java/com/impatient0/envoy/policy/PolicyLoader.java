@@ -194,6 +194,9 @@ public final class PolicyLoader {
 
         PolicyCatalog.Defaults.SemanticClassifier semanticClassifier = buildSemanticClassifier(
                 requireNonNullField(raw.semanticClassifier(), "defaults.semantic_classifier"));
+        String styleProfile = raw.styleProfile() == null
+                ? PolicyCatalog.STYLE_PROFILE_CURATOR
+                : PolicyCatalog.validateAndNormalizeStyleProfile(raw.styleProfile(), "defaults.style_profile");
         PolicyCatalog.Defaults.StyleCurator styleCurator = buildStyleCurator(
                 requireNonNullField(raw.styleCurator(), "defaults.style_curator"));
 
@@ -238,6 +241,7 @@ public final class PolicyLoader {
                 allowUntaggedActiveMode,
                 typingPatience,
                 takeoverCooldown,
+                styleProfile,
                 styleCurator,
                 coldStartMultiturnOwnerTurns);
     }
@@ -450,6 +454,10 @@ public final class PolicyLoader {
         }
         TakeoverCooldown.Patch takeoverCooldownPatch =
                 buildTakeoverCooldownPatch(raw.takeoverCooldown(), prefix + ".takeover_cooldown");
+        boolean explicitStyleProfile = raw.styleProfile() != null;
+        String styleProfile = explicitStyleProfile
+                ? PolicyCatalog.validateAndNormalizeStyleProfile(raw.styleProfile(), prefix + ".style_profile")
+                : defaults.styleProfile();
 
         return new PolicyCatalog.PrimaryProfile(
                 name,
@@ -478,7 +486,9 @@ public final class PolicyLoader {
                 typingPatience,
                 raw.description(),
                 focusPatch,
-                takeoverCooldownPatch);
+                takeoverCooldownPatch,
+                styleProfile,
+                explicitStyleProfile);
     }
 
     private void validateUntaggedFailClosed(
@@ -552,7 +562,8 @@ public final class PolicyLoader {
                         raw.dynamicContextBudgetTokens(),
                         raw.typingPatience(),
                         raw.focus(),
-                        raw.takeoverCooldown()),
+                        raw.takeoverCooldown(),
+                        raw.styleProfile()),
                 toolpacks,
                 defaults);
         if (patch.focus() != null) {
@@ -606,6 +617,9 @@ public final class PolicyLoader {
         PolicyCatalog.FocusPatch focusPatch = buildFocusPatch(raw.focus(), prefix + ".focus", defaults.focus());
         TakeoverCooldown.Patch takeoverCooldownPatch =
                 buildTakeoverCooldownPatch(raw.takeoverCooldown(), prefix + ".takeover_cooldown");
+        String styleProfile = raw.styleProfile() == null
+                ? null
+                : PolicyCatalog.validateAndNormalizeStyleProfile(raw.styleProfile(), prefix + ".style_profile");
 
         return new PolicyCatalog.PolicyPatch(
                 raw.mode(),
@@ -629,7 +643,8 @@ public final class PolicyLoader {
                 raw.dynamicContextBudgetTokens(),
                 typingPatience,
                 focusPatch,
-                takeoverCooldownPatch);
+                takeoverCooldownPatch,
+                styleProfile);
     }
 
     private static TakeoverCooldown.Patch buildTakeoverCooldownPatch(

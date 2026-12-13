@@ -176,7 +176,12 @@ class LastPromptSnapshotStoreTest {
             PolicyCatalog baseline = loader.load(Path.of("config/policies.yaml"));
             Clock fixedClock = Clock.fixed(NOW, ZoneOffset.UTC);
             CompositePolicyCatalogProvider provider = new CompositePolicyCatalogProvider(
-                    PolicyCatalogProvider.staticCatalog(baseline), overrideRepo, loader, JSON_MAPPER, fixedClock);
+                    PolicyCatalogProvider.staticCatalog(baseline),
+                    overrideRepo,
+                    stateConfig.styleLibraryRepository(jdbi),
+                    loader,
+                    JSON_MAPPER,
+                    fixedClock);
             PolicyOverrideService overrideService = new PolicyOverrideService(
                     provider, overrideRepo, loader, jdbi, JSON_MAPPER, fixedClock);
 

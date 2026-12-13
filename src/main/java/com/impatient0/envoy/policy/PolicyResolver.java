@@ -193,6 +193,7 @@ public final class PolicyResolver {
         private double typingPatience;
         private PolicyCatalog.Defaults.Focus focus;
         private TakeoverCooldown takeoverCooldown;
+        private String styleProfile;
 
         private PolicyAccumulator(
                 PolicyMode mode,
@@ -216,7 +217,8 @@ public final class PolicyResolver {
                 int dynamicContextBudgetTokens,
                 double typingPatience,
                 PolicyCatalog.Defaults.Focus focus,
-                TakeoverCooldown takeoverCooldown) {
+                TakeoverCooldown takeoverCooldown,
+                String styleProfile) {
             this.mode = mode;
             this.honchoSync = honchoSync;
             this.allowedHonchoScopes = allowedHonchoScopes;
@@ -239,6 +241,7 @@ public final class PolicyResolver {
             this.typingPatience = typingPatience;
             this.focus = focus;
             this.takeoverCooldown = takeoverCooldown;
+            this.styleProfile = styleProfile;
         }
 
         static PolicyAccumulator from(PolicyCatalog.Defaults defaults, PolicyCatalog.PrimaryProfile primary) {
@@ -269,7 +272,8 @@ public final class PolicyResolver {
                     primary.dynamicContextBudgetTokens(),
                     primary.typingPatience(),
                     primaryFocus,
-                    primaryTakeoverCooldown);
+                    primaryTakeoverCooldown,
+                    primary.styleProfile());
         }
 
         void apply(PolicyCatalog.PolicyPatch patch) {
@@ -342,6 +346,9 @@ public final class PolicyResolver {
             if (patch.takeoverCooldown() != null) {
                 takeoverCooldown = takeoverCooldown.applyPatch(patch.takeoverCooldown());
             }
+            if (patch.styleProfile() != null) {
+                styleProfile = patch.styleProfile();
+            }
         }
 
         ResolvedPolicy toResolvedPolicy(
@@ -372,7 +379,8 @@ public final class PolicyResolver {
                     dynamicContextBudgetTokens,
                     typingPatience,
                     focus,
-                    takeoverCooldown);
+                    takeoverCooldown,
+                    styleProfile);
         }
     }
 }

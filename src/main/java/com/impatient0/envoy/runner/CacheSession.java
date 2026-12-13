@@ -239,6 +239,7 @@ public final class CacheSession {
             String model,
             String toolpack,
             String cacheTtl,
+            String styleProfile,
             List<String> instructions,
             List<String> activeDirectiveIds) {
 
@@ -258,6 +259,7 @@ public final class CacheSession {
                     policy.model(),
                     policy.toolpack(),
                     policy.cacheTtl().yamlValue(),
+                    policy.styleProfile(),
                     List.copyOf(policy.instructions()),
                     directiveIds);
         }

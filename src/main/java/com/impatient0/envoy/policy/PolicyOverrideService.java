@@ -90,13 +90,7 @@ public class PolicyOverrideService {
             String canonicalKey = PolicyOverrideSchema.validateScopeKey(
                     scopeType, scopeKey, snapshot.baselineCatalog());
 
-            Map<String, JsonNode> validatedSets = new LinkedHashMap<>();
-            for (Map.Entry<String, JsonNode> entry : normalizedSet.entrySet()) {
-                FieldSpec spec = PolicyOverrideSchema.validateFieldPath(scopeType, entry.getKey());
-                JsonNode normalizedValue = PolicyOverrideSchema.validateAndNormalizeValue(
-                        spec, entry.getValue(), jsonMapper);
-                validatedSets.put(spec.fieldPath(), normalizedValue);
-            }
+            Map<String, JsonNode> validatedSets = validateAndNormalizeSetFields(scopeType, normalizedSet);
 
             Set<String> validatedClears = new LinkedHashSet<>();
             for (String rawClearPath : normalizedClear) {
@@ -359,13 +353,7 @@ public class PolicyOverrideService {
         }
 
         return catalogProvider.underComposeLock(snapshot -> {
-            Map<String, JsonNode> validatedSets = new LinkedHashMap<>();
-            for (Map.Entry<String, JsonNode> entry : extraSets.entrySet()) {
-                FieldSpec spec = PolicyOverrideSchema.validateFieldPath(ScopeType.CHAT, entry.getKey());
-                JsonNode normalizedValue = PolicyOverrideSchema.validateAndNormalizeValue(
-                        spec, entry.getValue(), jsonMapper);
-                validatedSets.put(spec.fieldPath(), normalizedValue);
-            }
+            Map<String, JsonNode> validatedSets = validateAndNormalizeSetFields(ScopeType.CHAT, extraSets);
 
             Set<String> validatedClears = new LinkedHashSet<>();
             for (String rawClearPath : extraClears) {
@@ -521,7 +509,13 @@ public class PolicyOverrideService {
 
         Map<String, PolicyOrigin> fieldOrigins = new LinkedHashMap<>();
         for (String fieldPath : List.of(
-                "model", "mode", "cache_ttl", "reasoning_effort", "toolpack", "cold_start_voice_notes")) {
+                "model",
+                "mode",
+                "cache_ttl",
+                "reasoning_effort",
+                "toolpack",
+                "cold_start_voice_notes",
+                "style_profile")) {
             fieldOrigins.put(
                     fieldPath,
                     resolveSingleFieldOrigin(snapshot, chatKey, fieldPath, effective, active));
@@ -674,7 +668,13 @@ public class PolicyOverrideService {
             PolicyOrigin primaryYaml = new PolicyOrigin(ScopeType.PRIMARY_PROFILE, policy.primaryTag(), false, null);
             Map<String, PolicyOrigin> fields = new LinkedHashMap<>();
             for (String fieldPath : List.of(
-                    "model", "mode", "cache_ttl", "reasoning_effort", "toolpack", "cold_start_voice_notes")) {
+                    "model",
+                    "mode",
+                    "cache_ttl",
+                    "reasoning_effort",
+                    "toolpack",
+                    "cold_start_voice_notes",
+                    "style_profile")) {
                 fields.put(fieldPath, primaryYaml);
             }
             List<InstructionOriginGroup> groups = policy.instructions().isEmpty()
@@ -944,7 +944,7 @@ public class PolicyOverrideService {
                         }
                         boolean explicitInYaml = PolicyOverrideSchema.readNestedLeaf(
                                 snapshot.baselineTree(), ScopeType.PRIMARY_PROFILE, canonicalKey, fieldPath) != null;
-                        yield explicitInYaml ? SourceTier.PROFILE : SourceTier.DEFAULT;
+                        yield (explicitInYaml && warning == null) ? SourceTier.PROFILE : SourceTier.DEFAULT;
                     }
                     case MODIFIER -> effVal != null ? SourceTier.MODIFIER : null;
                     case CHAT -> effVal != null ? SourceTier.YAML_CHAT_OVERRIDE : null;
@@ -1166,7 +1166,8 @@ public class PolicyOverrideService {
                 new TakeoverCooldown.Patch(
                         policy.takeoverCooldown().outgoingMessage(),
                         policy.takeoverCooldown().readReceipt(),
-                        policy.takeoverCooldown().draft()));
+                        policy.takeoverCooldown().draft()),
+                policy.styleProfile());
 
         PolicyCatalog singleChatCatalog = new PolicyCatalog(
                 catalogProvider.baselineCatalog().defaults(),
@@ -1225,6 +1226,25 @@ public class PolicyOverrideService {
         } catch (JacksonException ex) {
             throw new IllegalStateException("Failed to serialize override value_json", ex);
         }
+    }
+
+    private Map<String, JsonNode> validateAndNormalizeSetFields(
+            ScopeType scopeType, Map<String, JsonNode> setFields) {
+        Map<String, JsonNode> validatedSets = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> entry : setFields.entrySet()) {
+            FieldSpec spec = PolicyOverrideSchema.validateFieldPath(scopeType, entry.getKey());
+            JsonNode normalizedValue = PolicyOverrideSchema.validateAndNormalizeValue(
+                    spec, entry.getValue(), jsonMapper);
+            if ("style_profile".equals(spec.fieldPath())) {
+                String librarySlug = PolicyCatalog.extractStyleLibrarySlug(normalizedValue.asString());
+                if (librarySlug != null && !catalogProvider.styleLibraryExists(librarySlug)) {
+                    throw new PolicyValidationException(
+                            "Unknown style library profile '" + librarySlug + "'");
+                }
+            }
+            validatedSets.put(spec.fieldPath(), normalizedValue);
+        }
+        return validatedSets;
     }
 
     private static String normalizeUpdatedBy(String updatedBy) {

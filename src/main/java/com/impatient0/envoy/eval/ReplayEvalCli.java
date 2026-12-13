@@ -145,15 +145,14 @@ public final class ReplayEvalCli {
                     parsed.dbPath(),
                     parsed.envoyDbPath(),
                     new Filter(parsed.chatIds(), parsed.tag()));
-            PolicyCatalog catalog = dataset.policyOverrides().isEmpty()
-                    ? baselineCatalog
-                    : CompositePolicyCatalogProvider.composeOffline(
-                            baselineCatalog,
-                            policyLoader.parseYamlTree(rawPoliciesYaml),
-                            dataset.policyOverrides(),
-                            Map.of(),
-                            policyLoader,
-                            jsonMapper);
+            PolicyCatalog catalog = CompositePolicyCatalogProvider.composeOffline(
+                    baselineCatalog,
+                    policyLoader.parseYamlTree(rawPoliciesYaml),
+                    dataset.policyOverrides(),
+                    Map.of(),
+                    dataset.styleLibraryProfiles().keySet(),
+                    policyLoader,
+                    jsonMapper);
 
             HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
                     catalog,

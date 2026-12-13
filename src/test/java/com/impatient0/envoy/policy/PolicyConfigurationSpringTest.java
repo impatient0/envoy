@@ -5,6 +5,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.impatient0.envoy.state.PolicyOverrideRepository;
+import com.impatient0.envoy.state.StyleLibraryRepository;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -23,6 +24,11 @@ class PolicyConfigurationSpringTest {
                     .withBean(PolicyOverrideRepository.class, () -> {
                         PolicyOverrideRepository repo = mock(PolicyOverrideRepository.class);
                         when(repo.findAll()).thenReturn(List.of());
+                        return repo;
+                    })
+                    .withBean(StyleLibraryRepository.class, () -> {
+                        StyleLibraryRepository repo = mock(StyleLibraryRepository.class);
+                        when(repo.findAllSlugs()).thenReturn(List.of());
                         return repo;
                     })
                     .withUserConfiguration(PolicyConfiguration.class);

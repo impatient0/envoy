@@ -149,7 +149,12 @@ class V6MigrationIntegrationTest {
             JsonMapper jsonMapper = JsonMapper.builder().build();
             Clock clock = Clock.fixed(Instant.parse("2026-12-01T15:00:00Z"), ZoneOffset.UTC);
             CompositePolicyCatalogProvider provider = new CompositePolicyCatalogProvider(
-                    PolicyCatalogProvider.staticCatalog(baseline), overrideRepo, loader, jsonMapper, clock);
+                    PolicyCatalogProvider.staticCatalog(baseline),
+                    overrideRepo,
+                    stateConfig.styleLibraryRepository(jdbi),
+                    loader,
+                    jsonMapper,
+                    clock);
             PolicyResolver resolver = new PolicyResolver(provider);
             PolicyOverrideService overrideService = new PolicyOverrideService(
                     provider, overrideRepo, loader, jdbi, jsonMapper, clock);

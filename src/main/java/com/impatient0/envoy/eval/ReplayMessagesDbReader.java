@@ -5,6 +5,7 @@ import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.runner.ResolvedStyleProfile;
+import com.impatient0.envoy.runner.StyleLibraryService;
 import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader;
 import com.impatient0.envoy.simulator.MessagesDbTraceReader.ContactBuilder;
@@ -14,6 +15,7 @@ import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.ChatStyleProfile;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.PolicyOverride;
+import com.impatient0.envoy.state.StyleLibraryProfile;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -221,6 +223,7 @@ public final class ReplayMessagesDbReader {
                 envoyOverlay.policyOverrides(),
                 envoyOverlay.curatedStyleProfiles(),
                 envoyOverlay.curatedPragmaticsProfiles(),
+                envoyOverlay.styleLibraryProfiles(),
                 envoyOverlay.stickerVisualSummaries());
     }
 
@@ -238,6 +241,7 @@ public final class ReplayMessagesDbReader {
         Map<Long, Map<Long, MediaArtifact>> artifactsByChat = new LinkedHashMap<>();
         Map<Long, ResolvedStyleProfile> curatedStyleProfiles = new LinkedHashMap<>();
         Map<Long, ChatPragmaticsProfile> curatedPragmaticsProfiles = new LinkedHashMap<>();
+        Map<String, StyleLibraryProfile> styleLibraryProfiles = new LinkedHashMap<>();
         Map<String, String> stickerVisualSummaries = new LinkedHashMap<>();
 
         try (Connection conn = DriverManager.getConnection(jdbcUrl, config.toProperties())) {
@@ -363,6 +367,36 @@ public final class ReplayMessagesDbReader {
                     }
                 }
             }
+            if (tables.contains("style_library_profiles")) {
+                try (PreparedStatement stmt = conn.prepareStatement("""
+                        SELECT slug, name, description, curated_json, metrics_json, pragmatics_json,
+                               source_meta_json, curated_model, created_at, updated_at
+                        FROM style_library_profiles
+                        ORDER BY slug ASC
+                        """);
+                        ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        String rawSlug = rs.getString("slug");
+                        if (rawSlug == null || rawSlug.isBlank()) {
+                            continue;
+                        }
+                        String slug = StyleLibraryService.validateSlug(rawSlug);
+                        styleLibraryProfiles.put(
+                                slug,
+                                new StyleLibraryProfile(
+                                        slug,
+                                        rs.getString("name"),
+                                        rs.getString("description"),
+                                        rs.getString("curated_json"),
+                                        rs.getString("metrics_json"),
+                                        rs.getString("pragmatics_json"),
+                                        rs.getString("source_meta_json"),
+                                        rs.getString("curated_model"),
+                                        MessagesDbTraceReader.parseInstantOrNull(rs.getString("created_at")),
+                                        MessagesDbTraceReader.parseInstantOrNull(rs.getString("updated_at"))));
+                    }
+                }
+            }
         }
         Map<Long, PolicyMode> chatModeOverrides =
                 MessagesDbTraceReader.extractChatModeOverrides(policyOverrides, jsonMapper);
@@ -373,6 +407,7 @@ public final class ReplayMessagesDbReader {
                 artifactsByChat,
                 curatedStyleProfiles,
                 curatedPragmaticsProfiles,
+                styleLibraryProfiles,
                 stickerVisualSummaries);
     }
 
@@ -456,6 +491,7 @@ public final class ReplayMessagesDbReader {
             List<PolicyOverride> policyOverrides,
             Map<Long, ResolvedStyleProfile> curatedStyleProfiles,
             Map<Long, ChatPragmaticsProfile> curatedPragmaticsProfiles,
+            Map<String, StyleLibraryProfile> styleLibraryProfiles,
             Map<String, String> stickerVisualSummaries) {
 
         public ReplayDataset {
@@ -464,6 +500,8 @@ public final class ReplayMessagesDbReader {
             curatedStyleProfiles = curatedStyleProfiles == null ? Map.of() : Map.copyOf(curatedStyleProfiles);
             curatedPragmaticsProfiles =
                     curatedPragmaticsProfiles == null ? Map.of() : Map.copyOf(curatedPragmaticsProfiles);
+            styleLibraryProfiles =
+                    styleLibraryProfiles == null ? Map.of() : Map.copyOf(styleLibraryProfiles);
             stickerVisualSummaries =
                     stickerVisualSummaries == null ? Map.of() : Map.copyOf(stickerVisualSummaries);
         }
@@ -476,10 +514,11 @@ public final class ReplayMessagesDbReader {
             Map<Long, Map<Long, MediaArtifact>> mediaArtifactsByChat,
             Map<Long, ResolvedStyleProfile> curatedStyleProfiles,
             Map<Long, ChatPragmaticsProfile> curatedPragmaticsProfiles,
+            Map<String, StyleLibraryProfile> styleLibraryProfiles,
             Map<String, String> stickerVisualSummaries) {
         static EnvoyOverlay empty() {
             return new EnvoyOverlay(
-                    Map.of(), List.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+                    Map.of(), List.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
         }
     }
 }

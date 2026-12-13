@@ -80,6 +80,7 @@ public final class PacingSimulatorCli {
                             policyLoader.parseYamlTree(rawPoliciesYaml),
                             dataset.policyOverrides(),
                             java.util.Map.of(),
+                            java.util.Set.of(),
                             policyLoader,
                             jsonMapper);
 

@@ -44,6 +44,7 @@ import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.runner.ShadowDraftNotifier;
 import com.impatient0.envoy.runner.StealthEscalationHandler;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService;
+import com.impatient0.envoy.runner.StyleLibraryService;
 import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.runner.TurnHandler;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
@@ -367,7 +368,7 @@ public final class RunnerFixtures {
     public static ResolvedPragmaticsProfile resolvedPragmaticsProfile(
             List<ResolvedPragmaticsProfile.ResolvedSticker> stickers,
             List<CuratedEmojiEntry> emojis) {
-        return new ResolvedPragmaticsProfile(stickers, emojis, List.of(), false);
+        return new ResolvedPragmaticsProfile(stickers, emojis, List.of(), false, null);
     }
 
     public static CacheSession cacheSession(
@@ -552,6 +553,7 @@ public final class RunnerFixtures {
         private LongPredicate pendingBurstChecker = ignored -> false;
         private StyleProfileCuratorService styleCuratorService;
         private StickerEmojiPragmaticsService pragmaticsService;
+        private StyleLibraryService styleLibraryService;
 
         private DialogTurnRunnerBuilder(
                 PolicyResolver policyResolver,
@@ -695,6 +697,11 @@ public final class RunnerFixtures {
             return this;
         }
 
+        public DialogTurnRunnerBuilder styleLibraryService(StyleLibraryService styleLibraryService) {
+            this.styleLibraryService = styleLibraryService;
+            return this;
+        }
+
         public DialogTurnRunner build() {
             DialogTurnRunner.DialogTokenMinter effectiveMinter = tokenMinter != null
                     ? tokenMinter
@@ -770,6 +777,7 @@ public final class RunnerFixtures {
                     pendingBurstChecker != null ? pendingBurstChecker : ignored -> false,
                     styleCuratorService != null ? styleCuratorService : mock(StyleProfileCuratorService.class),
                     pragmaticsService != null ? pragmaticsService : mock(StickerEmojiPragmaticsService.class),
+                    styleLibraryService != null ? styleLibraryService : mock(StyleLibraryService.class),
                     jsonMapper,
                     clock);
         }

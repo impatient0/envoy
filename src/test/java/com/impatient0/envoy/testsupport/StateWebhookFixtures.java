@@ -25,6 +25,7 @@ import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.Mission;
 import com.impatient0.envoy.state.PolicyOverrideRepository;
 import com.impatient0.envoy.state.ScheduledWake;
+import com.impatient0.envoy.state.StyleLibraryRepository;
 import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
@@ -403,9 +404,11 @@ public final class StateWebhookFixtures {
             LongConsumer tagsChangedListener) {
         PolicyLoader loader = new PolicyLoader();
         PolicyOverrideRepository overrideRepo = jdbi.onDemand(PolicyOverrideRepository.class);
+        StyleLibraryRepository styleLibraryRepo = jdbi.onDemand(StyleLibraryRepository.class);
         CompositePolicyCatalogProvider catalogProvider = new CompositePolicyCatalogProvider(
                 PolicyCatalogProvider.staticCatalog(baselineCatalog),
                 overrideRepo,
+                styleLibraryRepo,
                 loader,
                 jsonMapper,
                 clock);

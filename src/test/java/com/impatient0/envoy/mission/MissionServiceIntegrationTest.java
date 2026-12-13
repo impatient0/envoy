@@ -122,6 +122,7 @@ class MissionServiceIntegrationTest {
         CompositePolicyCatalogProvider catalogProvider = new CompositePolicyCatalogProvider(
                 PolicyCatalogProvider.staticCatalog(catalog),
                 stateConfig.policyOverrideRepository(jdbi),
+                stateConfig.styleLibraryRepository(jdbi),
                 policyLoader,
                 JSON_MAPPER,
                 clock);

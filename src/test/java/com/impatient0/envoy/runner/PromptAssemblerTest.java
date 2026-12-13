@@ -594,6 +594,8 @@ class PromptAssemblerTest {
         // Mechanical fallback + grounded emoji pragmatics: retires bare Top emojis in favor of Emoji pragmatics.
         ResolvedStyleProfile mechanical = new ResolvedStyleProfile(
                 false,
+                null,
+                null,
                 25,
                 new StyleMetrics(1.8, 16, 0.7, 0.1, 0.1, 0.05, 0.1),
                 List.of("✨"),
@@ -751,7 +753,8 @@ class PromptAssemblerTest {
                 List.of(),
                 List.of(new CuratedEmojiEntry("✨", 9, "Ironic hype", false)),
                 List.of(new CuratedReactionEntry("🔥", 6, "Genuine hype on good news or plans", false)),
-                true);
+                true,
+                null);
         PromptAssembler.AssembledBlock rendered = assembler.buildBlock2ResolvedWithSpans(
                 101L,
                 "Alice",
@@ -801,7 +804,8 @@ class PromptAssemblerTest {
                 List.of(),
                 List.of(new CuratedEmojiEntry("✨", 9, "Ironic hype", false)),
                 List.of(),
-                false);
+                false,
+                null);
         String v9Retained = assembler.buildBlock2Resolved(
                 101L,
                 "Alice",
@@ -820,7 +824,7 @@ class PromptAssemblerTest {
         // 4. Curated-empty V10 row (reactions_json = "[]", reactionsCurated = true, pragmaticsCurationActive = true)
         // -> retires bare Top reactions: cleanly without emitting an empty Reaction pragmatics: header.
         ResolvedPragmaticsProfile curatedEmptyReactions = new ResolvedPragmaticsProfile(
-                List.of(), List.of(), List.of(), true);
+                List.of(), List.of(), List.of(), true, null);
         String curatedEmptyBlock2 = assembler.buildBlock2Resolved(
                 101L,
                 "Alice",
@@ -839,6 +843,8 @@ class PromptAssemblerTest {
         // 5. Mechanical fallback + curated reactions -> retires bare Top reactions: in favor of Reaction pragmatics:.
         ResolvedStyleProfile mechanical = new ResolvedStyleProfile(
                 false,
+                null,
+                null,
                 25,
                 new StyleMetrics(1.8, 16, 0.7, 0.1, 0.1, 0.05, 0.2),
                 List.of(),
@@ -885,7 +891,8 @@ class PromptAssemblerTest {
                         "stk_no_vision", "pack_a", "😅", false, 3, null, "Awkward smile", null)),
                 List.of(),
                 List.of(),
-                true);
+                true,
+                null);
 
         String block2 = assembler.buildBlock2Resolved(
                 101L,
@@ -1186,7 +1193,8 @@ class PromptAssemblerTest {
                                 "stk_party", "pack_a", "🎉", false, 2, "Party popper", "Celebration", null)),
                 List.of(),
                 List.of(),
-                true);
+                true,
+                null);
 
         String block2 = assembler.buildBlock2Resolved(
                 101L,
@@ -1251,5 +1259,82 @@ class PromptAssemblerTest {
                 .doesNotContain("first bubble")
                 .doesNotContain("second bubble")
                 .doesNotContain("reacted bubble");
+    }
+
+    @Test
+    void rendersLibraryReferenceTemplateWithAntiBleedGuardDedicatedSpansAndToolpackGating() {
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
+                .resolve(101L, List.of("client"));
+
+        CuratedStyleProfile libCurated = new CuratedStyleProfile(
+                List.of("Keep greetings brief and polite", "Uses reaction 👍 on scheduling confirmations"),
+                List.of(new CuratedStyleExcerpt(
+                        "ex1",
+                        "reply",
+                        "clean status update",
+                        List.of(
+                                McpFixtures.styleCandidateMessage(1L, "peer", 100L, "status on [Project]?", null, null, null, List.of(new MessageReaction("👍", 1, true))),
+                                McpFixtures.styleCandidateMessage(2L, "owner", 110L, "sent over the deck!", 1L, null, null, List.of())))),
+                List.of("🙂"),
+                List.of("👍"));
+        ResolvedStyleProfile libraryStyle = ResolvedStyleProfile.fromLibrary(
+                "client-warm", "Client Warm", 0, null, libCurated);
+        ResolvedPragmaticsProfile libraryPragmatics = new ResolvedPragmaticsProfile(
+                List.of(new ResolvedPragmaticsProfile.ResolvedSticker(
+                        "stk_wave", "pack_work", "👋", false, 2, "Waving hand", "Friendly opener", null)),
+                List.of(new CuratedEmojiEntry("🙂", 4, "Warm polite smile", false)),
+                List.of(new CuratedReactionEntry("👍", 6, "Confirming receipt", false)),
+                true,
+                "client-warm");
+
+        PromptAssembler.AssembledBlock withoutStickerTool = assembler.buildBlock2ResolvedWithSpans(
+                101L,
+                "Dana",
+                "dana_co",
+                policy,
+                libraryStyle,
+                libraryPragmatics,
+                false,
+                null,
+                List.of(),
+                null,
+                List.of("read_chat", "send_message", "send_reaction"));
+
+        assertThat(withoutStickerTool.text())
+                .contains("## Owner's Writing Style (Reference Template: Client Warm)")
+                .contains("NEVER copy names, placeholders, or topics from these reference examples into the current chat")
+                .contains("Keep greetings brief and polite")
+                .contains("Emoji pragmatics:\n- 🙂: Warm polite smile")
+                .contains("Reaction pragmatics:\n- 👍: Confirming receipt")
+                .contains("send_reaction(msg_id=1, emoji=\"👍\")")
+                .doesNotContain("Sampled authentic owner turns: 0")
+                .doesNotContain("Sticker library:")
+                .doesNotContain("stk_wave");
+        assertThat(withoutStickerTool.spans()).anySatisfy(span -> {
+            assertThat(span.sourceId()).isEqualTo("runtime:style_library_profile");
+            assertThat(span.text()).contains("Reference Template: Client Warm");
+        });
+        assertThat(withoutStickerTool.spans()).anySatisfy(span -> {
+            assertThat(span.sourceId()).isEqualTo("runtime:pragmatics_library_profile");
+            assertThat(span.text()).contains("Reaction pragmatics:");
+        });
+
+        PromptAssembler.AssembledBlock withoutReactionTool = assembler.buildBlock2ResolvedWithSpans(
+                101L,
+                "Dana",
+                "dana_co",
+                policy,
+                libraryStyle,
+                libraryPragmatics,
+                false,
+                null,
+                List.of(),
+                null,
+                List.of("read_chat", "send_message", "send_sticker"));
+        assertThat(withoutReactionTool.text())
+                .contains("Sticker library:\n- stk_wave")
+                .doesNotContain("Reaction pragmatics:")
+                .doesNotContain("send_reaction(")
+                .doesNotContain("Uses reaction 👍");
     }
 }

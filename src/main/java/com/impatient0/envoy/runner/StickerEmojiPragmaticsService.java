@@ -243,6 +243,25 @@ public class StickerEmojiPragmaticsService {
             return Optional.empty();
         }
         CuratedPragmaticsProfile parsed = parsedOpt.get();
+        boolean reactionsCurated = row.reactionsJson() != null;
+        return toResolvedPragmatics(parsed, reactionsCurated, null, config, visualSummaryLookup);
+    }
+
+    /**
+     * Converts a parsed {@link CuratedPragmaticsProfile} (per-chat or reusable library template) into a
+     * {@link ResolvedPragmaticsProfile} filtering {@code disabled == true} entries, enforcing configured
+     * caps, and enriching enabled stickers with cached {@code sticker_visual_cache} descriptions
+     * (ADR 0013 §2–§3, ADR 0015 §4, ADR 0017 §3).
+     */
+    public static Optional<ResolvedPragmaticsProfile> toResolvedPragmatics(
+            CuratedPragmaticsProfile parsed,
+            boolean reactionsCurated,
+            String librarySlug,
+            PolicyCatalog.Defaults.StyleCurator config,
+            Function<List<String>, Map<String, String>> visualSummaryLookup) {
+        if (parsed == null) {
+            return Optional.empty();
+        }
         int maxStickers = config != null
                 ? config.maxStickersPerChat()
                 : PolicyCatalog.Defaults.StyleCurator.DEFAULT_MAX_STICKERS_PER_CHAT;
@@ -269,7 +288,6 @@ public class StickerEmojiPragmaticsService {
                 .filter(r -> !r.disabled())
                 .limit(maxReactions)
                 .toList();
-        boolean reactionsCurated = row.reactionsJson() != null;
 
         if (enabledStickers.isEmpty() && enabledEmojis.isEmpty() && enabledReactions.isEmpty() && !reactionsCurated) {
             return Optional.empty();
@@ -302,7 +320,7 @@ public class StickerEmojiPragmaticsService {
                     sticker.tone()));
         }
         return Optional.of(new ResolvedPragmaticsProfile(
-                resolvedStickers, enabledEmojis, enabledReactions, reactionsCurated));
+                resolvedStickers, enabledEmojis, enabledReactions, reactionsCurated, librarySlug));
     }
 
     /**
