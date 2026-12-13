@@ -578,6 +578,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     ).toBeInTheDocument();
     expect(within(section).getByText('Sampled msgs:')).toBeInTheDocument();
     expect(within(section).getByText('18')).toBeInTheDocument();
+    await user.click(within(section).getByRole('button', { name: /Pin & Customize pragmatics/i }));
     expect(within(section).getByLabelText('Emoji ✨ usage hint')).toHaveValue(
       'dry ironic emphasis rather than sincere sparkle',
     );
@@ -649,6 +650,7 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     // 1. Buffered toggles across sticker, emoji, and reaction preview disabled state, Discard reverts,
     // and Save Changes issues one atomic PUT.
     updatePragmaticsSpy.mockClear();
+    await user.click(within(section).getByRole('button', { name: /Edit pinned pragmatics/i }));
     const emojiSwitch = within(section).getByLabelText('Enable emoji ✨');
     const reactionSwitch = within(section).getByLabelText('Enable reaction 🔥');
     const shibaSwitch = within(section).getByLabelText('Enable sticker stk-shiba-1');
@@ -892,10 +894,11 @@ describe('Style Curator policy sections & StyleProfileTab', () => {
     ).toBeInTheDocument();
     expect(getPragSpy).toHaveBeenCalledTimes(1);
 
-    // Edit an emoji draft at +1000ms -> timer must still fire at 2000ms.
+    // Unlock editing and edit an emoji draft at +1000ms -> timer must still fire at 2000ms.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
+    fireEvent.click(within(section).getByRole('button', { name: /Pin & Customize pragmatics/i }));
     fireEvent.change(within(section).getByLabelText('Emoji ✨ usage hint'), {
       target: { value: 'edited hint draft' },
     });

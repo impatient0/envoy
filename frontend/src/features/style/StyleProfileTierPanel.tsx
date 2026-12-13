@@ -26,6 +26,7 @@ import {
   type RadioOption,
   type SelectOption,
 } from '../../ui/primitives';
+import { StickySaveBar } from '../../ui/composites';
 import { StyleLibraryDocument } from './StyleLibraryDocument';
 import {
   formatStyleProfileValue,
@@ -175,6 +176,7 @@ export function StyleProfileTierPanel({
   const [activeDetail, setActiveDetail] = useState<StyleLibraryDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [cloneEditing, setCloneEditing] = useState(false);
 
   useEffect(() => {
     setDraftMode(effectiveParsed.mode);
@@ -332,18 +334,30 @@ export function StyleProfileTierPanel({
           }
           description={`Controls how ${scopeLabel} resolves writing voice and pragmatics in Block 2. Lower tiers override higher tiers.`}
           actions={
-            overriddenOnThisScope ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                loading={resetting}
-                disabled={saving}
-                icon={<RotateCcw className="w-3.5 h-3.5" />}
-                onClick={handleReset}
-              >
-                {resetLabel}
-              </Button>
-            ) : null
+            <div className="flex flex-wrap items-center gap-1.5">
+              {draftMode === 'curator' && onOpenCuratorSettings ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<Settings2 className="w-3.5 h-3.5" />}
+                  onClick={onOpenCuratorSettings}
+                >
+                  Curator settings
+                </Button>
+              ) : null}
+              {overriddenOnThisScope ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  loading={resetting}
+                  disabled={saving || cloneEditing}
+                  icon={<RotateCcw className="w-3.5 h-3.5" />}
+                  onClick={handleReset}
+                >
+                  {resetLabel}
+                </Button>
+              ) : null}
+            </div>
           }
         />
         <CardBody className="space-y-3">
@@ -363,12 +377,12 @@ export function StyleProfileTierPanel({
             ) : null}
           </CollapsibleReveal>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 min-h-[38px]">
             <RadioGroup
               options={MODE_OPTIONS}
               value={draftMode}
               onChange={(nextMode) => {
-                if (saving || resetting) return;
+                if (saving || resetting || cloneEditing) return;
                 handleModeChange(nextMode);
               }}
               ariaLabel="Style profile mode"
@@ -380,39 +394,13 @@ export function StyleProfileTierPanel({
                   ariaLabel="Style Library profile"
                   value={draftSlug}
                   options={selectOptions}
-                  disabled={saving || resetting || libraryLoading}
+                  disabled={saving || resetting || libraryLoading || cloneEditing}
                   onChange={(nextSlug) => {
                     setActionError(null);
                     setDraftSlug(nextSlug);
                   }}
-                  className="w-full"
+                  className="w-full h-9 py-1"
                 />
-              </div>
-            ) : null}
-
-            {isDirty ? (
-              <div className="flex items-center gap-2 ml-auto">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={saving}
-                  onClick={() => {
-                    setDraftMode(effectiveParsed.mode);
-                    setDraftSlug(effectiveParsed.slug ?? '');
-                    setActionError(null);
-                  }}
-                >
-                  Discard
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  loading={saving}
-                  disabled={!canSave}
-                  onClick={handleSave}
-                >
-                  Save
-                </Button>
               </div>
             ) : null}
           </div>
@@ -453,6 +441,7 @@ export function StyleProfileTierPanel({
             onOpenInLibrary={() =>
               navigate(`/style-library?slug=${encodeURIComponent(activeDetail.slug)}`)
             }
+            onEditingChange={setCloneEditing}
             onClonedAndApplied={async (created) => {
               await Promise.all([loadLibraryList(), onSaved()]);
               setDraftMode('library');
@@ -529,18 +518,6 @@ export function StyleProfileTierPanel({
           <CardHeader
             title="Dynamic Per-Contact Style Curator"
             description="Curation runs autonomously per individual contact against that chat's authentic owner history."
-            actions={
-              onOpenCuratorSettings ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon={<Settings2 className="w-3.5 h-3.5" />}
-                  onClick={onOpenCuratorSettings}
-                >
-                  Style Curator Settings
-                </Button>
-              ) : null
-            }
           />
           <CardBody className="space-y-3">
             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -564,6 +541,20 @@ export function StyleProfileTierPanel({
           </CardBody>
         </Card>
       )}
+
+      {!cloneEditing ? (
+        <StickySaveBar
+          changedCount={canSave ? 1 : 0}
+          saving={saving}
+          error={actionError}
+          onDiscard={() => {
+            setDraftMode(effectiveParsed.mode);
+            setDraftSlug(effectiveParsed.slug ?? '');
+            setActionError(null);
+          }}
+          onSave={() => void handleSave()}
+        />
+      ) : null}
     </div>
   );
 }

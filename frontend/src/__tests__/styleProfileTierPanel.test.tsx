@@ -265,11 +265,11 @@ describe('StyleProfileTierPanel & TierPages Style Profile tabs', () => {
       });
     });
 
-    // Switch to Off and save (renders dedicated Active Cold-Start Voice Notes card)
+    // Switch to Off and save via unified StickySaveBar (renders dedicated Active Cold-Start Voice Notes card)
     await user.click(screen.getByRole('radio', { name: 'Off' }));
     expect(screen.getByText('Active Cold-Start Voice Notes')).toBeInTheDocument();
     expect(screen.getByText('Clear, courteous business communication.')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => {
       expect(adminApi.patchPolicyScope).toHaveBeenCalledWith('primary_profile', 'client', {
         fields: { style_profile: 'off' },

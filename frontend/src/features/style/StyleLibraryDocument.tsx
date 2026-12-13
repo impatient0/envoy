@@ -109,6 +109,7 @@ export interface StyleLibraryDocumentProps {
   scopeLabel: string;
   existingSlugs: ReadonlySet<string>;
   onOpenInLibrary: () => void;
+  onEditingChange?: (editing: boolean) => void;
   onClonedAndApplied: (created: StyleLibraryDetail) => Promise<void>;
 }
 
@@ -123,6 +124,7 @@ export function StyleLibraryDocument({
   scopeLabel,
   existingSlugs,
   onOpenInLibrary,
+  onEditingChange,
   onClonedAndApplied,
 }: StyleLibraryDocumentProps) {
   const [editing, setEditing] = useState(false);
@@ -137,7 +139,12 @@ export function StyleLibraryDocument({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  // Reset inline edit mode whenever the active profile or scope changes
+  useEffect(() => {
+    onEditingChange?.(editing);
+    return () => {
+      onEditingChange?.(false);
+    };
+  }, [editing, onEditingChange]);
   useEffect(() => {
     setEditing(false);
     setSaveError(null);
