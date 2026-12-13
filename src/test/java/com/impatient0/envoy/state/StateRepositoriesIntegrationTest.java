@@ -88,6 +88,8 @@ class StateRepositoriesIntegrationTest {
                 "config_overrides",
                 "directives",
                 "honcho_watermarks",
+                "llm_model_catalog_entries",
+                "llm_model_catalog_providers",
                 "media_artifacts",
                 "missions",
                 "policy_overrides",

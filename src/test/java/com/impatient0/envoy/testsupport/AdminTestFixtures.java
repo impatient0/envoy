@@ -9,6 +9,7 @@ import com.impatient0.envoy.admin.EnvoyAdminProperties.CookieSecureMode;
 import com.impatient0.envoy.admin.livemonitor.LiveContactControlService;
 import com.impatient0.envoy.admin.livemonitor.LiveContactQueryService;
 import com.impatient0.envoy.honcho.HonchoPeerIdResolver;
+import com.impatient0.envoy.llm.ModelCatalogService;
 import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
 import com.impatient0.envoy.mission.ContactControlService;
@@ -237,6 +238,12 @@ public final class AdminTestFixtures {
         @Fallback
         public StickerEmojiPragmaticsService fallbackStickerEmojiPragmaticsService() {
             return mock(StickerEmojiPragmaticsService.class);
+        }
+
+        @Bean
+        @Fallback
+        public ModelCatalogService fallbackModelCatalogService() {
+            return mock(ModelCatalogService.class);
         }
     }
 }
