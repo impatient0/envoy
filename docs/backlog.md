@@ -10,16 +10,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **Wave 2 — Owner Control Protocol `v2.0` `/mcp` Tool-Surface Consolidation (`16 -> 11` tools)** ([ADR 0018 §1](adr/0018-owner-control-protocol-v2-and-ops-hygiene.md#1-owner-control-protocol-v20-mcp-tool-surface-consolidation-16---11-tools), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`skills/envoy/SKILL.md`](../skills/envoy/SKILL.md)):
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/mission/EnvoyMcpServerConfiguration.java`](../src/main/java/com/impatient0/envoy/mission/EnvoyMcpServerConfiguration.java), [`src/main/java/com/impatient0/envoy/mission/ContactControlService.java`](../src/main/java/com/impatient0/envoy/mission/ContactControlService.java), [`src/main/java/com/impatient0/envoy/mission/MissionService.java`](../src/main/java/com/impatient0/envoy/mission/MissionService.java), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`skills/envoy/SKILL.md`](../skills/envoy/SKILL.md).
-  - **Acceptance criteria:**
-    Implement the authorized Owner Control Protocol `v2.0` cutover (`16 -> 11` tools) per [ADR 0018 §1](adr/0018-owner-control-protocol-v2-and-ops-hygiene.md#1-owner-control-protocol-v20-mcp-tool-surface-consolidation-16---11-tools):
-    `list_contacts(chat_ids?, tags?, mode?, paused_only?, include_unconfigured?)` using an MCP-only projection that always populates `found` / `outreach_eligible` / `shadow_draft_eligible` / optional `ineligible_reason` (keeping `/admin/api/contacts/**` `ContactSummary` untouched and rejecting `chat_ids` combined with filter flags), `set_chat_pause(chat_id, paused, reason?)`, `resolve_draft(draft_id, decision, edited_bubbles?)`, `get_missions(mission_id?, status?)` always returning `{"missions": [MissionDetails, ...]}`, and retiring `reload_policies`;
-    update `ENVOY_MCP_SERVER_INSTRUCTIONS`, [`docs/owner-control-protocol.md`](owner-control-protocol.md) (`v2.0`), [`skills/envoy/SKILL.md`](../skills/envoy/SKILL.md), and all in-repo MCP tests with zero compatibility shims.
-  - **Verification:**
-    `./mvnw test && rig check-docs && rig reflow-docs --check`.
-
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
