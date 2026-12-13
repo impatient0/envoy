@@ -4,7 +4,6 @@ import com.impatient0.envoy.mcp.DialogMcpClientFactory;
 import com.impatient0.envoy.mcp.TgCadenceControlClient;
 import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
-import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.runner.CacheSessionStore;
@@ -37,6 +36,7 @@ import java.util.Collection;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
@@ -63,7 +63,7 @@ import tools.jackson.databind.json.JsonMapper;
 @EnableConfigurationProperties(EnvoyMcpServerProperties.class)
 public class EnvoyMcpServerConfiguration {
 
-    // Owner Control Protocol §4: Keep the 3-actor ontology (owner vs. driving agent vs. Envoy) explicit and control-plane-neutral.
+    // Owner Control Protocol v2.0 §4 / ADR 0018 §1: Keep the 3-actor ontology (owner vs. driving agent vs. Envoy) explicit with v2.0 tool names.
     static final String ENVOY_MCP_SERVER_INSTRUCTIONS =
             "Envoy is an autonomous per-dialog Telegram DM proxy acting on behalf of the human owner. "
                     + "Keep the three actors distinct: the human owner, the driving agent (you, the MCP/webhook control plane), "
@@ -71,9 +71,9 @@ public class EnvoyMcpServerConfiguration {
                     + "Questions from Telegram contacts are addressed to the human owner, never to the driving agent or Envoy; "
                     + "escalations, shadow drafts, and mission updates report actions taken by Envoy. "
                     + "The driving agent does not send Telegram messages or author shadow drafts directly: "
-                    + "use approve_draft/discard_draft only for Envoy-created pending shadow drafts, "
+                    + "use resolve_draft only for Envoy-created pending shadow drafts, "
                     + "set_chat_directive/dispatch_outreach to instruct Envoy to message contacts, "
-                    + "and update_contact_settings/pause_chat/resume_chat to manage per-chat autonomy.";
+                    + "and update_contact_settings/set_chat_pause to manage per-chat autonomy.";
 
     @Bean
     @ConditionalOnMissingBean(MissionService.class)
@@ -221,16 +221,19 @@ public class EnvoyMcpServerConfiguration {
             MissionService missionService,
             DraftResolutionService draftResolutionService,
             EnvoyStatusService envoyStatusService,
-            PolicyCatalogProvider policyCatalogProvider,
             JsonMapper jsonMapper) {
         McpJsonMapper mcpMapper = new JacksonMcpJsonMapper(jsonMapper);
         List<McpStatelessServerFeatures.SyncToolSpecification> specs = List.of(
-                // Owner Control Protocol v1.1 §4 / ADR 0006 §5: Envoy-owned contact-management tools.
+                // Owner Control Protocol v2.0 §4 / ADR 0018 §1: Consolidated 11-tool contact, draft, mission, & status surface.
                 buildTool(
                         "list_contacts",
-                        "List Envoy-configured contacts (optionally merging unconfigured visible tg-cadence dialogs, enriching dialog metadata, and reconciling last_human_message_at).",
+                        "List Envoy-configured contacts (optionally merging unconfigured visible tg-cadence dialogs), or perform exact batch pre-flight eligibility lookup for specific chat_ids.",
                         schema(
                                 orderedMap(
+                                        "chat_ids", orderedMap(
+                                                "type", List.of("array", "null"),
+                                                "items", Map.of("type", "integer"),
+                                                "description", "Optional non-empty array of positive Telegram chat_ids for exact batch pre-flight lookup via tg-cadence (mutually exclusive with tags, mode, paused_only=true, include_unconfigured=true)."),
                                         "tags", orderedMap(
                                                 "type", List.of("array", "null"),
                                                 "items", Map.of("type", "string"),
@@ -246,7 +249,8 @@ public class EnvoyMcpServerConfiguration {
                                                 "description", "When true, fetch visible dialogs from tg-cadence /mcp/ro get_inbox_status, enrich metadata, reconcile last_human_message_at, and include unconfigured chats (default false).")),
                                 List.of()),
                         annotations("List Contacts", true, false, true),
-                        args -> Map.of("contacts", contactControlService.listContacts(
+                        args -> Map.of("contacts", contactControlService.listContactsForMcp(
+                                extractOptionalPositiveLongList(args.get("chat_ids"), "chat_ids"),
                                 extractStrictStringList(args.get("tags"), "tags"),
                                 asString(args.get("mode")),
                                 Boolean.TRUE.equals(asBoolean(args.get("paused_only"))),
@@ -311,48 +315,25 @@ public class EnvoyMcpServerConfiguration {
                                 extractStrictStringList(args.get("clear_policy_fields"), "clear_policy_fields")),
                         jsonMapper),
                 buildTool(
-                        "pause_chat",
-                        "Pause Envoy autonomy for a chat_id, cancel pending Envoy burst-settling and wakes, and call tg-cadence cancel_outbound_jobs.",
+                        "set_chat_pause",
+                        "Pause or resume Envoy autonomy for a chat_id; pausing cancels pending Envoy burst-settling and wakes, interrupts any in-flight turn, and calls tg-cadence cancel_outbound_jobs.",
                         schema(
                                 orderedMap(
                                         "chat_id", orderedMap(
                                                 "type", "integer",
-                                                "description", "Positive Telegram chat_id to pause."),
+                                                "description", "Positive Telegram chat_id."),
+                                        "paused", orderedMap(
+                                                "type", "boolean",
+                                                "description", "True to pause Envoy autonomy; false to clear the pause latch (idempotent)."),
                                         "reason", orderedMap(
-                                                "type", "string",
-                                                "description", "Required non-blank pause reason.")),
-                                List.of("chat_id", "reason")),
-                        annotations("Pause Chat", false, false, true),
-                        args -> contactControlService.pauseChat(
+                                                "type", List.of("string", "null"),
+                                                "description", "Required non-blank pause reason when paused=true; must be omitted or blank when paused=false.")),
+                                List.of("chat_id", "paused")),
+                        annotations("Set Chat Pause", false, false, true),
+                        args -> contactControlService.setChatPause(
                                 requirePositiveLong(args.get("chat_id"), "chat_id"),
+                                requireBoolean(args.get("paused"), "paused"),
                                 asString(args.get("reason"))),
-                        jsonMapper),
-                buildTool(
-                        "resume_chat",
-                        "Clear Envoy autonomy_paused latch for a chat_id (idempotent).",
-                        schema(
-                                Map.of("chat_id", orderedMap(
-                                        "type", "integer",
-                                        "description", "Positive Telegram chat_id to resume.")),
-                                List.of("chat_id")),
-                        annotations("Resume Chat", false, false, true),
-                        args -> contactControlService.resumeChat(
-                                requirePositiveLong(args.get("chat_id"), "chat_id")),
-                        jsonMapper),
-                buildTool(
-                        "check_contacts_eligibility",
-                        "Batch-check whether contacts are eligible for autonomous or shadow-draft outreach based on Envoy contact settings, policy mode, pause state, and availability windows.",
-                        schema(
-                                Map.of("chat_ids", Map.of(
-                                        "type", "array",
-                                        "items", Map.of("type", "integer"),
-                                        "description", "Telegram chat_id integers to inspect.")),
-                                List.of("chat_ids")),
-                        annotations("Check Contacts Eligibility", true, false, true),
-                        args -> {
-                            List<Long> chatIds = extractLongList(args.get("chat_ids"));
-                            return Map.of("contacts", missionService.checkContactsEligibility(chatIds));
-                        },
                         jsonMapper),
                 buildTool(
                         "dispatch_outreach",
@@ -458,45 +439,45 @@ public class EnvoyMcpServerConfiguration {
                         args -> missionService.clearChatDirective(asString(args.get("directive_id"))),
                         jsonMapper),
                 buildTool(
-                        "list_missions",
-                        "List Envoy missions, optionally filtered by status (active, completed, failed, deadline_exceeded, cancelled).",
-                        schema(
-                                Map.of("status", Map.of("type", List.of("string", "null"))),
-                                List.of()),
-                        annotations("List Missions", true, false, true),
-                        args -> Map.of("missions", missionService.listMissions(asString(args.get("status")))),
-                        jsonMapper),
-                buildTool(
-                        "get_mission_status",
-                        "Fetch detailed status and per-contact directive outcomes for a specific mission_id.",
-                        schema(
-                                Map.of("mission_id", Map.of("type", "string")),
-                                List.of("mission_id")),
-                        annotations("Get Mission Status", true, false, true),
-                        args -> missionService.getMissionStatus(asString(args.get("mission_id"))),
-                        jsonMapper),
-                buildTool(
-                        "approve_draft",
-                        "Approve a pending shadow draft (optionally replacing its bubbles) and send it via tg-cadence /mcp/dialog.",
+                        "get_missions",
+                        "Fetch Envoy missions in a uniform {\"missions\": [MissionDetails, ...]} envelope, either for a single mission_id or all missions optionally filtered by status.",
                         schema(
                                 orderedMap(
-                                        "draft_id", Map.of("type", "string"),
-                                        "edited_bubbles", Map.of(
-                                                "type", List.of("array", "null"),
-                                                "items", Map.of("type", "string"))),
-                                List.of("draft_id")),
-                        annotations("Approve Shadow Draft", false, false, false),
-                        args -> draftResolutionService.approveDraft(
-                                asString(args.get("draft_id")), extractStringList(args.get("edited_bubbles"))),
+                                        "mission_id", orderedMap(
+                                                "type", List.of("string", "null"),
+                                                "description", "Optional mission_id to fetch (mutually exclusive with status)."),
+                                        "status", orderedMap(
+                                                "type", List.of("string", "null"),
+                                                "description", "Optional status filter: active | completed | failed | deadline_exceeded | cancelled (mutually exclusive with mission_id).")),
+                                List.of()),
+                        annotations("Get Missions", true, false, true),
+                        args -> Map.of("missions", missionService.getMissions(
+                                asString(args.get("mission_id")),
+                                asString(args.get("status")))),
                         jsonMapper),
                 buildTool(
-                        "discard_draft",
-                        "Discard a pending shadow draft without sending anything to Telegram.",
+                        "resolve_draft",
+                        "Approve (optionally replacing bubbles) or discard a pending shadow draft.",
                         schema(
-                                Map.of("draft_id", Map.of("type", "string")),
-                                List.of("draft_id")),
-                        annotations("Discard Shadow Draft", false, true, true),
-                        args -> draftResolutionService.discardDraft(asString(args.get("draft_id"))),
+                                orderedMap(
+                                        "draft_id", orderedMap(
+                                                "type", "string",
+                                                "description", "Pending shadow draft identifier."),
+                                        "decision", orderedMap(
+                                                "type", "string",
+                                                "enum", List.of("approve", "discard"),
+                                                "description", "Resolution decision: approve | discard."),
+                                        "edited_bubbles", orderedMap(
+                                                "type", List.of("array", "null"),
+                                                "items", Map.of("type", "string"),
+                                                "description", "Optional replacement bubbles when decision='approve'; must be omitted or null when decision='discard'.")),
+                                List.of("draft_id", "decision")),
+                        annotations("Resolve Shadow Draft", false, false, false),
+                        args -> resolveDraft(
+                                draftResolutionService,
+                                asString(args.get("draft_id")),
+                                asString(args.get("decision")),
+                                args.get("edited_bubbles")),
                         jsonMapper),
                 buildTool(
                         "get_envoy_status",
@@ -504,13 +485,6 @@ public class EnvoyMcpServerConfiguration {
                         schema(Map.of(), List.of()),
                         annotations("Get Envoy Status", true, false, true),
                         args -> envoyStatusService.getEnvoyStatus(),
-                        jsonMapper),
-                buildTool(
-                        "reload_policies",
-                        "Atomically reload config/policies.yaml and recompose active SQLite policy_overrides into Envoy's live PolicyCatalog snapshot, retaining the last valid catalog on error.",
-                        schema(Map.of(), List.of()),
-                        annotations("Reload Policies", false, false, true),
-                        args -> policyCatalogProvider.reload(),
                         jsonMapper));
 
         return McpServer.sync(transport)
@@ -699,13 +673,38 @@ public class EnvoyMcpServerConfiguration {
         return updates;
     }
 
-    private static List<Long> extractLongList(Object raw) {
+    // ADR 0018 §1: Consolidated resolve_draft(draft_id, decision, edited_bubbles?) for Owner Control Protocol v2.0.
+    private static Object resolveDraft(
+            DraftResolutionService draftResolutionService,
+            String draftId,
+            String decision,
+            Object rawEditedBubbles) {
+        if (decision == null || decision.isBlank()) {
+            throw new IllegalArgumentException("decision is required (approve | discard)");
+        }
+        return switch (decision.strip().toLowerCase(Locale.ROOT)) {
+            case "approve" -> draftResolutionService.approveDraft(draftId, extractStringList(rawEditedBubbles));
+            case "discard" -> {
+                if (rawEditedBubbles != null) {
+                    throw new IllegalArgumentException("edited_bubbles cannot be set when decision is 'discard'");
+                }
+                yield draftResolutionService.discardDraft(draftId);
+            }
+            default -> throw new IllegalArgumentException(
+                    "Unsupported decision '" + decision + "'; expected approve or discard");
+        };
+    }
+
+    private static List<Long> extractOptionalPositiveLongList(Object raw, String field) {
+        if (raw == null) {
+            return null;
+        }
         if (!(raw instanceof Collection<?> col) || col.isEmpty()) {
-            throw new IllegalArgumentException("chat_ids must be a non-empty array");
+            throw new IllegalArgumentException(field + " must be a non-empty array");
         }
         List<Long> ids = new ArrayList<>(col.size());
         for (Object item : col) {
-            ids.add(requirePositiveLong(item, "chat_ids[]"));
+            ids.add(requirePositiveLong(item, field + "[]"));
         }
         return ids;
     }
@@ -803,6 +802,14 @@ public class EnvoyMcpServerConfiguration {
             return b;
         }
         return Boolean.parseBoolean(raw.toString().trim());
+    }
+
+    private static boolean requireBoolean(Object raw, String field) {
+        Boolean val = asStrictBoolean(raw, field);
+        if (val == null) {
+            throw new IllegalArgumentException(field + " is required");
+        }
+        return val;
     }
 
     private static Boolean asStrictBoolean(Object raw, String field) {

@@ -1,15 +1,15 @@
 ---
-description: Canonical Owner Control Protocol v1 wire specification between Envoy and owner control-plane consumers.
+description: Canonical Owner Control Protocol v2.0 wire specification between Envoy and owner control-plane consumers.
 ---
 
-# Owner Control Protocol Specification (`v1`)
+# Owner Control Protocol Specification (`v2.0`)
 
 > [!IMPORTANT] **Canonical Authority:**
 > Envoy owns this specification;
-> owner control-plane consumers (with **Hermes Agent** as the `v1` reference implementation) implement the webhook receiver and MCP client against it.
+> owner control-plane consumers (with **Hermes Agent** as the `v2.0` reference implementation) implement the webhook receiver and MCP client against it.
 > Wire changes to outbound owner webhooks, V2 HMAC signing, or Envoy's inbound `/mcp` tool surface MUST update this specification first.
 
-<!-- owner-control-protocol-version: 1.3 -->
+<!-- owner-control-protocol-version: 2.0 -->
 <!-- canonical-source: envoy -->
 
 ## 1. Overview & Roles
@@ -17,7 +17,7 @@ description: Canonical Owner Control Protocol v1 wire specification between Envo
 The **Owner Control Protocol** defines the bidirectional wire contract between **Envoy** (the per-dialog DM runtime, policy engine, contact-settings/pause store, stealth escalation handler, shadow-draft store, and mission engine) and an **owner control plane** (such as **Hermes Agent**).
 
 - **Envoy responsibilities:**
-  emit V2-HMAC-signed webhook notifications (`escalation`, `shadow_draft`, `mission_completed`, and `directive_resolved`), expose a Bearer-authenticated stateless Streamable HTTP MCP server at `/mcp`, own per-chat contact settings (`tags`, `mode_override`, `external_peer_id`), bounded per-chat behavioral overrides (`availability_windows`, `allow_emergency_quiet_hours_bypass`, `instructions`), and pause/resume latches, enforce pre-flight contact eligibility and availability-window clamping, execute shadow-draft approvals against the Cadence connector, and expose live operational status and policy hot-reload.
+  emit V2-HMAC-signed webhook notifications (`escalation`, `shadow_draft`, `mission_completed`, and `directive_resolved`), expose a Bearer-authenticated stateless Streamable HTTP MCP server at `/mcp`, own per-chat contact settings (`tags`, `mode_override`, `external_peer_id`), bounded per-chat behavioral overrides (`availability_windows`, `allow_emergency_quiet_hours_bypass`, `instructions`), and pause/resume latches, enforce pre-flight contact eligibility and availability-window clamping, execute shadow-draft resolutions against the Cadence connector, and expose live operational status.
 - **Control-plane responsibilities:**
   receive and verify `POST` webhook events using V2 HMAC signatures within the replay window, present escalations, shadow drafts, and mission outcomes to the owner, and invoke Envoy's `/mcp` tools with `Authorization: Bearer <ENVOY_MCP_TOKEN>`.
 - **Independent seam credentials:**
@@ -157,7 +157,7 @@ Emitted by `HermesShadowDraftNotifier` whenever `DialogTurnRunner` persists a ne
     "Hey Dana, I checked the Q4 scope doc.",
     "Thursday at 15:00 works for a quick review call if that still suits you."
   ],
-  "notes": "Contact is in shadow_draft mode; awaiting owner approval via approve_draft or discard_draft.",
+  "notes": "Contact is in shadow_draft mode; awaiting owner approval via resolve_draft.",
   "trigger_msg_id": 884
 }
 ```
@@ -221,7 +221,7 @@ Emitted by `MissionService` when a multi-contact mission transitions out of `"ac
 ### 3.4 `directive_resolved`
 
 Emitted by `MissionService` whenever:
-1. A directive belonging to a mission with `notify_on_progress: true` is resolved by `DialogTurnRunner` (or `DraftResolutionService` upon `approve_draft` for `one_shot: true` directives);
+1. A directive belonging to a mission with `notify_on_progress: true` is resolved by `DialogTurnRunner` (or `DraftResolutionService` upon `resolve_draft` with `decision: "approve"` for `one_shot: true` directives);
    or
 2. A standalone chat directive (created via `set_chat_directive` with `mission_id = null`) resolves or expires past its `deadline_at` during the mission deadline sweep (`no_response`).
 
@@ -264,28 +264,23 @@ Its MCP `InitializeResult.instructions` advertises the three-actor boundary (hum
   returns `CallToolResult` with JSON `text` content `{"error": "<message>"}`.
   When `dispatch_outreach`, `continue_mission`, or `set_chat_directive` fails pre-flight eligibility (`MissionEligibilityException`), the error payload also includes `"ineligible_targets": [ContactEligibility, ...]`.
 
-### Exposed MCP Tools (16 Total)
+### Exposed MCP Tools (11 Total)
 
 Every tool's `inputSchema` is an `object` with `additionalProperties: false` and `openWorldHint: false`.
 
 | Tool | Read-Only / Destructive / Idempotent | Arguments (`req` = required, `opt` = optional) | Returns |
 | :--- | :--- | :--- | :--- |
-| `list_contacts` | `ro` / non-destr / idemp | `tags` (`array[string] \| null`, opt), `mode` (`string \| null`, opt), `paused_only` (`bool \| null`, opt, default `false`), `include_unconfigured` (`bool \| null`, opt, default `false`) | `{"contacts": [ContactSummary, ...]}` |
+| `list_contacts` | `ro` / non-destr / idemp | `chat_ids` (`array[int] \| null`, opt, positive IDs; mutually exclusive with filter params), `tags` (`array[string] \| null`, opt), `mode` (`string \| null`, opt), `paused_only` (`bool \| null`, opt, default `false`), `include_unconfigured` (`bool \| null`, opt, default `false`) | `{"contacts": [McpContactSummary, ...]}` |
 | `update_contact_settings` | `rw` / non-destr / idemp | `chat_id` (`int`, req, positive), `tags` (`array[string] \| null`, opt), `mode_override` (`string \| null`, opt), `clear_mode_override` (`bool \| null`, opt, default `false`), `external_peer_id` (`string \| null`, opt), `clear_external_peer_id` (`bool \| null`, opt, default `false`), `availability_windows` (`array[string] \| null`, opt), `allow_emergency_quiet_hours_bypass` (`bool \| null`, opt), `instructions` (`array[string] \| null`, opt), `clear_policy_fields` (`array[enum] \| null`, opt) | `ContactSummary` |
-| `pause_chat` | `rw` / non-destr / idemp | `chat_id` (`int`, req, positive), `reason` (`string`, req, non-blank) | `ContactSummary` |
-| `resume_chat` | `rw` / non-destr / idemp | `chat_id` (`int`, req, positive) | `ContactSummary` |
-| `check_contacts_eligibility` | `ro` / non-destr / idemp | `chat_ids` (`array[int]`, req, positive IDs) | `{"contacts": [ContactEligibility, ...]}` |
+| `set_chat_pause` | `rw` / non-destr / idemp | `chat_id` (`int`, req, positive), `paused` (`bool`, req), `reason` (`string \| null`, opt; req non-blank when `paused=true`, rejected when non-blank and `paused=false`) | `ContactSummary` |
 | `dispatch_outreach` | `rw` / non-destr / non-idemp | `targets` (`array[int \| TargetOverride]`, req), `objective` (`string`, req), `definition_of_done` (`string`, req, non-blank), `one_shot` (`bool \| null`, opt, default `false`), `completion_mode` (`string \| null`, opt), `quorum_count` (`int \| null`, opt), `urgency` (`string \| null`, opt), `allow_shadow_drafts` (`bool \| null`, opt), `notify_on_progress` (`bool \| null`, opt), `context_notes` (`string \| null`, opt), `deadline_at` (`string \| null`, opt ISO-8601 UTC) | `MissionDetails` |
 | `continue_mission` | `rw` / non-destr / non-idemp | `mission_id` (`string`, req), `updates` (`array[ContinuationUpdate]`, req), `deadline_at` (`string \| null`, opt ISO-8601 UTC), `urgency` (`string \| null`, opt), `allow_shadow_drafts` (`bool \| null`, opt) | `MissionDetails` |
 | `cancel_mission` | `rw` / destr / idemp | `mission_id` (`string`, req), `reason` (`string \| null`, opt) | `MissionDetails` |
 | `set_chat_directive` | `rw` / non-destr / non-idemp | `chat_id` (`int`, req, positive), `instruction` (`string`, req), `definition_of_done` (`string`, req, non-blank), `one_shot` (`bool \| null`, opt, default `false`), `deadline_at` (`string \| null`, opt ISO-8601 UTC), `trigger_proactive_wake` (`bool \| null`, opt), `urgency` (`string \| null`, opt) | `MissionTargetOutcome` |
 | `clear_chat_directive` | `rw` / destr / idemp | `directive_id` (`string`, req) | `MissionTargetOutcome` |
-| `list_missions` | `ro` / non-destr / idemp | `status` (`string \| null`, opt) | `{"missions": [MissionSummary, ...]}` |
-| `get_mission_status` | `ro` / non-destr / idemp | `mission_id` (`string`, req) | `MissionDetails` |
-| `approve_draft` | `rw` / non-destr / non-idemp | `draft_id` (`string`, req), `edited_bubbles` (`array[string] \| null`, opt) | `ApproveDraftResult` |
-| `discard_draft` | `rw` / destr / idemp | `draft_id` (`string`, req) | `DiscardDraftResult` |
+| `get_missions` | `ro` / non-destr / idemp | `mission_id` (`string \| null`, opt, mutually exclusive with `status`), `status` (`string \| null`, opt, mutually exclusive with `mission_id`) | `{"missions": [MissionDetails, ...]}` |
+| `resolve_draft` | `rw` / non-destr / non-idemp | `draft_id` (`string`, req), `decision` (`"approve" \| "discard"`, req), `edited_bubbles` (`array[string] \| null`, opt; rejected if non-null when `decision="discard"`) | `ApproveDraftResult \| DiscardDraftResult` |
 | `get_envoy_status` | `ro` / non-destr / idemp | *(empty object `{}`)* | `EnvoyStatusSnapshot` |
-| `reload_policies` | `rw` / non-destr / idemp | *(empty object `{}`)* | `ReloadResult` |
 
 ---
 
@@ -294,9 +289,12 @@ Every tool's `inputSchema` is an `object` with `additionalProperties: false` and
 #### `list_contacts`
 
 - **Arguments:**
-  `tags` (`array[string] | null`, opt — returns contacts containing all specified tags), `mode` (`string | null`, opt — filter by resolved `policy_mode`: `"ignore"`, `"observe_only"`, `"shadow_draft"`, or `"autonomous"`), `paused_only` (`bool | null`, opt, default `false`), `include_unconfigured` (`bool | null`, opt, default `false` — when `true`, merges visible dialogs from `tg-cadence` `/mcp/ro` `get_inbox_status` that have no `chat_settings` row yet).
-- **Result (`{"contacts": [ContactSummary, ...]}`):**
-  each `ContactSummary` contains `chat_id` (int), `configured` (bool), `tags` (array of strings), `policy_profile` (string), `policy_mode` (string — resolved `"ignore" | "observe_only" | "shadow_draft" | "autonomous"`), `autonomy_paused` (bool), `availability_windows` (array of `"HH:MM-HH:MM"` strings — resolved effective windows), `allow_emergency_quiet_hours_bypass` (bool — resolved effective flag), and optional (omitted when `null`) `display_name` (string), `username` (string), `mode_override` (string), `external_peer_id` (string), `autonomy_paused_reason` (string), `paused_at` (ISO-8601 UTC string), `unread_count` (int), `last_message_at` (int — Unix epoch seconds of latest message when dialog metadata is fetched), `instructions_override` (array of strings — chat-level SQLite override only, omitted when unset), and `overridden_fields` (array of canonical MCP-visible leaf paths overridden on that chat in `policy_overrides`, omitted when empty).
+  - `chat_ids` (`array[int] | null`, opt):
+    non-empty array of positive Telegram `chat_id` integers (duplicates are deduplicated preserving order) for exact batch pre-flight lookup via `tg-cadence` `/mcp/ro` `get_inbox_status` with `last_human_message_at` reconciliation, emitting `found: false` and `ineligible_reason: "not_found"` for any missing `chat_id`.
+    Combining `chat_ids` with `tags`, `mode`, `paused_only: true`, or `include_unconfigured: true` (or passing an empty `chat_ids` array) is rejected (`isError: true`).
+  - `tags` (`array[string] | null`, opt — returns contacts containing all specified tags), `mode` (`string | null`, opt — filter by resolved `policy_mode`: `"ignore"`, `"observe_only"`, `"shadow_draft"`, or `"autonomous"`), `paused_only` (`bool | null`, opt, default `false`), `include_unconfigured` (`bool | null`, opt, default `false` — when `true`, merges visible dialogs from `tg-cadence` `/mcp/ro` `get_inbox_status` that have no `chat_settings` row yet).
+- **Result (`{"contacts": [McpContactSummary, ...]}`):**
+  each `McpContactSummary` contains `chat_id` (int), `found` (bool — always `true` when `chat_ids` is omitted), `configured` (bool), `tags` (array of strings), `autonomy_paused` (bool), `availability_windows` (array of `"HH:MM-HH:MM"` strings — resolved effective windows, `[]` when `found == false`), `allow_emergency_quiet_hours_bypass` (bool — resolved effective flag, `false` when `found == false`), `outreach_eligible` (bool), `shadow_draft_eligible` (bool), and optional (omitted when `null`) `policy_profile` (string — omitted when `found == false`), `policy_mode` (string — resolved `"ignore" | "observe_only" | "shadow_draft" | "autonomous"`, omitted when `found == false`), `ineligible_reason` (string — omitted when `outreach_eligible == true`; otherwise `"not_found"`, `"autonomy_paused"`, `"policy_mode_ignore"`, `"policy_mode_observe_only"`, or `"shadow_draft_only"`), `display_name` (string), `username` (string), `mode_override` (string), `external_peer_id` (string), `autonomy_paused_reason` (string), `paused_at` (ISO-8601 UTC string), `unread_count` (int), `last_message_at` (int — Unix epoch seconds of latest message when dialog metadata is fetched), `instructions_override` (array of strings — chat-level SQLite override only, omitted when unset), and `overridden_fields` (array of canonical MCP-visible leaf paths overridden on that chat in `policy_overrides`, omitted when empty).
 
 #### `update_contact_settings`
 
@@ -305,29 +303,16 @@ Every tool's `inputSchema` is an `object` with `additionalProperties: false` and
   Rejects setting a `mode_override` of `"shadow_draft"` or `"autonomous"` when the resulting resolved policy has no runnable model (`model == "none"`).
   Rejects unknown `clear_policy_fields` entries and never exposes or mutates Dashboard-only fields (`toolpack`, `allowed_honcho_scopes`, `model`, `media_rules`, `allow_untagged_active_mode`).
   Validates the combined `(tags, policy_overrides)` state before committing `chat_settings` and `policy_overrides` atomically in a single SQLite transaction, and re-clamps pending wakes for `chat_id` against updated availability or tags.
-- **Result:**
-  updated `ContactSummary`.
+- **Result (`ContactSummary`):**
+  same contact fields as `McpContactSummary` except omitting MCP eligibility fields (`found`, `outreach_eligible`, `shadow_draft_eligible`, `ineligible_reason`).
 
-#### `pause_chat`
+#### `set_chat_pause`
 
 - **Arguments:**
-  `chat_id` (positive int, required), `reason` (non-blank string, required).
+  `chat_id` (positive int, required), `paused` (bool, required), `reason` (`string | null`, opt — required non-blank when `paused == true`; rejected with `isError: true` if non-blank when `paused == false`).
 - **Behavior & Result:**
-  sets `autonomy_paused = true`, `autonomy_paused_reason`, and `paused_at = now` in `envoy.db`, cancels pending Envoy burst-settling and wake timers and interrupts any active in-flight turn for `chat_id`, calls `tg-cadence` `/mcp` `cancel_outbound_jobs(chat_id, reason)`, and returns the updated `ContactSummary`.
-
-#### `resume_chat`
-
-- **Arguments:**
-  `chat_id` (positive int, required).
-- **Behavior & Result:**
-  clears `autonomy_paused`, `autonomy_paused_reason`, and `paused_at` in `envoy.db` (idempotent if already unpaused) and returns the updated `ContactSummary`.
-
-#### `check_contacts_eligibility`
-
-- **Arguments:**
-  `chat_ids` (array of positive integers, required, non-empty; duplicates are deduplicated preserving order).
-- **Result (`{"contacts": [ContactEligibility, ...]}`):**
-  - `chat_id` (int), `found` (bool), `display_name` (string, opt), `tags` (array of strings), `autonomy_paused` (bool), `autonomy_paused_reason` (string, opt), `mode_override` (string, opt), `external_peer_id` (string, opt), `policy_profile` (string, opt), `policy_mode` (string, opt — `"autonomous"`, `"shadow_draft"`, `"observe_only"`, `"ignore"`), `availability_windows` (array of `"HH:MM-HH:MM"` strings), `outreach_eligible` (bool), `shadow_draft_eligible` (bool), `ineligible_reason` (string, opt — `"not_found"`, `"autonomy_paused"`, `"policy_mode_ignore"`, `"policy_mode_observe_only"`, `"shadow_draft_only"`).
+  - When `paused == true`, sets `autonomy_paused = true`, `autonomy_paused_reason`, and `paused_at = now` in `envoy.db`, cancels pending Envoy burst-settling and wake timers and interrupts any active in-flight turn for `chat_id`, calls `tg-cadence` `/mcp` `cancel_outbound_jobs(chat_id, reason)`, and returns the updated `ContactSummary`.
+  - When `paused == false`, clears `autonomy_paused`, `autonomy_paused_reason`, and `paused_at` in `envoy.db` (idempotent if already unpaused) and returns the updated `ContactSummary`.
 
 #### `dispatch_outreach`
 
@@ -355,7 +340,7 @@ Every tool's `inputSchema` is an `object` with `additionalProperties: false` and
   - `context_notes` (`string | null`, opt).
   - `deadline_at` (`string | null`, opt, ISO-8601 UTC timestamp).
 - **Pre-flight all-or-nothing rule:**
-  checks every target via `check_contacts_eligibility`;
+  checks every target via `MissionService`'s pre-flight eligibility evaluation (matching `list_contacts(chat_ids)` semantics);
   if any target is ineligible, creates zero mission/directive rows and returns `isError: true` with `error` and `ineligible_targets`.
 - **Result (`MissionDetails`):**
   `mission_id`, `objective`, `definition_of_done`, `completion_mode`, `quorum_count` (opt), `urgency`, `notify_on_progress`, `context_notes` (opt), `status` (`"active" | "completed" | "failed" | "deadline_exceeded" | "cancelled"`), `deadline_at` (opt), `report_summary` (opt), `created_at`, `updated_at`, `completed_at` (opt), `directives` (array of `MissionTargetOutcome`).
@@ -398,35 +383,21 @@ Every tool's `inputSchema` is an `object` with `additionalProperties: false` and
 - **Result (`MissionTargetOutcome`):**
   cancels any pending wake for the directive, resolves it to `"cancelled"` (`outcome_summary: "Cleared by owner"`), re-evaluates its parent mission if one exists and is `"active"` (emitting `mission_completed` if finalized), and returns the updated `MissionTargetOutcome`.
 
-#### `list_missions`
+#### `get_missions`
 
 - **Arguments:**
-  `status` (`string | null`, opt — filter by `"active"`, `"completed"`, `"failed"`, `"deadline_exceeded"`, or `"cancelled"`; returns all when omitted/blank).
-- **Result (`{"missions": [MissionSummary, ...]}`):**
-  each `MissionSummary` contains `mission_id`, `objective`, `definition_of_done`, `completion_mode`, `quorum_count` (opt), `urgency`, `status`, `report_summary` (opt), `deadline_at` (opt), `created_at`, `completed_at` (opt), `directive_count` (int), `active_count` (int), `confirmed_count` (int).
+  `mission_id` (`string | null`, opt — fetch a specific mission; mutually exclusive with non-blank `status`), `status` (`string | null`, opt — filter by `"active"`, `"completed"`, `"failed"`, `"deadline_exceeded"`, or `"cancelled"`; returns all when both are omitted/blank).
+  Providing both non-blank `mission_id` and non-blank `status`, or passing an unknown `mission_id`, returns `isError: true` (`"mission_id and status are mutually exclusive"` or `"Mission not found: <id>"`).
+- **Result (`{"missions": [MissionDetails, ...]}`):**
+  uniform envelope containing an array of `MissionDetails` objects (1-element array when `mission_id` is supplied; matching `MissionDetails` shape from `dispatch_outreach`).
 
-#### `get_mission_status`
-
-- **Arguments:**
-  `mission_id` (string, required).
-- **Result:**
-  `MissionDetails` (same shape as `dispatch_outreach`).
-
-#### `approve_draft`
+#### `resolve_draft`
 
 - **Arguments:**
-  `draft_id` (string, required), `edited_bubbles` (`array[string] | null`, opt — replaces the stored draft bubbles when non-null and non-empty).
-- **Behavior:**
-  verifies the draft is `"pending"`, mints a single-chat `"rw"` token via `tg-cadence` `/mcp` (`mint_dialog_token(chat_id, mode="rw")`), sends the effective bubbles via `tg-cadence` `/mcp/dialog` `send_message(..., mark_read=true)`, marks the draft `"approved"`, and auto-resolves any active `one_shot: true` directives on `draft.chat_id` as `"confirmed"`.
-- **Result (`ApproveDraftResult`):**
-  `draft_id`, `chat_id`, `status` (`"approved"`), `job_id`, `job_status` (from `OutboundJobQueuedResponse.status`, e.g. `"queued"`), `queue_position` (int), `bubbles_count` (int), `bubbles` (array of strings).
-
-#### `discard_draft`
-
-- **Arguments:**
-  `draft_id` (string, required).
-- **Result (`DiscardDraftResult`):**
-  `draft_id`, `chat_id`, `status` (`"discarded"`).
+  `draft_id` (non-blank string, required), `decision` (enum `"approve" | "discard"`, required), `edited_bubbles` (`array[string] | null`, opt — replaces the stored draft bubbles when `decision == "approve"` and non-null/non-empty; rejected with `isError: true` if non-null when `decision == "discard"`).
+- **Behavior & Result:**
+  - When `decision == "approve"`, verifies the draft is `"pending"`, mints a single-chat `"rw"` token via `tg-cadence` `/mcp` (`mint_dialog_token(chat_id, mode="rw")`), sends the effective bubbles via `tg-cadence` `/mcp/dialog` `send_message(..., mark_read=true)`, marks the draft `"approved"`, auto-resolves any active `one_shot: true` directives on `draft.chat_id` as `"confirmed"`, and returns `ApproveDraftResult` (`draft_id`, `chat_id`, `status` `"approved"`, `job_id`, `job_status`, `queue_position` int, `bubbles_count` int, `bubbles` array of strings).
+  - When `decision == "discard"`, marks the draft `"discarded"` without sending anything to Telegram and returns `DiscardDraftResult` (`draft_id`, `chat_id`, `status` `"discarded"`).
 
 #### `get_envoy_status`
 
@@ -452,22 +423,5 @@ Every tool's `inputSchema` is an `object` with `additionalProperties: false` and
       "cost_rub": 64.15,
       "cost_usd": 0.1425
     }
-  }
-  ```
-
-#### `reload_policies`
-
-- **Arguments:**
-  empty object `{}`.
-- **Behavior & Result (`ReloadResult`):**
-  atomically reloads `config/policies.yaml`, recomposes active SQLite `policy_overrides` (quarantining individual invalid rows on upstream YAML drift rather than discarding valid overrides), re-clamps pending wakes against the updated availability policy, and retains the last valid catalog on parse/validation errors (`reloaded: false`, `error` populated).
-  ```json
-  {
-    "reloaded": true,
-    "changed": true,
-    "primary_profiles": 4,
-    "modifiers": 2,
-    "chat_overrides": 1,
-    "reloaded_at": "2026-11-30T19:52:00Z"
   }
   ```

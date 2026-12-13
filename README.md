@@ -60,7 +60,7 @@ Telegram MTProto <──> tg-cadence (transport & micro-cadence)
 2. **Envoy (Per-Dialog Cognitive Runtime, Policy Engine, & Operator Dashboard — this repository):**
    Single-process **Java 25 LTS** (`Spring Boot` + Virtual Threads) runtime owning per-chat settings and sparse overrides in SQLite WAL (`data/envoy.db`), multi-provider LLM execution, multimodal media processing, focus pacing, style/pragmatics curation, missions, and the embedded `/admin` Dashboard.
 3. **Hermes Agent + Self-Hosted Honcho (Owner Control Plane & Shared Memory):**
-   Serves as the owner's conversational control plane over the [Owner Control Protocol (`v1.3`)](docs/owner-control-protocol.md), backed by an optional shared Honcho workspace partitioned by explicit Scopes.
+   Serves as the owner's conversational control plane over the [Owner Control Protocol (`v2.0`)](docs/owner-control-protocol.md), backed by an optional shared Honcho workspace partitioned by explicit Scopes.
 
 Canonical topology, container deployment, and secret-pairing contracts live in [ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md) and [`docs/deployment.md`](docs/deployment.md).
 

@@ -23,6 +23,7 @@ import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.TgCadenceControlClient;
 import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
+import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideSchema;
 import com.impatient0.envoy.policy.PolicyOverrideService;
@@ -119,6 +120,9 @@ class EnvoyMcpServerIntegrationTest {
     private PolicyResolver policyResolver;
 
     @Autowired
+    private PolicyCatalogProvider policyCatalogProvider;
+
+    @Autowired
     private PolicyOverrideService policyOverrideService;
 
     @Autowired
@@ -193,7 +197,7 @@ class EnvoyMcpServerIntegrationTest {
     }
 
     @Test
-    void enforcesBearerAuthAndServesAllTwelveHermesToolsOverStatelessStreamableHttp() throws Exception {
+    void enforcesBearerAuthAndServesAllElevenOwnerControlV2ToolsOverStatelessStreamableHttp() throws Exception {
         contactSettingsService.updateSettings(201L, List.of("friend"), null, true, "alice_ext", false);
         contactSettingsService.updateSettings(202L, List.of("friend", "shadow"), null, true, "bob_ext", false);
         String mcpUrl = "http://127.0.0.1:" + port + "/mcp";
@@ -238,8 +242,12 @@ class EnvoyMcpServerIntegrationTest {
                     .contains("human owner")
                     .contains("driving agent")
                     .contains("Envoy")
-                    .contains("approve_draft")
+                    .contains("resolve_draft")
+                    .contains("set_chat_pause")
                     .contains("set_chat_directive")
+                    .doesNotContain("approve_draft")
+                    .doesNotContain("pause_chat")
+                    .doesNotContain("resume_chat")
                     .doesNotContainIgnoringCase("hermes");
 
             McpSchema.ListToolsResult listed = client.listTools();
@@ -247,24 +255,19 @@ class EnvoyMcpServerIntegrationTest {
             for (McpSchema.Tool t : listed.tools()) {
                 toolsByName.put(t.name(), t);
             }
-            assertThat(toolsByName).hasSize(16);
+            assertThat(toolsByName).hasSize(11);
             assertThat(toolsByName.keySet()).containsExactlyInAnyOrder(
                     "list_contacts",
                     "update_contact_settings",
-                    "pause_chat",
-                    "resume_chat",
-                    "check_contacts_eligibility",
+                    "set_chat_pause",
                     "dispatch_outreach",
                     "continue_mission",
                     "cancel_mission",
                     "set_chat_directive",
                     "clear_chat_directive",
-                    "list_missions",
-                    "get_mission_status",
-                    "approve_draft",
-                    "discard_draft",
-                    "get_envoy_status",
-                    "reload_policies");
+                    "get_missions",
+                    "resolve_draft",
+                    "get_envoy_status");
 
             // Check ToolAnnotations
             assertThat(toolsByName.get("list_contacts").annotations().readOnlyHint()).isTrue();
@@ -273,28 +276,56 @@ class EnvoyMcpServerIntegrationTest {
             assertThat(toolsByName.get("list_contacts").annotations().openWorldHint()).isFalse();
             assertThat(toolsByName.get("update_contact_settings").annotations().readOnlyHint()).isFalse();
             assertThat(toolsByName.get("update_contact_settings").annotations().idempotentHint()).isTrue();
-            assertThat(toolsByName.get("pause_chat").annotations().readOnlyHint()).isFalse();
-            assertThat(toolsByName.get("pause_chat").annotations().idempotentHint()).isTrue();
-            assertThat(toolsByName.get("resume_chat").annotations().readOnlyHint()).isFalse();
-            assertThat(toolsByName.get("resume_chat").annotations().idempotentHint()).isTrue();
-            assertThat(toolsByName.get("check_contacts_eligibility").annotations().readOnlyHint()).isTrue();
+            assertThat(toolsByName.get("set_chat_pause").annotations().readOnlyHint()).isFalse();
+            assertThat(toolsByName.get("set_chat_pause").annotations().idempotentHint()).isTrue();
+            assertThat(toolsByName.get("get_missions").annotations().readOnlyHint()).isTrue();
+            assertThat(toolsByName.get("get_missions").annotations().idempotentHint()).isTrue();
+            assertThat(toolsByName.get("resolve_draft").annotations().readOnlyHint()).isFalse();
+            assertThat(toolsByName.get("resolve_draft").annotations().destructiveHint()).isFalse();
+            assertThat(toolsByName.get("resolve_draft").annotations().idempotentHint()).isFalse();
             assertThat(toolsByName.get("get_envoy_status").annotations().readOnlyHint()).isTrue();
             assertThat(toolsByName.get("cancel_mission").annotations().destructiveHint()).isTrue();
-            assertThat(toolsByName.get("discard_draft").annotations().destructiveHint()).isTrue();
             assertThat(toolsByName.get("dispatch_outreach").annotations().readOnlyHint()).isFalse();
-            assertThat(toolsByName.get("reload_policies").annotations().readOnlyHint()).isFalse();
-            assertThat(toolsByName.get("reload_policies").annotations().idempotentHint()).isTrue();
 
-            // 3. check_contacts_eligibility
-            McpSchema.CallToolResult eligRes = client.callTool(McpSchema.CallToolRequest.builder("check_contacts_eligibility")
-                    .arguments(Map.of("chat_ids", List.of(201, 202)))
+            // 3. list_contacts with chat_ids (exact batch pre-flight eligibility, deduplication, not_found, & mutual exclusivity)
+            McpSchema.CallToolResult eligRes = client.callTool(McpSchema.CallToolRequest.builder("list_contacts")
+                    .arguments(Map.of("chat_ids", List.of(201, 202, 999, 201)))
                     .build());
             assertThat(eligRes.isError()).isFalse();
             JsonNode eligJson = JSON_MAPPER.readTree(((McpSchema.TextContent) eligRes.content().getFirst()).text());
+            assertThat(eligJson.get("contacts")).hasSize(3);
+            assertThat(eligJson.get("contacts").get(0).get("chat_id").asLong()).isEqualTo(201L);
+            assertThat(eligJson.get("contacts").get(0).get("found").asBoolean()).isTrue();
             assertThat(eligJson.get("contacts").get(0).get("outreach_eligible").asBoolean()).isTrue();
+            assertThat(eligJson.get("contacts").get(0).get("shadow_draft_eligible").asBoolean()).isTrue();
+            assertThat(eligJson.get("contacts").get(0).has("ineligible_reason")).isFalse();
             assertThat(eligJson.get("contacts").get(0).get("external_peer_id").asString()).isEqualTo("alice_ext");
+            assertThat(eligJson.get("contacts").get(1).get("chat_id").asLong()).isEqualTo(202L);
+            assertThat(eligJson.get("contacts").get(1).get("found").asBoolean()).isTrue();
             assertThat(eligJson.get("contacts").get(1).get("ineligible_reason").asString()).isEqualTo("shadow_draft_only");
             assertThat(eligJson.get("contacts").get(1).get("shadow_draft_eligible").asBoolean()).isTrue();
+            assertThat(eligJson.get("contacts").get(2).get("chat_id").asLong()).isEqualTo(999L);
+            assertThat(eligJson.get("contacts").get(2).get("found").asBoolean()).isFalse();
+            assertThat(eligJson.get("contacts").get(2).get("outreach_eligible").asBoolean()).isFalse();
+            assertThat(eligJson.get("contacts").get(2).get("shadow_draft_eligible").asBoolean()).isFalse();
+            assertThat(eligJson.get("contacts").get(2).get("ineligible_reason").asString()).isEqualTo("not_found");
+
+            // Reject empty chat_ids or combining chat_ids with filter parameters
+            assertThat(client.callTool(McpSchema.CallToolRequest.builder("list_contacts")
+                    .arguments(Map.of("chat_ids", List.of()))
+                    .build()).isError()).isTrue();
+            assertThat(client.callTool(McpSchema.CallToolRequest.builder("list_contacts")
+                    .arguments(Map.of("chat_ids", List.of(201), "tags", List.of("friend")))
+                    .build()).isError()).isTrue();
+            assertThat(client.callTool(McpSchema.CallToolRequest.builder("list_contacts")
+                    .arguments(Map.of("chat_ids", List.of(201), "mode", "autonomous"))
+                    .build()).isError()).isTrue();
+            assertThat(client.callTool(McpSchema.CallToolRequest.builder("list_contacts")
+                    .arguments(Map.of("chat_ids", List.of(201), "paused_only", true))
+                    .build()).isError()).isTrue();
+            assertThat(client.callTool(McpSchema.CallToolRequest.builder("list_contacts")
+                    .arguments(Map.of("chat_ids", List.of(201), "include_unconfigured", true))
+                    .build()).isError()).isTrue();
 
             // 4. Required definition_of_done enforcement and all-or-nothing dispatch_outreach eligibility
             assertThat(toolsByName.get("dispatch_outreach").inputSchema().get("required"))
@@ -343,7 +374,7 @@ class EnvoyMcpServerIntegrationTest {
             assertThat(((McpSchema.TextContent) rejectedDispatch.content().getFirst()).text())
                     .contains("shadow_draft_only");
 
-            // 5. Valid dispatch_outreach -> list_missions -> get_mission_status -> cancel_mission
+            // 5. Valid dispatch_outreach -> get_missions (all, single mission_id, error cases) -> cancel_mission -> get_missions(status)
             McpSchema.CallToolResult dispatched = client.callTool(McpSchema.CallToolRequest.builder("dispatch_outreach")
                     .arguments(Map.of(
                             "targets", List.of(Map.of("chat_id", 201, "objective", "Ask Alice about lunch")),
@@ -355,7 +386,7 @@ class EnvoyMcpServerIntegrationTest {
             String missionId = missionJson.get("mission_id").asString();
             assertThat(missionJson.get("directives").get(0).get("one_shot").asBoolean()).isFalse();
 
-            // 5b. One-shot set_chat_directive + approve_draft auto-resolves active one-shot directive
+            // 5b. One-shot set_chat_directive + resolve_draft(approve) auto-resolves active one-shot directive
             McpSchema.CallToolResult oneShotDirectiveRes = client.callTool(
                     McpSchema.CallToolRequest.builder("set_chat_directive")
                             .arguments(Map.of(
@@ -371,16 +402,36 @@ class EnvoyMcpServerIntegrationTest {
             String oneShotDirId = oneShotDirJson.get("directive_id").asString();
 
             McpSchema.CallToolResult listedMissions = client.callTool(
-                    McpSchema.CallToolRequest.builder("list_missions").arguments(Map.of()).build());
+                    McpSchema.CallToolRequest.builder("get_missions").arguments(Map.of()).build());
             assertThat(listedMissions.isError()).isFalse();
-            assertThat(((McpSchema.TextContent) listedMissions.content().getFirst()).text()).contains(missionId);
+            JsonNode listedMissionsJson = JSON_MAPPER.readTree(
+                    ((McpSchema.TextContent) listedMissions.content().getFirst()).text());
+            assertThat(listedMissionsJson.get("missions")).hasSize(1);
+            assertThat(listedMissionsJson.get("missions").get(0).get("mission_id").asString()).isEqualTo(missionId);
+            assertThat(listedMissionsJson.get("missions").get(0).get("directives")).hasSize(1);
 
-            McpSchema.CallToolResult statusRes = client.callTool(
-                    McpSchema.CallToolRequest.builder("get_mission_status")
+            McpSchema.CallToolResult singleMissionRes = client.callTool(
+                    McpSchema.CallToolRequest.builder("get_missions")
                             .arguments(Map.of("mission_id", missionId))
                             .build());
-            assertThat(statusRes.isError()).isFalse();
-            assertThat(((McpSchema.TextContent) statusRes.content().getFirst()).text()).contains("Alice confirms time");
+            assertThat(singleMissionRes.isError()).isFalse();
+            JsonNode singleMissionJson = JSON_MAPPER.readTree(
+                    ((McpSchema.TextContent) singleMissionRes.content().getFirst()).text());
+            assertThat(singleMissionJson.get("missions")).hasSize(1);
+            assertThat(singleMissionJson.get("missions").get(0).get("definition_of_done").asString())
+                    .isEqualTo("Alice confirms time");
+            assertThat(singleMissionJson.get("missions").get(0).get("directives")).hasSize(1);
+
+            assertThat(client.callTool(McpSchema.CallToolRequest.builder("get_missions")
+                    .arguments(Map.of("mission_id", missionId, "status", "active"))
+                    .build()).isError()).isTrue();
+            McpSchema.CallToolResult missingMissionRes = client.callTool(
+                    McpSchema.CallToolRequest.builder("get_missions")
+                            .arguments(Map.of("mission_id", "mission-missing"))
+                            .build());
+            assertThat(missingMissionRes.isError()).isTrue();
+            assertThat(((McpSchema.TextContent) missingMissionRes.content().getFirst()).text())
+                    .contains("Mission not found: mission-missing");
 
             McpSchema.CallToolResult cancelRes = client.callTool(
                     McpSchema.CallToolRequest.builder("cancel_mission")
@@ -389,13 +440,44 @@ class EnvoyMcpServerIntegrationTest {
             assertThat(cancelRes.isError()).isFalse();
             assertThat(((McpSchema.TextContent) cancelRes.content().getFirst()).text()).contains("\"status\":\"cancelled\"");
 
-            // 6. approve_draft via stubbed /mcp/dialog WireMock also resolves active one_shot directive on chat 202
+            McpSchema.CallToolResult cancelledMissionsRes = client.callTool(
+                    McpSchema.CallToolRequest.builder("get_missions")
+                            .arguments(Map.of("status", "cancelled"))
+                            .build());
+            assertThat(cancelledMissionsRes.isError()).isFalse();
+            JsonNode cancelledMissionsJson = JSON_MAPPER.readTree(
+                    ((McpSchema.TextContent) cancelledMissionsRes.content().getFirst()).text());
+            assertThat(cancelledMissionsJson.get("missions")).hasSize(1);
+            assertThat(cancelledMissionsJson.get("missions").get(0).get("mission_id").asString()).isEqualTo(missionId);
+
+            // 6. resolve_draft(approve | discard) via stubbed /mcp/dialog WireMock also resolves active one_shot directive on chat 202
             stubDialogMcpSendMessage("job-approved-1");
             shadowDraftRepository.insert(new ShadowDraft(
                     "draft-mcp-1", 202L, "[\"hey Bob, deck is ready!\"]", "note", "pending", 50L, Instant.now(), null));
+            shadowDraftRepository.insert(new ShadowDraft(
+                    "draft-mcp-discard", 202L, "[\"drop me\"]", "note", "pending", 51L, Instant.now(), null));
+
+            assertThat(client.callTool(McpSchema.CallToolRequest.builder("resolve_draft")
+                    .arguments(Map.of("draft_id", "draft-mcp-discard", "decision", "discard", "edited_bubbles", List.of("x")))
+                    .build()).isError()).isTrue();
+            assertThat(client.callTool(McpSchema.CallToolRequest.builder("resolve_draft")
+                    .arguments(Map.of("draft_id", "draft-mcp-discard", "decision", "discard", "edited_bubbles", List.of()))
+                    .build()).isError()).isTrue();
+            assertThat(client.callTool(McpSchema.CallToolRequest.builder("resolve_draft")
+                    .arguments(Map.of("draft_id", "draft-mcp-discard", "decision", "invalid"))
+                    .build()).isError()).isTrue();
+
+            McpSchema.CallToolResult discardRes = client.callTool(
+                    McpSchema.CallToolRequest.builder("resolve_draft")
+                            .arguments(Map.of("draft_id", "draft-mcp-discard", "decision", "discard"))
+                            .build());
+            assertThat(discardRes.isError()).isFalse();
+            assertThat(((McpSchema.TextContent) discardRes.content().getFirst()).text())
+                    .contains("\"status\":\"discarded\"");
+
             McpSchema.CallToolResult approveRes = client.callTool(
-                    McpSchema.CallToolRequest.builder("approve_draft")
-                            .arguments(Map.of("draft_id", "draft-mcp-1"))
+                    McpSchema.CallToolRequest.builder("resolve_draft")
+                            .arguments(Map.of("draft_id", "draft-mcp-1", "decision", "approve"))
                             .build());
             assertThat(approveRes.isError()).isFalse();
             assertThat(((McpSchema.TextContent) approveRes.content().getFirst()).text())
@@ -413,52 +495,8 @@ class EnvoyMcpServerIntegrationTest {
                     .contains("\"telemetry_24h\"")
                     .contains("\"active_missions\":0");
 
-            // 8. reload_policies (unchanged -> modified -> broken retains last valid)
-            McpSchema.CallToolResult unchangedReload = client.callTool(
-                    McpSchema.CallToolRequest.builder("reload_policies").arguments(Map.of()).build());
-            assertThat(unchangedReload.isError()).isFalse();
-            JsonNode unchangedJson = JSON_MAPPER.readTree(
-                    ((McpSchema.TextContent) unchangedReload.content().getFirst()).text());
-            assertThat(unchangedJson.get("reloaded").asBoolean()).isTrue();
-            assertThat(unchangedJson.get("changed").asBoolean()).isFalse();
-            assertThat(unchangedJson.get("primary_profiles").asInt()).isEqualTo(4);
-            assertThat(unchangedJson.get("modifiers").asInt()).isEqualTo(5);
-            assertThat(unchangedJson.get("chat_overrides").asInt()).isEqualTo(0);
-            assertThat(unchangedJson.hasNonNull("reloaded_at")).isTrue();
-            assertThat(unchangedJson.has("error")).isFalse();
-
-            String originalYaml = Files.readString(policyCopy);
-            String updatedYaml = originalYaml.replace(
-                    "chat_overrides: {}",
-                    "chat_overrides:\n  201:\n    stt_model: openai/whisper-large-v3");
-            Files.writeString(policyCopy, updatedYaml);
-
-            McpSchema.CallToolResult changedReload = client.callTool(
-                    McpSchema.CallToolRequest.builder("reload_policies").arguments(Map.of()).build());
-            assertThat(changedReload.isError()).isFalse();
-            JsonNode changedJson = JSON_MAPPER.readTree(
-                    ((McpSchema.TextContent) changedReload.content().getFirst()).text());
-            assertThat(changedJson.get("reloaded").asBoolean()).isTrue();
-            assertThat(changedJson.get("changed").asBoolean()).isTrue();
-            assertThat(changedJson.get("chat_overrides").asInt()).isEqualTo(1);
-            assertThat(policyResolver.resolve(201L, List.of("friend")).sttModel())
-                    .isEqualTo("openai/whisper-large-v3");
-
-            Files.writeString(policyCopy, "primary_profiles:\n  untagged: [broken");
-            McpSchema.CallToolResult failedReload = client.callTool(
-                    McpSchema.CallToolRequest.builder("reload_policies").arguments(Map.of()).build());
-            assertThat(failedReload.isError()).isFalse();
-            JsonNode failedJson = JSON_MAPPER.readTree(
-                    ((McpSchema.TextContent) failedReload.content().getFirst()).text());
-            assertThat(failedJson.get("reloaded").asBoolean()).isFalse();
-            assertThat(failedJson.get("changed").asBoolean()).isFalse();
-            assertThat(failedJson.get("chat_overrides").asInt()).isEqualTo(1);
-            assertThat(failedJson.get("error").asString()).contains("Invalid policy YAML");
-            assertThat(policyResolver.resolve(201L, List.of("friend")).sttModel())
-                    .isEqualTo("openai/whisper-large-v3");
-
-            // 9. Owner Control Protocol v1.1 contact-management tools (list_contacts, update_contact_settings, pause_chat, resume_chat)
-            // 9a. list_contacts default (configured only, null fields omitted)
+            // 8. Owner Control Protocol v2.0 contact-management tools (list_contacts with eligibility, update_contact_settings, set_chat_pause)
+            // 8a. list_contacts default (configured only, null fields omitted, found & eligibility populated)
             McpSchema.CallToolResult listConfiguredRes = client.callTool(
                     McpSchema.CallToolRequest.builder("list_contacts").arguments(Map.of()).build());
             assertThat(listConfiguredRes.isError()).isFalse();
@@ -467,15 +505,26 @@ class EnvoyMcpServerIntegrationTest {
             assertThat(listConfiguredJson.get("contacts")).hasSize(2);
             JsonNode aliceSummary = listConfiguredJson.get("contacts").get(0);
             assertThat(aliceSummary.get("chat_id").asLong()).isEqualTo(201L);
+            assertThat(aliceSummary.get("found").asBoolean()).isTrue();
             assertThat(aliceSummary.get("configured").asBoolean()).isTrue();
             assertThat(aliceSummary.get("policy_profile").asString()).isEqualTo("friend");
             assertThat(aliceSummary.get("policy_mode").asString()).isEqualTo("autonomous");
             assertThat(aliceSummary.get("autonomy_paused").asBoolean()).isFalse();
+            assertThat(aliceSummary.get("outreach_eligible").asBoolean()).isTrue();
+            assertThat(aliceSummary.get("shadow_draft_eligible").asBoolean()).isTrue();
+            assertThat(aliceSummary.has("ineligible_reason")).isFalse();
             assertThat(aliceSummary.get("external_peer_id").asString()).isEqualTo("alice_ext");
             assertThat(aliceSummary.has("display_name")).isFalse();
             assertThat(aliceSummary.has("username")).isFalse();
             assertThat(aliceSummary.has("unread_count")).isFalse();
             assertThat(aliceSummary.has("paused_at")).isFalse();
+
+            JsonNode bobSummary = listConfiguredJson.get("contacts").get(1);
+            assertThat(bobSummary.get("chat_id").asLong()).isEqualTo(202L);
+            assertThat(bobSummary.get("found").asBoolean()).isTrue();
+            assertThat(bobSummary.get("outreach_eligible").asBoolean()).isFalse();
+            assertThat(bobSummary.get("shadow_draft_eligible").asBoolean()).isTrue();
+            assertThat(bobSummary.get("ineligible_reason").asString()).isEqualTo("shadow_draft_only");
 
             // 9b. list_contacts filtering by tags & mode
             McpSchema.CallToolResult filterByTagsRes = client.callTool(
@@ -549,7 +598,7 @@ class EnvoyMcpServerIntegrationTest {
                     .arguments(Map.of("chat_id", 204, "tags", List.of(), "mode_override", "autonomous"))
                     .build()).isError()).isTrue();
 
-            // 9d. pause_chat -> cancels wakes & burst, invokes tg-cadence cancel_outbound_jobs, then resume_chat
+            // 8d. set_chat_pause(paused=true) -> cancels wakes & burst, invokes tg-cadence cancel_outbound_jobs, then set_chat_pause(paused=false)
             stubControlMcpCancelOutboundJobs();
             long wakeId = scheduledWakeService.scheduleProactiveWake(
                     201L, "mission:test", Instant.now().plusSeconds(300), "normal", null, null, "{}");
@@ -565,14 +614,14 @@ class EnvoyMcpServerIntegrationTest {
                     null));
 
             McpSchema.CallToolResult blankPauseReason = client.callTool(
-                    McpSchema.CallToolRequest.builder("pause_chat")
-                            .arguments(Map.of("chat_id", 201, "reason", "  "))
+                    McpSchema.CallToolRequest.builder("set_chat_pause")
+                            .arguments(Map.of("chat_id", 201, "paused", true, "reason", "  "))
                             .build());
             assertThat(blankPauseReason.isError()).isTrue();
 
             McpSchema.CallToolResult pauseRes = client.callTool(
-                    McpSchema.CallToolRequest.builder("pause_chat")
-                            .arguments(Map.of("chat_id", 201, "reason", "owner taking over"))
+                    McpSchema.CallToolRequest.builder("set_chat_pause")
+                            .arguments(Map.of("chat_id", 201, "paused", true, "reason", "owner taking over"))
                             .build());
             assertThat(pauseRes.isError()).isFalse();
             JsonNode pauseJson = JSON_MAPPER.readTree(
@@ -595,8 +644,10 @@ class EnvoyMcpServerIntegrationTest {
                     ((McpSchema.TextContent) pausedOnlyRes.content().getFirst()).text());
             assertThat(pausedOnlyJson.get("contacts")).hasSize(1);
             assertThat(pausedOnlyJson.get("contacts").get(0).get("chat_id").asLong()).isEqualTo(201L);
+            assertThat(pausedOnlyJson.get("contacts").get(0).get("ineligible_reason").asString())
+                    .isEqualTo("autonomy_paused");
 
-            // 9e. list_contacts(include_unconfigured=true) merges unconfigured 203, enriches metadata,
+            // 8e. list_contacts(include_unconfigured=true) merges unconfigured 203, enriches metadata,
             // and reconciles last_human_message_at > paused_at to auto-unpause 201.
             long futureHumanMsgSec = Instant.now().plusSeconds(60).getEpochSecond();
             INBOX_DIALOGS_REF.set(List.of(
@@ -620,8 +671,11 @@ class EnvoyMcpServerIntegrationTest {
             assertThat(mergedJson.get("contacts")).hasSize(3);
             JsonNode reconciledAlice = mergedJson.get("contacts").get(0);
             assertThat(reconciledAlice.get("chat_id").asLong()).isEqualTo(201L);
+            assertThat(reconciledAlice.get("found").asBoolean()).isTrue();
             assertThat(reconciledAlice.get("configured").asBoolean()).isTrue();
             assertThat(reconciledAlice.get("autonomy_paused").asBoolean()).isFalse();
+            assertThat(reconciledAlice.get("outreach_eligible").asBoolean()).isTrue();
+            assertThat(reconciledAlice.has("ineligible_reason")).isFalse();
             assertThat(reconciledAlice.has("autonomy_paused_reason")).isFalse();
             assertThat(reconciledAlice.has("paused_at")).isFalse();
             assertThat(reconciledAlice.get("display_name").asString()).isEqualTo("Alice");
@@ -630,21 +684,28 @@ class EnvoyMcpServerIntegrationTest {
 
             JsonNode charlie = mergedJson.get("contacts").get(2);
             assertThat(charlie.get("chat_id").asLong()).isEqualTo(203L);
+            assertThat(charlie.get("found").asBoolean()).isTrue();
             assertThat(charlie.get("configured").asBoolean()).isFalse();
             assertThat(charlie.get("tags")).isEmpty();
             assertThat(charlie.get("policy_profile").asString()).isEqualTo("untagged");
             assertThat(charlie.get("policy_mode").asString()).isEqualTo("ignore");
+            assertThat(charlie.get("outreach_eligible").asBoolean()).isFalse();
+            assertThat(charlie.get("shadow_draft_eligible").asBoolean()).isFalse();
+            assertThat(charlie.get("ineligible_reason").asString()).isEqualTo("policy_mode_ignore");
             assertThat(charlie.get("display_name").asString()).isEqualTo("Charlie");
             assertThat(charlie.get("username").asString()).isEqualTo("charlie");
             assertThat(charlie.get("unread_count").asInt()).isEqualTo(3);
 
-            // 9f. Explicit pause followed by idempotent resume_chat
-            assertThat(client.callTool(McpSchema.CallToolRequest.builder("pause_chat")
-                    .arguments(Map.of("chat_id", 202, "reason", "check"))
+            // 8f. Explicit pause followed by idempotent set_chat_pause(paused=false), rejecting non-blank reason on resume
+            assertThat(client.callTool(McpSchema.CallToolRequest.builder("set_chat_pause")
+                    .arguments(Map.of("chat_id", 202, "paused", true, "reason", "check"))
                     .build()).isError()).isFalse();
+            assertThat(client.callTool(McpSchema.CallToolRequest.builder("set_chat_pause")
+                    .arguments(Map.of("chat_id", 202, "paused", false, "reason", "unexpected"))
+                    .build()).isError()).isTrue();
             McpSchema.CallToolResult resumeFirst = client.callTool(
-                    McpSchema.CallToolRequest.builder("resume_chat")
-                            .arguments(Map.of("chat_id", 202))
+                    McpSchema.CallToolRequest.builder("set_chat_pause")
+                            .arguments(Map.of("chat_id", 202, "paused", false))
                             .build());
             assertThat(resumeFirst.isError()).isFalse();
             JsonNode resumeFirstJson = JSON_MAPPER.readTree(
@@ -654,8 +715,8 @@ class EnvoyMcpServerIntegrationTest {
             assertThat(resumeFirstJson.has("paused_at")).isFalse();
 
             McpSchema.CallToolResult resumeIdempotent = client.callTool(
-                    McpSchema.CallToolRequest.builder("resume_chat")
-                            .arguments(Map.of("chat_id", 202))
+                    McpSchema.CallToolRequest.builder("set_chat_pause")
+                            .arguments(Map.of("chat_id", 202, "paused", false))
                             .build());
             assertThat(resumeIdempotent.isError()).isFalse();
             assertThat(JSON_MAPPER.readTree(((McpSchema.TextContent) resumeIdempotent.content().getFirst()).text())
@@ -785,14 +846,14 @@ class EnvoyMcpServerIntegrationTest {
                     .containsExactlyInAnyOrder("mode", "pickup_curve.allow_emergency_quiet_hours_bypass");
             assertThat(policyResolver.resolve(201L, List.of("friend")).toolpack()).isEqualTo("client");
 
-            // reload_policies recomposes config/policies.yaml while preserving SQLite policy_overrides.
+            // PolicyCatalogProvider.reload() recomposes config/policies.yaml while preserving SQLite policy_overrides.
+            String originalYaml = Files.readString(policyCopy);
+            String updatedYaml = originalYaml.replace(
+                    "chat_overrides: {}",
+                    "chat_overrides:\n  201:\n    stt_model: openai/whisper-large-v3");
             Files.writeString(policyCopy, updatedYaml);
-            McpSchema.CallToolResult reloadPreservesOverrides = client.callTool(
-                    McpSchema.CallToolRequest.builder("reload_policies").arguments(Map.of()).build());
-            assertThat(reloadPreservesOverrides.isError()).isFalse();
-            JsonNode reloadPreservesJson = JSON_MAPPER.readTree(
-                    ((McpSchema.TextContent) reloadPreservesOverrides.content().getFirst()).text());
-            assertThat(reloadPreservesJson.get("reloaded").asBoolean()).isTrue();
+            PolicyCatalogProvider.ReloadResult reloadPreserves = policyCatalogProvider.reload();
+            assertThat(reloadPreserves.reloaded()).isTrue();
             assertThat(policyResolver.resolve(201L, List.of("friend")).mode()).isEqualTo(PolicyMode.SHADOW_DRAFT);
             assertThat(policyResolver.resolve(201L, List.of("friend")).toolpack()).isEqualTo("client");
             assertThat(policyResolver.resolve(201L, List.of("friend")).sttModel())

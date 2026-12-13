@@ -421,7 +421,7 @@ class MissionServiceIntegrationTest {
         clock.advance(Duration.ofSeconds(1300));
         int swept = missionService.sweepExpiredMissions();
         assertThat(swept).isEqualTo(1);
-        MissionService.MissionDetails afterSweep = missionService.getMissionStatus(m1.missionId());
+        MissionService.MissionDetails afterSweep = missionService.getMissions(m1.missionId(), null).getFirst();
         assertThat(afterSweep.status()).isEqualTo("deadline_exceeded");
         assertThat(afterSweep.reportSummary()).isEqualTo("1 confirmed, 1 no_response, 1 cancelled");
 
@@ -440,8 +440,14 @@ class MissionServiceIntegrationTest {
         MissionService.MissionDetails cancelled = missionService.cancelMission(m2.missionId(), "Found slides myself");
         assertThat(cancelled.status()).isEqualTo("cancelled");
         assertThat(wakeRepo.findPendingByChatId(103L)).isEmpty();
-        assertThat(missionService.listMissions("cancelled")).extracting(MissionService.MissionSummary::missionId)
+        assertThat(missionService.getMissions(null, "cancelled")).extracting(MissionService.MissionDetails::missionId)
                 .containsExactly(m2.missionId());
+        assertThatThrownBy(() -> missionService.getMissions(m2.missionId(), "cancelled"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("mutually exclusive");
+        assertThatThrownBy(() -> missionService.getMissions("mission-does-not-exist", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Mission not found: mission-does-not-exist");
 
         MissionService.MissionTargetOutcome standalone = missionService.setChatDirective(
                 101L, "Remind Alice about umbrella", "Alice acknowledges", null, true, "urgent");

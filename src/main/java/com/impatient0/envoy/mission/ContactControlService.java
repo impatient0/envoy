@@ -39,10 +39,10 @@ import tools.jackson.databind.node.BooleanNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
- * Orchestrates Owner Control Protocol v1.3 contact-management operations over
+ * Orchestrates Owner Control Protocol v2.0 / Admin API contact-management operations over
  * {@link ContactSettingsService}, {@link PolicyOverrideService}, {@link PolicyResolver},
  * Envoy burst/wake timers, and {@code tg-cadence} read-only/control clients
- * (ADR 0006 §5, ADR 0007 §4, Owner Control Protocol v1.3 §4.1).
+ * (ADR 0006 §5, ADR 0007 §4, ADR 0018 §1, Owner Control Protocol v2.0 §4.1).
  */
 public class ContactControlService {
 
@@ -108,54 +108,15 @@ public class ContactControlService {
             boolean enrichMetadata,
             Integer volumeWindowDays) {
         InboxStatusQuery.validateVolumeWindowDays(volumeWindowDays);
-        List<String> filterTags = normalizeFilterTags(tags);
-        PolicyMode filterMode = (mode == null || mode.isBlank()) ? null : PolicyMode.fromYaml(mode);
+        List<MatchedContact> matched = findMatchedContacts(
+                tags, mode, pausedOnly, includeUnconfigured, enrichMetadata, volumeWindowDays);
 
-        Map<Long, InboxDialogSummary> dialogsByChatId = Map.of();
-        if (enrichMetadata) {
-            dialogsByChatId = fetchVisibleDialogsBestEffort(volumeWindowDays);
-        } else if (includeUnconfigured) {
-            dialogsByChatId = fetchVisibleDialogsAndReconcile(volumeWindowDays);
-        }
-
-        // Load chat_settings after reconciliation so any auto-unpaused chat is reflected immediately.
-        Map<Long, ContactSettings> byChatId = new LinkedHashMap<>();
-        for (ContactSettings settings : contactSettingsService.listAll()) {
-            byChatId.put(settings.chatId(), settings);
-        }
-        if (includeUnconfigured) {
-            for (Long chatId : dialogsByChatId.keySet()) {
-                byChatId.putIfAbsent(chatId, ContactSettings.defaultFor(chatId));
-            }
-        }
-
-        List<Long> sortedChatIds = byChatId.keySet().stream().sorted().toList();
-        record MatchedContact(
-                ContactSettings settings,
-                ResolvedPolicy resolved,
-                PolicyMode activeModeOverride,
-                InboxDialogSummary dialog) {}
-
-        List<MatchedContact> matched = new ArrayList<>(sortedChatIds.size());
         Map<Long, Long> minMsgIdByChatId = new LinkedHashMap<>();
-        for (long chatId : sortedChatIds) {
-            ContactSettings settings = byChatId.get(chatId);
-            ResolvedPolicy resolved = policyResolver.resolve(chatId, settings.tags());
-            PolicyMode activeModeOverride = policyResolver.activeChatModeOverride(chatId);
-            if (!filterTags.isEmpty() && !settings.tags().containsAll(filterTags)) {
-                continue;
-            }
-            if (filterMode != null && resolved.mode() != filterMode) {
-                continue;
-            }
-            if (pausedOnly && !settings.autonomyPaused()) {
-                continue;
-            }
-            InboxDialogSummary dialog = dialogsByChatId.get(chatId);
-            matched.add(new MatchedContact(settings, resolved, activeModeOverride, dialog));
+        for (MatchedContact entry : matched) {
+            InboxDialogSummary dialog = entry.dialog();
             if (volumeWindowDays != null && dialog != null && dialog.volumeChars() != null) {
                 // LinkedHashMap permits null values for voice-only chats falling back to created_at >= since (ADR 0010 §5).
-                minMsgIdByChatId.put(chatId, dialog.volumeMinMsgId());
+                minMsgIdByChatId.put(entry.settings().chatId(), dialog.volumeMinMsgId());
             }
         }
 
@@ -179,16 +140,188 @@ public class ContactControlService {
                     entry.settings(),
                     entry.resolved(),
                     entry.activeModeOverride(),
-                    dialog == null
-                            ? null
-                            : new DialogMetadata(
-                                    dialog.displayName(),
-                                    dialog.username(),
-                                    dialog.unreadCount(),
-                                    dialog.lastMessageAt()),
+                    toDialogMetadata(dialog),
                     volumeMetadata));
         }
         return List.copyOf(summaries);
+    }
+
+    /**
+     * Owner Control Protocol v2.0 {@code list_contacts} handler (ADR 0018 §1).
+     *
+     * <p>Returns a dedicated {@link McpContactSummary} projection so {@code /admin/api/contacts/**}'s
+     * governed {@link ContactSummary} shape remains strictly unchanged.
+     */
+    public List<McpContactSummary> listContactsForMcp(
+            List<Long> chatIds,
+            Collection<String> tags,
+            String mode,
+            boolean pausedOnly,
+            boolean includeUnconfigured) {
+        if (chatIds != null) {
+            if (chatIds.isEmpty()) {
+                throw new IllegalArgumentException("chat_ids must contain at least one chat_id");
+            }
+            // ADR 0018 §1: Reject combining chat_ids pre-flight lookups with filtered browsing flags.
+            if ((tags != null && !tags.isEmpty())
+                    || (mode != null && !mode.isBlank())
+                    || pausedOnly
+                    || includeUnconfigured) {
+                throw new IllegalArgumentException(
+                        "chat_ids cannot be combined with tags, mode, paused_only, or include_unconfigured");
+            }
+            return lookupContactsEligibilityForMcp(chatIds);
+        }
+
+        List<MatchedContact> matched = findMatchedContacts(tags, mode, pausedOnly, includeUnconfigured, false, null);
+        List<McpContactSummary> results = new ArrayList<>(matched.size());
+        for (MatchedContact entry : matched) {
+            EligibilityStatus eligibility = evaluateEligibility(
+                    entry.settings().autonomyPaused(), entry.resolved().mode());
+            results.add(toMcpSummary(
+                    entry.settings(),
+                    entry.resolved(),
+                    entry.activeModeOverride(),
+                    toDialogMetadata(entry.dialog()),
+                    true,
+                    eligibility));
+        }
+        return List.copyOf(results);
+    }
+
+    private List<McpContactSummary> lookupContactsEligibilityForMcp(List<Long> chatIds) {
+        List<Long> uniqueIds = new ArrayList<>(chatIds.size());
+        Set<Long> seen = new LinkedHashSet<>();
+        for (Long id : chatIds) {
+            if (id == null || id <= 0) {
+                throw new IllegalArgumentException("Every chat_id must be a positive integer");
+            }
+            if (seen.add(id)) {
+                uniqueIds.add(id);
+            }
+        }
+
+        // ADR 0018 §1: Exact batch pre-flight lookup via tg-cadence /mcp/ro get_inbox_status.
+        InboxStatusResponse inbox = tgCadenceReadOnly.getInboxStatus(new InboxStatusQuery(
+                Math.max(uniqueIds.size(), INBOX_PAGE_LIMIT), null, null, uniqueIds, null, false, null, null));
+        Map<Long, InboxDialogSummary> byChatId = new LinkedHashMap<>();
+        if (inbox != null && inbox.dialogs() != null) {
+            for (InboxDialogSummary dialog : inbox.dialogs()) {
+                if (dialog != null && dialog.chatId() > 0) {
+                    byChatId.put(dialog.chatId(), dialog);
+                }
+            }
+        }
+
+        List<McpContactSummary> results = new ArrayList<>(uniqueIds.size());
+        for (long chatId : uniqueIds) {
+            InboxDialogSummary dialog = byChatId.get(chatId);
+            if (dialog == null) {
+                ContactSettings settings = contactSettingsService.getOrDefault(chatId);
+                PolicyMode activeModeOverride = policyResolver.activeChatModeOverride(chatId);
+                results.add(new McpContactSummary(
+                        chatId,
+                        false,
+                        settings.configured(),
+                        settings.tags(),
+                        null,
+                        null,
+                        settings.autonomyPaused(),
+                        null,
+                        null,
+                        activeModeOverride == null ? null : activeModeOverride.yamlValue(),
+                        settings.externalPeerId(),
+                        settings.autonomyPausedReason(),
+                        settings.pausedAt(),
+                        null,
+                        null,
+                        List.of(),
+                        false,
+                        null,
+                        null,
+                        false,
+                        false,
+                        "not_found"));
+                continue;
+            }
+            if (dialog.lastHumanMessageAt() != null) {
+                // ADR 0006 §4 / ADR 0018 §1: Reconcile offline manual replies before computing eligibility.
+                contactSettingsService.reconcileHumanMessage(
+                        chatId, Instant.ofEpochSecond(dialog.lastHumanMessageAt()));
+            }
+            ContactSettings settings = contactSettingsService.getOrDefault(chatId);
+            ResolvedPolicy resolved = policyResolver.resolve(chatId, settings.tags());
+            PolicyMode activeModeOverride = policyResolver.activeChatModeOverride(chatId);
+            EligibilityStatus eligibility = evaluateEligibility(settings.autonomyPaused(), resolved.mode());
+            results.add(toMcpSummary(
+                    settings,
+                    resolved,
+                    activeModeOverride,
+                    toDialogMetadata(dialog),
+                    true,
+                    eligibility));
+        }
+        return List.copyOf(results);
+    }
+
+    private List<MatchedContact> findMatchedContacts(
+            Collection<String> tags,
+            String mode,
+            boolean pausedOnly,
+            boolean includeUnconfigured,
+            boolean enrichMetadata,
+            Integer volumeWindowDays) {
+        List<String> filterTags = normalizeFilterTags(tags);
+        PolicyMode filterMode = (mode == null || mode.isBlank()) ? null : PolicyMode.fromYaml(mode);
+
+        Map<Long, InboxDialogSummary> dialogsByChatId = Map.of();
+        if (enrichMetadata) {
+            dialogsByChatId = fetchVisibleDialogsBestEffort(volumeWindowDays);
+        } else if (includeUnconfigured) {
+            dialogsByChatId = fetchVisibleDialogsAndReconcile(volumeWindowDays);
+        }
+
+        // Load chat_settings after reconciliation so any auto-unpaused chat is reflected immediately.
+        Map<Long, ContactSettings> byChatId = new LinkedHashMap<>();
+        for (ContactSettings settings : contactSettingsService.listAll()) {
+            byChatId.put(settings.chatId(), settings);
+        }
+        if (includeUnconfigured) {
+            for (Long chatId : dialogsByChatId.keySet()) {
+                byChatId.putIfAbsent(chatId, ContactSettings.defaultFor(chatId));
+            }
+        }
+
+        List<Long> sortedChatIds = byChatId.keySet().stream().sorted().toList();
+        List<MatchedContact> matched = new ArrayList<>(sortedChatIds.size());
+        for (long chatId : sortedChatIds) {
+            ContactSettings settings = byChatId.get(chatId);
+            ResolvedPolicy resolved = policyResolver.resolve(chatId, settings.tags());
+            PolicyMode activeModeOverride = policyResolver.activeChatModeOverride(chatId);
+            if (!filterTags.isEmpty() && !settings.tags().containsAll(filterTags)) {
+                continue;
+            }
+            if (filterMode != null && resolved.mode() != filterMode) {
+                continue;
+            }
+            if (pausedOnly && !settings.autonomyPaused()) {
+                continue;
+            }
+            matched.add(new MatchedContact(settings, resolved, activeModeOverride, dialogsByChatId.get(chatId)));
+        }
+        return matched;
+    }
+
+    static EligibilityStatus evaluateEligibility(boolean autonomyPaused, PolicyMode mode) {
+        if (autonomyPaused) {
+            return new EligibilityStatus(false, false, "autonomy_paused");
+        }
+        return switch (mode) {
+            case IGNORE -> new EligibilityStatus(false, false, "policy_mode_ignore");
+            case OBSERVE_ONLY -> new EligibilityStatus(false, false, "policy_mode_observe_only");
+            case SHADOW_DRAFT -> new EligibilityStatus(false, true, "shadow_draft_only");
+            case AUTONOMOUS -> new EligibilityStatus(true, true, null);
+        };
     }
 
     public ContactSummary getContact(long chatId) {
@@ -314,6 +447,17 @@ public class ContactControlService {
         return toSummary(updated, resolved, activeModeOverride, null);
     }
 
+    // ADR 0018 §1: Consolidated set_chat_pause(chat_id, paused, reason?) for Owner Control Protocol v2.0.
+    public ContactSummary setChatPause(long chatId, boolean paused, String reason) {
+        if (paused) {
+            return pauseChat(chatId, reason);
+        }
+        if (reason != null && !reason.isBlank()) {
+            throw new IllegalArgumentException("reason must not be provided when paused is false");
+        }
+        return resumeChat(chatId);
+    }
+
     public ContactSummary pauseChat(long chatId, String reason) {
         return pauseChat(chatId, reason, false);
     }
@@ -427,6 +571,53 @@ public class ContactControlService {
         return dialogsByChatId;
     }
 
+    private static DialogMetadata toDialogMetadata(InboxDialogSummary dialog) {
+        return dialog == null
+                ? null
+                : new DialogMetadata(
+                        dialog.displayName(),
+                        dialog.username(),
+                        dialog.unreadCount(),
+                        dialog.lastMessageAt());
+    }
+
+    private McpContactSummary toMcpSummary(
+            ContactSettings settings,
+            ResolvedPolicy resolved,
+            PolicyMode activeModeOverride,
+            DialogMetadata dialog,
+            boolean found,
+            EligibilityStatus eligibility) {
+        List<String> resolvedWindows = resolved.availabilityWindows().stream()
+                .map(AvailabilityWindow::toString)
+                .toList();
+        PolicyOverrideService.McpChatOverrideSummary mcpOverrides =
+                policyOverrideService.inspectMcpChatOverrides(settings.chatId());
+        return new McpContactSummary(
+                settings.chatId(),
+                found,
+                settings.configured(),
+                settings.tags(),
+                resolved.primaryTag(),
+                resolved.mode().yamlValue(),
+                settings.autonomyPaused(),
+                dialog == null ? null : dialog.displayName(),
+                dialog == null ? null : dialog.username(),
+                activeModeOverride == null ? null : activeModeOverride.yamlValue(),
+                settings.externalPeerId(),
+                settings.autonomyPausedReason(),
+                settings.pausedAt(),
+                dialog == null ? null : dialog.unreadCount(),
+                dialog == null ? null : dialog.lastMessageAt(),
+                resolvedWindows,
+                resolved.allowEmergencyQuietHoursBypass(),
+                mcpOverrides.instructionsOverride(),
+                mcpOverrides.overriddenFields(),
+                eligibility.outreachEligible(),
+                eligibility.shadowDraftEligible(),
+                eligibility.ineligibleReason());
+    }
+
     private ContactSummary toSummary(
             ContactSettings settings,
             ResolvedPolicy resolved,
@@ -470,6 +661,14 @@ public class ContactControlService {
                 volume == null ? null : volume.transcriptChars());
     }
 
+    private record MatchedContact(
+            ContactSettings settings,
+            ResolvedPolicy resolved,
+            PolicyMode activeModeOverride,
+            InboxDialogSummary dialog) {}
+
+    record EligibilityStatus(boolean outreachEligible, boolean shadowDraftEligible, String ineligibleReason) {}
+
     private record DialogMetadata(String displayName, String username, Integer unreadCount, Long lastMessageAt) {}
 
     private record VolumeMetadata(long totalChars, long textChars, long transcriptChars) {}
@@ -491,7 +690,7 @@ public class ContactControlService {
     }
 
     /**
-     * Contact summary payload returned by Owner Control Protocol v1.3 {@code /mcp} contact tools
+     * Contact summary payload returned by {@code update_contact_settings}, {@code set_chat_pause},
      * and the Dashboard Admin API (additive 7-day volume metrics per ADR 0010 §5).
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -517,4 +716,33 @@ public class ContactControlService {
             @JsonProperty("volume_7d_chars") Long volume7dChars,
             @JsonProperty("volume_7d_text_chars") Long volume7dTextChars,
             @JsonProperty("volume_7d_transcript_chars") Long volume7dTranscriptChars) {}
+
+    /**
+     * Dedicated MCP-only contact row returned by Owner Control Protocol v2.0 {@code list_contacts}
+     * (ADR 0018 §1), keeping {@link ContactSummary} used by {@code /admin/api/contacts/**} unchanged.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record McpContactSummary(
+            @JsonProperty("chat_id") long chatId,
+            @JsonProperty("found") boolean found,
+            @JsonProperty("configured") boolean configured,
+            @JsonProperty("tags") List<String> tags,
+            @JsonProperty("policy_profile") String policyProfile,
+            @JsonProperty("policy_mode") String policyMode,
+            @JsonProperty("autonomy_paused") boolean autonomyPaused,
+            @JsonProperty("display_name") String displayName,
+            @JsonProperty("username") String username,
+            @JsonProperty("mode_override") String modeOverride,
+            @JsonProperty("external_peer_id") String externalPeerId,
+            @JsonProperty("autonomy_paused_reason") String autonomyPausedReason,
+            @JsonProperty("paused_at") Instant pausedAt,
+            @JsonProperty("unread_count") Integer unreadCount,
+            @JsonProperty("last_message_at") Long lastMessageAt,
+            @JsonProperty("availability_windows") List<String> availabilityWindows,
+            @JsonProperty("allow_emergency_quiet_hours_bypass") boolean allowEmergencyQuietHoursBypass,
+            @JsonProperty("instructions_override") List<String> instructionsOverride,
+            @JsonProperty("overridden_fields") List<String> overriddenFields,
+            @JsonProperty("outreach_eligible") boolean outreachEligible,
+            @JsonProperty("shadow_draft_eligible") boolean shadowDraftEligible,
+            @JsonProperty("ineligible_reason") String ineligibleReason) {}
 }
