@@ -784,6 +784,74 @@ class LiveContactServicesTest {
     }
 
     @Test
+    void globalLiveSummaryAppliesCachedViewportFloorAndFallsBackWithoutCache() throws Exception {
+        contactSettingsService.updateSettings(710L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(711L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(712L, List.of("friend"), null, false, null, false);
+
+        ConnectorActivityCache cache = StateWebhookFixtures.connectorActivityCache(clock);
+        // 710: daemon currently in chat -> un-decayed in_chat_reconcile_focus floor (0.75)
+        cache.recordDaemonActivity(new DaemonActivityWebhookPayload(
+                "daemon_activity", 710L, true, false, "viewport_hold", 18.0, T0.getEpochSecond(),
+                null, 90L, T0.getEpochSecond()));
+        // 711: daemon left chat 1 half-life (150s) ago -> decayed floor (0.75 * 0.5 = 0.375)
+        sessionStore.put(warmSession(711L, T0));
+        cache.recordDaemonActivity(new DaemonActivityWebhookPayload(
+                "daemon_activity", 711L, false, false, "idle", null,
+                T0.minusSeconds(150).getEpochSecond(), null, 91L, T0.getEpochSecond()));
+        // 712: no ConnectorActivityCache entry (cachedConnector == null) -> falls back to internal focus (0.10)
+        sessionStore.put(warmSession(712L, T0));
+        focusPacingEngine.recordPeerMessages(
+                contactSettingsService.resolvePolicy(712L), 712L, 1, false, null, T0);
+
+        TgCadenceReadOnlyOperations forbiddenRo = new TgCadenceReadOnlyOperations() {
+            @Override
+            public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                throw new AssertionError("getGlobalLiveSummary must never call /mcp/ro get_inbox_status");
+            }
+
+            @Override
+            public ReadChatResponse readChat(
+                    long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                throw new AssertionError("cached/global views must not call /mcp/ro read_chat");
+            }
+        };
+
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {})) {
+            LiveContactQueryService service = queryServiceBuilder(coordinator)
+                    .tgCadenceReadOnly(forbiddenRo)
+                    .connectorActivityCache(cache)
+                    .build();
+
+            GlobalLiveSummary summary = service.getGlobalLiveSummary();
+            assertThat(summary.activeChats())
+                    .extracting(ActiveChatSummary::chatId)
+                    .containsExactly(710L, 711L, 712L);
+
+            ActiveChatSummary c710 = summary.activeChats().get(0);
+            ActiveChatSummary c711 = summary.activeChats().get(1);
+            ActiveChatSummary c712 = summary.activeChats().get(2);
+
+            ContactLiveSnapshot snap710 = service.getContactLiveSnapshotCached(710L);
+            ContactLiveSnapshot snap711 = service.getContactLiveSnapshotCached(711L);
+            ContactLiveSnapshot snap712 = service.getContactLiveSnapshotCached(712L);
+
+            assertThat(c710.focus()).isCloseTo(0.75, within(1e-9));
+            assertThat(c710.focus()).isCloseTo(snap710.focus().focus(), within(1e-9));
+            assertThat(focusPacingEngine.currentFocus(contactSettingsService.resolvePolicy(710L), 710L, T0))
+                    .isCloseTo(0.0, within(1e-9));
+
+            assertThat(c711.focus()).isCloseTo(0.375, within(1e-9));
+            assertThat(c711.focus()).isCloseTo(snap711.focus().focus(), within(1e-9));
+            assertThat(focusPacingEngine.currentFocus(contactSettingsService.resolvePolicy(711L), 711L, T0))
+                    .isCloseTo(0.0, within(1e-9));
+
+            assertThat(c712.focus()).isCloseTo(0.10, within(1e-9));
+            assertThat(c712.focus()).isCloseTo(snap712.focus().focus(), within(1e-9));
+        }
+    }
+
+    @Test
     void composeHoldCancelsPreCommitTurnDefersBurstAndWakeAndBlocksForceWake() throws Exception {
         contactSettingsService.updateSettings(801L, List.of("friend"), null, false, null, false);
         LiveMonitorEventBus bus = new LiveMonitorEventBus();
