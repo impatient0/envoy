@@ -186,6 +186,21 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
 - Ordered Multi-Tool Write Batching (`MAX_WRITES_PER_TURN = 10`, hybrid prefix pre-validation + retry with strict-prefix deduplication, single turn-level cumulative saturating focus/patience pacing + `5.0s` intermediate bridge holds, Flyway `V11` `executed_actions_json` + `"write_batch"` low-cardinality `terminal_action`, chronological multi-tool `v4` cold-start history with `>= 5m` owner-burst gap splitting, Block 4 `time_since_last_message`, `ReplayEvalCli` + Dashboard multi-action parity, and Cadence Protocol `v1.10` batch-wide `aborted_new_message` queue drain + `choosing_sticker` / reaction / inter-job motor cadence):
   [`docs/adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md`](docs/adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md).
 
+## Product Direction & Development Priorities
+
+Envoy is an always-on, server-hosted, security-jailed cognitive and policy layer sitting between a trusted owner control plane (reference: **Hermes Agent**) and a messenger transport connector implementing the [Cadence Protocol](docs/cadence-protocol.md) (reference: `tg-cadence`), supporting both owner-voice proxy and planned disclosed-assistant postures per relationship ([`docs/roadmap.md`](docs/roadmap.md)).
+Evaluate proposed features, dashboard surfaces, and backlog slices against these ranked use cases:
+
+1. **Executive / personal-assistant operations & client/consultant DMs:**
+   24/7 headless outreach and autonomous inbound handling for operational contacts (such as clients, concierge/service bookings, household staff or contractors, and colleagues) with per-peer capability jailing, Honcho scope firewalls, quiet hours, multimodal media processing, and seamless live owner takeover.
+2. **Voice-faithful shadow-draft copilot & inbox triage:**
+   Stealth reading without accidental read receipts, burst settling, voice/media transcription, and drafts written in the owner's authentic texting voice (`shadow_draft`) for contacts where the owner wants final approval before sending.
+3. **Covert personal social proxy:**
+   Authentic owner-voice mimicry, pragmatic emoji/sticker/reaction habits, and probabilistic focus pacing for casual personal chats and external contacts or vendors that reject overt AI assistants.
+
+**Explicit anti-goal:**
+Envoy does not try to compete as a local general-purpose desktop or OS assistant (Calendar, Gmail, OS automation, or local client UI widgets belong in the owner control plane or dedicated desktop tools).
+
 ## Domain & Java 25 Engineering Invariants
 
 - **Strict transport boundary & wire protocol ownership:**

@@ -9,6 +9,20 @@ description: Directional post-MVP roadmap and multi-slice epics for Envoy.
 This document tracks directional post-MVP initiatives and multi-slice epics for Envoy;
 concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative contracts live in [`docs/adr/README.md`](adr/README.md).
 
+## Disclosed Assistant Mode (Non-Covert Persona Support)
+
+- **First-class per-relationship disclosed assistant posture (`disclosed_assistant` alongside `owner_proxy`)** ([ADR 0004](adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md)):
+  Makes covert (`owner_proxy`) vs. disclosed (`disclosed_assistant`) a configurable 3-tier policy posture (`defaults` → `primary_profiles` → `modifiers` → `chat_overrides`) so one Envoy deployment can run purely as a transparent personal assistant (including on a dedicated assistant user account) or mix disclosed and owner-voice profiles on the owner's main account.
+  Expected scope (ground via `/ground` into concrete slices and a settled ADR before dispatch, since it extends `config/policies.yaml` leaf paths and prompt contracts):
+  - **Policy & identity model:**
+    introduce a 3-tier `persona_mode` (`owner_proxy` | `disclosed_assistant`) plus optional principal and assistant display naming so `config/owner-profile.example.md` cleanly distinguishes the principal from the messaging account holder on dedicated assistant accounts while preserving 3-peer Honcho provenance (`envoy_peer` with `observe_me = false`).
+  - **Prompt & style-curation split:**
+    add a Block 1–2 framing branch in `src/main/resources/prompts/dm-runtime-rules.md` and `src/main/java/com/impatient0/envoy/runner/PromptAssembler.java` covering clear first-contact disclosure as the owner's AI assistant, honest handoff phrasing on escalations instead of covert stalling, concise messenger-native phrasing without cloning owner slang or typos, and bypassing background historical style and pragmatics curation on disclosed chats while keeping Block 3 `owner (human)` vs. `envoy (proxy)` speaker attribution.
+  - **Responsive pacing posture:**
+    add a clean fast-response assistant pacing option that preserves `burst_settle`, `availability_windows`, `takeover_cooldown`, and connector anti-spam pacing while skipping probabilistic focus holds and stealth unread delays.
+  - **Stock profiles & Dashboard visibility:**
+    provide pre-seeded disclosed-assistant policy presets (such as operational staff or assistant profiles) and expose `persona_mode` controls in the Admin Dashboard.
+
 ## Multi-Messenger Transport Decoupling (Cadence Protocol v2)
 
 - **Multi-connector Envoy runtime (one Envoy instance serving multiple Cadence-compatible messengers)** ([`docs/cadence-protocol.md`](cadence-protocol.md), [ADR 0002](adr/0002-java25-stack-and-system-topology.md), [ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0004](adr/0004-policy-engine-media-pacing-and-missions.md)):
@@ -21,6 +35,18 @@ concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative
     replace the single `envoy.tg-cadence.*` / `POST /webhooks/tg-cadence` wiring with a named connector registry (`envoy.connectors.<connector_id>.*`, `POST /webhooks/cadence/{connector_id}` plus `v1` compatibility alias) routing webhooks, `/mcp` token minting, `/mcp/ro` passive Honcho sync, and HTTP media downloads to the owning connector.
   - **Channel-scoped Honcho namespaces & neutral prompts/headers:**
     replace hardcoded `tg_` / `tg_dm_` Honcho prefixes in `HonchoPeerIdResolver` with per-connector channel prefixes (`<connector_id>_dm_<chat_id>`), neutralize Telegram/`tg-cadence` wording in `dm-runtime-rules.md` and `dialog-tools.yaml`, accept generic `X-Cadence-Media-Type` / `X-Cadence-Thumb` headers alongside `X-Tg-Cadence-*`, and support optional connector capability flags (for example, synchronous sends without `get_job_status` polling or connectors omitting `send_reaction`, `edit_message`, or `get_style_profile`).
+
+## Group-Chat Support
+
+- **Opted-in multi-participant group chats alongside 1-to-1 DMs** ([`docs/cadence-protocol.md`](cadence-protocol.md), [ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0004](adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0006](adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md)):
+  Extends Envoy and the Cadence Protocol beyond strict 1-to-1 direct messages so opted-in small group chats (such as household, staff, family, or small project teams) can participate under Envoy's policy engine and security boundaries, independent of whether a chat uses covert or disclosed persona mode.
+  Expected multi-wave scope (ground via `/ground` into concrete slices plus settled Cadence Protocol and Envoy ADRs before dispatch):
+  - **Cadence Protocol group-chat extensions:**
+    add per-message sender attribution (`sender_id` and display name), mention and reply targeting metadata, group typing/read semantics, and connector-side allowlist/denylist fuses for group chats.
+  - **Participation & restraint gating:**
+    define explicit policy rules for when Envoy should wake, reply, or stay silent (`noop`) in multi-participant threads (for example, direct mentions, quote-replies to the owner/assistant, active directives, or configured engagement rules) so Envoy does not hijack unrelated human-to-human exchanges.
+  - **Multi-speaker prompt, memory, & privacy isolation:**
+    extend Block 3 history formatting for multi-sender attribution, enforce strict Honcho scope boundaries across multiple peers in one room so private 1-to-1 peer memories never leak into shared group chats, and keep per-group style or pragmatics curation isolated from individual 1-to-1 peer profiles.
 
 ## Owner Control-Plane Decoupling
 
