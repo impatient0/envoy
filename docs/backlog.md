@@ -10,21 +10,11 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **SL3 (Wave 3, Gear 1) — Dashboard 3-Tier `Style Profile` Tabs (`Defaults`, `Profiles`, `Modifiers`, `Contacts`) & Inline `Clone & Customize`** ([ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4)):
+- **SL4 (Wave 4, Gear 1) — Dedicated `Style Library` Page (`/style-library`), Multi-Chat Extraction Wizard, Redaction Review, & `.envoy-style.json` Import/Export UI** ([ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4)):
   - **Core files:**
-    [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), [`frontend/src/api/policySections.ts`](../frontend/src/api/policySections.ts), [`frontend/src/features/policies/PolicyFieldEditor.tsx`](../frontend/src/features/policies/PolicyFieldEditor.tsx), [`frontend/src/features/policies/TierPages.tsx`](../frontend/src/features/policies/TierPages.tsx), [`frontend/src/features/contacts/StyleProfileTab.tsx`](../frontend/src/features/contacts/StyleProfileTab.tsx), [`scripts/preview-dashboard.sh`](../scripts/preview-dashboard.sh).
+    [`frontend/src/App.tsx`](../frontend/src/App.tsx), [`frontend/src/features/shell/DashboardShell.tsx`](../frontend/src/features/shell/DashboardShell.tsx), [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), [`frontend/src/features/style/StyleLibraryDocument.tsx`](../frontend/src/features/style/StyleLibraryDocument.tsx), plus new `StyleLibraryPage` and extraction/redaction/import-export components under `frontend/src/features/style/`.
   - **Acceptance criteria:**
-    Implement the [ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4) tier `Style Profile` tab architecture in Gear 1:
-    add `Style Profile` tabs to Defaults, Primary Profiles, and Modifiers and upgrade Contact `StyleProfileTab` with the shared 3-option selector (`Curator` | `Library` + resolved profile picker | `Off`) using implicit inheritance, provenance badges, and a `Reset` action once overridden;
-    render in-place read-only library previews (with `Open in Style Library` and atomic inline `Clone & Customize`), clear per-contact curator info notices on non-contact tiers, clean `Off` empty states, `PolicyFieldEditor` support for `style_profile`, and `scripts/preview-dashboard.sh` fixtures with unit tests.
-  - **Verification:**
-    `npm --prefix frontend test && npm --prefix frontend run build`.
-
-- **SL4 (Wave 3/4, Gear 1) — Dedicated `Style Library` Page (`/style-library`), Multi-Chat Extraction Wizard, Redaction Review, & `.envoy-style.json` Import/Export UI** ([ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4)):
-  - **Core files:**
-    [`frontend/src/App.tsx`](../frontend/src/App.tsx), [`frontend/src/features/shell/DashboardShell.tsx`](../frontend/src/features/shell/DashboardShell.tsx), [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), plus new `StyleLibraryPage` and extraction/redaction/import-export components under `frontend/src/features/`.
-  - **Acceptance criteria:**
-    Implement the [ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4) `/style-library` UI in Gear 1:
+    Implement the [ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4) `/style-library` UI in Gear 1 (reusing the `/admin/api/style-library/**` client bindings and `StyleLibraryDocument` patterns landed in `SL3`):
     top-level `Style Library` sidebar entry, profile list with referencing-scope badges, `New Blank Profile`, `Clone`, reference-safe `Delete` (with force-clear confirmation when referenced), full free-text editor (metadata, `pragmatic_notes`, synthetic excerpts, and `emojis`/`reactions`/`stickers` with `disabled` toggles), Multi-Chat Extraction Wizard (`1..5` searchable chats including `ignore`/`observe_only`, options, interactive highlighted Redaction Diff Review before saving), and `.envoy-style.json` `v1` Export (opt-in stickers checkbox) & two-step dry-run Import preview modal with unit tests.
   - **Verification:**
     `npm --prefix frontend test && npm --prefix frontend run build`.

@@ -129,11 +129,15 @@ All endpoints sit behind `EnvoyAdminAuthFilter` (`ENVOY_ADMIN_TOKEN`) under **`/
     `Policy` | `Style Profile`.
   - **Contact Detail (`/contacts/:chatId`):**
     retains its existing `Style Profile` tab upgraded with the shared header.
+  - **Single authoritative home & URL deep-linking:**
+    `style_profile` and `defaults.style_curator.*` live exclusively under the `Style Profile` tab (relocated out of `PolicyScopeEditor` so there are zero duplicate switches, with Global Style Curator Settings remaining accessible inside `Defaults -> Style Profile` regardless of the active default mode), and tier pages plus `PolicyScopeEditor` honor `?tab=` and `?section=` query parameters (`/defaults?tab=style`, `?tab=policy&section=persona`).
   - **Three-option selector with implicit inheritance:**
-    displays the resolved effective value across `Curator` | `Library` (+ resolved library profile dropdown) | `Off`, paired with a provenance badge (`Inherited from defaults` / `Inherited from profile: <name>` / `Inherited from modifier: <name>` vs. `Overridden · SQLite`) and a **`Reset`** button once overridden on the current scope (matching `PolicyFieldEditor` conventions rather than a 4th `"Inherit"` choice or a separate `"Inherit | Override"` switch).
-  - When effective mode is `library:<slug>`, renders a read-only preview of the active library profile right in place (even when inherited) alongside **`Open in Style Library`** and **`Clone & Customize`** (which clones the resolved profile into `style_library_profiles`, lets the operator edit and name it inline, and binds `library:<new-slug>` to the current scope atomically).
+    displays the resolved effective value across `Curator` | `Library` (+ resolved library profile dropdown) | `Off`, paired with a provenance badge (`Inherited from defaults` / `Inherited from profile: <name>` / `Inherited from modifier: <name>` vs. `Overridden · SQLite`), a **`Reset`** button once overridden on the current scope, and unified bottom `StickySaveBar` commits (matching `PolicyFieldEditor` conventions rather than a 4th `"Inherit"` choice or a separate `"Inherit | Override"` switch).
+  - **Unified read-only-by-default 4-card profile document (`StyleLibraryDocument`, `StyleProfileTab`, `PragmaticsSection`):**
+    when effective mode is `library:<slug>`, renders an in-place read-only 4-card preview of the active library profile (even when inherited) alongside **`Open in Style Library`** and **`Clone & Customize`** (`Pencil` icon — unlocks editing inline across those exact cards without a modal, reveals an inline new-profile identity block, and saves plus binds `library:<new-slug>` atomically via `StickySaveBar`).
+    Per-chat `Curated Style Profile` and `Sticker, Emoji & Reaction Pragmatics` likewise start read-only by default with **`Pin & Customize`** / **`Edit Pinned`** (`Pencil` icon) unlocking them in place.
   - When effective mode is `curator` on non-contact tiers (`defaults`, `primary_profile`, `modifier`), displays a clear notice that Dynamic Curator runs autonomously per contact and individual curated profiles are viewed inside each Contact's **Style Profile** tab.
-  - When effective mode is `off`, displays a clean empty state noting style/pragmatics injection is disabled (with `cold_start_voice_notes` if configured).
+  - When effective mode is `off`, displays a compact status `Banner` above a dedicated **`Active Cold-Start Voice Notes`** card (with an **`Edit Voice Notes`** link to `?tab=policy&section=persona`).
 - **Dedicated `Style Library` page (`/style-library`, `SL4`):**
   - Top-level sidebar entry (`Style Library`) listing saved profiles with referencing-scope badges, **`New Blank Profile`**, **`Extract from Chats…`**, **`Import JSON`**, **`Clone`**, **`Export JSON`** (with opt-in connector-local stickers checkbox), and reference-safe **`Delete`**.
   - Multi-chat Extraction Wizard with searchable chat picker (`1..5` chats via `AdminContactsController` / `get_inbox_status`, including `ignore`/`observe_only`), extraction toggles, and an interactive **Redaction Diff Review** highlighting every deterministic replacement before saving.
@@ -158,6 +162,9 @@ All endpoints sit behind `EnvoyAdminAuthFilter` (`ENVOY_ADMIN_TOKEN`) under **`/
 - **Freeform LLM rewriting of extracted excerpts without raw-row anchoring:**
   Rejected because freeform rewriting smooths away authentic owner casing, punctuation, and slang;
   deterministic exact-substring redactions applied onto reconstructed raw rows preserve authentic voice while allowing optional operator free-text polish in the review UI.
+- **Retiring per-chat Curator pinning/editing in favor of forced "Snapshot to Library":**
+  Deferred because forcing every per-chat tweak or sticker/emoji disable into `style_library_profiles` would clutter the reusable person-neutral library with private contact snapshots, stop 14-day autonomous refreshes for contacts that only needed a minor tweak, and route contact-specific excerpts through the reference-template anti-bleed Block 2 framing;
+  keeping per-chat `Pin & Customize` read-only by default gives visual parity with Library's `Clone & Customize` without sacrificing either lifecycle.
 
 ## Consequences
 
