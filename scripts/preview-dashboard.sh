@@ -389,6 +389,8 @@ cur.executemany(
     [
         ("defaults", "global", "focus.half_life", json.dumps("180s"), t1, "admin"),
         ("primary_profile", "friend", "reasoning_effort", json.dumps("medium"), t1, "admin"),
+        ("primary_profile", "client", "style_profile", json.dumps("library:client-concise"), t1, "admin"),
+        ("chat", "100108", "style_profile", json.dumps("off"), t1, "admin"),
         ("chat", "100042", "pickup_curve.availability_windows", json.dumps(["09:00-23:59"]), t1, "mcp"),
         ("chat", "100042", "instructions", json.dumps(["Keep messages playful and brief; default to English."]), t1, "admin"),
         ("chat", "100255", "mode", json.dumps("shadow_draft"), t1, "admin"),
@@ -606,6 +608,117 @@ cur.execute(
         0,
         t1,
     ),
+)
+cur.executemany(
+    """INSERT OR REPLACE INTO style_library_profiles
+       (slug, name, description, curated_json, metrics_json, pragmatics_json, source_meta_json, curated_model, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+    [
+        (
+            "client-concise",
+            "Client Concise",
+            "Clear, warm, low-friction business voice extracted from past client dialogs with zero internal jargon.",
+            json.dumps({
+                "pragmatic_notes": [
+                    "Opens with a brief courteous acknowledgment before giving a concrete next step or timeline",
+                    "Keeps replies to 1–2 crisp sentences with standard capitalization and punctuation",
+                    "Never overcommits dates or pricing; asks one clarifying question when scope is ambiguous",
+                ],
+                "excerpts": [
+                    {
+                        "snippet_id": "lib_c1",
+                        "slot": "multi_bubble_reply",
+                        "why": "Shows courteous confirmation and clear next-step framing",
+                        "messages": [
+                            {"msg_id": 1, "role": "peer", "timestamp": 0, "text": "Hi! Could we move tomorrow's sync to 3pm?", "reactions": []},
+                            {"msg_id": 2, "role": "owner", "timestamp": 0, "text": "Hi [Name], 3pm works on my side.", "reactions": []},
+                            {"msg_id": 3, "role": "owner", "timestamp": 0, "text": "I'll update the invite shortly and send over the latest deck beforehand.", "reactions": []},
+                        ],
+                    },
+                    {
+                        "snippet_id": "lib_c2",
+                        "slot": "quote_reply",
+                        "why": "Demonstrates clean scoping without committing unverified estimates",
+                        "messages": [
+                            {"msg_id": 4, "role": "peer", "timestamp": 0, "text": "Can we also fold the billing export into this sprint?", "reactions": []},
+                            {"msg_id": 5, "role": "owner", "timestamp": 0, "text": "Let me check our current sprint capacity first and get back to you by EOD with a realistic date.", "reply_to_msg_id": 4, "reactions": []},
+                        ],
+                    },
+                ],
+                "top_emojis": ["👍"],
+                "top_reactions": ["👍"],
+            }),
+            json.dumps({
+                "mean_bubbles": 1.4,
+                "median_bubble_chars": 64.0,
+                "lowercase_frac": 0.05,
+                "trailing_period_frac": 0.88,
+                "emoji_rate": 0.06,
+                "sticker_share": 0.0,
+                "reaction_rate": 0.14,
+            }),
+            json.dumps({
+                "stickers": [],
+                "emojis": [
+                    {"emoji": "👍", "owner_send_count": 6, "meaning_and_register": "polite, brisk confirmation on logistics", "disabled": False},
+                ],
+                "reactions": [
+                    {"emoji": "👍", "owner_reaction_count": 9, "when_to_use": "acknowledging a confirmed meeting time or received file", "disabled": False},
+                ],
+            }),
+            json.dumps({"source_chat_count": 3, "lookback_days": 180}),
+            "anthropic/claude-sonnet-5.5",
+            t2,
+            t1,
+        ),
+        (
+            "colleague-warm",
+            "Colleague Warm",
+            "Direct, collaborative team voice with occasional dry humor and short status updates.",
+            json.dumps({
+                "pragmatic_notes": [
+                    "Gets straight to the technical point in 1–2 tight bubbles without stiff formalities",
+                    "Uses quick thumbs-up reactions on FYI updates instead of redundant 'got it' replies",
+                ],
+                "excerpts": [
+                    {
+                        "snippet_id": "lib_w1",
+                        "slot": "multi_bubble_reply",
+                        "why": "Shows crisp collaborative handoff",
+                        "messages": [
+                            {"msg_id": 1, "role": "peer", "timestamp": 0, "text": "Pushed the migration fix to staging, mind sanity-checking?", "reactions": []},
+                            {"msg_id": 2, "role": "owner", "timestamp": 0, "text": "On it — checking logs now, will ping in 10 mins.", "reactions": []},
+                        ],
+                    },
+                ],
+                "top_emojis": ["👀", "👍"],
+                "top_reactions": ["👍", "🔥"],
+            }),
+            json.dumps({
+                "mean_bubbles": 1.6,
+                "median_bubble_chars": 48.0,
+                "lowercase_frac": 0.25,
+                "trailing_period_frac": 0.45,
+                "emoji_rate": 0.12,
+                "sticker_share": 0.0,
+                "reaction_rate": 0.28,
+            }),
+            json.dumps({
+                "stickers": [],
+                "emojis": [
+                    {"emoji": "👀", "owner_send_count": 8, "meaning_and_register": "signaling active review or curiosity on a PR/thread", "disabled": False},
+                ],
+                "reactions": [
+                    {"emoji": "👍", "owner_reaction_count": 14, "when_to_use": "quick ack on an FYI status update", "disabled": False},
+                    {"emoji": "🔥", "owner_reaction_count": 5, "when_to_use": "celebrating a clean fix or launch", "disabled": False},
+                ],
+            }),
+            json.dumps({"source_chat_count": 2, "lookback_days": 180}),
+            "anthropic/claude-sonnet-5.5",
+            t2,
+            t1,
+        ),
+    ],
 )
 con.commit()
 con.close()

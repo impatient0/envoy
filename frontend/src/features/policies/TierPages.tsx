@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Trash2 } from 'lucide-react';
 import { adminApi, AdminApiError } from '../../api/client';
 import { formatShortTimestamp } from '../../api/policySections';
@@ -17,13 +18,21 @@ import {
   UnderlineTabs,
 } from '../../ui/primitives';
 import { PacingWorkbench } from '../pacing/PacingWorkbench';
+import { StyleProfileTierPanel } from '../style/StyleProfileTierPanel';
 import { PolicyScopeEditor } from './PolicyScopeEditor';
 
-type TierViewTab = 'policy' | 'pacing';
+type TierViewTab = 'policy' | 'style' | 'pacing';
+type ModifierViewTab = 'policy' | 'style';
 
 const TIER_VIEW_TABS: readonly { id: TierViewTab; label: string }[] = [
   { id: 'policy', label: 'Policy' },
+  { id: 'style', label: 'Style Profile' },
   { id: 'pacing', label: 'Pacing Workbench' },
+];
+
+const MODIFIER_VIEW_TABS: readonly { id: ModifierViewTab; label: string }[] = [
+  { id: 'policy', label: 'Policy' },
+  { id: 'style', label: 'Style Profile' },
 ];
 
 export function DefaultsPage({
@@ -56,6 +65,18 @@ export function DefaultsPage({
             onSaved={onRefresh}
           />
         </div>
+      ) : activeTab === 'style' ? (
+        <div role="tabpanel" aria-label="Style Profile">
+          <StyleProfileTierPanel
+            scopeType="defaults"
+            scopeKey="global"
+            scopeLabel="Global Defaults"
+            fields={policies.defaults.fields}
+            defaultsFields={policies.defaults.fields}
+            onSaved={onRefresh}
+            onOpenCuratorSettings={() => setActiveTab('policy')}
+          />
+        </div>
       ) : (
         <div role="tabpanel" aria-label="Policy">
           <PolicyScopeEditor
@@ -81,6 +102,7 @@ export function ProfilesPage({
   policies: PoliciesOverviewResponse | null;
   onRefresh: () => Promise<void>;
 }) {
+  const navigate = useNavigate();
   const names = policies ? Object.keys(policies.primary_profiles) : [];
   const [selected, setSelected] = useState<string>('');
   const [activeTab, setActiveTab] = useState<TierViewTab>('policy');
@@ -129,6 +151,19 @@ export function ProfilesPage({
             onSaved={onRefresh}
           />
         </div>
+      ) : activeTab === 'style' ? (
+        <div role="tabpanel" aria-label="Style Profile">
+          <StyleProfileTierPanel
+            key={`style:primary_profile:${activeName}`}
+            scopeType="primary_profile"
+            scopeKey={activeName}
+            scopeLabel={`Profile "${activeName}"`}
+            fields={scope.fields}
+            defaultsFields={policies.defaults.fields}
+            onSaved={onRefresh}
+            onOpenCuratorSettings={() => navigate('/defaults')}
+          />
+        </div>
       ) : (
         <div role="tabpanel" aria-label="Policy">
           <PolicyScopeEditor
@@ -158,8 +193,10 @@ export function ModifiersPage({
   policies: PoliciesOverviewResponse | null;
   onRefresh: () => Promise<void>;
 }) {
+  const navigate = useNavigate();
   const names = policies ? Object.keys(policies.modifiers) : [];
   const [selected, setSelected] = useState<string>('');
+  const [activeTab, setActiveTab] = useState<ModifierViewTab>('policy');
   const activeName = names.includes(selected) ? selected : names[0] ?? '';
 
   if (!policies || !activeName) return null;
@@ -185,20 +222,44 @@ export function ModifiersPage({
         </span>
       </div>
 
-      <PolicyScopeEditor
-        key={`modifier:${activeName}`}
-        scopeType="modifier"
-        scopeKey={activeName}
-        title={`Modifier: ${activeName}`}
-        subtitle={
-          scope.description?.trim() ||
-          'Only fields explicitly set on this modifier override the contact’s primary profile.'
-        }
-        fields={scope.fields}
-        schema={policies.schema.modifier ?? []}
-        toolpacks={policies.toolpacks}
-        onSaved={onRefresh}
+      <UnderlineTabs
+        options={MODIFIER_VIEW_TABS}
+        value={activeTab}
+        onChange={setActiveTab}
+        ariaLabel="Modifier views"
       />
+
+      {activeTab === 'style' ? (
+        <div role="tabpanel" aria-label="Style Profile">
+          <StyleProfileTierPanel
+            key={`style:modifier:${activeName}`}
+            scopeType="modifier"
+            scopeKey={activeName}
+            scopeLabel={`Modifier "${activeName}"`}
+            fields={scope.fields}
+            defaultsFields={policies.defaults.fields}
+            onSaved={onRefresh}
+            onOpenCuratorSettings={() => navigate('/defaults')}
+          />
+        </div>
+      ) : (
+        <div role="tabpanel" aria-label="Policy">
+          <PolicyScopeEditor
+            key={`modifier:${activeName}`}
+            scopeType="modifier"
+            scopeKey={activeName}
+            title={`Modifier: ${activeName}`}
+            subtitle={
+              scope.description?.trim() ||
+              'Only fields explicitly set on this modifier override the contact’s primary profile.'
+            }
+            fields={scope.fields}
+            schema={policies.schema.modifier ?? []}
+            toolpacks={policies.toolpacks}
+            onSaved={onRefresh}
+          />
+        </div>
+      )}
     </div>
   );
 }

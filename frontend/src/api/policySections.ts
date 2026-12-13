@@ -46,8 +46,8 @@ export const DEFAULTS_SECTIONS: readonly SectionDef[] = [
     id: 'style_curator',
     label: 'Style Curator',
     description:
-      'Async LLM style curator model, multi-turn candidate depth, sticker, emoji & reaction pragmatics bounds, refresh cadence, and editable curation instructions.',
-    match: (p) => p.startsWith('style_curator.'),
+      'Default style profile mode, async LLM style curator model, multi-turn candidate depth, sticker, emoji & reaction pragmatics bounds, refresh cadence, and editable curation instructions.',
+    match: (p) => p === 'style_profile' || p.startsWith('style_curator.'),
   },
   {
     id: 'models',
@@ -84,9 +84,13 @@ export const TIER_POLICY_SECTIONS: readonly SectionDef[] = [
   {
     id: 'persona',
     label: 'Instructions & Persona',
-    description: 'System instructions (composed additively across profile -> modifiers -> chat) and cold-start voice notes.',
+    description:
+      'Style profile routing (curator, library template, or off), additive system instructions (profile -> modifiers -> chat), and cold-start voice notes.',
     match: (p) =>
-      p === 'instructions' || p === 'cold_start_voice_notes' || p === 'style_sample_turns',
+      p === 'style_profile' ||
+      p === 'instructions' ||
+      p === 'cold_start_voice_notes' ||
+      p === 'style_sample_turns',
   },
   {
     id: 'pickup',

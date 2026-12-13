@@ -999,3 +999,134 @@ export interface PragmaticsUpdateRequest {
   reactions?: PragmaticsReactionHintUpdate[];
   pinned?: boolean;
 }
+
+/* ---------- Reusable Style Profile Library & 3-Tier Control (ADR 0017) ---------- */
+
+export interface StyleLibraryScopeReference {
+  scope_type: ScopeType;
+  scope_key: string;
+  source: 'sqlite_override' | 'policies_yaml' | string;
+}
+
+export interface StyleLibrarySummary {
+  slug: string;
+  name: string;
+  description: string;
+  curated_model?: string | null;
+  note_count: number;
+  excerpt_count: number;
+  sticker_count: number;
+  emoji_count: number;
+  reaction_count: number;
+  referencing_scopes: StyleLibraryScopeReference[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StyleLibraryListResponse {
+  profiles: StyleLibrarySummary[];
+}
+
+export interface CuratedPragmaticsProfile {
+  stickers: PragmaticsStickerEntry[];
+  emojis: PragmaticsEmojiEntry[];
+  reactions: PragmaticsReactionEntry[];
+}
+
+export interface StyleLibraryDetail {
+  slug: string;
+  name: string;
+  description: string;
+  curated: CuratedStyleProfile;
+  metrics?: StyleMetrics | null;
+  pragmatics?: CuratedPragmaticsProfile | null;
+  source_meta?: JsonValue | null;
+  curated_model?: string | null;
+  referencing_scopes: StyleLibraryScopeReference[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StyleLibrarySaveRequest {
+  name: string;
+  description?: string;
+  curated: CuratedStyleProfile;
+  metrics?: StyleMetrics | null;
+  pragmatics?: CuratedPragmaticsProfile | null;
+  source_meta?: JsonValue | null;
+  curated_model?: string | null;
+}
+
+export interface StyleLibraryCreateRequest extends StyleLibrarySaveRequest {
+  slug: string;
+}
+
+export interface StyleLibraryCloneRequest {
+  slug: string;
+  name: string;
+}
+
+export interface StyleLibraryDeleteResult {
+  slug: string;
+  cleared_override_count: number;
+  remaining_yaml_references: StyleLibraryScopeReference[];
+}
+
+export interface StyleLibraryExtractRequest {
+  source_chat_ids: number[];
+  lookback_days?: number;
+  include_excerpts?: boolean;
+  include_pragmatics?: boolean;
+  include_stickers?: boolean;
+  instructions?: string;
+}
+
+export interface StyleLibraryRedactionHighlight {
+  snippet_id: string;
+  msg_id: number;
+  start: number;
+  end: number;
+  original_start: number;
+  original_end: number;
+  original_text: string;
+  replacement: string;
+}
+
+export interface StyleLibraryExtractionPreview {
+  curated: CuratedStyleProfile;
+  metrics?: StyleMetrics | null;
+  pragmatics?: CuratedPragmaticsProfile | null;
+  source_meta?: JsonValue | null;
+  curated_model?: string | null;
+  redactions: StyleLibraryRedactionHighlight[];
+  warnings: string[];
+}
+
+export interface StyleLibraryExportBundle {
+  schema_version: number;
+  exported_at: string;
+  style_profile: {
+    slug: string;
+    name: string;
+    description?: string;
+    metrics?: StyleMetrics | null;
+    curated: CuratedStyleProfile;
+    pragmatics?: {
+      stickers?: PragmaticsStickerEntry[] | null;
+      emojis?: PragmaticsEmojiEntry[] | null;
+      reactions?: PragmaticsReactionEntry[] | null;
+    } | null;
+  };
+}
+
+export interface StyleLibraryImportResult {
+  dry_run: boolean;
+  persisted: boolean;
+  schema_version: number;
+  original_slug: string;
+  resolved_slug: string;
+  collision: boolean;
+  overwrite: boolean;
+  warnings: string[];
+  profile: StyleLibraryDetail;
+}

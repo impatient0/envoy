@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { RotateCcw, Search } from 'lucide-react';
 import { adminApi, AdminApiError } from '../../api/client';
 import { buildSectionsForScope } from '../../api/policySections';
@@ -8,6 +8,7 @@ import type {
   JsonValue,
   ScopeProvenance,
   ScopeType,
+  StyleLibrarySummary,
 } from '../../api/types';
 import { ConfirmDialog, StickySaveBar } from '../../ui/composites';
 import {
@@ -89,6 +90,28 @@ export function PolicyScopeEditor({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [resettingScope, setResettingScope] = useState(false);
+  const [styleLibraryProfiles, setStyleLibraryProfiles] = useState<StyleLibrarySummary[]>([]);
+
+  const hasStyleProfileField = useMemo(
+    () => schema.some((s) => s.field_path === 'style_profile'),
+    [schema],
+  );
+
+  useEffect(() => {
+    if (!hasStyleProfileField) return;
+    let cancelled = false;
+    adminApi
+      .listStyleLibrary()
+      .then((res) => {
+        if (!cancelled) setStyleLibraryProfiles(res.profiles);
+      })
+      .catch(() => {
+        // Non-blocking: PolicyFieldEditor falls back gracefully if library fetch fails.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasStyleProfileField]);
 
   const schemaByPath = useMemo(() => {
     const map = new Map<string, FieldMetadata>();
@@ -387,6 +410,7 @@ export function PolicyScopeEditor({
                   stagedForClear={clears.has(prov.field_path)}
                   overriddenOnThisScope={isOverriddenOnThisScope(prov)}
                   toolpacks={toolpacks}
+                  styleLibraryProfiles={styleLibraryProfiles}
                   disabled={saving}
                   onChangeValue={handleChangeValue}
                   onToggleClear={handleToggleClear}
