@@ -1,7 +1,9 @@
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 
 export type BannerTone = 'info' | 'warn' | 'danger' | 'ok';
+
+const DEFAULT_OK_AUTO_DISMISS_MS = 5000;
 
 const TONE_CLASSES: Record<BannerTone, string> = {
   info: 'bg-[var(--accent-soft)] text-[var(--accent-soft-ink)] border-[var(--border-subtle)]',
@@ -16,13 +18,27 @@ export function Banner({
   action,
   onDismiss,
   dismissLabel = 'Dismiss notification',
+  autoDismissMs,
 }: {
   tone?: BannerTone;
   children: ReactNode;
   action?: ReactNode;
   onDismiss?: () => void;
   dismissLabel?: string;
+  /** Optional TTL in ms before calling onDismiss; defaults to 5000ms for dismissible 'ok' banners (pass 0 to disable). */
+  autoDismissMs?: number;
 }) {
+  const effectiveTtl =
+    autoDismissMs !== undefined ? autoDismissMs : tone === 'ok' && onDismiss ? DEFAULT_OK_AUTO_DISMISS_MS : 0;
+
+  useEffect(() => {
+    if (!onDismiss || effectiveTtl <= 0) return;
+    const timer = window.setTimeout(() => {
+      onDismiss();
+    }, effectiveTtl);
+    return () => window.clearTimeout(timer);
+  }, [onDismiss, effectiveTtl, children]);
+
   return (
     <div
       role={tone === 'danger' || tone === 'warn' ? 'alert' : 'status'}

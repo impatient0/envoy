@@ -40,6 +40,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  Checkbox,
   CollapsibleReveal,
   EmptyState,
   Modal,
@@ -1959,11 +1960,10 @@ export function LiveMonitorTab({
         }
       >
         <label className="inline-flex items-start gap-2 text-xs text-[var(--ink-primary)] cursor-pointer select-none">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={cancelOutboundJob}
-            onChange={(e) => setCancelOutboundJob(e.target.checked)}
-            className="mt-0.5 rounded border-[var(--border-strong)]"
+            onChange={setCancelOutboundJob}
+            className="mt-0.5"
           />
           <span>
             Also cancel any active <code className="font-mono">tg-cadence</code> outbound typing /

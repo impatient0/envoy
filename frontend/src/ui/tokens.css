@@ -601,9 +601,56 @@ html {
   animation: envoy-poll-fill 3000ms linear 1 forwards;
 }
 
+/* Smooth R2 sliding indicator for RadioGroup */
+.envoy-radio-indicator-animated {
+  transition:
+    transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Custom C2 squircle Checkbox with recessed well & exact-length stroke-draw check */
+.envoy-checkbox {
+  background-color: color-mix(in srgb, var(--surface-subtle) 75%, var(--surface-canvas));
+  border: 1.5px solid var(--border-strong);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+label:hover .envoy-checkbox[data-checked="false"][data-disabled="false"],
+.envoy-checkbox[data-checked="false"][data-disabled="false"]:hover {
+  border-color: var(--accent);
+  background-color: var(--surface-subtle);
+}
+
+.envoy-checkbox[data-checked="true"] {
+  background-color: var(--accent);
+  border-color: var(--accent);
+}
+
+.envoy-checkbox svg path {
+  stroke: var(--accent-ink);
+  stroke-width: 2.4;
+  stroke-dasharray: 12;
+  stroke-dashoffset: 12;
+  transition: stroke-dashoffset 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.envoy-checkbox[data-checked="true"] svg path {
+  stroke-dashoffset: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .envoy-spin-once,
   .envoy-poll-fill {
     animation: none;
+  }
+
+  .envoy-radio-indicator-animated {
+    transition: none;
+  }
+
+  .envoy-checkbox svg path {
+    transition: none;
   }
 }

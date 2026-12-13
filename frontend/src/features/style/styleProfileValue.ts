@@ -1,3 +1,5 @@
+import type { StyleLibraryScopeReference } from '../../api/types';
+
 export type StyleProfileMode = 'curator' | 'library' | 'off';
 
 export interface ParsedStyleProfileValue {
@@ -55,4 +57,38 @@ export function slugifyStyleName(name: string, fallback = 'custom-style'): strin
     return normalized;
   }
   return fallback;
+}
+
+/**
+ * Generates a unique slug not present in `existingSlugs` by appending `-2`, `-3`, etc.
+ */
+export function makeUniqueStyleSlug(baseSlug: string, existingSlugs: ReadonlySet<string>): string {
+  const safeBase = isValidStyleSlug(baseSlug) ? baseSlug.trim() : slugifyStyleName(baseSlug);
+  if (!existingSlugs.has(safeBase)) return safeBase;
+  for (let i = 2; i < 100; i += 1) {
+    const suffix = `-${i}`;
+    const candidate = `${safeBase.slice(0, Math.max(1, 64 - suffix.length))}${suffix}`;
+    if (!existingSlugs.has(candidate)) {
+      return candidate;
+    }
+  }
+  return safeBase;
+}
+
+/**
+ * Formats a policy scope reference into a concise human-readable label.
+ */
+export function formatScopeReferenceLabel(ref: StyleLibraryScopeReference): string {
+  switch (ref.scope_type) {
+    case 'defaults':
+      return 'defaults';
+    case 'primary_profile':
+      return `profile:${ref.scope_key}`;
+    case 'modifier':
+      return `modifier:${ref.scope_key}`;
+    case 'chat':
+      return `chat:${ref.scope_key}`;
+    default:
+      return `${ref.scope_type}:${ref.scope_key}`;
+  }
 }

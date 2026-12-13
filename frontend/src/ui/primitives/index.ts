@@ -5,6 +5,7 @@ export { TextInput, TextArea, type TextInputProps } from './Input';
 export { NumberInput, type NumberInputProps } from './NumberInput';
 export { Select, type SelectProps, type SelectOption } from './Select';
 export { Switch, type SwitchProps } from './Switch';
+export { Checkbox, type CheckboxProps } from './Checkbox';
 export { SegmentedTabs, type SegmentedTabsProps, type TabOption } from './SegmentedTabs';
 export { UnderlineTabs, type UnderlineTabsProps, type UnderlineTabOption } from './UnderlineTabs';
 export { RadioGroup, type RadioGroupProps, type RadioOption } from './RadioGroup';
