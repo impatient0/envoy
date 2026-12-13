@@ -401,6 +401,51 @@ class ReplayMessagesDbReaderTest {
     }
 
     @Test
+    void loadsConfigOverridesOwnerProfileAndDegradesGracefullyWhenAbsent() throws Exception {
+        Path dbPath = tempDir.resolve("messages-cfg.db");
+        Path envoyNoTable = tempDir.resolve("envoy-no-cfg.db");
+        Path envoyWithOverride = tempDir.resolve("envoy-with-cfg.db");
+        createFullMessagesDb(dbPath);
+        createFullEnvoyDb(envoyNoTable);
+        createFullEnvoyDb(envoyWithOverride);
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath.toAbsolutePath())) {
+            insertContact(conn, 101L, "alice_tg", "Alice");
+            insertFullMessage(conn, 101L, 1L, 101L, 0, "peer", "hi", null, null, null, 1_700_000_000L, null, null, null);
+        }
+
+        ReplayMessagesDbReader reader = new ReplayMessagesDbReader(JSON_MAPPER);
+        // Older snapshot without config_overrides table degrades gracefully with null override
+        ReplayDataset withoutTable = reader.load(dbPath, envoyNoTable, Filter.none());
+        assertThat(withoutTable.ownerProfileOverride()).isNull();
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + envoyWithOverride.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE config_overrides (
+                        config_key TEXT PRIMARY KEY,
+                        value_text TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        updated_by TEXT NOT NULL
+                    )
+                    """);
+            st.execute("""
+                    INSERT INTO config_overrides (config_key, value_text, updated_at, updated_by)
+                    VALUES ('owner_profile', '  Override bio  ', '2026-12-14T00:00:00Z', 'admin')
+                    """);
+        }
+        ReplayDataset withValue = reader.load(dbPath, envoyWithOverride, Filter.none());
+        assertThat(withValue.ownerProfileOverride()).isEqualTo("Override bio");
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + envoyWithOverride.toAbsolutePath());
+                Statement st = conn.createStatement()) {
+            st.execute("UPDATE config_overrides SET value_text = '' WHERE config_key = 'owner_profile'");
+        }
+        ReplayDataset withEmptySuppression = reader.load(dbPath, envoyWithOverride, Filter.none());
+        assertThat(withEmptySuppression.ownerProfileOverride()).isEqualTo("");
+    }
+
+    @Test
     void rejectsMissingDatabases() {
         ReplayMessagesDbReader reader = new ReplayMessagesDbReader(JSON_MAPPER);
         assertThatThrownBy(() -> reader.load(tempDir.resolve("missing.db"), null, Filter.none()))

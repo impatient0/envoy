@@ -213,7 +213,8 @@ class LastPromptSnapshotStoreTest {
 
             PromptAssembler assembler = new PromptAssembler();
             String plainBlock1 = assembler.buildBlock1("Runtime rules", "Owner bio");
-            PromptAssembler.AssembledBlock spannedBlock1 = assembler.buildBlock1WithSpans("Runtime rules", "Owner bio");
+            PromptAssembler.AssembledBlock spannedBlock1 =
+                    assembler.buildBlock1WithSpans("Runtime rules", "Owner bio", "file");
             assertThat(spannedBlock1.text()).isEqualTo(plainBlock1);
             assertThat(spannedBlock1.spans()).hasSize(2);
 

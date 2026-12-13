@@ -6,39 +6,68 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Objects;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ClassPathResource;
 
 /**
- * Loads baked-in runtime mechanics ({@code prompts/dm-runtime-rules.md}) and the optional user-editable
- * {@code config/owner-profile.md} file for Block 1 prompt assembly (ADR 0003 §1).
+ * Loads baked-in runtime mechanics ({@code prompts/dm-runtime-rules.md}) and resolves the Block 1
+ * Owner Profile dynamically via {@link OwnerProfileService} in Spring runtime or statically from
+ * disk/fixtures in offline evaluation and unit tests (ADR 0003 §1, ADR 0019 §1).
  */
 public final class PromptResourceLoader {
 
+    public static final String RUNTIME_RULES_CLASSPATH = "prompts/dm-runtime-rules.md";
+    public static final String SOURCE_SQLITE = "sqlite";
+    public static final String SOURCE_FILE = "file";
+    public static final String SOURCE_EMPTY = "empty";
+
     private static final Logger log = LoggerFactory.getLogger(PromptResourceLoader.class);
-    private static final String RUNTIME_RULES_CLASSPATH = "prompts/dm-runtime-rules.md";
 
     private final String runtimeRules;
-    private final String ownerProfile;
+    private final Supplier<ResolvedOwnerProfile> ownerProfileSupplier;
 
-    public PromptResourceLoader(String runtimeRules, String ownerProfile) {
+    public PromptResourceLoader(
+            String runtimeRules, Supplier<ResolvedOwnerProfile> ownerProfileSupplier) {
         this.runtimeRules = Objects.requireNonNull(runtimeRules, "runtimeRules must not be null").trim();
-        this.ownerProfile = ownerProfile == null ? "" : ownerProfile.trim();
+        this.ownerProfileSupplier = Objects.requireNonNull(
+                ownerProfileSupplier, "ownerProfileSupplier must not be null");
+    }
+
+    public static PromptResourceLoader forStatic(String runtimeRules, String ownerProfile) {
+        String trimmed = ownerProfile == null ? "" : ownerProfile.trim();
+        String source = trimmed.isEmpty() ? SOURCE_EMPTY : SOURCE_FILE;
+        ResolvedOwnerProfile resolved = new ResolvedOwnerProfile(trimmed, source);
+        return new PromptResourceLoader(runtimeRules, () -> resolved);
     }
 
     public static PromptResourceLoader loadFromConfig(String ownerProfilePath) {
         String rules = loadClasspathResource(RUNTIME_RULES_CLASSPATH);
         String profile = loadOptionalFile(ownerProfilePath);
-        return new PromptResourceLoader(rules, profile);
+        return forStatic(rules, profile);
+    }
+
+    public PromptResourceLoader withSqliteOwnerProfileOverride(String sqliteOverrideText) {
+        ResolvedOwnerProfile resolved = new ResolvedOwnerProfile(sqliteOverrideText, SOURCE_SQLITE);
+        return new PromptResourceLoader(runtimeRules, () -> resolved);
     }
 
     public String runtimeRules() {
         return runtimeRules;
     }
 
+    public ResolvedOwnerProfile resolveOwnerProfile() {
+        return Objects.requireNonNull(
+                ownerProfileSupplier.get(), "ownerProfileSupplier must not return null");
+    }
+
     public String ownerProfile() {
-        return ownerProfile;
+        return resolveOwnerProfile().content();
+    }
+
+    public String ownerProfileSource() {
+        return resolveOwnerProfile().source();
     }
 
     public static String loadClasspathResource(String location) {
@@ -73,6 +102,18 @@ public final class PromptResourceLoader {
             return Files.readString(path, StandardCharsets.UTF_8);
         } catch (IOException ex) {
             throw new IllegalStateException("Failed to read owner profile file: " + path, ex);
+        }
+    }
+
+    public record ResolvedOwnerProfile(String content, String source) {
+
+        public ResolvedOwnerProfile {
+            content = content == null ? "" : content.trim();
+            if (source == null || source.isBlank()) {
+                source = content.isEmpty() ? SOURCE_EMPTY : SOURCE_FILE;
+            } else {
+                source = source.strip();
+            }
         }
     }
 }

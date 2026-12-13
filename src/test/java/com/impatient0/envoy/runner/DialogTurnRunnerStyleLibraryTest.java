@@ -281,7 +281,7 @@ class DialogTurnRunnerStyleLibraryTest {
                         },
                         llmRouter,
                         new PromptAssembler(),
-                        new PromptResourceLoader("Baked rules", null),
+                        PromptResourceLoader.forStatic("Baked rules", null),
                         sessionStore,
                         ContactMemoryProvider.noop(),
                         (req, client) -> client.cancelOutboundJobs(req.reason()),

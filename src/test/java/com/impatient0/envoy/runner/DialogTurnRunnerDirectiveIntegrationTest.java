@@ -213,7 +213,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                         (url, token) -> fakeDialog,
                         llmRouter,
                         new PromptAssembler(),
-                        new PromptResourceLoader("Runtime rules.", "Name: Ivan"),
+                        PromptResourceLoader.forStatic("Runtime rules.", "Name: Ivan"),
                         sessionStore,
                         ContactMemoryProvider.noop(),
                         (req, client) -> {},

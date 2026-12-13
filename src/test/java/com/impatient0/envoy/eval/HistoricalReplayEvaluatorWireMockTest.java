@@ -565,7 +565,7 @@ class HistoricalReplayEvaluatorWireMockTest {
                 catalog,
                 DialogToolCatalog.loadDefault(),
                 new PromptAssembler(),
-                new PromptResourceLoader("rules", "owner"),
+                PromptResourceLoader.forStatic("rules", "owner"),
                 router,
                 new RunnerProperties(),
                 JSON_MAPPER);
@@ -745,7 +745,8 @@ class HistoricalReplayEvaluatorWireMockTest {
                 Map.of(),
                 Map.of(505L, pragmaticsRow),
                 Map.of(),
-                Map.of("stk_cat_1", "Wide-eyed gray cat staring blankly"));
+                Map.of("stk_cat_1", "Wide-eyed gray cat staring blankly"),
+                null);
 
         // Turn 0 Round 1: hallucinated sticker_id -> fail-closed tool error
         wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
@@ -945,7 +946,8 @@ class HistoricalReplayEvaluatorWireMockTest {
                 Map.of(),
                 Map.of(808L, pragmatics),
                 Map.of(),
-                Map.of("stk_cat_1", "Smiling cat giving thumbs up"));
+                Map.of("stk_cat_1", "Smiling cat giving thumbs up"),
+                null);
 
         // Turn 0 Round 1: valid prefix [send_reaction, send_message] + invalid trailing send_sticker ("bad_stk")
         wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))

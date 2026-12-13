@@ -85,6 +85,7 @@ class StateRepositoriesIntegrationTest {
                 "chat_pragmatics_profiles",
                 "chat_settings",
                 "chat_style_profiles",
+                "config_overrides",
                 "directives",
                 "honcho_watermarks",
                 "media_artifacts",

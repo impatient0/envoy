@@ -182,7 +182,7 @@ class EnvoyMetricsAndTelemetryTest {
                         (url, token) -> dialogClient,
                         llmRouter,
                         new PromptAssembler(),
-                        new PromptResourceLoader("Runtime rules.", ""),
+                        PromptResourceLoader.forStatic("Runtime rules.", ""),
                         new CacheSessionStore(),
                         ContactMemoryProvider.noop(),
                         (req, client) -> client.cancelOutboundJobs(req.reason()),

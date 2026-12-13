@@ -2,6 +2,7 @@ package com.impatient0.envoy.runner;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -56,6 +57,19 @@ public final class CacheSessionStore {
 
     public void evict(long chatId) {
         sessions.remove(chatId);
+    }
+
+    /**
+     * Evicts all active {@link CacheSession} entries and returns the number evicted (ADR 0019 §2).
+     */
+    public int evictAll() {
+        int evicted = 0;
+        for (Long chatId : List.copyOf(sessions.keySet())) {
+            if (sessions.remove(chatId) != null) {
+                evicted++;
+            }
+        }
+        return evicted;
     }
 
     public int activeCount() {

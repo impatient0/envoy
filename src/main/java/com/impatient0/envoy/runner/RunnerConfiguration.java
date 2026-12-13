@@ -24,6 +24,7 @@ import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.ChatSettingsRepository;
+import com.impatient0.envoy.state.ConfigOverrideRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
@@ -64,8 +65,23 @@ public class RunnerConfiguration {
     }
 
     @Bean
-    public PromptResourceLoader promptResourceLoader(RunnerProperties properties) {
-        return PromptResourceLoader.loadFromConfig(properties.getOwnerProfilePath());
+    public ConfigOverrideRepository configOverrideRepository(Jdbi jdbi) {
+        return jdbi.onDemand(ConfigOverrideRepository.class);
+    }
+
+    @Bean
+    public OwnerProfileService ownerProfileService(
+            ConfigOverrideRepository configOverrideRepository,
+            RunnerProperties properties,
+            CacheSessionStore sessionStore,
+            Clock clock) {
+        return new OwnerProfileService(configOverrideRepository, properties, sessionStore, clock);
+    }
+
+    @Bean
+    public PromptResourceLoader promptResourceLoader(OwnerProfileService ownerProfileService) {
+        String rules = PromptResourceLoader.loadClasspathResource(PromptResourceLoader.RUNTIME_RULES_CLASSPATH);
+        return new PromptResourceLoader(rules, ownerProfileService::resolveEffective);
     }
 
     @Bean

@@ -66,5 +66,25 @@ class PromptResourceLoaderTest {
         Files.writeString(profilePath, "  Name: Ivan\n");
         PromptResourceLoader withProfile = PromptResourceLoader.loadFromConfig(profilePath.toString());
         assertThat(withProfile.ownerProfile()).isEqualTo("Name: Ivan");
+        assertThat(withProfile.ownerProfileSource()).isEqualTo(PromptResourceLoader.SOURCE_FILE);
+        assertThat(missingProfile.ownerProfileSource()).isEqualTo(PromptResourceLoader.SOURCE_EMPTY);
+
+        PromptResourceLoader suppressedBySqlite = withProfile.withSqliteOwnerProfileOverride("");
+        assertThat(suppressedBySqlite.ownerProfile()).isEmpty();
+        assertThat(suppressedBySqlite.ownerProfileSource()).isEqualTo(PromptResourceLoader.SOURCE_SQLITE);
+    }
+
+    @Test
+    void supplierConstructorResolvesLiveUpdatesDynamically() {
+        var current = new java.util.concurrent.atomic.AtomicReference<>(
+                new PromptResourceLoader.ResolvedOwnerProfile("Initial", PromptResourceLoader.SOURCE_FILE));
+        PromptResourceLoader loader = new PromptResourceLoader("Rules", current::get);
+
+        assertThat(loader.ownerProfile()).isEqualTo("Initial");
+        assertThat(loader.ownerProfileSource()).isEqualTo(PromptResourceLoader.SOURCE_FILE);
+
+        current.set(new PromptResourceLoader.ResolvedOwnerProfile("Override", PromptResourceLoader.SOURCE_SQLITE));
+        assertThat(loader.ownerProfile()).isEqualTo("Override");
+        assertThat(loader.ownerProfileSource()).isEqualTo(PromptResourceLoader.SOURCE_SQLITE);
     }
 }
