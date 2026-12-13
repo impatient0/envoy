@@ -1,7 +1,10 @@
 package com.impatient0.envoy.llm;
 
+import com.impatient0.envoy.state.ModelCatalogRepository;
 import java.net.http.HttpClient;
+import java.time.Clock;
 import java.util.Objects;
+import org.jdbi.v3.core.Jdbi;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -11,7 +14,7 @@ import tools.jackson.databind.json.JsonMapper;
  * Wires Envoy's explicit JDK 25 {@link HttpClient} LLM adapters and deterministic Jackson 3 {@link JsonMapper} (ADR 0002 §2).
  */
 @Configuration
-@EnableConfigurationProperties(LlmProperties.class)
+@EnableConfigurationProperties({LlmProperties.class, ModelCatalogProperties.class})
 public class LlmConfiguration {
 
     @Bean
@@ -36,6 +39,32 @@ public class LlmConfiguration {
             AnthropicMessagesLlmClient anthropicClient,
             GoogleGeminiLlmClient googleGeminiClient) {
         return new LlmRouter(properties, openAiClient, anthropicClient, googleGeminiClient);
+    }
+
+    // Register V14 model catalog repository and service here rather than StateConfiguration/RunnerConfiguration
+    // to keep LLM catalog wiring modular and self-contained (ADR 0019 §3).
+    @Bean
+    public ModelCatalogRepository modelCatalogRepository(Jdbi jdbi) {
+        return jdbi.onDemand(ModelCatalogRepository.class);
+    }
+
+    @Bean
+    public ModelCatalogFetcher modelCatalogFetcher(
+            LlmProperties properties, ModelCatalogProperties catalogProperties) {
+        return new ModelCatalogFetcher(
+                buildHttpClient(properties), deterministicJsonMapper(), catalogProperties);
+    }
+
+    @Bean
+    public ModelCatalogService modelCatalogService(
+            LlmProperties properties,
+            ModelCatalogProperties catalogProperties,
+            ModelCatalogRepository repository,
+            ModelCatalogFetcher fetcher,
+            Jdbi jdbi,
+            Clock clock) {
+        return new ModelCatalogService(
+                properties, catalogProperties, repository, fetcher, deterministicJsonMapper(), jdbi, clock);
     }
 
     /**

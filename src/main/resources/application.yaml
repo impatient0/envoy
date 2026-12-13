@@ -40,6 +40,10 @@ envoy:
     default-provider: ${ENVOY_LLM_DEFAULT_PROVIDER:openrouter}
     connect-timeout: 10s
     request-timeout: 60s
+    model-catalog:
+      refresh-ttl: 24h
+      fetch-timeout: 10s
+      max-pages: 10
     providers:
       openrouter:
         preset: openrouter
