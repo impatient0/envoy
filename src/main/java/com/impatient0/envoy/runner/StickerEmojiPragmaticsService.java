@@ -1000,6 +1000,125 @@ public class StickerEmojiPragmaticsService {
         return tgCadenceReadOnly.getStickerEmojiContext(chatId);
     }
 
+    /**
+     * Populates missing {@code sticker_visual_cache} rows across pooled multi-chat sticker candidates
+     * for {@link StyleProfileExtractorService} (ADR 0017 §4).
+     */
+    Map<String, String> populateMissingStickerVisionSummariesForPool(
+            List<PooledStickerVisionCandidate> candidates,
+            Function<Long, String> visionModelByChatId) {
+        if (candidates == null || candidates.isEmpty()) {
+            return Map.of();
+        }
+        List<String> allIds = candidates.stream()
+                .map(c -> c == null || c.entry() == null ? null : c.entry().stickerId())
+                .filter(id -> id != null && !id.isBlank())
+                .map(String::strip)
+                .distinct()
+                .toList();
+        Map<String, String> summariesById = new LinkedHashMap<>(findVisualSummaries(allIds));
+
+        if (maxVisionSummariesPerRun == 0 || mediaClient == null || tokenMinter == null || llmRouter == null) {
+            return summariesById;
+        }
+
+        List<PooledStickerVisionCandidate> missing = new ArrayList<>();
+        Set<String> queuedIds = new HashSet<>();
+        for (PooledStickerVisionCandidate candidate : candidates) {
+            if (candidate == null || candidate.entry() == null || candidate.sourceChatId() <= 0) {
+                continue;
+            }
+            StickerContextEntry entry = candidate.entry();
+            if (entry.stickerId() == null || entry.stickerId().isBlank()) {
+                continue;
+            }
+            String stickerId = entry.stickerId().strip();
+            if (summariesById.containsKey(stickerId) || !queuedIds.add(stickerId)) {
+                continue;
+            }
+            if (entry.sampleMsgId() == null || entry.sampleMsgId() <= 0) {
+                continue;
+            }
+            missing.add(candidate);
+            if (missing.size() >= maxVisionSummariesPerRun) {
+                break;
+            }
+        }
+        if (missing.isEmpty()) {
+            return summariesById;
+        }
+
+        Map<Long, List<StickerContextEntry>> byChat = new LinkedHashMap<>();
+        for (PooledStickerVisionCandidate candidate : missing) {
+            byChat.computeIfAbsent(candidate.sourceChatId(), ignored -> new ArrayList<>())
+                    .add(candidate.entry());
+        }
+
+        for (Map.Entry<Long, List<StickerContextEntry>> chatGroup : byChat.entrySet()) {
+            long sourceChatId = chatGroup.getKey();
+            String visionModel = visionModelByChatId == null ? null : visionModelByChatId.apply(sourceChatId);
+            if (visionModel == null || visionModel.isBlank() || "none".equalsIgnoreCase(visionModel)) {
+                continue;
+            }
+            try {
+                ResolvedLlmRoute route = llmRouter.resolveRoute(visionModel);
+                if (route != null && !route.supportsVision()) {
+                    continue;
+                }
+            } catch (RuntimeException ex) {
+                log.warn("Skipping pooled sticker vision summarization for chat_id={}: could not resolve model '{}': {}",
+                        sourceChatId, visionModel, ex.getMessage());
+                continue;
+            }
+
+            MintedDialogTokenResponse token;
+            try {
+                token = tokenMinter.mintDialogToken(sourceChatId, "ro", tokenTtlSec);
+            } catch (RuntimeException ex) {
+                log.warn("Failed to mint 'ro' dialog token for pooled sticker vision summary on chat_id={}: {}",
+                        sourceChatId, ex.getMessage());
+                continue;
+            }
+            if (token == null || token.dialogMcpToken() == null || token.dialogMcpToken().isBlank()) {
+                continue;
+            }
+
+            for (StickerContextEntry entry : chatGroup.getValue()) {
+                String stickerId = entry.stickerId().strip();
+                try {
+                    List<LlmContentPart.ImagePart> imageParts = downloadAndExtractStickerFrames(token, entry);
+                    if (imageParts.isEmpty()) {
+                        continue;
+                    }
+                    Optional<String> summaryOpt = summarizeStickerImages(sourceChatId, visionModel, entry, imageParts);
+                    if (summaryOpt.isEmpty()) {
+                        continue;
+                    }
+                    String summary = summaryOpt.get();
+                    Instant now = clock.instant();
+                    visualCacheRepository.upsert(new StickerVisualEntry(
+                            stickerId,
+                            entry.stickerSetName(),
+                            entry.stickerEmoji(),
+                            entry.animated(),
+                            summary,
+                            visionModel,
+                            now,
+                            now));
+                    summariesById.put(stickerId, summary);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    log.debug("Pooled sticker vision summarization interrupted for chat_id={}", sourceChatId);
+                    return summariesById;
+                } catch (RuntimeException ex) {
+                    log.debug("Gracefully skipping pooled sticker vision summary for chat_id={} sticker_id={}: {}",
+                            sourceChatId, stickerId, ex.getMessage());
+                }
+            }
+        }
+        return summariesById;
+    }
+
     private VisionPopulationResult populateMissingStickerVisionSummaries(
             long chatId, ResolvedPolicy policy, StickerEmojiContextResponse rawContext) {
         List<StickerContextEntry> stickers = rawContext.stickers();
@@ -1276,7 +1395,7 @@ public class StickerEmojiPragmaticsService {
         return sb.toString();
     }
 
-    private String buildPragmaticsUserPayload(
+    String buildPragmaticsUserPayload(
             StickerEmojiContextResponse rawContext,
             Map<String, String> visualSummaries,
             PolicyCatalog.Defaults.StyleCurator config) throws JacksonException {
@@ -1589,6 +1708,8 @@ public class StickerEmojiPragmaticsService {
         String lower = rawMime.strip().toLowerCase(Locale.ROOT);
         return isSupportedRasterImageMime(lower) ? lower : defaultMime;
     }
+
+    record PooledStickerVisionCandidate(long sourceChatId, StickerContextEntry entry) {}
 
     public record PriorDisabledFlags(
             Set<String> disabledStickerIds,
