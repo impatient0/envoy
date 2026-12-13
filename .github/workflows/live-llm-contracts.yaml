@@ -1,0 +1,109 @@
+# Decoupled live-LLM wire-contract workflow per docs/adr/0018-owner-control-protocol-v2-and-ops-hygiene.md (§3).
+name: Live LLM Wire Contracts
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - src/main/java/com/impatient0/envoy/llm/**
+      - src/main/resources/tools/dialog-tools.yaml
+      - src/test/java/com/impatient0/envoy/llm/LlmLiveProviderContractTest.java
+      - .github/workflows/live-llm-contracts.yaml
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      preset:
+        description: LLM preset to verify (default runs all configured presets)
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - google
+          - anthropic
+          - openrouter
+          - moonshot
+          - aitunnel
+
+permissions:
+  contents: read
+
+jobs:
+  live-llm-contracts:
+    name: Live LLM Wire Contracts
+    environment: live-llm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Pre-flight check provider credentials
+        env:
+          SELECTED_PRESET: ${{ inputs.preset || 'all' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
+          AITUNNEL_API_KEY: ${{ secrets.AITUNNEL_API_KEY }}
+        run: |
+          set -euo pipefail
+          declare -A PRESET_KEY_VARS=(
+            [google]=GEMINI_API_KEY
+            [anthropic]=ANTHROPIC_API_KEY
+            [openrouter]=OPENROUTER_API_KEY
+            [moonshot]=MOONSHOT_API_KEY
+            [aitunnel]=AITUNNEL_API_KEY
+          )
+          if [ "${SELECTED_PRESET}" = "all" ]; then
+            configured=0
+            for var_name in "${PRESET_KEY_VARS[@]}"; do
+              if [ -n "${!var_name:-}" ]; then
+                configured=$((configured + 1))
+              fi
+            done
+            if [ "${configured}" -eq 0 ]; then
+              echo "::error::No live-llm provider API key secrets are configured in environment 'live-llm' (expected at least one of: ${PRESET_KEY_VARS[*]})." >&2
+              exit 1
+            fi
+            echo "Pre-flight passed: ${configured} of ${#PRESET_KEY_VARS[@]} provider API key(s) configured."
+          elif [ -n "${PRESET_KEY_VARS[${SELECTED_PRESET}]+set}" ]; then
+            required_var="${PRESET_KEY_VARS[${SELECTED_PRESET}]}"
+            if [ -z "${!required_var:-}" ]; then
+              echo "::error::Preset '${SELECTED_PRESET}' selected, but ${required_var} is not configured in environment 'live-llm'." >&2
+              exit 1
+            fi
+            echo "Pre-flight passed: ${required_var} is configured for preset '${SELECTED_PRESET}'."
+          else
+            echo "::error::Unsupported preset '${SELECTED_PRESET}'." >&2
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+
+      - name: Run live LLM contract tests
+        env:
+          GEMINI_API_KEY: ${{ (!inputs.preset || inputs.preset == 'all' || inputs.preset == 'google') && secrets.GEMINI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ (!inputs.preset || inputs.preset == 'all' || inputs.preset == 'anthropic') && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENROUTER_API_KEY: ${{ (!inputs.preset || inputs.preset == 'all' || inputs.preset == 'openrouter') && secrets.OPENROUTER_API_KEY || '' }}
+          MOONSHOT_API_KEY: ${{ (!inputs.preset || inputs.preset == 'all' || inputs.preset == 'moonshot') && secrets.MOONSHOT_API_KEY || '' }}
+          AITUNNEL_API_KEY: ${{ (!inputs.preset || inputs.preset == 'all' || inputs.preset == 'aitunnel') && secrets.AITUNNEL_API_KEY || '' }}
+          GOOGLE_GEMINI_BASE_URL: ${{ vars.GOOGLE_GEMINI_BASE_URL }}
+          ANTHROPIC_BASE_URL: ${{ vars.ANTHROPIC_BASE_URL }}
+          OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL }}
+          MOONSHOT_BASE_URL: ${{ vars.MOONSHOT_BASE_URL }}
+          AITUNNEL_BASE_URL: ${{ vars.AITUNNEL_BASE_URL }}
+          ENVOY_LIVE_GOOGLE_MODEL: ${{ vars.ENVOY_LIVE_GOOGLE_MODEL }}
+          ENVOY_LIVE_ANTHROPIC_MODEL: ${{ vars.ENVOY_LIVE_ANTHROPIC_MODEL }}
+          ENVOY_LIVE_OPENROUTER_MODEL: ${{ vars.ENVOY_LIVE_OPENROUTER_MODEL }}
+          ENVOY_LIVE_MOONSHOT_MODEL: ${{ vars.ENVOY_LIVE_MOONSHOT_MODEL }}
+          ENVOY_LIVE_AITUNNEL_MODEL: ${{ vars.ENVOY_LIVE_AITUNNEL_MODEL }}
+          ENVOY_LIVE_AUDIO_MODEL: ${{ vars.ENVOY_LIVE_AUDIO_MODEL }}
+        run: MAVEN_USER_HOME="${HOME}/.m2" ./mvnw -B test -Dtest=LlmLiveProviderContractTest -Dgroups=live -DexcludedGroups=none
