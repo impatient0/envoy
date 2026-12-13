@@ -10,16 +10,39 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-## Ready, unblocked
-<!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
-
-- **Strip future `chosen == true` owner reactions in mid-turn `HistoricalReplayEvaluator.executeReadChatInMemory`** ([ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [ADR 0016](adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md)):
+- **Wave 1 (parallel) — Strip future `chosen == true` owner reactions in mid-turn `HistoricalReplayEvaluator.executeReadChatInMemory`** ([ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [ADR 0016](adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md)):
   - **Core files:**
     [`src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java`](../src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java).
   - **Acceptance criteria:**
     When an evaluated turn invokes `read_chat` mid-turn, strip `chosen == true` owner reactions from the currently evaluated `turn.peerBurst()` messages inside `executeReadChatInMemory` before `PromptAssembler.renderReadChatCompact` runs (preserving peer-origin reactions and prior-turn owner reactions), with unit/WireMock regression coverage.
   - **Verification:**
     `./mvnw test`.
+- **Wave 1 (parallel) — Align Live Monitor summary-row `focus` with cached `ConnectorActivityCache` viewport state** ([ADR 0018 §2](adr/0018-owner-control-protocol-v2-and-ops-hygiene.md#2-live-monitor-summary-row-focus-viewport-floor-alignment), [ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0010](adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md)):
+  - **Core files:**
+    [`src/main/java/com/impatient0/envoy/admin/livemonitor/LiveContactQueryService.java`](../src/main/java/com/impatient0/envoy/admin/livemonitor/LiveContactQueryService.java).
+  - **Acceptance criteria:**
+    Update `buildActiveChatSummary` to pass `cachedConnector.daemonInChat()` and `cachedConnector.lastDaemonInChatAt()` to `focusPacingEngine.snapshot(...)` whenever `cachedConnector != null` (matching `getContactLiveSnapshotCached` with zero extra connector RPCs and zero `/admin/api/**` JSON contract changes), with unit tests verifying viewport-floor alignment and null-cache fallback.
+  - **Verification:**
+    `./mvnw test`.
+- **Wave 1 (parallel) — Add decoupled `live-llm` GitHub Actions workflow for `@Tag("live")` LLM provider wire-contract suite** ([ADR 0018 §3](adr/0018-owner-control-protocol-v2-and-ops-hygiene.md#3-decoupled-live-llm-github-actions-wire-contract-workflow), [`.github/workflows/publish-ghcr.yaml`](../.github/workflows/publish-ghcr.yaml), [`src/test/java/com/impatient0/envoy/llm/LlmLiveProviderContractTest.java`](../src/test/java/com/impatient0/envoy/llm/LlmLiveProviderContractTest.java)):
+  - **Core files:**
+    [`.github/workflows/publish-ghcr.yaml`](../.github/workflows/publish-ghcr.yaml) *(reference only — keep untouched)*, [`src/test/java/com/impatient0/envoy/llm/LlmLiveProviderContractTest.java`](../src/test/java/com/impatient0/envoy/llm/LlmLiveProviderContractTest.java).
+  - **Acceptance criteria:**
+    Create `live-llm-contracts.yaml` under `.github/workflows/` bound to `environment: live-llm` with all 5 `LlmPreset` secret/variable mappings, a fail-fast zero-key pre-flight guard, `push` on `main` path filters (`llm/**`, `dialog-tools.yaml`, `LlmLiveProviderContractTest.java`, and the workflow file itself), weekly Monday `06:00 UTC` cron (`0 6 * * 1`), and `workflow_dispatch` with optional `preset` filter, strictly decoupled from `publish-ghcr.yaml`.
+  - **Verification:**
+    `rig check-docs && rig reflow-docs --check` (plus YAML syntax validation via Python `yaml.safe_load` or equivalent).
+- **Wave 2 — Owner Control Protocol `v2.0` `/mcp` Tool-Surface Consolidation (`16 -> 11` tools)** ([ADR 0018 §1](adr/0018-owner-control-protocol-v2-and-ops-hygiene.md#1-owner-control-protocol-v20-mcp-tool-surface-consolidation-16---11-tools), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`skills/envoy/SKILL.md`](../skills/envoy/SKILL.md)):
+  - **Core files:**
+    [`src/main/java/com/impatient0/envoy/mission/EnvoyMcpServerConfiguration.java`](../src/main/java/com/impatient0/envoy/mission/EnvoyMcpServerConfiguration.java), [`src/main/java/com/impatient0/envoy/mission/ContactControlService.java`](../src/main/java/com/impatient0/envoy/mission/ContactControlService.java), [`src/main/java/com/impatient0/envoy/mission/MissionService.java`](../src/main/java/com/impatient0/envoy/mission/MissionService.java), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`skills/envoy/SKILL.md`](../skills/envoy/SKILL.md).
+  - **Acceptance criteria:**
+    Implement the authorized Owner Control Protocol `v2.0` cutover (`16 -> 11` tools) per [ADR 0018 §1](adr/0018-owner-control-protocol-v2-and-ops-hygiene.md#1-owner-control-protocol-v20-mcp-tool-surface-consolidation-16---11-tools):
+    `list_contacts(chat_ids?, tags?, mode?, paused_only?, include_unconfigured?)` using an MCP-only projection that always populates `found` / `outreach_eligible` / `shadow_draft_eligible` / optional `ineligible_reason` (keeping `/admin/api/contacts/**` `ContactSummary` untouched and rejecting `chat_ids` combined with filter flags), `set_chat_pause(chat_id, paused, reason?)`, `resolve_draft(draft_id, decision, edited_bubbles?)`, `get_missions(mission_id?, status?)` always returning `{"missions": [MissionDetails, ...]}`, and retiring `reload_policies`;
+    update `ENVOY_MCP_SERVER_INSTRUCTIONS`, [`docs/owner-control-protocol.md`](owner-control-protocol.md) (`v2.0`), [`skills/envoy/SKILL.md`](../skills/envoy/SKILL.md), and all in-repo MCP tests with zero compatibility shims.
+  - **Verification:**
+    `./mvnw test && rig check-docs && rig reflow-docs --check`.
+
+## Ready, unblocked
+<!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
@@ -27,20 +50,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
 
-- **Live Monitor summary-row `focus` ignores cached viewport state** ([ADR 0009](adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0010](adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md), [`src/main/java/com/impatient0/envoy/admin/livemonitor/LiveContactQueryService.java`](../src/main/java/com/impatient0/envoy/admin/livemonitor/LiveContactQueryService.java)):
-  - **Open decision:**
-    `buildActiveChatSummary` computes `focus` via `FocusPacingEngine.snapshot(policy, chatId, now)` without the viewport floor, while the per-contact snapshot applies `daemonInChat` / `lastDaemonInChatAt`, so the Contacts list and the contact detail can disagree;
-    decide whether the zero-RPC summary should apply the viewport floor from cached `ConnectorActivityCache` state (aligning both views) or keep the unfloored value intentionally and document why.
-
-- **Owner Control Protocol `v2` `/mcp` Tool-Surface Consolidation (`16 -> ~11-12` tools)** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`docs/roadmap.md`](roadmap.md#owner-control-plane-decoupling)):
-  - **Open decision:**
-    Slice E4 (3-Tier Behavioral Control Dashboard) has landed on `main`;
-    confirm whether to approve the breaking Owner Control Protocol `v2` tool merges now or batch them with Owner Control-Plane Decoupling:
-    - Merge `list_missions` + `get_mission_status` into `get_missions(mission_id?, status?)`.
-    - Merge `pause_chat` + `resume_chat` into `set_chat_pause(chat_id, paused, reason?)`.
-    - Merge `approve_draft` + `discard_draft` into `resolve_draft(draft_id, decision, edited_bubbles?)`.
-    - Fold `check_contacts_eligibility` into `list_contacts(chat_ids=[...])` with eligibility fields.
-    - Retire `reload_policies` from `/mcp` in favor of automatic `mtime` reload and `/admin/api/policies/reload`.
 - **Provider-backed search-as-you-type model picker for Dashboard model fields** ([ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [`src/main/resources/application.yaml`](../src/main/resources/application.yaml), [`src/main/java/com/impatient0/envoy/admin/AdminPoliciesController.java`](../src/main/java/com/impatient0/envoy/admin/AdminPoliciesController.java), [`frontend/src/features/policies/PolicyFieldEditor.tsx`](../frontend/src/features/policies/PolicyFieldEditor.tsx)):
   - **Open decision:**
     Hand-roll provider catalog fetchers for `openrouter`, `google`, and `anthropic` (plus configured `model-routes` aliases), cache fetched model lists in SQLite, and expose a search-as-you-type admin query endpoint backing a Dashboard combobox for `model`, `stt_model`, `vision_summary_model`, and `semantic_classifier.model` that still accepts arbitrary free-text input and per-field sentinel values (`"none"`, `"same"`, blank `""`);
@@ -49,10 +58,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
   - **Open decision:**
     `PromptResourceLoader` currently loads `config/owner-profile.md` once at startup from read-only `/app/config` into prompt-cache Block 1;
     decide whether Dashboard edits should live as a SQLite override layered over `config/owner-profile.md` (preserving `/app/config:ro`) and whether saving should immediately evict active `CacheSession`s or take effect on each chat's next cold wake.
-- **Decoupled GitHub Actions Workflow for `@Tag("live")` LLM Provider Wire-Contract Suite** ([ADR 0002](adr/0002-java25-stack-and-system-topology.md), [ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [`.github/workflows/publish-ghcr.yaml`](../.github/workflows/publish-ghcr.yaml), [`src/test/java/com/impatient0/envoy/llm/LlmLiveProviderContractTest.java`](../src/test/java/com/impatient0/envoy/llm/LlmLiveProviderContractTest.java)):
-  - **Open decision:**
-    Add a standalone non-blocking GitHub Actions workflow (kept strictly decoupled from `publish-ghcr.yaml` so transient upstream `429`/`503` outages never block GHCR image builds) running `LlmLiveProviderContractTest` on `push` touching `src/main/java/com/impatient0/envoy/llm/`, `src/main/resources/tools/dialog-tools.yaml`, or `src/test/java/com/impatient0/envoy/llm/LlmLiveProviderContractTest.java`, plus `workflow_dispatch` and a scheduled cron for upstream provider drift detection;
-    decide whether to store spending-capped test API keys in a dedicated `live-llm` GitHub Environment, which provider presets (`google`, `openrouter`, `anthropic`, `moonshot`, `aitunnel`) to enroll, and the cron cadence (`weekly` vs. `daily`).
 
 ## Waiting on an external trigger
 <!-- Blocked on an upstream release, real-world usage data, or a measured bottleneck; must state the trigger metric or event. -->

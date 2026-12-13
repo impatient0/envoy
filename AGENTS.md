@@ -187,6 +187,8 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
   [`docs/adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md`](docs/adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md).
 - Reusable SQLite Style Profile Library (`V12__style_library.sql`, `style_library_profiles`), single 3-tier `style_profile` selector (`curator` | `off` | `library:<slug>`) with nearest-parent quarantine (`off` at top-level `defaults`), reference-template Block 2 framing & `CacheSession` eviction, multi-chat de-identifying style extraction with deterministic span-level redactions, cloning, portable `.envoy-style.json` `v1` export/import with cross-account sticker probing, and 3-tier Dashboard `Style Profile` tabs + `/style-library` UI:
   [`docs/adr/0017-style-profile-library-and-three-tier-style-control.md`](docs/adr/0017-style-profile-library-and-three-tier-style-control.md).
+- Owner Control Protocol `v2.0` `/mcp` consolidation (`16 -> 11` tools: `list_contacts` with always-populated MCP-only eligibility & `chat_ids` lookup, `set_chat_pause`, `resolve_draft`, uniform `get_missions` returning `{"missions": [MissionDetails]}`, retiring `reload_policies`), Live Monitor summary-row `focus` cached viewport alignment, and decoupled `live-llm` GitHub Actions live wire-contract workflow:
+  [`docs/adr/0018-owner-control-protocol-v2-and-ops-hygiene.md`](docs/adr/0018-owner-control-protocol-v2-and-ops-hygiene.md).
 
 ## Product Direction & Development Priorities
 
