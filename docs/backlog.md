@@ -10,19 +10,24 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **SL1 (Wave 1, Gear 2) — Style Profile Library `V12` Persistence, 3-Tier `style_profile` Policy Selector with Quarantine, & Runtime Resolution** ([ADR 0017](adr/0017-style-profile-library-and-three-tier-style-control.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0013](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), [ADR 0015](adr/0015-per-chat-reaction-pragmatics.md)):
+- **SL3 (Wave 3, Gear 1) — Dashboard 3-Tier `Style Profile` Tabs (`Defaults`, `Profiles`, `Modifiers`, `Contacts`) & Inline `Clone & Customize`** ([ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4)):
   - **Core files:**
-    [`config/policies.yaml`](../config/policies.yaml), [`src/main/java/com/impatient0/envoy/policy/PolicyCatalog.java`](../src/main/java/com/impatient0/envoy/policy/PolicyCatalog.java), [`src/main/java/com/impatient0/envoy/policy/PoliciesConfigYaml.java`](../src/main/java/com/impatient0/envoy/policy/PoliciesConfigYaml.java), [`src/main/java/com/impatient0/envoy/policy/PolicyLoader.java`](../src/main/java/com/impatient0/envoy/policy/PolicyLoader.java), [`src/main/java/com/impatient0/envoy/policy/PolicyYamlSerializer.java`](../src/main/java/com/impatient0/envoy/policy/PolicyYamlSerializer.java), [`src/main/java/com/impatient0/envoy/policy/PolicyResolver.java`](../src/main/java/com/impatient0/envoy/policy/PolicyResolver.java), [`src/main/java/com/impatient0/envoy/policy/ResolvedPolicy.java`](../src/main/java/com/impatient0/envoy/policy/ResolvedPolicy.java), [`src/main/java/com/impatient0/envoy/policy/PolicyOverrideSchema.java`](../src/main/java/com/impatient0/envoy/policy/PolicyOverrideSchema.java), [`src/main/java/com/impatient0/envoy/policy/CompositePolicyCatalogProvider.java`](../src/main/java/com/impatient0/envoy/policy/CompositePolicyCatalogProvider.java), [`src/main/java/com/impatient0/envoy/policy/PolicyOverrideService.java`](../src/main/java/com/impatient0/envoy/policy/PolicyOverrideService.java), [`src/main/java/com/impatient0/envoy/runner/CacheSession.java`](../src/main/java/com/impatient0/envoy/runner/CacheSession.java), [`src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java`](../src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java), [`src/main/java/com/impatient0/envoy/runner/PromptAssembler.java`](../src/main/java/com/impatient0/envoy/runner/PromptAssembler.java), [`src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java`](../src/main/java/com/impatient0/envoy/eval/HistoricalReplayEvaluator.java), plus new `V12__style_library.sql`, `StyleLibraryProfile`, `StyleLibraryRepository`, and `StyleLibraryService`.
+    [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), [`frontend/src/api/policySections.ts`](../frontend/src/api/policySections.ts), [`frontend/src/features/policies/PolicyFieldEditor.tsx`](../frontend/src/features/policies/PolicyFieldEditor.tsx), [`frontend/src/features/policies/TierPages.tsx`](../frontend/src/features/policies/TierPages.tsx), [`frontend/src/features/contacts/StyleProfileTab.tsx`](../frontend/src/features/contacts/StyleProfileTab.tsx), [`scripts/preview-dashboard.sh`](../scripts/preview-dashboard.sh).
   - **Acceptance criteria:**
-    Implement [ADR 0017 §1–§3](adr/0017-style-profile-library-and-three-tier-style-control.md#1-flyway-v12-sqlite-schema-style_library_profiles):
-    add Flyway `V12__style_library.sql` (`style_library_profiles` keyed by `slug TEXT PRIMARY KEY`), `StyleLibraryRepository`, and `StyleLibraryService` (CRUD, slug validation `^[a-z0-9][a-z0-9_-]{0,63}$`, reference-guarded delete with `?force=true` clearing referencing `policy_overrides` rows and recomposing `CompositePolicyCatalogProvider`, and selective `CacheSession` eviction on update/delete);
-    register canonical 3-tier leaf path `style_profile` (`curator` | `off` | `library:<slug>`, default `"curator"` on `defaults`, excluded from `MCP_WRITABLE_CHAT_FIELDS`) across `config/policies.yaml`, policy loader/serializer/resolver/schema, and `CompositePolicyCatalogProvider` (fail-closed `400` on unknown `library:<slug>` writes; single-row quarantine on missing `library:<slug>` falling back to nearest valid parent on non-`defaults` scopes and forcing `"off"` on top-level `defaults` with a `QuarantineWarning`);
-    include `policy.styleProfile()` in `CacheSession.SessionFingerprint`;
-    route `DialogTurnRunner` cold wake across `curator`, `off`, and `library:<slug>` (skipping Run 1/Run 2 curation and `get_style_profile` RPCs on `off` and `library:<slug>`, honoring `disabled` flags across stickers/emojis/reactions and active `toolpack` gating);
-    render reference-template Block 2 framing with explicit anti-bleed guard and origin spans in `PromptAssembler`;
-    and add `ReplayEvalCli` / `HistoricalReplayEvaluator` parity with full unit/integration test coverage.
+    Implement the [ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4) tier `Style Profile` tab architecture in Gear 1:
+    add `Style Profile` tabs to Defaults, Primary Profiles, and Modifiers and upgrade Contact `StyleProfileTab` with the shared 3-option selector (`Curator` | `Library` + resolved profile picker | `Off`) using implicit inheritance, provenance badges, and a `Reset` action once overridden;
+    render in-place read-only library previews (with `Open in Style Library` and atomic inline `Clone & Customize`), clear per-contact curator info notices on non-contact tiers, clean `Off` empty states, `PolicyFieldEditor` support for `style_profile`, and `scripts/preview-dashboard.sh` fixtures with unit tests.
   - **Verification:**
-    `./mvnw test`.
+    `npm --prefix frontend test && npm --prefix frontend run build`.
+
+- **SL4 (Wave 3/4, Gear 1) — Dedicated `Style Library` Page (`/style-library`), Multi-Chat Extraction Wizard, Redaction Review, & `.envoy-style.json` Import/Export UI** ([ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4)):
+  - **Core files:**
+    [`frontend/src/App.tsx`](../frontend/src/App.tsx), [`frontend/src/features/shell/DashboardShell.tsx`](../frontend/src/features/shell/DashboardShell.tsx), [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), plus new `StyleLibraryPage` and extraction/redaction/import-export components under `frontend/src/features/`.
+  - **Acceptance criteria:**
+    Implement the [ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4) `/style-library` UI in Gear 1:
+    top-level `Style Library` sidebar entry, profile list with referencing-scope badges, `New Blank Profile`, `Clone`, reference-safe `Delete` (with force-clear confirmation when referenced), full free-text editor (metadata, `pragmatic_notes`, synthetic excerpts, and `emojis`/`reactions`/`stickers` with `disabled` toggles), Multi-Chat Extraction Wizard (`1..5` searchable chats including `ignore`/`observe_only`, options, interactive highlighted Redaction Diff Review before saving), and `.envoy-style.json` `v1` Export (opt-in stickers checkbox) & two-step dry-run Import preview modal with unit tests.
+  - **Verification:**
+    `npm --prefix frontend test && npm --prefix frontend run build`.
 
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
@@ -37,42 +42,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
-
-- **SL2 (Wave 2, Gear 2) — Multi-Chat De-Identifying Style Extraction, Cloning, `.envoy-style.json` `v1` Export/Import, & `/admin/api/style-library/**`** ([ADR 0017 §4–§5](adr/0017-style-profile-library-and-three-tier-style-control.md#4-multi-chat-de-identifying-extraction--cloning)):
-  - **Unblocks when:**
-    `SL1` merges to `main`.
-  - **Core files:**
-    [`src/main/java/com/impatient0/envoy/runner/StyleProfileCuratorService.java`](../src/main/java/com/impatient0/envoy/runner/StyleProfileCuratorService.java), [`src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java`](../src/main/java/com/impatient0/envoy/runner/StickerEmojiPragmaticsService.java), [`src/main/java/com/impatient0/envoy/admin/AdminPoliciesController.java`](../src/main/java/com/impatient0/envoy/admin/AdminPoliciesController.java), [`src/main/java/com/impatient0/envoy/admin/AdminConfiguration.java`](../src/main/java/com/impatient0/envoy/admin/AdminConfiguration.java), plus new `style-library-extractor-contract.md`, `pragmatics-library-extractor-contract.md`, `StyleProfileExtractorService`, `StyleLibraryTransferService`, and `AdminStyleLibraryController`.
-  - **Acceptance criteria:**
-    Implement [ADR 0017 §4–§5](adr/0017-style-profile-library-and-three-tier-style-control.md#4-multi-chat-de-identifying-extraction--cloning):
-    add `StyleProfileExtractorService` supporting `1..5` manually chosen `source_chat_ids` (any mirrored chat including `ignore`/`observe_only`), turn-weighted `StyleMetrics` aggregation, proportional candidate pooling with synthetic snippet IDs, Run 1 `style-library-extractor-contract.md` emitting deterministic exact-substring redaction edits applied over reconstructed raw rows + synthetic `1..N` `msg_id` renumbering (returning a preview draft with highlighted redaction spans without persisting), and optional Run 2 `pragmatics-library-extractor-contract.md` (with `include_stickers` defaulting to `false`);
-    add `POST /admin/api/style-library/{slug}/clone` and full authenticated `/admin/api/style-library/**` CRUD (`GET`, `GET /{slug}`, `POST`, `PUT /{slug}`, `DELETE /{slug}`, `POST /extract`, `GET /{slug}/export?include_stickers=false`, `POST /import?dry_run=true|false`);
-    enforce `.envoy-style.json` `schema_version: 1` (`<= 1 MiB`) validation, slug-collision handling, and local `GET /media/sticker/{sticker_id}?thumb_only=true` probing on import (`<= 30` stickers, auto-disabling missing stickers with explicit warnings) with comprehensive unit/MockMvc/WireMock tests.
-  - **Verification:**
-    `./mvnw test`.
-
-- **SL3 (Wave 3, Gear 1) — Dashboard 3-Tier `Style Profile` Tabs (`Defaults`, `Profiles`, `Modifiers`, `Contacts`) & Inline `Clone & Customize`** ([ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4)):
-  - **Unblocks when:**
-    `SL2` merges to `main`.
-  - **Core files:**
-    [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), [`frontend/src/api/policySections.ts`](../frontend/src/api/policySections.ts), [`frontend/src/features/policies/PolicyFieldEditor.tsx`](../frontend/src/features/policies/PolicyFieldEditor.tsx), [`frontend/src/features/policies/TierPages.tsx`](../frontend/src/features/policies/TierPages.tsx), [`frontend/src/features/contacts/StyleProfileTab.tsx`](../frontend/src/features/contacts/StyleProfileTab.tsx), [`scripts/preview-dashboard.sh`](../scripts/preview-dashboard.sh).
-  - **Acceptance criteria:**
-    Implement the [ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4) tier `Style Profile` tab architecture in Gear 1:
-    add `Style Profile` tabs to Defaults, Primary Profiles, and Modifiers and upgrade Contact `StyleProfileTab` with the shared 3-option selector (`Curator` | `Library` + resolved profile picker | `Off`) using implicit inheritance, provenance badges, and a `Reset` action once overridden;
-    render in-place read-only library previews (with `Open in Style Library` and atomic inline `Clone & Customize`), clear per-contact curator info notices on non-contact tiers, clean `Off` empty states, `PolicyFieldEditor` support for `style_profile`, and `scripts/preview-dashboard.sh` fixtures with unit tests.
-  - **Verification:**
-    `npm --prefix frontend test && npm --prefix frontend run build`.
-
-- **SL4 (Wave 3/4, Gear 1) — Dedicated `Style Library` Page (`/style-library`), Multi-Chat Extraction Wizard, Redaction Review, & `.envoy-style.json` Import/Export UI** ([ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4)):
-  - **Unblocks when:**
-    `SL2` merges to `main` (recommended after `SL3` or in parallel once shared API client types are settled).
-  - **Core files:**
-    [`frontend/src/App.tsx`](../frontend/src/App.tsx), [`frontend/src/features/shell/DashboardShell.tsx`](../frontend/src/features/shell/DashboardShell.tsx), [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), plus new `StyleLibraryPage` and extraction/redaction/import-export components under `frontend/src/features/`.
-  - **Acceptance criteria:**
-    Implement the [ADR 0017 §6](adr/0017-style-profile-library-and-three-tier-style-control.md#6-dashboard-ui-architecture-human-ui-gate--gear-1-slices-sl3--sl4) `/style-library` UI in Gear 1:
-    top-level `Style Library` sidebar entry, profile list with referencing-scope badges, `New Blank Profile`, `Clone`, reference-safe `Delete` (with force-clear confirmation when referenced), full free-text editor (metadata, `pragmatic_notes`, synthetic excerpts, and `emojis`/`reactions`/`stickers` with `disabled` toggles), Multi-Chat Extraction Wizard (`1..5` searchable chats including `ignore`/`observe_only`, options, interactive highlighted Redaction Diff Review before saving), and `.envoy-style.json` `v1` Export (opt-in stickers checkbox) & two-step dry-run Import preview modal with unit tests.
-  - **Verification:**
-    `npm --prefix frontend test && npm --prefix frontend run build`.
 
 ## Needs a decision
 <!-- Blocked on an explicit product, UX, or architectural question; must state the concrete question to ask the user. -->
