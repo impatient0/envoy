@@ -139,6 +139,11 @@ public class StateConfiguration {
     }
 
     @Bean
+    public StyleLibraryRepository styleLibraryRepository(Jdbi jdbi) {
+        return jdbi.onDemand(StyleLibraryRepository.class);
+    }
+
+    @Bean
     @ConditionalOnMissingBean(PolicyOverrideService.class)
     public PolicyOverrideService policyOverrideService(
             PolicyCatalogProvider policyCatalogProvider,
