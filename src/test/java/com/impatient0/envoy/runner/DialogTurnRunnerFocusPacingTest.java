@@ -201,36 +201,46 @@ class DialogTurnRunnerFocusPacingTest {
     }
 
     @Test
-    void friendEarlyReadMarksReadBeforeLlmTrimsHoldOnNoopAndFetchesColdStartStyleProfile() throws Exception {
-        long chatId = 9001L;
+    void coldWakeKeepsUnreadPreLlmAndInChatMarksReadAndTrimsHoldOnNoop() throws Exception {
+        long chatCold = 9001L;
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("noop", "{\"reason\":\"no reply needed\"}")));
 
-        fakeDialog.nextReadChat = readChat(chatId, List.of("friend"), 1, false,
-                List.of(peerMsg(chatId, 10L, "haha nice")));
-        IncomingBurstWebhookPayload burst = webhook(chatId, List.of("friend"), 1, false,
+        fakeDialog.nextReadChat = readChat(chatCold, List.of("friend"), 1, false,
+                List.of(peerMsg(chatCold, 10L, "haha nice")));
+        IncomingBurstWebhookPayload coldBurst = webhook(chatCold, List.of("friend"), 1, false,
                 List.of(new WebhookBurstMessage(10L, "haha nice", null, null, null, "2026-12-01T12:00:00Z", false, null)));
 
-        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatCold, coldBurst, List.of(coldBurst), () -> false));
 
-        // 1. Pre-LLM mark_as_read fired with headroom=45s, positive offline_delay_sec, and startTyping=null (cold start)
+        // 1. Cold wake (daemon_in_chat=false): zero pre-LLM mark_as_read and zero leave_chat on noop (ADR 0020 §2)
+        assertThat(fakeDialog.markAsReadCalls).isEmpty();
+        assertThat(fakeDialog.leaveChatCalls).isEmpty();
+        assertThat(pacingClassifyCalls.get()).isZero();
+        assertThat(fakeRo.lastStyleChatId).isEqualTo(chatCold);
+        assertThat(fakeRo.lastStyleMaxSamples).isEqualTo(8);
+
+        // 2. Warm in-chat turn (daemon_in_chat=true): pre-LLM mark_as_read runs with start_typing=true and
+        //    media_ingestion_speed=1.25; noop trims headroom hold via runner-internal leave_chat(0.0, offlineDelaySec)
+        long chatInChat = 9016L;
+        contactSettingsService.updateSettings(chatInChat, List.of("friend"), null, true, null, true);
+        fakeDialog.nextReadChat = readChat(chatInChat, List.of("friend"), 1, true,
+                List.of(peerMsg(chatInChat, 11L, "haha nice")));
+        IncomingBurstWebhookPayload inChatBurst = webhook(chatInChat, List.of("friend"), 1, true,
+                List.of(new WebhookBurstMessage(11L, "haha nice", null, null, null, "2026-12-01T12:00:00Z", false, null)));
+
+        runner.handle(RunnerFixtures.dialogTurnContext(chatInChat, inChatBurst, List.of(inChatBurst), () -> false));
+
         assertThat(fakeDialog.markAsReadCalls).hasSize(1);
-        assertThat(fakeDialog.markAsReadCalls.getFirst().upToMsgId()).isEqualTo(10L);
+        assertThat(fakeDialog.markAsReadCalls.getFirst().upToMsgId()).isEqualTo(11L);
         assertThat(fakeDialog.markAsReadCalls.getFirst().holdInChatSec()).isEqualTo(45.0);
         assertThat(fakeDialog.markAsReadCalls.getFirst().offlineDelaySec()).isPositive();
-        assertThat(fakeDialog.markAsReadCalls.getFirst().startTyping()).isNull();
-
-        // 2. noop immediately trims headroom hold via runner-internal leave_chat(0.0, offlineDelaySec)
+        assertThat(fakeDialog.markAsReadCalls.getFirst().startTyping()).isTrue();
+        assertThat(fakeDialog.markAsReadCalls.getFirst().typingDelaySec()).isCloseTo(1.0, within(1e-6));
+        assertThat(fakeDialog.markAsReadCalls.getFirst().mediaIngestionSpeed()).isCloseTo(1.25, within(1e-9));
         assertThat(fakeDialog.leaveChatCalls).hasSize(1);
         assertThat(fakeDialog.leaveChatCalls.getFirst().afterSec()).isEqualTo(0.0);
         assertThat(fakeDialog.leaveChatCalls.getFirst().offlineDelaySec()).isPositive();
-
-        // 3. TurnPacingClassifier is NOT invoked on noop
-        assertThat(pacingClassifyCalls.get()).isZero();
-
-        // 4. Cold-start StyleProfile fetched via /mcp/ro get_style_profile(chatId, 8)
-        assertThat(fakeRo.lastStyleChatId).isEqualTo(chatId);
-        assertThat(fakeRo.lastStyleMaxSamples).isEqualTo(8);
     }
 
     @Test
@@ -304,7 +314,9 @@ class DialogTurnRunnerFocusPacingTest {
                 .contactSettingsService(contactSettingsService)
                 .build();
 
-        double expectedShortBeat = 1.2 + "you coming?".length() / 35.0;
+        double jitterMult = 0.85 + 0.30 * Math.exp(-1.0);
+        // 11 chars / 25 cps = 0.44s -> clamped to min_ingestion_delay (1.0s); 800ms LLM < 1.0s -> remaining reading_pause_sec = 0.2s, typingCreditSec = null
+        double expectedShortIngestion = 1.0;
         fakeDialog.nextReadChat = readChat(chatShortDelay, List.of("friend"), 1, true,
                 List.of(peerMsg(chatShortDelay, 77L, "you coming?")));
         IncomingBurstWebhookPayload burstShort = webhook(chatShortDelay, List.of("friend"), 1, true,
@@ -314,11 +326,14 @@ class DialogTurnRunnerFocusPacingTest {
 
         assertThat(fakeDialog.markAsReadCalls).hasSize(1);
         assertThat(fakeDialog.markAsReadCalls.getFirst().startTyping()).isTrue();
-        assertThat(fakeDialog.markAsReadCalls.getFirst().typingDelaySec()).isCloseTo(expectedShortBeat, within(1e-6));
+        assertThat(fakeDialog.markAsReadCalls.getFirst().typingDelaySec()).isCloseTo(expectedShortIngestion, within(1e-6));
+        assertThat(fakeDialog.markAsReadCalls.getFirst().mediaIngestionSpeed()).isCloseTo(1.25, within(1e-9));
         assertThat(fakeDialog.sendCalls).hasSize(1);
         assertThat(fakeDialog.sendCalls.getFirst().typingCreditSec()).isNull();
+        assertThat(fakeDialog.sendCalls.getFirst().readingPauseSec()).isCloseTo(0.2, within(1e-6));
+        assertThat(fakeDialog.sendCalls.getFirst().mediaIngestionSpeed()).isCloseTo(1.25, within(1e-9));
 
-        // 2. Longer LLM delay (1900ms > 1.514s) -> typingCreditSec == 1.9 - 1.5142857 (~0.3857s)
+        // 2. Longer LLM delay (1900ms > 1.0s) -> typingCreditSec == 0.9s, readingPauseSec == 0.0s
         simulatedLlmLatency.set(Duration.ofMillis(1900));
         wireMock.resetAll();
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
@@ -332,17 +347,19 @@ class DialogTurnRunnerFocusPacingTest {
         liveClockRunner.handle(RunnerFixtures.dialogTurnContext(chatLongDelay, burstLong, List.of(burstLong), () -> false));
 
         assertThat(fakeDialog.markAsReadCalls).hasSize(2);
-        assertThat(fakeDialog.markAsReadCalls.get(1).typingDelaySec()).isCloseTo(expectedShortBeat, within(1e-6));
+        assertThat(fakeDialog.markAsReadCalls.get(1).typingDelaySec()).isCloseTo(expectedShortIngestion, within(1e-6));
         assertThat(fakeDialog.sendCalls).hasSize(2);
         assertThat(fakeDialog.sendCalls.get(1).typingCreditSec())
                 .isNotNull()
-                .isCloseTo(1.9 - expectedShortBeat, within(1e-6));
+                .isCloseTo(0.9, within(1e-6));
+        assertThat(fakeDialog.sendCalls.get(1).readingPauseSec()).isCloseTo(0.0, within(1e-6));
 
-        // 3. Very long unread peer message (200 chars) clamps typingDelaySec to read_beat_max (4.5s)
+        // 3. Longer unread peer message (200 chars -> 8.0s * jitterMult) scales typingDelaySec proportionally (not capped at 4.5s)
         wireMock.resetAll();
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("noop", "{\"reason\":\"done\"}")));
         String longText = "a".repeat(200);
+        double expectedLongIngestion = (200.0 / 25.0) * jitterMult;
         fakeDialog.nextReadChat = readChat(chatClampedBeat, List.of("friend"), 1, true,
                 List.of(peerMsg(chatClampedBeat, 79L, longText)));
         IncomingBurstWebhookPayload burstClamped = webhook(chatClampedBeat, List.of("friend"), 1, true,
@@ -351,7 +368,7 @@ class DialogTurnRunnerFocusPacingTest {
         liveClockRunner.handle(RunnerFixtures.dialogTurnContext(chatClampedBeat, burstClamped, List.of(burstClamped), () -> false));
 
         assertThat(fakeDialog.markAsReadCalls).hasSize(3);
-        assertThat(fakeDialog.markAsReadCalls.get(2).typingDelaySec()).isCloseTo(4.5, within(1e-6));
+        assertThat(fakeDialog.markAsReadCalls.get(2).typingDelaySec()).isCloseTo(expectedLongIngestion, within(1e-6));
 
         // 4. Active non-send outbound job skips early_read_before_llm and surfaces active_outbound_job in Block 4
         long chatActiveJob = 9012L;
@@ -400,7 +417,7 @@ class DialogTurnRunnerFocusPacingTest {
                 .withRequestBody(containing("job-inflight-1"))
                 .withRequestBody(containing("in_progress")));
 
-        // 5. Positive settleElapsedSec on in-chat burst deducts from read_beat, down to a 0.5s floor (ADR 0005 §1, §3).
+        // 5. Positive settleElapsedSec on in-chat burst deducts from ingestionSec down to 0.0 (ADR 0020 §2).
         long chatCredited = 9014L;
         long chatFloored = 9015L;
         contactSettingsService.updateSettings(chatCredited, List.of("friend"), null, true, null, true);
@@ -409,7 +426,9 @@ class DialogTurnRunnerFocusPacingTest {
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"got it\"}]}")));
 
-        String seventyChars = "x".repeat(70); // read_beat = 1.2 + 70 / 35 = 3.2s
+        String seventyChars = "x".repeat(70); // 70 / 25 = 2.8s * jitterMult = ~2.689s
+        double expectedSeventyIngestion = (70.0 / 25.0) * jitterMult;
+        double expectedSeventyDelay = expectedSeventyIngestion - 1.5;
         fakeDialog.nextReadChat = readChat(chatCredited, List.of("friend"), 1, true,
                 List.of(peerMsg(chatCredited, 80L, seventyChars)));
         IncomingBurstWebhookPayload burstCredited = new IncomingBurstWebhookPayload(
@@ -419,12 +438,12 @@ class DialogTurnRunnerFocusPacingTest {
         liveClockRunner.handle(RunnerFixtures.dialogTurnContext(chatCredited, burstCredited, List.of(burstCredited), () -> false));
 
         assertThat(fakeDialog.markAsReadCalls).hasSize(4);
-        assertThat(fakeDialog.markAsReadCalls.get(3).typingDelaySec()).isCloseTo(1.7, within(1e-6));
+        assertThat(fakeDialog.markAsReadCalls.get(3).typingDelaySec()).isCloseTo(expectedSeventyDelay, within(1e-6));
         assertThat(fakeDialog.sendCalls).hasSize(3);
-        // 1.9s LLM latency minus 1.7s credited read_beat -> 0.2s typingCreditSec
-        assertThat(fakeDialog.sendCalls.get(2).typingCreditSec()).isCloseTo(0.2, within(1e-6));
+        assertThat(fakeDialog.sendCalls.get(2).typingCreditSec()).isCloseTo(1.9 - expectedSeventyDelay, within(1e-6));
+        assertThat(fakeDialog.sendCalls.get(2).readingPauseSec()).isCloseTo(0.0, within(1e-6));
 
-        // Large settleElapsedSec (4.5s > 1.514s) floors typingDelaySec at 0.5s.
+        // Large settleElapsedSec (4.5s > 1.0s) clamps typingDelaySec to 0.0 (no artificial 0.5s floor).
         fakeDialog.nextReadChat = readChat(chatFloored, List.of("friend"), 1, true,
                 List.of(peerMsg(chatFloored, 81L, "you coming?")));
         IncomingBurstWebhookPayload burstFloored = new IncomingBurstWebhookPayload(
@@ -434,7 +453,7 @@ class DialogTurnRunnerFocusPacingTest {
         liveClockRunner.handle(RunnerFixtures.dialogTurnContext(chatFloored, burstFloored, List.of(burstFloored), () -> false));
 
         assertThat(fakeDialog.markAsReadCalls).hasSize(5);
-        assertThat(fakeDialog.markAsReadCalls.get(4).typingDelaySec()).isCloseTo(0.5, within(1e-6));
+        assertThat(fakeDialog.markAsReadCalls.get(4).typingDelaySec()).isCloseTo(0.0, within(1e-6));
     }
 
     private LlmProperties buildWireMockLlmProps() {
@@ -466,21 +485,71 @@ class DialogTurnRunnerFocusPacingTest {
         assertThat(fakeDialog.markAsReadCalls).isEmpty();
         wireMock.verify(0, postRequestedFor(urlEqualTo("/v1/chat/completions")));
 
-        // 2. [human_takeover_active] on pre-LLM mark_as_read -> silent abort BEFORE LLM, zero focus
+        // 2. [human_takeover_active] on in-chat pre-LLM mark_as_read -> silent abort BEFORE LLM, zero focus
         long chatTakeover = 9003L;
-        focusEngine.recordPeerMessages(chatTakeover, 2, false, null, clock.instant());
+        focusEngine.recordPeerMessages(chatTakeover, 2, true, null, clock.instant());
         assertThat(focusEngine.currentFocus(chatTakeover, clock.instant())).isPositive();
 
         fakeDialog.throwTakeoverOnMarkAsRead = true;
-        fakeDialog.nextReadChat = readChat(chatTakeover, List.of("friend"), 1, false,
+        fakeDialog.nextReadChat = readChat(chatTakeover, List.of("friend"), 1, true,
                 List.of(peerMsg(chatTakeover, 21L, "hey")));
-        IncomingBurstWebhookPayload takeoverBurst = webhook(chatTakeover, List.of("friend"), 1, false,
+        IncomingBurstWebhookPayload takeoverBurst = webhook(chatTakeover, List.of("friend"), 1, true,
                 List.of(new WebhookBurstMessage(21L, "hey", null, null, null, "2026-12-01T12:00:00Z", false, null)));
 
         runner.handle(RunnerFixtures.dialogTurnContext(chatTakeover, takeoverBurst, List.of(takeoverBurst), () -> false));
 
         wireMock.verify(0, postRequestedFor(urlEqualTo("/v1/chat/completions")));
         assertThat(focusEngine.currentFocus(chatTakeover, clock.instant())).isZero();
+    }
+
+    @Test
+    void expandsInChatHeadroomForLongMediaAndPassesFullReadingPauseOnColdWake() throws Exception {
+        long chatVoiceInChat = 9017L;
+        long chatColdText = 9018L;
+        contactSettingsService.updateSettings(chatVoiceInChat, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatColdText, List.of("friend"), null, true, null, true);
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"heard you!\"}],\"mark_read\":true}")));
+
+        // 90s voice note (exceeds friend's? No, friend voice max_duration_sec=180s) -> 90/1.25 * jitterMult = ~69.146s
+        // In-chat headroom expands dynamically to ingestionSec + 30s (~99.146s > 45s baseline)
+        double jitterMult = 0.85 + 0.30 * Math.exp(-1.0);
+        double expectedVoiceIngestion = (90.0 / 1.25) * jitterMult;
+        MessageRecord voiceMsg = new MessageRecord(
+                chatVoiceInChat, 50L, chatVoiceInChat, false, "peer", null, "voice",
+                McpFixtures.mediaMetadata(90.0, "vn.ogg", "audio/ogg", null, 50_000L),
+                null, clock.instant().getEpochSecond(), null, null, List.of(), clock.instant().getEpochSecond());
+        fakeDialog.nextReadChat = readChat(chatVoiceInChat, List.of("friend"), 1, true, List.of(voiceMsg));
+        IncomingBurstWebhookPayload voiceBurst = webhook(chatVoiceInChat, List.of("friend"), 1, true,
+                List.of(new WebhookBurstMessage(50L, null, null, "voice", voiceMsg.mediaMeta(), "2026-12-01T12:00:00Z", false, null)));
+
+        runner.handle(RunnerFixtures.dialogTurnContext(chatVoiceInChat, voiceBurst, List.of(voiceBurst), () -> false));
+
+        assertThat(fakeDialog.markAsReadCalls).hasSize(1);
+        assertThat(fakeDialog.markAsReadCalls.getFirst().holdInChatSec())
+                .isCloseTo(expectedVoiceIngestion + 30.0, within(1e-6));
+        assertThat(fakeDialog.markAsReadCalls.getFirst().typingDelaySec())
+                .isCloseTo(expectedVoiceIngestion, within(1e-6));
+        assertThat(fakeDialog.sendCalls).hasSize(1);
+        assertThat(fakeDialog.sendCalls.getFirst().readingPauseSec())
+                .isCloseTo(expectedVoiceIngestion, within(1e-6));
+        assertThat(fakeDialog.sendCalls.getFirst().mediaIngestionSpeed()).isCloseTo(1.25, within(1e-9));
+
+        // Cold wake with 100 chars -> no pre-LLM mark_as_read; full ingestionSec (~3.841s) passed as reading_pause_sec
+        String hundredChars = "b".repeat(100);
+        double expectedColdIngestion = (100.0 / 25.0) * jitterMult;
+        fakeDialog.nextReadChat = readChat(chatColdText, List.of("friend"), 1, false,
+                List.of(peerMsg(chatColdText, 51L, hundredChars)));
+        IncomingBurstWebhookPayload coldBurst = webhook(chatColdText, List.of("friend"), 1, false,
+                List.of(new WebhookBurstMessage(51L, hundredChars, null, null, null, "2026-12-01T12:00:00Z", false, null)));
+
+        runner.handle(RunnerFixtures.dialogTurnContext(chatColdText, coldBurst, List.of(coldBurst), () -> false));
+
+        assertThat(fakeDialog.markAsReadCalls).hasSize(1);
+        assertThat(fakeDialog.sendCalls).hasSize(2);
+        assertThat(fakeDialog.sendCalls.get(1).readingPauseSec()).isCloseTo(expectedColdIngestion, within(1e-6));
+        assertThat(fakeDialog.sendCalls.get(1).mediaIngestionSpeed()).isCloseTo(1.25, within(1e-9));
+        assertThat(fakeDialog.sendCalls.get(1).typingCreditSec()).isNull();
     }
 
     @Test
@@ -560,7 +629,8 @@ class DialogTurnRunnerFocusPacingTest {
             Double holdInChatSec,
             Double offlineDelaySec,
             Boolean startTyping,
-            Double typingDelaySec) {}
+            Double typingDelaySec,
+            Double mediaIngestionSpeed) {}
     private record LeaveChatCall(Double afterSec, Double offlineDelaySec) {}
     private record SendCall(
             List<OutboundBubble> bubbles,
@@ -568,7 +638,9 @@ class DialogTurnRunnerFocusPacingTest {
             Double patience,
             Double holdInChatSec,
             Double offlineDelaySec,
-            Double typingCreditSec) {}
+            Double typingCreditSec,
+            Double readingPauseSec,
+            Double mediaIngestionSpeed) {}
 
     private static final class RecordingReadOnlyClient implements TgCadenceReadOnlyOperations {
         Long lastStyleChatId;
@@ -626,36 +698,51 @@ class DialogTurnRunnerFocusPacingTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
-            return sendMessage(bubbles, markRead, patience, null, null);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse sendMessage(
-                List<OutboundBubble> bubbles,
-                Boolean markRead,
-                Double patience,
-                Double holdInChatSec,
-                Double offlineDelaySec) {
-            return sendMessage(bubbles, markRead, patience, holdInChatSec, offlineDelaySec, null);
-        }
-
-        @Override
         public OutboundJobQueuedResponse sendMessage(
                 List<OutboundBubble> bubbles,
                 Boolean markRead,
                 Double patience,
                 Double holdInChatSec,
                 Double offlineDelaySec,
-                Double typingCreditSec) {
+                Double typingCreditSec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             sendCalls.add(new SendCall(
-                    bubbles, markRead, patience, holdInChatSec, offlineDelaySec, typingCreditSec));
+                    bubbles,
+                    markRead,
+                    patience,
+                    holdInChatSec,
+                    offlineDelaySec,
+                    typingCreditSec,
+                    readingPauseSec,
+                    mediaIngestionSpeed));
             return new OutboundJobQueuedResponse("queued", "job-send", 1);
         }
 
         @Override
-        public OutboundJobQueuedResponse sendReaction(long msgId, String emoji, Boolean markRead, Double patience) {
+        public OutboundJobQueuedResponse sendReaction(
+                long msgId,
+                String emoji,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             return new OutboundJobQueuedResponse("queued", "job-react", 1);
+        }
+
+        @Override
+        public OutboundJobQueuedResponse sendSticker(
+                String stickerId,
+                Long replyToMsgId,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
+            return new OutboundJobQueuedResponse("queued", "job-sticker", 1);
         }
 
         @Override
@@ -669,28 +756,13 @@ class DialogTurnRunnerFocusPacingTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse markAsRead(long upToMsgId) {
-            return markAsRead(upToMsgId, null, null);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse markAsRead(long upToMsgId, Double holdInChatSec, Double offlineDelaySec) {
-            return markAsRead(upToMsgId, holdInChatSec, offlineDelaySec, null);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse markAsRead(
-                long upToMsgId, Double holdInChatSec, Double offlineDelaySec, Boolean startTyping) {
-            return markAsRead(upToMsgId, holdInChatSec, offlineDelaySec, startTyping, null);
-        }
-
-        @Override
         public OutboundJobQueuedResponse markAsRead(
                 long upToMsgId,
                 Double holdInChatSec,
                 Double offlineDelaySec,
                 Boolean startTyping,
-                Double typingDelaySec) {
+                Double typingDelaySec,
+                Double mediaIngestionSpeed) {
             if (throwTakeoverOnMarkAsRead) {
                 throw new TgCadenceToolException(
                         "mark_as_read",
@@ -700,7 +772,13 @@ class DialogTurnRunnerFocusPacingTest {
                         "[human_takeover_active] Human active");
             }
             markAsReadCalls.add(
-                    new MarkAsReadCall(upToMsgId, holdInChatSec, offlineDelaySec, startTyping, typingDelaySec));
+                    new MarkAsReadCall(
+                            upToMsgId,
+                            holdInChatSec,
+                            offlineDelaySec,
+                            startTyping,
+                            typingDelaySec,
+                            mediaIngestionSpeed));
             return new OutboundJobQueuedResponse("queued", "job-read", 1);
         }
 

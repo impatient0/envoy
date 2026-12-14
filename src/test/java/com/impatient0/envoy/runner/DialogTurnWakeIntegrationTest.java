@@ -836,14 +836,42 @@ class DialogTurnWakeIntegrationTest {
 
         @Override
         public OutboundJobQueuedResponse sendMessage(
-                List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
+                List<OutboundBubble> bubbles,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double typingCreditSec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             sentBubbles.add(bubbles.stream().map(OutboundBubble::text).toList());
             return new OutboundJobQueuedResponse("job-1", "queued", bubbles.size());
         }
 
         @Override
-        public OutboundJobQueuedResponse sendReaction(long msgId, String emoji, Boolean markRead, Double patience) {
+        public OutboundJobQueuedResponse sendReaction(
+                long msgId,
+                String emoji,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             return new OutboundJobQueuedResponse("job-react", "queued", 1);
+        }
+
+        @Override
+        public OutboundJobQueuedResponse sendSticker(
+                String stickerId,
+                Long replyToMsgId,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
+            return new OutboundJobQueuedResponse("job-sticker", "queued", 1);
         }
 
         @Override
@@ -857,7 +885,13 @@ class DialogTurnWakeIntegrationTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse markAsRead(long upToMsgId) {
+        public OutboundJobQueuedResponse markAsRead(
+                long upToMsgId,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Boolean startTyping,
+                Double typingDelaySec,
+                Double mediaIngestionSpeed) {
             return new OutboundJobQueuedResponse("job-read", "queued", 1);
         }
 

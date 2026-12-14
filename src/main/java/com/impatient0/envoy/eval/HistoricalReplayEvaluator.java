@@ -1512,7 +1512,6 @@ public final class HistoricalReplayEvaluator {
                 base.instructions(),
                 base.pickupCurve(),
                 base.mediaRules(),
-                base.earlyReadBeforeLlm(),
                 base.styleSampleTurns(),
                 base.sttModel(),
                 base.sttExtractTone(),

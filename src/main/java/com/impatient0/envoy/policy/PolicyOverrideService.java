@@ -1147,7 +1147,6 @@ public class PolicyOverrideService {
                                 policy.mediaRules().document().allowedMimeTypes(),
                                 policy.mediaRules().document().exceedAction(),
                                 policy.mediaRules().document().disallowedAction())),
-                policy.earlyReadBeforeLlm(),
                 policy.styleSampleTurns(),
                 policy.sttModel(),
                 policy.sttExtractTone(),

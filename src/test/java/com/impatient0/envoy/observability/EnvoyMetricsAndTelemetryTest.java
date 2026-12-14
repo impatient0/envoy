@@ -523,13 +523,42 @@ class EnvoyMetricsAndTelemetryTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
+        public OutboundJobQueuedResponse sendMessage(
+                List<OutboundBubble> bubbles,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double typingCreditSec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             return new OutboundJobQueuedResponse("queued", "job-send", 1);
         }
 
         @Override
-        public OutboundJobQueuedResponse sendReaction(long msgId, String emoji, Boolean markRead, Double patience) {
+        public OutboundJobQueuedResponse sendReaction(
+                long msgId,
+                String emoji,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             return new OutboundJobQueuedResponse("queued", "job-react", 1);
+        }
+
+        @Override
+        public OutboundJobQueuedResponse sendSticker(
+                String stickerId,
+                Long replyToMsgId,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
+            return new OutboundJobQueuedResponse("queued", "job-sticker", 1);
         }
 
         @Override
@@ -543,7 +572,13 @@ class EnvoyMetricsAndTelemetryTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse markAsRead(long upToMsgId) {
+        public OutboundJobQueuedResponse markAsRead(
+                long upToMsgId,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Boolean startTyping,
+                Double typingDelaySec,
+                Double mediaIngestionSpeed) {
             return new OutboundJobQueuedResponse("queued", "job-read", 1);
         }
 

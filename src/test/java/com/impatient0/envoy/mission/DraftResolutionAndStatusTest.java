@@ -298,7 +298,15 @@ class DraftResolutionAndStatusTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
+        public OutboundJobQueuedResponse sendMessage(
+                List<OutboundBubble> bubbles,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double typingCreditSec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             RuntimeException failure = failureSupplier.get();
             if (failure != null) {
                 throw failure;
@@ -308,7 +316,28 @@ class DraftResolutionAndStatusTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendReaction(long msgId, String emoji, Boolean markRead, Double patience) {
+        public OutboundJobQueuedResponse sendReaction(
+                long msgId,
+                String emoji,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public OutboundJobQueuedResponse sendSticker(
+                String stickerId,
+                Long replyToMsgId,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             throw new UnsupportedOperationException();
         }
 
@@ -323,7 +352,13 @@ class DraftResolutionAndStatusTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse markAsRead(long upToMsgId) {
+        public OutboundJobQueuedResponse markAsRead(
+                long upToMsgId,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Boolean startTyping,
+                Double typingDelaySec,
+                Double mediaIngestionSpeed) {
             throw new UnsupportedOperationException();
         }
 

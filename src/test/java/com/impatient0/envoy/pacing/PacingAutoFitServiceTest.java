@@ -38,8 +38,8 @@ class PacingAutoFitServiceTest {
         for (int i = 0; i < 20; i++) {
             long peerTs = baseSec + (i * 7_200L); // 2h apart -> separate cold starts
             long replyDelay = 120L + ((i * 37L) % 360L); // 120s..479s
-            messages.add(TraceMessage.metadataOnly(1001L, msgId++, false, "peer", peerTs, 24, true));
-            messages.add(TraceMessage.metadataOnly(1001L, msgId++, true, "human", peerTs + replyDelay, 18, false));
+            messages.add(TraceMessage.metadataOnly(1001L, msgId++, false, "peer", peerTs, 24, true, null, null));
+            messages.add(TraceMessage.metadataOnly(1001L, msgId++, true, "human", peerTs + replyDelay, 18, false, null, null));
         }
 
         TraceDataset raw = SimulatorFixtures.traceDataset(
@@ -120,8 +120,8 @@ class PacingAutoFitServiceTest {
         long msgId = 1L;
         for (int i = 0; i < 12; i++) {
             long peerTs = baseSec + (i * 7_200L);
-            messages.add(TraceMessage.metadataOnly(1001L, msgId++, false, "peer", peerTs, 20, true));
-            messages.add(TraceMessage.metadataOnly(1001L, msgId++, true, "human", peerTs + 90L, 15, false));
+            messages.add(TraceMessage.metadataOnly(1001L, msgId++, false, "peer", peerTs, 20, true, null, null));
+            messages.add(TraceMessage.metadataOnly(1001L, msgId++, true, "human", peerTs + 90L, 15, false, null, null));
         }
         TraceDataset raw = SimulatorFixtures.traceDataset(
                 List.of(new ContactTrace(1001L, "Friend", List.of("friend"), null, messages)),

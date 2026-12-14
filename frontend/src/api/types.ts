@@ -57,7 +57,6 @@ export interface FieldMetadata {
     | 'policy_mode'
     | 'reasoning_effort'
     | 'cache_ttl'
-    | 'early_read_mode'
     | 'media_action';
   enum_values?: string[] | null;
   mcp_writable: boolean;
@@ -343,7 +342,6 @@ export interface SimulationContactInfo {
   display_name: string;
   profile: string;
   tags: string[];
-  early_read_before_llm: string;
   availability_windows: string[];
   peer_messages: SimulationPeerMessagePoint[];
   human_replies: SimulationHumanReplyPoint[];

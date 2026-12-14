@@ -283,9 +283,10 @@ public final class PolicyLoader {
                 DurationParser.parseNonNegative(f.maxOffline(), "defaults.focus.max_offline"),
                 DurationParser.parseNonNegative(f.earlyReadHeadroom(), "defaults.focus.early_read_headroom"),
                 requireNonNullField(f.holdShape(), "defaults.focus.hold_shape"),
-                DurationParser.parseNonNegative(f.readBeatMin(), "defaults.focus.read_beat_min"),
-                DurationParser.parseNonNegative(f.readBeatMax(), "defaults.focus.read_beat_max"),
-                requireNonNullField(f.readBeatCps(), "defaults.focus.read_beat_cps"));
+                DurationParser.parseNonNegative(f.minIngestionDelay(), "defaults.focus.min_ingestion_delay"),
+                DurationParser.parseNonNegative(f.maxIngestionDelay(), "defaults.focus.max_ingestion_delay"),
+                requireNonNullField(f.readingCharsPerSec(), "defaults.focus.reading_chars_per_sec"),
+                requireNonNullField(f.mediaIngestionSpeed(), "defaults.focus.media_ingestion_speed"));
     }
 
     private static PolicyCatalog.Defaults.SemanticClassifier buildSemanticClassifier(
@@ -424,9 +425,6 @@ public final class PolicyLoader {
         MediaRules mediaRules = buildMediaRules(
                 requireNonNullField(raw.mediaRules(), prefix + ".media_rules"),
                 prefix + ".media_rules");
-        EarlyReadMode earlyReadBeforeLlm = raw.earlyReadBeforeLlm() == null
-                ? EarlyReadMode.NEVER
-                : raw.earlyReadBeforeLlm();
         Integer styleSampleTurns = raw.styleSampleTurns() == null
                 ? defaults.styleSampleTurns()
                 : raw.styleSampleTurns();
@@ -476,7 +474,6 @@ public final class PolicyLoader {
                 mediaRules,
                 rawPickup.availabilityWindows() != null,
                 rawPickup.allowEmergencyQuietHoursBypass() != null,
-                earlyReadBeforeLlm,
                 styleSampleTurns,
                 sttModel,
                 sttExtractTone,
@@ -553,7 +550,6 @@ public final class PolicyLoader {
                         raw.instructions(),
                         raw.pickupCurve(),
                         raw.mediaRules(),
-                        raw.earlyReadBeforeLlm(),
                         raw.styleSampleTurns(),
                         raw.sttModel(),
                         raw.sttExtractTone(),
@@ -634,7 +630,6 @@ public final class PolicyLoader {
                 instructions,
                 pickupPatch,
                 mediaPatch,
-                raw.earlyReadBeforeLlm(),
                 raw.styleSampleTurns(),
                 sttModel,
                 raw.sttExtractTone(),

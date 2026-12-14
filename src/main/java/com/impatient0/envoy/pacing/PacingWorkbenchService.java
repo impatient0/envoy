@@ -529,7 +529,9 @@ public class PacingWorkbenchService {
                         msg.origin(),
                         msg.timestamp(),
                         msg.charLen(),
-                        msg.endsWithQuestion()));
+                        msg.endsWithQuestion(),
+                        msg.mediaType(),
+                        msg.mediaDurationSec()));
             }
             totalMessages += messages.size();
             List<String> tags = tagsByChat.getOrDefault(chat.chatId(), defaultTags);

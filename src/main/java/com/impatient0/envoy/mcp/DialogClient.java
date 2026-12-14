@@ -15,99 +15,63 @@ public interface DialogClient extends AutoCloseable {
 
     /**
      * Enqueues structured per-bubble message delivery on {@code /mcp/dialog}
-     * (Cadence Protocol v1.6 §4.3, ADR 0011 §1).
+     * (Cadence Protocol v1.6 / v1.11 §4.3, ADR 0011 §1, ADR 0020 §3).
      */
     OutboundJobQueuedResponse sendMessage(
-            List<OutboundBubble> bubbles, Boolean markRead, Double patience);
-
-    default OutboundJobQueuedResponse sendMessage(
-            List<OutboundBubble> bubbles,
-            Boolean markRead,
-            Double patience,
-            Double holdInChatSec,
-            Double offlineDelaySec) {
-        return sendMessage(bubbles, markRead, patience);
-    }
-
-    default OutboundJobQueuedResponse sendMessage(
             List<OutboundBubble> bubbles,
             Boolean markRead,
             Double patience,
             Double holdInChatSec,
             Double offlineDelaySec,
-            Double typingCreditSec) {
-        return sendMessage(bubbles, markRead, patience, holdInChatSec, offlineDelaySec);
-    }
+            Double typingCreditSec,
+            Double readingPauseSec,
+            Double mediaIngestionSpeed);
 
-    OutboundJobQueuedResponse sendReaction(long msgId, String emoji, Boolean markRead, Double patience);
-
-    default OutboundJobQueuedResponse sendReaction(
+    /**
+     * Enqueues a reaction update on {@code /mcp/dialog}
+     * (Cadence Protocol v1.1 / v1.11 §4.3, ADR 0020 §3).
+     */
+    OutboundJobQueuedResponse sendReaction(
             long msgId,
             String emoji,
             Boolean markRead,
             Double patience,
             Double holdInChatSec,
-            Double offlineDelaySec) {
-        return sendReaction(msgId, emoji, markRead, patience);
-    }
-
-    /**
-     * Enqueues a single sticker delivery on {@code /mcp/dialog} (Cadence Protocol v1.8 §4.3, ADR 0013 §1).
-     */
-    default OutboundJobQueuedResponse sendSticker(String stickerId) {
-        return sendSticker(stickerId, null, null, null, null, null);
-    }
-
-    /**
-     * Enqueues a single sticker delivery on {@code /mcp/dialog} (Cadence Protocol v1.8 §4.3, ADR 0013 §1).
-     */
-    default OutboundJobQueuedResponse sendSticker(
-            String stickerId, Long replyToMsgId, Boolean markRead, Double patience) {
-        return sendSticker(stickerId, replyToMsgId, markRead, patience, null, null);
-    }
+            Double offlineDelaySec,
+            Double readingPauseSec,
+            Double mediaIngestionSpeed);
 
     /**
      * Enqueues a single sticker delivery on {@code /mcp/dialog} with optional runner-injected
-     * viewport hold and offline linger timing (Cadence Protocol v1.8 §4.3, ADR 0013 §1).
+     * viewport hold, offline linger, reading pause, and media ingestion speed
+     * (Cadence Protocol v1.8 / v1.11 §4.3, ADR 0013 §1, ADR 0020 §3).
      */
-    default OutboundJobQueuedResponse sendSticker(
+    OutboundJobQueuedResponse sendSticker(
             String stickerId,
             Long replyToMsgId,
             Boolean markRead,
             Double patience,
             Double holdInChatSec,
-            Double offlineDelaySec) {
-        throw new UnsupportedOperationException("sendSticker is not implemented by " + getClass().getName());
-    }
+            Double offlineDelaySec,
+            Double readingPauseSec,
+            Double mediaIngestionSpeed);
 
     OutboundJobQueuedResponse editMessage(long msgId, String text);
 
     OutboundJobQueuedResponse deleteMessage(long msgId);
 
-    OutboundJobQueuedResponse markAsRead(long upToMsgId);
-
-    default OutboundJobQueuedResponse markAsRead(
-            long upToMsgId, Double holdInChatSec, Double offlineDelaySec) {
-        return markAsRead(upToMsgId);
-    }
-
-    default OutboundJobQueuedResponse markAsRead(
-            long upToMsgId, Double holdInChatSec, Double offlineDelaySec, Boolean startTyping) {
-        return markAsRead(upToMsgId, holdInChatSec, offlineDelaySec);
-    }
-
     /**
      * Marks messages read up to {@code upToMsgId} with optional runner-injected viewport hold,
-     * offline linger, pre-send typing indicator, and char-scaled read-beat delay (Cadence Protocol v1.3 §4.3).
+     * offline linger, pre-send typing indicator, ingestion typing delay, and media ingestion speed
+     * (Cadence Protocol v1.3 / v1.11 §4.3, ADR 0020 §3).
      */
-    default OutboundJobQueuedResponse markAsRead(
+    OutboundJobQueuedResponse markAsRead(
             long upToMsgId,
             Double holdInChatSec,
             Double offlineDelaySec,
             Boolean startTyping,
-            Double typingDelaySec) {
-        return markAsRead(upToMsgId, holdInChatSec, offlineDelaySec, startTyping);
-    }
+            Double typingDelaySec,
+            Double mediaIngestionSpeed);
 
     /**
      * Runner-internal viewport hold trim/close operation (never exposed to LLM toolpacks;

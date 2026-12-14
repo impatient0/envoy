@@ -70,9 +70,10 @@ final class PoliciesConfigYaml {
             @JsonProperty("min_offline") String minOffline,
             @JsonProperty("max_offline") String maxOffline,
             @JsonProperty("early_read_headroom") String earlyReadHeadroom,
-            @JsonProperty("read_beat_min") String readBeatMin,
-            @JsonProperty("read_beat_max") String readBeatMax,
-            @JsonProperty("read_beat_cps") Double readBeatCps) {}
+            @JsonProperty("min_ingestion_delay") String minIngestionDelay,
+            @JsonProperty("max_ingestion_delay") String maxIngestionDelay,
+            @JsonProperty("reading_chars_per_sec") Double readingCharsPerSec,
+            @JsonProperty("media_ingestion_speed") Double mediaIngestionSpeed) {}
 
     record SemanticClassifierYaml(
             @JsonProperty("model") String model,
@@ -138,7 +139,6 @@ final class PoliciesConfigYaml {
             @JsonProperty("instructions") List<String> instructions,
             @JsonProperty("pickup_curve") PickupCurveYaml pickupCurve,
             @JsonProperty("media_rules") MediaRulesYaml mediaRules,
-            @JsonProperty("early_read_before_llm") EarlyReadMode earlyReadBeforeLlm,
             @JsonProperty("style_sample_turns") Integer styleSampleTurns,
             @JsonProperty("stt_model") String sttModel,
             @JsonProperty("stt_extract_tone") Boolean sttExtractTone,
@@ -166,7 +166,6 @@ final class PoliciesConfigYaml {
             @JsonProperty("instructions") List<String> instructions,
             @JsonProperty("pickup_curve") PickupCurveYaml pickupCurve,
             @JsonProperty("media_rules") MediaRulesYaml mediaRules,
-            @JsonProperty("early_read_before_llm") EarlyReadMode earlyReadBeforeLlm,
             @JsonProperty("style_sample_turns") Integer styleSampleTurns,
             @JsonProperty("stt_model") String sttModel,
             @JsonProperty("stt_extract_tone") Boolean sttExtractTone,
@@ -192,7 +191,6 @@ final class PoliciesConfigYaml {
             @JsonProperty("instructions") List<String> instructions,
             @JsonProperty("pickup_curve") PickupCurveYaml pickupCurve,
             @JsonProperty("media_rules") MediaRulesYaml mediaRules,
-            @JsonProperty("early_read_before_llm") EarlyReadMode earlyReadBeforeLlm,
             @JsonProperty("style_sample_turns") Integer styleSampleTurns,
             @JsonProperty("stt_model") String sttModel,
             @JsonProperty("stt_extract_tone") Boolean sttExtractTone,

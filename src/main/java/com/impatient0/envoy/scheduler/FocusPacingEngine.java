@@ -7,6 +7,8 @@ import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.DoubleSupplier;
@@ -22,6 +24,11 @@ public class FocusPacingEngine {
     private static final double LN_2 = Math.log(2.0);
     private static final double MIN_UNIFORM = 1e-12;
     private static final double PICKUP_LOG_OFFSET_MS = 1000.0;
+    private static final double PHOTO_GLANCE_SEC = 3.0;
+    private static final double MAX_BURST_PHOTO_GLANCE_SEC = 15.0;
+    private static final double DOCUMENT_SKIM_MAX_SEC = 25.0;
+    private static final double DOCUMENT_FALLBACK_GLANCE_SEC = 8.0;
+    private static final double INGESTION_JITTER_FRACTION = 0.15;
     private static final double[] LANCZOS_COEFFS = {
         0.99999999999980993,
         676.5203681218851,
@@ -498,16 +505,68 @@ public class FocusPacingEngine {
     }
 
     /**
-     * Computes the char-scaled pre-send read/think beat in seconds before starting the typing
-     * indicator on an in-chat {@code early_read_before_llm} turn (ADR 0005 §3, Cadence Protocol v1.3).
+     * Universal content-aware ingestion-delay calculator over an unread peer burst (ADR 0020 §1):
+     * sums text/caption reading time, duration-bearing media playback ({@code voice}, {@code audio},
+     * {@code video_note}, {@code video}), bounded photo glances, and bounded document skims (with
+     * fixed fallback when extracted text is absent), applies light {@code ±15%} multiplicative jitter,
+     * and clamps to {@code [min_ingestion_delay, max_ingestion_delay]}.
      */
-    public double computeInChatReadBeatSec(int unreadChars) {
-        PolicyCatalog.Defaults.Focus cfg = focusConfig();
-        double minSec = Math.max(0.0, cfg.readBeatMin().toMillis() / 1000.0);
-        double maxSec = Math.max(minSec, cfg.readBeatMax().toMillis() / 1000.0);
-        double cps = Math.max(1e-6, cfg.readBeatCps());
-        double raw = minSec + Math.max(0, unreadChars) / cps;
-        return Math.min(maxSec, Math.max(minSec, raw));
+    public double computeIngestionDelaySec(ResolvedPolicy policy, List<IngestionItem> items) {
+        Objects.requireNonNull(policy, "policy must not be null");
+        PolicyCatalog.Defaults.Focus cfg = Objects.requireNonNull(policy.focus(), "focus must not be null");
+        double minSec = Math.max(0.0, cfg.minIngestionDelay().toMillis() / 1000.0);
+        double maxSec = Math.max(minSec, cfg.maxIngestionDelay().toMillis() / 1000.0);
+        double readingCps = Math.max(1e-6, cfg.readingCharsPerSec());
+        double mediaSpeed = Math.max(1e-6, cfg.mediaIngestionSpeed());
+
+        double rawSec = 0.0;
+        int photoCount = 0;
+        if (items != null) {
+            for (IngestionItem item : items) {
+                if (item == null) {
+                    continue;
+                }
+                if (item.textLength() > 0) {
+                    rawSec += item.textLength() / readingCps;
+                }
+                String mt = item.mediaType();
+                if (mt == null) {
+                    continue;
+                }
+                switch (mt) {
+                    case "voice", "audio", "video_note", "video" -> {
+                        Double dur = item.mediaDurationSec();
+                        if (dur != null && Double.isFinite(dur) && dur > 0.0) {
+                            rawSec += dur / mediaSpeed;
+                        }
+                    }
+                    case "photo" -> photoCount++;
+                    case "document" -> {
+                        String extracted = item.extractedDocumentText();
+                        if (extracted != null && !extracted.isBlank()) {
+                            double skimSec = Math.min(
+                                    DOCUMENT_SKIM_MAX_SEC,
+                                    extracted.length() / (2.0 * readingCps));
+                            rawSec += skimSec / mediaSpeed;
+                        } else {
+                            rawSec += DOCUMENT_FALLBACK_GLANCE_SEC / mediaSpeed;
+                        }
+                    }
+                    default -> {
+                        // Stickers, GIFs, and unknown media rely on caption chars and min_ingestion_delay floor.
+                    }
+                }
+            }
+        }
+        if (photoCount > 0) {
+            double photoGlanceSec = Math.min(MAX_BURST_PHOTO_GLANCE_SEC, photoCount * PHOTO_GLANCE_SEC);
+            rawSec += photoGlanceSec / mediaSpeed;
+        }
+
+        double jitterMultiplier = (1.0 - INGESTION_JITTER_FRACTION)
+                + (2.0 * INGESTION_JITTER_FRACTION) * sampleUnit();
+        double jittered = rawSec * jitterMultiplier;
+        return Math.min(maxSec, Math.max(minSec, jittered));
     }
 
     static double gamma(double z) {
@@ -580,6 +639,20 @@ public class FocusPacingEngine {
             @JsonProperty("min_pickup_sec") double minPickupSec,
             @JsonProperty("max_pickup_sec") double maxPickupSec,
             @JsonProperty("expected_hold_sec") double expectedHoldSec) {}
+
+    public record IngestionItem(
+            int textLength,
+            String mediaType,
+            Double mediaDurationSec,
+            String extractedDocumentText) {
+
+        public IngestionItem {
+            textLength = Math.max(0, textLength);
+            mediaType = (mediaType == null || mediaType.isBlank())
+                    ? null
+                    : mediaType.trim().toLowerCase(Locale.ROOT);
+        }
+    }
 
     private record FocusState(double focus, Instant updatedAt) {}
 }

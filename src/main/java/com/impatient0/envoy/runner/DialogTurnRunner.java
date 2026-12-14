@@ -30,7 +30,6 @@ import com.impatient0.envoy.media.JailedDocumentStore;
 import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.media.WebSearchException;
 import com.impatient0.envoy.observability.EnvoyMetrics;
-import com.impatient0.envoy.policy.EarlyReadMode;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideService;
@@ -374,7 +373,7 @@ public final class DialogTurnRunner implements TurnHandler {
             reconcileHumanMessageSafely(chatId, readResponse.lastHumanMessageAt());
 
             // ADR 0004 §4, ADR 0005 §1: Serialize turns behind any in-flight outbound send_message job before
-            // running media gate, early_read_before_llm, or LLM inference.
+            // running media gate, in-chat mark_as_read, or LLM inference.
             OutboundWaitResult outboundWait = awaitActiveOutboundSendAndRefreshRead(
                     context, chatId, dialogClient, readResponse, session);
             if (outboundWait.outcome() == OutboundWaitOutcome.TAKEOVER_ABORT) {
@@ -439,6 +438,11 @@ public final class DialogTurnRunner implements TurnHandler {
                 return;
             }
 
+            Map<Long, MediaArtifact> mergedArtifacts = loadHistoricalAndTurnArtifacts(
+                    chatId, readResponse.messages(), mediaPlan.turnArtifacts());
+            double ingestionSec = computeBurstIngestionDelaySec(
+                    policy, activePeerMessages, allBurstMessages, mergedArtifacts, effectiveUnreadCount);
+
             boolean earlyReadSent = false;
             boolean earlyReadAlreadyReadInChat = false;
             Instant earlyTypingStartedAt = null;
@@ -449,6 +453,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     effectiveUnreadCount,
                     daemonInChat,
                     latest.settleElapsedSec(),
+                    ingestionSec,
                     readResponse,
                     activePeerMessages,
                     allBurstMessages,
@@ -464,17 +469,13 @@ public final class DialogTurnRunner implements TurnHandler {
             if (earlyReadResult.outcome() == EarlyReadOutcome.SENT) {
                 earlyReadSent = true;
                 earlyReadAlreadyReadInChat = earlyReadResult.alreadyReadInChat();
-                if (daemonInChat) {
-                    earlyTypingStartedAt = clock.instant();
-                    earlyTypingDelaySec = earlyReadResult.typingDelaySec();
-                }
+                earlyTypingStartedAt = clock.instant();
+                earlyTypingDelaySec = earlyReadResult.typingDelaySec();
                 effectiveUnreadCount = 0;
                 recentlyInChat = true;
                 lastVisibleActionByChat.put(chatId, clock.instant());
             }
 
-            Map<Long, MediaArtifact> mergedArtifacts = loadHistoricalAndTurnArtifacts(
-                    chatId, readResponse.messages(), mediaPlan.turnArtifacts());
             Map<String, String> stickerVisualSummaries = loadStickerVisualSummaries(readResponse.messages());
             List<LlmContentPart.ImagePart> activeImages = collectActiveImages(mediaPlan.activeImagePartsByMsgId());
 
@@ -568,6 +569,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     earlyReadAlreadyReadInChat,
                     earlyTypingStartedAt,
                     earlyTypingDelaySec,
+                    ingestionSec,
                     dialogClient);
         }
     }
@@ -704,7 +706,7 @@ public final class DialogTurnRunner implements TurnHandler {
             }
 
             // ADR 0004 §4, ADR 0005 §1: Serialize turns behind any in-flight outbound send_message job before
-            // running media gate, early_read_before_llm, or LLM inference.
+            // running media gate, in-chat mark_as_read, or LLM inference.
             OutboundWaitResult outboundWait = awaitActiveOutboundSendAndRefreshRead(
                     context, chatId, activeClient, readResponse, session);
             if (outboundWait.outcome() == OutboundWaitOutcome.TAKEOVER_ABORT) {
@@ -800,6 +802,11 @@ public final class DialogTurnRunner implements TurnHandler {
                 return;
             }
 
+            Map<Long, MediaArtifact> mergedArtifacts = loadHistoricalAndTurnArtifacts(
+                    chatId, readResponse.messages(), mediaPlan.turnArtifacts());
+            double ingestionSec = computeBurstIngestionDelaySec(
+                    policy, activePeerMessages, burstMessages, mergedArtifacts, effectiveUnreadCount);
+
             boolean earlyReadSent = false;
             boolean earlyReadAlreadyReadInChat = false;
             Instant earlyTypingStartedAt = null;
@@ -810,6 +817,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     effectiveUnreadCount,
                     daemonInChat,
                     null,
+                    ingestionSec,
                     readResponse,
                     activePeerMessages,
                     burstMessages,
@@ -826,17 +834,13 @@ public final class DialogTurnRunner implements TurnHandler {
             if (earlyReadResult.outcome() == EarlyReadOutcome.SENT) {
                 earlyReadSent = true;
                 earlyReadAlreadyReadInChat = earlyReadResult.alreadyReadInChat();
-                if (daemonInChat) {
-                    earlyTypingStartedAt = clock.instant();
-                    earlyTypingDelaySec = earlyReadResult.typingDelaySec();
-                }
+                earlyTypingStartedAt = clock.instant();
+                earlyTypingDelaySec = earlyReadResult.typingDelaySec();
                 effectiveUnreadCount = 0;
                 recentlyInChat = true;
                 lastVisibleActionByChat.put(chatId, clock.instant());
             }
 
-            Map<Long, MediaArtifact> mergedArtifacts = loadHistoricalAndTurnArtifacts(
-                    chatId, readResponse.messages(), mediaPlan.turnArtifacts());
             Map<String, String> stickerVisualSummaries = loadStickerVisualSummaries(readResponse.messages());
             List<LlmContentPart.ImagePart> activeImages = collectActiveImages(mediaPlan.activeImagePartsByMsgId());
 
@@ -929,6 +933,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     earlyReadAlreadyReadInChat,
                     earlyTypingStartedAt,
                     earlyTypingDelaySec,
+                    ingestionSec,
                     activeClient);
             context.markWakeOutcome(
                     context.isCancelled()
@@ -1317,8 +1322,10 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     /**
-     * Policy-gated pre-LLM {@code mark_as_read} with viewport headroom hold (ADR 0005 §3).
-     * Strictly invoked only after pre-LLM media checks pass and never while an outbound job is active.
+     * Uniform in-chat-only pre-LLM {@code mark_as_read} with dynamically expanded viewport headroom hold
+     * and content-aware {@code typing_delay_sec} (ADR 0020 §2).
+     * Strictly invoked only when {@code daemon_in_chat == true}, on autonomous turns with no active
+     * outbound job, after pre-LLM media checks pass; cold wakes keep messages unread through LLM inference.
      */
     private EarlyReadResult tryEarlyReadBeforeLlm(
             long chatId,
@@ -1326,54 +1333,38 @@ public final class DialogTurnRunner implements TurnHandler {
             int effectiveUnreadCount,
             boolean daemonInChat,
             Double settleElapsedSec,
+            double ingestionSec,
             ReadChatResponse readResponse,
             List<MessageRecord> activePeerMessages,
             List<WebhookBurstMessage> burstMessages,
             DialogClient dialogClient) {
-        if (policy.mode() != PolicyMode.AUTONOMOUS
+        if (!daemonInChat
+                || policy.mode() != PolicyMode.AUTONOMOUS
                 || (readResponse != null && readResponse.activeOutboundJob() != null)) {
             return EarlyReadResult.skipped();
         }
-        EarlyReadMode mode = policy.earlyReadBeforeLlm();
         boolean hasPeerMessagesToAnswer = (activePeerMessages != null && !activePeerMessages.isEmpty())
                 || (burstMessages != null && !burstMessages.isEmpty());
-        boolean alreadyReadInChat = effectiveUnreadCount <= 0 && daemonInChat && hasPeerMessagesToAnswer;
-        boolean eligible;
-        if (effectiveUnreadCount > 0) {
-            eligible = switch (mode) {
-                case NEVER -> false;
-                case IN_CHAT_ONLY -> daemonInChat;
-                case ALWAYS_AFTER_MEDIA_GATE -> true;
-            };
-        } else {
-            eligible = mode != EarlyReadMode.NEVER && alreadyReadInChat;
-        }
-        if (!eligible) {
+        if (effectiveUnreadCount <= 0 && !hasPeerMessagesToAnswer) {
             return EarlyReadResult.skipped();
         }
+        boolean alreadyReadInChat = effectiveUnreadCount <= 0 && hasPeerMessagesToAnswer;
         long upToMsgId = findHighestPeerMsgId(readResponse, burstMessages);
         if (upToMsgId <= 0L) {
             return EarlyReadResult.skipped();
         }
-        double headroomSec = focusPacingEngine.earlyReadHeadroomSec();
+        // ADR 0020 §2: Expand viewport headroom to max(early_read_headroom, ingestionSec + 30s) capped at 300s.
+        double headroomSec = Math.min(
+                300.0, Math.max(focusPacingEngine.earlyReadHeadroomSec(), ingestionSec + 30.0));
         double offlineSec = focusPacingEngine.sampleOfflineDelaySec(policy, chatId, clock.instant());
-        // Cadence Protocol v1.3 / ADR 0005 §3: Overlap in-chat LLM latency with char-scaled read beat + pre-send typing.
-        Boolean startTyping = daemonInChat ? Boolean.TRUE : null;
-        Double typingDelaySec = null;
-        if (daemonInChat) {
-            double computedReadBeat = focusPacingEngine.computeInChatReadBeatSec(
-                    countUnreadPeerChars(activePeerMessages, burstMessages));
-            if (alreadyReadInChat) {
-                computedReadBeat = Math.max(0.5, Math.min(computedReadBeat, 1.0));
-            }
-            if (settleElapsedSec != null && Double.isFinite(settleElapsedSec) && settleElapsedSec > 0.0) {
-                // ADR 0005 §1, §3: Credit in-chat burst_settle elapsed wait against read_beat down to a 0.5s floor.
-                computedReadBeat = Math.max(0.5, computedReadBeat - settleElapsedSec);
-            }
-            typingDelaySec = computedReadBeat;
-        }
+        double settleElapsed = (settleElapsedSec != null && Double.isFinite(settleElapsedSec) && settleElapsedSec > 0.0)
+                ? settleElapsedSec
+                : 0.0;
+        double typingDelaySec = Math.max(0.0, ingestionSec - settleElapsed);
+        double mediaIngestionSpeed = policy.focus().mediaIngestionSpeed();
         try {
-            dialogClient.markAsRead(upToMsgId, headroomSec, offlineSec, startTyping, typingDelaySec);
+            dialogClient.markAsRead(
+                    upToMsgId, headroomSec, offlineSec, Boolean.TRUE, typingDelaySec, mediaIngestionSpeed);
             return new EarlyReadResult(EarlyReadOutcome.SENT, typingDelaySec, alreadyReadInChat);
         } catch (TgCadenceToolException ex) {
             if (ex.isSilentAbort()) {
@@ -1405,28 +1396,62 @@ public final class DialogTurnRunner implements TurnHandler {
         }
     }
 
-    private static int countUnreadPeerChars(
-            List<MessageRecord> activePeerMessages, List<WebhookBurstMessage> burstMessages) {
-        Map<Long, Integer> charsByMsgId = new LinkedHashMap<>();
+    private double computeBurstIngestionDelaySec(
+            ResolvedPolicy policy,
+            List<MessageRecord> activePeerMessages,
+            List<WebhookBurstMessage> burstMessages,
+            Map<Long, MediaArtifact> mergedArtifacts,
+            int effectiveUnreadCount) {
+        List<FocusPacingEngine.IngestionItem> items = collectIngestionItems(
+                activePeerMessages, burstMessages, mergedArtifacts);
+        if (items.isEmpty() && effectiveUnreadCount <= 0) {
+            return 0.0;
+        }
+        return focusPacingEngine.computeIngestionDelaySec(policy, items);
+    }
+
+    private static List<FocusPacingEngine.IngestionItem> collectIngestionItems(
+            List<MessageRecord> activePeerMessages,
+            List<WebhookBurstMessage> burstMessages,
+            Map<Long, MediaArtifact> mergedArtifacts) {
+        Map<Long, FocusPacingEngine.IngestionItem> byMsgId = new LinkedHashMap<>();
         if (activePeerMessages != null) {
             for (MessageRecord msg : activePeerMessages) {
-                if (msg != null && msg.deletedAt() == null) {
-                    charsByMsgId.put(msg.msgId(), msg.text() == null ? 0 : msg.text().length());
+                if (msg == null || msg.deletedAt() != null) {
+                    continue;
                 }
+                MediaArtifact artifact = mergedArtifacts != null ? mergedArtifacts.get(msg.msgId()) : null;
+                String mediaType = (msg.mediaType() != null && !msg.mediaType().isBlank())
+                        ? msg.mediaType()
+                        : (artifact != null ? artifact.mediaType() : null);
+                Double durationSec = (msg.mediaMeta() != null && msg.mediaMeta().durationSec() != null)
+                        ? msg.mediaMeta().durationSec()
+                        : (artifact != null ? artifact.durationSec() : null);
+                String extractedText = artifact != null ? artifact.extractedText() : null;
+                int textLen = msg.text() == null ? 0 : msg.text().length();
+                byMsgId.put(msg.msgId(), new FocusPacingEngine.IngestionItem(
+                        textLen, mediaType, durationSec, extractedText));
             }
         }
         if (burstMessages != null) {
             for (WebhookBurstMessage bm : burstMessages) {
-                if (bm != null) {
-                    charsByMsgId.putIfAbsent(bm.msgId(), bm.text() == null ? 0 : bm.text().length());
+                if (bm == null || byMsgId.containsKey(bm.msgId())) {
+                    continue;
                 }
+                MediaArtifact artifact = mergedArtifacts != null ? mergedArtifacts.get(bm.msgId()) : null;
+                String mediaType = (bm.mediaType() != null && !bm.mediaType().isBlank())
+                        ? bm.mediaType()
+                        : (artifact != null ? artifact.mediaType() : null);
+                Double durationSec = (bm.mediaMeta() != null && bm.mediaMeta().durationSec() != null)
+                        ? bm.mediaMeta().durationSec()
+                        : (artifact != null ? artifact.durationSec() : null);
+                String extractedText = artifact != null ? artifact.extractedText() : null;
+                int textLen = bm.text() == null ? 0 : bm.text().length();
+                byMsgId.put(bm.msgId(), new FocusPacingEngine.IngestionItem(
+                        textLen, mediaType, durationSec, extractedText));
             }
         }
-        int total = 0;
-        for (int len : charsByMsgId.values()) {
-            total += len;
-        }
-        return total;
+        return List.copyOf(byMsgId.values());
     }
 
     private static Double computeInChatTypingCreditSec(
@@ -2152,6 +2177,7 @@ public final class DialogTurnRunner implements TurnHandler {
             boolean earlyReadAlreadyReadInChat,
             Instant earlyTypingStartedAt,
             Double earlyTypingDelaySec,
+            double ingestionSec,
             DialogClient dialogClient)
             throws InterruptedException {
         List<PromptBlock> systemBlocks = List.of(
@@ -2176,8 +2202,6 @@ public final class DialogTurnRunner implements TurnHandler {
         Double turnClassifiedPatience = null;
         int maxRounds = Math.max(1, runnerProperties.getMaxToolRounds());
 
-        Instant remainingEarlyTypingStartedAt = earlyTypingStartedAt;
-        Double remainingEarlyTypingDelaySec = earlyTypingDelaySec;
         List<LlmMessage> lastRoundBlock3History = null;
         for (int round = 0; round < maxRounds; round++) {
             if (context.isCancelled()) {
@@ -2484,16 +2508,23 @@ public final class DialogTurnRunner implements TurnHandler {
                                             ? batchHoldInChatSec
                                             : BRIDGE_HOLD_IN_CHAT_SEC;
                                     Double jobOfflineSec = isFinalWriteOfCompleteBatch ? batchOfflineDelaySec : null;
+                                    Instant dispatchNow = clock.instant();
                                     Double jobTypingCreditSec = (isFirstWriteOfTurn
+                                                    && earlyReadSent
                                                     && spec instanceof ValidatedWriteSpec.SendMessage)
                                             ? computeInChatTypingCreditSec(
-                                                    remainingEarlyTypingStartedAt,
-                                                    remainingEarlyTypingDelaySec,
-                                                    clock.instant())
+                                                    earlyTypingStartedAt,
+                                                    earlyTypingDelaySec,
+                                                    dispatchNow)
                                             : null;
-                                    // Cancel early-read typing credit as soon as the first write of the turn fires.
-                                    remainingEarlyTypingStartedAt = null;
-                                    remainingEarlyTypingDelaySec = null;
+                                    Double jobReadingPauseSec = computeJobReadingPauseSec(
+                                            isFirstWriteOfTurn,
+                                            earlyReadSent,
+                                            earlyTypingStartedAt,
+                                            earlyTypingDelaySec,
+                                            ingestionSec,
+                                            dispatchNow);
+                                    double mediaIngestionSpeed = policy.focus().mediaIngestionSpeed();
 
                                     try {
                                         OutboundJobQueuedResponse queued = executeValidatedWrite(
@@ -2504,6 +2535,8 @@ public final class DialogTurnRunner implements TurnHandler {
                                                 jobHoldSec,
                                                 jobOfflineSec,
                                                 jobTypingCreditSec,
+                                                jobReadingPauseSec,
+                                                mediaIngestionSpeed,
                                                 dialogClient);
                                         lastVisibleActionByChat.put(target.chatId(), clock.instant());
                                         String jobId = (queued != null && queued.jobId() != null) ? queued.jobId() : "";
@@ -3169,6 +3202,29 @@ public final class DialogTurnRunner implements TurnHandler {
                 pacing.llmClassified());
     }
 
+    private static Double computeJobReadingPauseSec(
+            boolean isFirstWriteOfTurn,
+            boolean earlyReadSent,
+            Instant earlyTypingStartedAt,
+            Double earlyTypingDelaySec,
+            double ingestionSec,
+            Instant now) {
+        if (!isFirstWriteOfTurn) {
+            // ADR 0020 §2 / Cadence Protocol v1.11: subsequent writes in a batch must not re-wait ingestion pause.
+            return 0.0;
+        }
+        if (earlyReadSent) {
+            double targetDelay = (earlyTypingDelaySec != null && Double.isFinite(earlyTypingDelaySec))
+                    ? earlyTypingDelaySec
+                    : ingestionSec;
+            double elapsedSinceRead = (earlyTypingStartedAt != null && now != null)
+                    ? Math.max(0.0, Duration.between(earlyTypingStartedAt, now).toMillis() / 1000.0)
+                    : 0.0;
+            return Math.max(0.0, targetDelay - elapsedSinceRead);
+        }
+        return Math.max(0.0, ingestionSec);
+    }
+
     private OutboundJobQueuedResponse executeValidatedWrite(
             ValidatedWriteSpec spec,
             long chatId,
@@ -3177,6 +3233,8 @@ public final class DialogTurnRunner implements TurnHandler {
             Double holdInChatSec,
             Double offlineDelaySec,
             Double typingCreditSec,
+            Double readingPauseSec,
+            double mediaIngestionSpeed,
             DialogClient dialogClient) {
         return switch (spec) {
             case ValidatedWriteSpec.SendMessage sm -> {
@@ -3187,7 +3245,9 @@ public final class DialogTurnRunner implements TurnHandler {
                         effectivePatience,
                         holdInChatSec,
                         offlineDelaySec,
-                        typingCreditSec);
+                        typingCreditSec,
+                        readingPauseSec,
+                        mediaIngestionSpeed);
                 resolveActiveOneShotDirectives(chatId, queued);
                 yield queued;
             }
@@ -3199,7 +3259,9 @@ public final class DialogTurnRunner implements TurnHandler {
                         markRead,
                         effectivePatience,
                         holdInChatSec,
-                        offlineDelaySec);
+                        offlineDelaySec,
+                        readingPauseSec,
+                        mediaIngestionSpeed);
             }
             case ValidatedWriteSpec.SendSticker st -> {
                 Boolean markRead = isFirstWriteOfTurn
@@ -3211,12 +3273,15 @@ public final class DialogTurnRunner implements TurnHandler {
                         markRead,
                         effectivePatience,
                         holdInChatSec,
-                        offlineDelaySec);
+                        offlineDelaySec,
+                        readingPauseSec,
+                        mediaIngestionSpeed);
             }
             case ValidatedWriteSpec.EditMessage em -> dialogClient.editMessage(em.msgId(), em.text());
             case ValidatedWriteSpec.DeleteMessage dm -> dialogClient.deleteMessage(dm.msgId());
             case ValidatedWriteSpec.MarkAsRead mr ->
-                    dialogClient.markAsRead(mr.upToMsgId(), holdInChatSec, offlineDelaySec);
+                    dialogClient.markAsRead(
+                            mr.upToMsgId(), holdInChatSec, offlineDelaySec, null, null, mediaIngestionSpeed);
         };
     }
 

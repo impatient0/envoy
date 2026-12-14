@@ -103,20 +103,22 @@ public final class MessagesDbTraceReader {
             if (!contactsById.isEmpty()) {
                 Set<String> msgCols = readTableColumns(conn, "messages");
                 boolean hasMediaType = msgCols.contains("media_type");
-                String msgSql = hasMediaType
-                        ? """
-                                SELECT chat_id, msg_id, is_outgoing, origin, text, media_type, timestamp
-                                FROM messages
-                                WHERE deleted_at IS NULL
-                                ORDER BY chat_id ASC, timestamp ASC, msg_id ASC
-                                """
-                        : """
-                                SELECT chat_id, msg_id, is_outgoing, origin, text, timestamp
-                                FROM messages
-                                WHERE deleted_at IS NULL
-                                ORDER BY chat_id ASC, timestamp ASC, msg_id ASC
-                                """;
-                try (PreparedStatement stmt = conn.prepareStatement(msgSql);
+                boolean hasMediaMetaJson = msgCols.contains("media_meta_json");
+                StringBuilder sqlBuilder = new StringBuilder(
+                        "SELECT chat_id, msg_id, is_outgoing, origin, text");
+                if (hasMediaType) {
+                    sqlBuilder.append(", media_type");
+                }
+                if (hasMediaMetaJson) {
+                    sqlBuilder.append(", media_meta_json");
+                }
+                sqlBuilder.append("""
+                        , timestamp
+                        FROM messages
+                        WHERE deleted_at IS NULL
+                        ORDER BY chat_id ASC, timestamp ASC, msg_id ASC
+                        """);
+                try (PreparedStatement stmt = conn.prepareStatement(sqlBuilder.toString());
                         ResultSet rs = stmt.executeQuery()) {
                     while (rs.next()) {
                         long chatId = rs.getLong("chat_id");
@@ -129,9 +131,12 @@ public final class MessagesDbTraceReader {
                         String origin = normalizeOrigin(rs.getString("origin"));
                         String text = rs.getString("text");
                         String mediaType = hasMediaType ? rs.getString("media_type") : null;
+                        Double mediaDurationSec = hasMediaMetaJson
+                                ? parseMediaDurationSec(rs.getString("media_meta_json"), jsonMapper)
+                                : null;
                         long timestampSec = rs.getLong("timestamp");
                         builder.addMessage(TraceMessage.fromText(
-                                chatId, msgId, isOutgoing, origin, text, mediaType, timestampSec));
+                                chatId, msgId, isOutgoing, origin, text, mediaType, mediaDurationSec, timestampSec));
                         totalMessages++;
                     }
                 }
@@ -310,6 +315,26 @@ public final class MessagesDbTraceReader {
         }
     }
 
+    public static Double parseMediaDurationSec(String mediaMetaJson, JsonMapper jsonMapper) {
+        if (mediaMetaJson == null || mediaMetaJson.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode node = jsonMapper.readTree(mediaMetaJson);
+            if (node == null || !node.isObject()) {
+                return null;
+            }
+            JsonNode durNode = node.get("duration_sec");
+            if (durNode == null || !durNode.isNumber()) {
+                return null;
+            }
+            double d = durNode.asDouble();
+            return (Double.isFinite(d) && d >= 0.0) ? d : null;
+        } catch (JacksonException ex) {
+            return null;
+        }
+    }
+
     public static String normalizeOrigin(String origin) {
         if (origin == null || origin.isBlank()) {
             return "unknown";
@@ -337,10 +362,14 @@ public final class MessagesDbTraceReader {
             long timestampSec,
             int charLen,
             boolean endsWithQuestion,
-            String mediaType) {
+            String mediaType,
+            Double mediaDurationSec) {
 
         public TraceMessage {
             charLen = Math.max(0, charLen);
+            if (mediaDurationSec != null && (!Double.isFinite(mediaDurationSec) || mediaDurationSec < 0.0)) {
+                mediaDurationSec = null;
+            }
         }
 
         public static TraceMessage fromText(
@@ -350,6 +379,7 @@ public final class MessagesDbTraceReader {
                 String origin,
                 String text,
                 String mediaType,
+                Double mediaDurationSec,
                 long timestampSec) {
             return new TraceMessage(
                     chatId,
@@ -360,7 +390,8 @@ public final class MessagesDbTraceReader {
                     timestampSec,
                     text == null ? 0 : text.length(),
                     detectEndsWithQuestion(text),
-                    mediaType);
+                    mediaType,
+                    mediaDurationSec);
         }
 
         public static TraceMessage metadataOnly(
@@ -370,9 +401,20 @@ public final class MessagesDbTraceReader {
                 String origin,
                 long timestampSec,
                 int charLen,
-                boolean endsWithQuestion) {
+                boolean endsWithQuestion,
+                String mediaType,
+                Double mediaDurationSec) {
             return new TraceMessage(
-                    chatId, msgId, isOutgoing, origin, null, timestampSec, charLen, endsWithQuestion, null);
+                    chatId,
+                    msgId,
+                    isOutgoing,
+                    origin,
+                    null,
+                    timestampSec,
+                    charLen,
+                    endsWithQuestion,
+                    mediaType,
+                    mediaDurationSec);
         }
 
         public boolean isAuthenticOwnerReply() {

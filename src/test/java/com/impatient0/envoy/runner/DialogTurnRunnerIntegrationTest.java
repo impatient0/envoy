@@ -1380,7 +1380,15 @@ class DialogTurnRunnerIntegrationTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
+        public OutboundJobQueuedResponse sendMessage(
+                List<OutboundBubble> bubbles,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double typingCreditSec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             if (throwTakeoverOnSend) {
                 throw TgCadenceToolException.fromToolErrorText(
                         "send_message", "[human_takeover_active] owner replied");
@@ -1392,9 +1400,30 @@ class DialogTurnRunnerIntegrationTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendReaction(long msgId, String emoji, Boolean markRead, Double patience) {
+        public OutboundJobQueuedResponse sendReaction(
+                long msgId,
+                String emoji,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             sentReactions.add(msgId + ":" + emoji);
             return new OutboundJobQueuedResponse("job-react-1", "queued", 1);
+        }
+
+        @Override
+        public OutboundJobQueuedResponse sendSticker(
+                String stickerId,
+                Long replyToMsgId,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
+            return new OutboundJobQueuedResponse("job-sticker-1", "queued", 1);
         }
 
         @Override
@@ -1408,7 +1437,13 @@ class DialogTurnRunnerIntegrationTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse markAsRead(long upToMsgId) {
+        public OutboundJobQueuedResponse markAsRead(
+                long upToMsgId,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Boolean startTyping,
+                Double typingDelaySec,
+                Double mediaIngestionSpeed) {
             return new OutboundJobQueuedResponse("job-read-1", "queued", 1);
         }
 

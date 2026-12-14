@@ -2,7 +2,6 @@ package com.impatient0.envoy.simulator;
 
 import com.impatient0.envoy.policy.AvailabilityWindow;
 import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
-import com.impatient0.envoy.policy.EarlyReadMode;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
@@ -54,19 +53,13 @@ public final class OfflinePacingSimulator {
     private static final List<ReplyBubble> DEFAULT_SYNTHETIC_BUBBLES =
             List.of(new ReplyBubble("Got it, sounds good.", 20, false));
 
-    // Mirror tg-cadence motor-only reading pause & typing bounds (ADR 0004 §3, ADR 0005 §1).
-    private static final double READING_CHARS_PER_SEC_MIN = 15.0;
-    private static final double READING_CHARS_PER_SEC_MAX = 25.0;
-    private static final double READING_EXTRA_MIN_SEC = 1.0;
-    private static final double READING_EXTRA_MAX_SEC = 3.0;
-    private static final double READING_PAUSE_MIN_SEC = 1.5;
-    private static final double READING_PAUSE_MAX_SEC = 15.0;
-
+    // Mirror tg-cadence motor-only typing & inter-bubble bounds (ADR 0004 §3, ADR 0005 §1).
     private static final double TYPING_CHARS_PER_MIN_MIN = 380.0;
     private static final double TYPING_CHARS_PER_MIN_MAX = 520.0;
     private static final double TYPING_DURATION_MIN_SEC = 0.6;
     private static final double TYPING_DURATION_MAX_SEC = 20.0;
     private static final long IN_CHAT_TYPING_POST_LLM_FLOOR_MS = 300L;
+    private static final long MAX_IN_CHAT_TYPING_CREDIT_MS = 30_000L;
     private static final int INTER_BUBBLE_SHORT_THRESHOLD = 20;
     private static final double INTER_BUBBLE_SHORT_MIN_SEC = 0.4;
     private static final double INTER_BUBBLE_SHORT_MAX_SEC = 1.2;
@@ -324,7 +317,6 @@ public final class OfflinePacingSimulator {
                     contact.displayName(),
                     policy.primaryTag(),
                     contact.tags(),
-                    policy.earlyReadBeforeLlm().name().toLowerCase(Locale.ROOT),
                     windows,
                     peerPoints,
                     humanReplies));
@@ -528,52 +520,49 @@ public final class OfflinePacingSimulator {
                             turnStart.toEpochMilli(), focusBeforeTurnStart, focusAtTurnStart, "reconcile_turn_start"));
                 }
 
-                // Policy-gated early_read_before_llm overlaps mark_as_read with LLM latency (ADR 0005 §3).
-                boolean earlyReadEligible = switch (policy.earlyReadBeforeLlm()) {
-                    case NEVER -> false;
-                    case IN_CHAT_ONLY -> daemonInChatAtTurnStart;
-                    case ALWAYS_AFTER_MEDIA_GATE -> true;
-                };
-
+                // ADR 0020 §2, §4: Uniform in-chat-only pre-LLM read and universal Envoy ingestion delay.
+                boolean earlyReadEligible = daemonInChatAtTurnStart;
                 Duration llmLatency = Duration.ofMillis(Math.round(config.llmLatencySec() * 1000.0));
                 Instant llmDoneAt = turnStart.plus(llmLatency);
                 int unreadChars = countChars(mergedEvents);
-
-                Instant readAt;
-                Instant typingStartAt;
-                Instant onlineStartAt;
-                if (earlyReadEligible) {
-                    readAt = turnStart;
-                    typingStartAt = llmDoneAt;
-                    onlineStartAt = turnStart;
-                } else {
-                    Duration readingPause = computeReadingPause(unreadChars, rng);
-                    readAt = llmDoneAt.plus(readingPause);
-                    typingStartAt = readAt;
-                    onlineStartAt = llmDoneAt;
+                List<FocusPacingEngine.IngestionItem> ingestionItems = new ArrayList<>(mergedEvents.size());
+                for (PeerEvent ev : mergedEvents) {
+                    ingestionItems.add(new FocusPacingEngine.IngestionItem(
+                            ev.charLen(), ev.mediaType(), ev.mediaDurationSec(), null));
                 }
+                double ingestionSec = focusEngine.computeIngestionDelaySec(policy, ingestionItems);
+                long ingestionMs = Math.round(ingestionSec * 1000.0);
 
                 List<ReplyBubble> outgoingBubbles = resolveOutgoingBubbles(mergedEvents);
                 Duration firstBubbleTyping = computeTypingDuration(outgoingBubbles.getFirst().charLen(), rng);
+                Instant readAt;
+                Instant typingStartAt;
+                Instant onlineStartAt;
                 Instant firstReplyAt;
-                if (config.overlapInChatTyping() && earlyReadEligible && daemonInChatAtTurnStart) {
-                    long llmMs = llmLatency.toMillis();
-                    // ADR 0005 §1, §3: Credit in-chat burst_settle elapsed wait against char-scaled read_beat
-                    // down to a 0.5s floor, matching DialogTurnRunner's v1.3 typing_delay_sec calculation.
-                    double readBeatSec = focusEngine.computeInChatReadBeatSec(unreadChars);
+                if (earlyReadEligible) {
+                    readAt = turnStart;
+                    onlineStartAt = turnStart;
                     double settleElapsedSec = durationSec(lastArrival, settledAt);
-                    if (settleElapsedSec > 0.0) {
-                        readBeatSec = Math.max(0.5, readBeatSec - settleElapsedSec);
+                    double typingDelaySec = Math.max(0.0, ingestionSec - settleElapsedSec);
+                    long typingDelayMs = Math.round(typingDelaySec * 1000.0);
+                    typingStartAt = turnStart.plusMillis(typingDelayMs);
+                    if (config.overlapInChatTyping()) {
+                        long llmMs = llmLatency.toMillis();
+                        long creditedMs = Math.min(MAX_IN_CHAT_TYPING_CREDIT_MS, Math.max(0L, llmMs - typingDelayMs));
+                        long remainingTypingMs = Math.max(
+                                IN_CHAT_TYPING_POST_LLM_FLOOR_MS,
+                                firstBubbleTyping.toMillis() - creditedMs);
+                        Instant typingOrLlm = llmDoneAt.isAfter(typingStartAt) ? llmDoneAt : typingStartAt;
+                        firstReplyAt = typingOrLlm.plusMillis(remainingTypingMs);
+                    } else {
+                        Instant typingOrLlm = llmDoneAt.isAfter(typingStartAt) ? llmDoneAt : typingStartAt;
+                        typingStartAt = typingOrLlm;
+                        firstReplyAt = typingStartAt.plus(firstBubbleTyping);
                     }
-                    long readBeatMs = Math.round(readBeatSec * 1000.0);
-                    long reactionBeatMs = Math.min(llmMs, readBeatMs);
-                    typingStartAt = turnStart.plusMillis(reactionBeatMs);
-                    long creditedMs = Math.max(0L, llmMs - reactionBeatMs);
-                    long remainingTypingMs = Math.max(
-                            IN_CHAT_TYPING_POST_LLM_FLOOR_MS,
-                            firstBubbleTyping.toMillis() - creditedMs);
-                    firstReplyAt = llmDoneAt.plusMillis(remainingTypingMs);
                 } else {
+                    onlineStartAt = llmDoneAt;
+                    readAt = llmDoneAt;
+                    typingStartAt = llmDoneAt.plusMillis(ingestionMs);
                     firstReplyAt = typingStartAt.plus(firstBubbleTyping);
                 }
                 Instant sendCompleteAt = firstReplyAt;
@@ -838,6 +827,7 @@ public final class OfflinePacingSimulator {
                     Instant.ofEpochSecond(msg.timestampSec()),
                     msg.text(),
                     msg.mediaType(),
+                    msg.mediaDurationSec(),
                     msg.charLen(),
                     replyBubbles));
         }
@@ -899,14 +889,6 @@ public final class OfflinePacingSimulator {
         }
         long sampled = minNanos + Math.round(rng.nextDouble() * (maxNanos - minNanos));
         return Duration.ofNanos(Math.min(maxNanos, Math.max(minNanos, sampled)));
-    }
-
-    private static Duration computeReadingPause(int unreadChars, Random rng) {
-        double charsPerSec = uniform(rng, READING_CHARS_PER_SEC_MIN, READING_CHARS_PER_SEC_MAX);
-        double extra = uniform(rng, READING_EXTRA_MIN_SEC, READING_EXTRA_MAX_SEC);
-        double raw = (Math.max(0, unreadChars) / charsPerSec) + extra;
-        double clamped = Math.max(READING_PAUSE_MIN_SEC, Math.min(READING_PAUSE_MAX_SEC, raw));
-        return Duration.ofMillis(Math.round(clamped * 1000.0));
     }
 
     private static Duration computeTypingDuration(int bubbleCharLen, Random rng) {
@@ -1129,7 +1111,12 @@ public final class OfflinePacingSimulator {
     private record ReplyBubble(String text, int charLen, boolean endsWithQuestion) {}
 
     private record PeerEvent(
-            Instant arrival, String text, String mediaType, int charLen, List<ReplyBubble> followingReplyBubbles) {}
+            Instant arrival,
+            String text,
+            String mediaType,
+            Double mediaDurationSec,
+            int charLen,
+            List<ReplyBubble> followingReplyBubbles) {}
 
     private record SettledBurst(
             List<PeerEvent> events,

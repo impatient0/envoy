@@ -257,7 +257,8 @@ class TgCadenceCrossSdkLoopbackTest {
         assertThat(mintedRo.mode()).isEqualTo("ro");
         try (DialogMcpClient roDialog = dialogMcpClientFactory.open(mintedRo)) {
             assertThat(roDialog.readChat().chatId()).isEqualTo(101L);
-            assertThatThrownBy(() -> roDialog.sendMessage(List.of(OutboundBubble.plain("ro cannot send")), false, null))
+            assertThatThrownBy(() -> roDialog.sendMessage(
+                            List.of(OutboundBubble.plain("ro cannot send")), false, null, null, null, null, null, null))
                     .isInstanceOf(TgCadenceToolException.class);
         }
 
@@ -292,7 +293,10 @@ class TgCadenceCrossSdkLoopbackTest {
                     true,
                     0.5,
                     45.0,
-                    0.05);
+                    0.05,
+                    null,
+                    null,
+                    null);
             assertThat(sendQueued.status()).isEqualTo("queued");
             assertThat(sendQueued.jobId()).isNotBlank();
             assertThat(sendQueued.queuePosition()).isGreaterThanOrEqualTo(1);
@@ -337,7 +341,7 @@ class TgCadenceCrossSdkLoopbackTest {
             assertThat(dialog.readChat().daemonInChat()).isFalse();
 
             OutboundJobQueuedResponse reactQueued =
-                    dialog.sendReaction(12L, "👍", true, 0.5, 45.0, 0.05);
+                    dialog.sendReaction(12L, "👍", true, 0.5, 45.0, 0.05, null, null);
             assertThat(reactQueued.status()).isEqualTo("queued");
             OutboundJobRecord reactJob = pollJobUntil(
                     dialog, reactQueued.jobId(), job -> "completed".equals(job.status()));
@@ -345,7 +349,7 @@ class TgCadenceCrossSdkLoopbackTest {
             assertThat(dialog.readChat().daemonInChat()).isTrue();
             assertThat(dialog.leaveChat(0.0, 0.05).inChat()).isFalse();
 
-            OutboundJobQueuedResponse readQueued = dialog.markAsRead(12L, 45.0, 0.05);
+            OutboundJobQueuedResponse readQueued = dialog.markAsRead(12L, 45.0, 0.05, null, null, null);
             assertThat(readQueued.status()).isEqualTo("queued");
             OutboundJobRecord readJob = pollJobUntil(
                     dialog, readQueued.jobId(), job -> "completed".equals(job.status()));
@@ -394,7 +398,15 @@ class TgCadenceCrossSdkLoopbackTest {
             // Static READ_ONLY_MODE fuse rejects write tools with [read_only_mode].
             harness.setReadOnlyMode(true);
             try {
-                assertThatThrownBy(() -> dialog.sendMessage(List.of(OutboundBubble.plain("blocked while read-only")), true, null))
+                assertThatThrownBy(() -> dialog.sendMessage(
+                                List.of(OutboundBubble.plain("blocked while read-only")),
+                                true,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null))
                         .isInstanceOf(TgCadenceToolException.class)
                         .satisfies(ex -> {
                             TgCadenceToolException toolEx = (TgCadenceToolException) ex;
@@ -409,7 +421,15 @@ class TgCadenceCrossSdkLoopbackTest {
             Long humanTsBefore = roAlice.lastHumanMessageAt();
             harness.triggerTakeover(101L, "owner took over manually");
 
-            assertThatThrownBy(() -> dialog.sendMessage(List.of(OutboundBubble.plain("should abort silently")), true, null))
+            assertThatThrownBy(() -> dialog.sendMessage(
+                            List.of(OutboundBubble.plain("should abort silently")),
+                            true,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null))
                     .isInstanceOf(TgCadenceToolException.class)
                     .satisfies(ex -> {
                         TgCadenceToolException toolEx = (TgCadenceToolException) ex;

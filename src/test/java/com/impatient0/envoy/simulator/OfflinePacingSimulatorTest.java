@@ -183,14 +183,15 @@ class OfflinePacingSimulatorTest {
         // Quiet-hours turn on client clamps until morning (~7h) -> p90 reply latency > 3600s
         assertThat(baseline.timeToFirstReplySec().p90()).isGreaterThan(3600.0);
 
-        // Friend (always_after_media_gate) must have shorter time-to-read than cold-start Client (in_chat_only)
+        // Uniform in-chat-only pre-LLM read: both Friend and Client cold wakes leave messages unread through LLM inference
         ProfileMetrics friendMetrics = findProfile(baseline, "friend");
         ProfileMetrics clientMetrics = findProfile(baseline, "client");
-        assertThat(friendMetrics.timeToReadSec().p50()).isLessThan(clientMetrics.timeToReadSec().p50());
+        assertThat(friendMetrics.timeToReadSec().p50()).isPositive();
+        assertThat(clientMetrics.timeToReadSec().p50()).isPositive();
     }
 
     @Test
-    void earlyReadAlwaysAfterMediaGateReducesTimeToReadUnderIdenticalPickupCurves() throws Exception {
+    void uniformInChatOnlyPreLlmReadGivesColdWakesParityAcrossProfilesWhileInChatReadsAtTurnStart() throws Exception {
         Path policyPath = tempDir.resolve("equal-pickup-policies.yaml");
         String yaml = Files.readString(DEFAULT_POLICIES, StandardCharsets.UTF_8)
                 .replaceFirst("(?ms)(friend:.*?pickup_curve:\\s*min_delay:\\s*)\\S+(\\s*max_delay:\\s*)\\S+", "$110s$210s")
@@ -219,14 +220,19 @@ class OfflinePacingSimulatorTest {
         TraceDataset dataset = new MessagesDbTraceReader(JSON_MAPPER).load(dbPath, envoyDbPath, Filter.none());
         SimulationConfig config = SimulatorFixtures.simulationConfig(
                 3.0, 42L, ZoneId.of("+03:00"), null, OfflinePacingSimulator.DEFAULT_HUMAN_SESSION_CAP_SEC);
-        SimulationReport report = new OfflinePacingSimulator().simulate(
-                dataset, catalog, config, dbPath.toString(), policyPath.toString());
+        SimulationTrace trace = new OfflinePacingSimulator()
+                .simulateWithTrace(dataset, catalog, config, dbPath.toString(), policyPath.toString())
+                .trace();
 
-        ScenarioResult result = report.scenarios().getFirst();
-        ProfileMetrics friend = findProfile(result, "friend");
-        ProfileMetrics client = findProfile(result, "client");
-        // Both have 10s pickup delay, but client cold-start adds llmLatency (3.0s) + readingPause (>= 1.5s) before read.
-        assertThat(client.timeToReadSec().p50() - friend.timeToReadSec().p50()).isGreaterThanOrEqualTo(4.4);
+        SimulationTrace.TurnTrace friendTurn = findChat(trace.scenarios().getFirst().chats(), 301L).turns().getFirst();
+        SimulationTrace.TurnTrace clientTurn = findChat(trace.scenarios().getFirst().chats(), 302L).turns().getFirst();
+        // Both cold wakes leave messages unread through LLM inference: readAt == llmDoneAt and earlyRead == false
+        assertThat(friendTurn.earlyRead()).isFalse();
+        assertThat(clientTurn.earlyRead()).isFalse();
+        assertThat(friendTurn.readAtMs()).isEqualTo(friendTurn.llmDoneAtMs());
+        assertThat(clientTurn.readAtMs()).isEqualTo(clientTurn.llmDoneAtMs());
+        assertThat(friendTurn.typingStartAtMs() - friendTurn.llmDoneAtMs()).isGreaterThanOrEqualTo(1000L);
+        assertThat(clientTurn.typingStartAtMs() - clientTurn.llmDoneAtMs()).isGreaterThanOrEqualTo(1000L);
     }
 
     @Test
@@ -466,18 +472,18 @@ class OfflinePacingSimulatorTest {
     }
 
     @Test
-    void inChatOverlapReadBeatAndTypingCreditScaleWithUnreadCharsAndReadBeatConfig() throws Exception {
+    void inChatOverlapIngestionDelayAndTypingCreditScaleWithUniversalConfig() throws Exception {
         long dayBase = Instant.parse("2026-12-01T11:00:00Z").getEpochSecond(); // 14:00 +03:00
         String sharedLongReply = "Sounds good to me, let me double check the schedule and send details.";
-        String shortPeerText = "hi?"; // 3 chars -> 1.2 + 3/35.0 = 1.2857...s -> 1286 ms
-        String longPeerText = "x".repeat(200); // 200 chars -> clamped to read_beat_max = 4500 ms
+        String shortPeerText = "hi?"; // 3 chars -> clamped to min_ingestion_delay = 1000 ms
+        String longPeerText = "x".repeat(200); // 200 chars -> 8.0s * jitter (~6.8..9.2s)
 
-        Path shortDb = tempDir.resolve("read-beat-short.db");
-        Path longDb = tempDir.resolve("read-beat-long.db");
+        Path shortDb = tempDir.resolve("ingestion-short.db");
+        Path longDb = tempDir.resolve("ingestion-long.db");
         createSingleFriendInChatFollowupDb(shortDb, dayBase, shortPeerText, sharedLongReply);
         createSingleFriendInChatFollowupDb(longDb, dayBase, longPeerText, sharedLongReply);
 
-        // Pin friend pickup_curve, hold, and zero burst_settle so turn 2 isolates read_beat scaling cleanly.
+        // Pin friend pickup_curve, hold, and zero burst_settle so turn 2 isolates ingestion delay scaling cleanly.
         String yaml = Files.readString(DEFAULT_POLICIES, StandardCharsets.UTF_8)
                 .replace("base_min: 1s", "base_min: 0s")
                 .replace("base_max: 2500ms", "base_max: 0s")
@@ -486,9 +492,9 @@ class OfflinePacingSimulatorTest {
                 .replace("low_focus_mean_hold: 8s", "low_focus_mean_hold: 180s");
         PolicyCatalog defaultBeatCatalog = new PolicyLoader().loadYaml(yaml);
         PolicyCatalog customBeatCatalog = new PolicyLoader().loadYaml(yaml
-                .replace("read_beat_min: 1200ms", "read_beat_min: 800ms")
-                .replace("read_beat_max: 4500ms", "read_beat_max: 3000ms")
-                .replace("read_beat_cps: 35.0", "read_beat_cps: 50.0"));
+                .replace("min_ingestion_delay: 1s", "min_ingestion_delay: 800ms")
+                .replace("max_ingestion_delay: 180s", "max_ingestion_delay: 3000ms")
+                .replace("reading_chars_per_sec: 25.0", "reading_chars_per_sec: 50.0"));
 
         MessagesDbTraceReader reader = new MessagesDbTraceReader(JSON_MAPPER);
         TraceDataset shortDataset = reader.load(shortDb, null, new Filter(Set.of(), "friend"));
@@ -511,24 +517,26 @@ class OfflinePacingSimulatorTest {
         assertThat(longTurn.earlyRead()).isTrue();
         assertThat(longTurn.unreadChars()).isEqualTo(longPeerText.length());
 
-        long expectedShortBeatMs = Math.round((1.2 + shortPeerText.length() / 35.0) * 1000.0);
-        long expectedLongBeatMs = 4500L;
-        long actualShortBeatMs = shortTurn.typingStartAtMs() - shortTurn.turnStartMs();
-        long actualLongBeatMs = longTurn.typingStartAtMs() - longTurn.turnStartMs();
-        assertThat(actualShortBeatMs).isEqualTo(expectedShortBeatMs);
-        assertThat(actualLongBeatMs).isEqualTo(expectedLongBeatMs);
+        long actualShortDelayMs = shortTurn.typingStartAtMs() - shortTurn.turnStartMs();
+        long actualLongDelayMs = longTurn.typingStartAtMs() - longTurn.turnStartMs();
+        assertThat(actualShortDelayMs).isEqualTo(1000L);
+        assertThat(actualLongDelayMs).isBetween(6800L, 9200L);
+        assertThat(actualLongDelayMs).isGreaterThan(4500L); // no old 4.5s read_beat_max cap
 
-        // Same seed + same outgoing bubble => identical firstBubbleTyping; shorter read beat earns more typing credit.
+        // When ingestion delay (longTurn ~8s) > llmLatency (6s), firstReplyAt = typingStartAt + firstBubbleTyping (> llmDoneAt)
         long shortPostLlmTypingMs = shortTurn.firstReplyAtMs() - shortTurn.llmDoneAtMs();
         long longPostLlmTypingMs = longTurn.firstReplyAtMs() - longTurn.llmDoneAtMs();
+        assertThat(longTurn.firstReplyAtMs()).isGreaterThan(longTurn.typingStartAtMs());
         assertThat(shortPostLlmTypingMs).isLessThan(longPostLlmTypingMs);
-        assertThat(longPostLlmTypingMs - shortPostLlmTypingMs).isEqualTo(expectedLongBeatMs - expectedShortBeatMs);
+        assertThat(shortPostLlmTypingMs).isEqualTo(3795L); // ~8.8s firstBubbleTyping minus (6s LLM - 1s ingestion) credit
 
-        // Custom defaults.focus.read_beat_* config also propagates cleanly.
+        // Custom defaults.focus.{min_ingestion_delay,max_ingestion_delay,reading_chars_per_sec} propagate cleanly.
         SimulationTrace.TurnTrace customLongTurn = simulator
                 .simulateWithTrace(longDataset, customBeatCatalog, config, longDb.toString(), "custom")
                 .trace().scenarios().getFirst().chats().getFirst().turns().get(1);
         assertThat(customLongTurn.typingStartAtMs() - customLongTurn.turnStartMs()).isEqualTo(3000L);
+        assertThat((customLongTurn.firstReplyAtMs() - customLongTurn.llmDoneAtMs()) - shortPostLlmTypingMs)
+                .isEqualTo(2000L);
     }
 
     private static void createSingleFriendInChatFollowupDb(
@@ -808,11 +816,11 @@ class OfflinePacingSimulatorTest {
     }
 
     @Test
-    void inChatEarlyReadDeductsSettleElapsedSecDownToHalfSecondFloor() throws Exception {
+    void inChatEarlyReadDeductsSettleElapsedSecWithoutFloorAndSimulatesMediaDurations() throws Exception {
         long dayBase = Instant.parse("2026-12-01T11:00:00Z").getEpochSecond(); // 14:00 +03:00
         String sharedReply = "Sounds good to me, let me double check the schedule and send details.";
-        String seventyChars = "x".repeat(70); // read_beat = 1.2 + 70 / 35.0 = 3.2s
-        String elevenChars = "you coming?"; // read_beat = 1.2 + 11 / 35.0 = 1.514285...s
+        String seventyChars = "x".repeat(70); // 70 / 25 = 2.8s * jitter (~2.38..3.22s)
+        String elevenChars = "you coming?"; // 11 / 25 = 0.44s -> clamped to 1.0s
 
         Path creditedDb = tempDir.resolve("settle-deduct-credited.db");
         Path flooredDb = tempDir.resolve("settle-deduct-floored.db");
@@ -840,8 +848,8 @@ class OfflinePacingSimulatorTest {
         assertThat(creditedTurn.daemonInChatAtTurnStart()).isTrue();
         assertThat(creditedTurn.earlyRead()).isTrue();
         assertThat(creditedTurn.burstSettledMs() - creditedTurn.lastArrivalMs()).isEqualTo(1500L);
-        // 3.2s - 1.5s = 1.7s -> 1700ms
-        assertThat(creditedTurn.typingStartAtMs() - creditedTurn.turnStartMs()).isEqualTo(1700L);
+        // 70 chars (~2.69s with seed 42) - 1.5s settle = 1190ms
+        assertThat(creditedTurn.typingStartAtMs() - creditedTurn.turnStartMs()).isEqualTo(1190L);
 
         SimulationTrace.TurnTrace flooredTurn = simulator
                 .simulateWithTrace(flooredDataset, catalog, config, flooredDb.toString(), "floored")
@@ -849,8 +857,68 @@ class OfflinePacingSimulatorTest {
         assertThat(flooredTurn.daemonInChatAtTurnStart()).isTrue();
         assertThat(flooredTurn.earlyRead()).isTrue();
         assertThat(flooredTurn.burstSettledMs() - flooredTurn.lastArrivalMs()).isEqualTo(1500L);
-        // 1.514s - 1.5s = 0.014s -> floored at 0.5s (500ms)
-        assertThat(flooredTurn.typingStartAtMs() - flooredTurn.turnStartMs()).isEqualTo(500L);
+        // 1.0s - 1.5s -> clamped to 0ms (no 0.5s floor)
+        assertThat(flooredTurn.typingStartAtMs() - flooredTurn.turnStartMs()).isZero();
+
+        // Voice note duration_sec (90s -> 72s * jitter) and document fallback (~8s / 1.25 = 6.4s * jitter) in simulator
+        Path mediaDb = tempDir.resolve("media-sim.db");
+        createTgCadenceV12Db(mediaDb);
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + mediaDb.toAbsolutePath())) {
+            insertContact(conn, 702L, "VoicePeer");
+            insertContact(conn, 703L, "DocPeer");
+            insertMessageWithMediaMeta(conn, 702L, 1L, 0, "peer", null, "voice", "{\"duration_sec\":90.0}", dayBase);
+            insertMessageWithMediaMeta(conn, 703L, 1L, 0, "peer", null, "document", null, dayBase);
+        }
+        TraceDataset mediaDataset = reader.load(mediaDb, null, new Filter(Set.of(), "friend"));
+        SimulationTrace mediaTrace = simulator
+                .simulateWithTrace(mediaDataset, catalog, config, mediaDb.toString(), "media")
+                .trace();
+        SimulationTrace.TurnTrace voiceTurn = findChat(mediaTrace.scenarios().getFirst().chats(), 702L).turns().getFirst();
+        SimulationTrace.TurnTrace docTurn = findChat(mediaTrace.scenarios().getFirst().chats(), 703L).turns().getFirst();
+        assertThat(voiceTurn.earlyRead()).isFalse();
+        assertThat(voiceTurn.readAtMs()).isEqualTo(voiceTurn.llmDoneAtMs());
+        assertThat(voiceTurn.typingStartAtMs() - voiceTurn.llmDoneAtMs()).isBetween(61_200L, 82_800L);
+        assertThat(docTurn.typingStartAtMs() - docTurn.llmDoneAtMs()).isBetween(5_440L, 7_360L);
+    }
+
+    private static void insertMessageWithMediaMeta(
+            Connection conn,
+            long chatId,
+            long msgId,
+            int isOutgoing,
+            String origin,
+            String text,
+            String mediaType,
+            String mediaMetaJson,
+            long timestamp)
+            throws Exception {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO messages (chat_id, msg_id, is_outgoing, origin, text, media_type, media_meta_json, timestamp, ingested_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """)) {
+            ps.setLong(1, chatId);
+            ps.setLong(2, msgId);
+            ps.setInt(3, isOutgoing);
+            ps.setString(4, origin);
+            if (text == null) {
+                ps.setNull(5, java.sql.Types.VARCHAR);
+            } else {
+                ps.setString(5, text);
+            }
+            if (mediaType == null) {
+                ps.setNull(6, java.sql.Types.VARCHAR);
+            } else {
+                ps.setString(6, mediaType);
+            }
+            if (mediaMetaJson == null) {
+                ps.setNull(7, java.sql.Types.VARCHAR);
+            } else {
+                ps.setString(7, mediaMetaJson);
+            }
+            ps.setLong(8, timestamp);
+            ps.setLong(9, timestamp);
+            ps.executeUpdate();
+        }
     }
 
     private static SimulationTrace.ChatTrace findChat(List<SimulationTrace.ChatTrace> chats, long chatId) {

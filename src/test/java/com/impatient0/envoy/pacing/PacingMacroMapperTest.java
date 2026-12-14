@@ -102,9 +102,10 @@ class PacingMacroMapperTest {
                 base.maxOffline(),
                 base.earlyReadHeadroom(),
                 base.holdShape(),
-                base.readBeatMin(),
-                base.readBeatMax(),
-                base.readBeatCps());
+                base.minIngestionDelay(),
+                base.maxIngestionDelay(),
+                base.readingCharsPerSec(),
+                base.mediaIngestionSpeed());
 
         Focus highEngCapped = PacingMacroMapper.applyMacros(cappedBase, 95.0, 50.0);
         assertThat(highEngCapped.highFocusMeanHold()).isLessThanOrEqualTo(Duration.ofSeconds(100));

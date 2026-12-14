@@ -2,7 +2,6 @@ package com.impatient0.envoy.testsupport;
 
 import com.impatient0.envoy.policy.AvailabilityWindow;
 import com.impatient0.envoy.policy.CacheTtl;
-import com.impatient0.envoy.policy.EarlyReadMode;
 import com.impatient0.envoy.policy.MediaRules;
 import com.impatient0.envoy.policy.PickupCurve;
 import com.impatient0.envoy.policy.PolicyCatalog;
@@ -67,9 +66,10 @@ public final class PolicyFixtures {
                 min_offline: 5s
                 max_offline: 60s
                 early_read_headroom: 45s
-                read_beat_min: 1200ms
-                read_beat_max: 4500ms
-                read_beat_cps: 35.0
+                min_ingestion_delay: 1s
+                max_ingestion_delay: 180s
+                reading_chars_per_sec: 25.0
+                media_ingestion_speed: 1.25
               urgent_min_delay: 1s
               urgent_max_delay: 60s
               emergency_min_delay: 0s
@@ -174,9 +174,10 @@ public final class PolicyFixtures {
                 Duration.ofSeconds(60),
                 Duration.ofSeconds(45),
                 1.8,
-                Duration.ofMillis(1200),
-                Duration.ofMillis(4500),
-                35.0);
+                Duration.ofSeconds(1),
+                Duration.ofSeconds(180),
+                25.0,
+                1.25);
     }
 
     public static PolicyCatalog.Defaults.SemanticClassifier standardSemanticClassifier() {
@@ -594,7 +595,6 @@ public final class PolicyFixtures {
         private List<String> instructions;
         private PickupCurve.Patch pickupCurve;
         private MediaRules.Patch mediaRules;
-        private EarlyReadMode earlyReadBeforeLlm;
         private Integer styleSampleTurns;
         private String sttModel;
         private Boolean sttExtractTone;
@@ -668,11 +668,6 @@ public final class PolicyFixtures {
             return this;
         }
 
-        public PolicyPatchBuilder earlyReadBeforeLlm(EarlyReadMode earlyReadBeforeLlm) {
-            this.earlyReadBeforeLlm = earlyReadBeforeLlm;
-            return this;
-        }
-
         public PolicyPatchBuilder styleSampleTurns(Integer styleSampleTurns) {
             this.styleSampleTurns = styleSampleTurns;
             return this;
@@ -737,7 +732,6 @@ public final class PolicyFixtures {
                     instructions,
                     pickupCurve,
                     mediaRules,
-                    earlyReadBeforeLlm,
                     styleSampleTurns,
                     sttModel,
                     sttExtractTone,
@@ -768,7 +762,6 @@ public final class PolicyFixtures {
         private List<String> instructions;
         private PickupCurve pickupCurve;
         private MediaRules mediaRules;
-        private EarlyReadMode earlyReadBeforeLlm;
         private Integer styleSampleTurns;
         private String sttModel;
         private boolean sttExtractTone;
@@ -797,7 +790,6 @@ public final class PolicyFixtures {
             this.instructions = base.instructions();
             this.pickupCurve = base.pickupCurve();
             this.mediaRules = base.mediaRules();
-            this.earlyReadBeforeLlm = base.earlyReadBeforeLlm();
             this.styleSampleTurns = base.styleSampleTurns();
             this.sttModel = base.sttModel();
             this.sttExtractTone = base.sttExtractTone();
@@ -890,11 +882,6 @@ public final class PolicyFixtures {
             return this;
         }
 
-        public ResolvedPolicyBuilder earlyReadBeforeLlm(EarlyReadMode earlyReadBeforeLlm) {
-            this.earlyReadBeforeLlm = earlyReadBeforeLlm;
-            return this;
-        }
-
         public ResolvedPolicyBuilder styleSampleTurns(Integer styleSampleTurns) {
             this.styleSampleTurns = styleSampleTurns;
             return this;
@@ -963,7 +950,6 @@ public final class PolicyFixtures {
                     instructions,
                     pickupCurve,
                     mediaRules,
-                    earlyReadBeforeLlm,
                     styleSampleTurns,
                     sttModel,
                     sttExtractTone,
