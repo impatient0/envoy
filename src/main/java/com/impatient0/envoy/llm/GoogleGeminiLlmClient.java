@@ -30,6 +30,7 @@ public final class GoogleGeminiLlmClient implements LlmClient {
 
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     static final String SYNTHETIC_THOUGHT_SIGNATURE_SENTINEL = "skip_thought_signature_validator";
+    static final int MANDATORY_REASONING_MIN_MAX_TOKENS = 1024;
 
     private final HttpClient httpClient;
     private final JsonMapper jsonMapper;
@@ -147,7 +148,10 @@ public final class GoogleGeminiLlmClient implements LlmClient {
         body.put("contents", contents);
 
         Map<String, Object> generationConfig = new LinkedHashMap<>();
-        int maxTokens = request.maxTokens() != null ? request.maxTokens() : config.getMaxTokens();
+        int maxTokens = resolveEffectiveMaxOutputTokens(
+                request.maxTokens() != null ? request.maxTokens() : config.getMaxTokens(),
+                route.targetModel(),
+                request.reasoningEffort());
         if (maxTokens > 0) {
             generationConfig.put("maxOutputTokens", maxTokens);
         }
@@ -347,13 +351,39 @@ public final class GoogleGeminiLlmClient implements LlmClient {
                 u.thoughtsTokenCount() == null ? 0 : u.thoughtsTokenCount());
     }
 
+    static int resolveEffectiveMaxOutputTokens(
+            int requestedMaxTokens, String targetModel, ReasoningEffort effort) {
+        if (requestedMaxTokens <= 0) {
+            return requestedMaxTokens;
+        }
+        ReasoningEffort effective = effort == null ? ReasoningEffort.NONE : effort;
+        if (effective == ReasoningEffort.NONE && isMandatoryThinkingOnNone(targetModel)) {
+            // ADR 0003 §2, ADR 0004 §2: when NONE is upgraded to mandatory thinking (thinkingLevel="low" or
+            // thinkingBudget=128), enforce a reasoning-safe floor so thinking tokens do not starve textContent.
+            return Math.max(requestedMaxTokens, MANDATORY_REASONING_MIN_MAX_TOKENS);
+        }
+        return requestedMaxTokens;
+    }
+
+    static boolean isMandatoryThinkingOnNone(String targetModel) {
+        String slug = normalizeModelSlug(targetModel);
+        if (slug.startsWith("gemini-1.") || slug.startsWith("gemini-2.0")) {
+            return false;
+        }
+        return !isFlashOrLite(slug);
+    }
+
+    private static boolean isFlashOrLite(String normalizedSlug) {
+        return normalizedSlug.contains("flash") || normalizedSlug.contains("lite");
+    }
+
     static Map<String, Object> buildThinkingConfig(String targetModel, ReasoningEffort effort) {
         String slug = normalizeModelSlug(targetModel);
         if (slug.startsWith("gemini-1.") || slug.startsWith("gemini-2.0")) {
             return null;
         }
         ReasoningEffort effective = effort == null ? ReasoningEffort.NONE : effort;
-        boolean isFlashOrLite = slug.contains("flash") || slug.contains("lite");
+        boolean isFlashOrLite = isFlashOrLite(slug);
         Map<String, Object> thinkingConfig = new LinkedHashMap<>();
         if (slug.startsWith("gemini-2.5")) {
             int budget = switch (effective) {
