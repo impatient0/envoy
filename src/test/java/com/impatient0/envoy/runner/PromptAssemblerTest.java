@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.impatient0.envoy.llm.LlmContentPart;
 import com.impatient0.envoy.llm.LlmMessage;
+import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.OutboundBubble;
@@ -167,6 +168,42 @@ class PromptAssemblerTest {
     }
 
     @Test
+    void buildBlock4VolatileSuffixEmitsQuoteReplyNudgeForAbortedDraftRecovery() {
+        AbortedDraftSummary withSentBubbles = new AbortedDraftSummary(
+                "job-abort-sent",
+                "aborted_new_message",
+                List.of("first thought"),
+                List.of("second thought"));
+        String block4WithSent = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 1, withSentBubbles, List.of(), null, null, List.of(), true, null);
+        assertThat(block4WithSent)
+                .contains("aborted_draft_recovery:")
+                .contains("  sent_bubbles: [\"first thought\"]")
+                .contains("  unsent_bubbles: [\"second thought\"]")
+                .contains("  hint: sent_bubbles already landed before this interruption; consider setting reply_to_msg_id on your opening bubble when pivoting to an earlier peer message or resuming the split thread (never repeat sent_bubbles).");
+
+        AbortedDraftSummary withoutSentBubbles = new AbortedDraftSummary(
+                "job-abort-unsent",
+                "aborted_new_message",
+                List.of(),
+                List.of("never sent"));
+        String block4WithoutSent = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 1, withoutSentBubbles, List.of(), null, null, List.of(), true, null);
+        assertThat(block4WithoutSent)
+                .contains("aborted_draft_recovery:")
+                .contains("  sent_bubbles: []")
+                .contains("  unsent_bubbles: [\"never sent\"]")
+                .contains("  hint: Consider setting reply_to_msg_id on your opening bubble if pivoting to an earlier peer message or resuming a split thread after this interruption.")
+                .doesNotContain("sent_bubbles already landed");
+
+        String block4NoAbort = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 1, null, List.of(), null, null, List.of(), true, null);
+        assertThat(block4NoAbort)
+                .doesNotContain("aborted_draft_recovery:")
+                .doesNotContain("opening bubble");
+    }
+
+    @Test
     void dmRuntimeRulesDocumentMode2SoftStallAndMode1SilentEscalation() throws Exception {
         PromptResourceLoader loader = PromptResourceLoader.loadFromConfig("nonexistent-owner-profile.md");
         assertThat(loader.runtimeRules())
@@ -178,13 +215,17 @@ class PromptAssemblerTest {
                 .contains("omit `soft_stall_bubbles`")
                 .contains("[ONE-SHOT]")
                 .contains("reply_to_msg_id")
-                .contains("Set `reply_to_msg_id`")
-                .contains("Omit `reply_to_msg_id`")
+                .contains("Use `reply_to_msg_id` naturally")
+                .contains("aborted_draft_recovery")
+                .contains("sent_bubbles")
+                .contains("Only leave `reply_to_msg_id` unset")
+                .doesNotContain("Omit `reply_to_msg_id`")
                 .contains("very last message")
-                .contains("latest peer burst as a single unit")
+                .contains("single unambiguous unit")
                 .doesNotContain("quote-replying is fine")
                 .contains("active_outbound_job")
                 .contains("## Owner's Writing Style in This Chat (Imitate This Voice)")
+                .contains("## Owner's Writing Style (Reference Template: ...)")
                 .contains("<conversation_history>")
                 .contains("envoy (proxy)")
                 .contains("reciprocate banter")

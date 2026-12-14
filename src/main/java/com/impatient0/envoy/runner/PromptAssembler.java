@@ -1366,6 +1366,12 @@ public final class PromptAssembler {
             sb.append("  status: ").append(newlySurfacedAbort.status()).append('\n');
             sb.append("  sent_bubbles: ").append(formatBubblesInline(newlySurfacedAbort.sentBubbles())).append('\n');
             sb.append("  unsent_bubbles: ").append(formatBubblesInline(newlySurfacedAbort.unsentBubbles())).append('\n');
+            // ADR 0020 §5: nudge reply_to_msg_id on the opening bubble when pivoting or resuming a split thread after an interruption.
+            if (!newlySurfacedAbort.sentBubbles().isEmpty()) {
+                sb.append("  hint: sent_bubbles already landed before this interruption; consider setting reply_to_msg_id on your opening bubble when pivoting to an earlier peer message or resuming the split thread (never repeat sent_bubbles).\n");
+            } else {
+                sb.append("  hint: Consider setting reply_to_msg_id on your opening bubble if pivoting to an earlier peer message or resuming a split thread after this interruption.\n");
+            }
         }
 
         if (currentBurstMessages != null) {
