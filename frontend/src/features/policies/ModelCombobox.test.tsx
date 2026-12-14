@@ -198,4 +198,34 @@ describe('ModelCombobox', () => {
       expect(screen.getByText('2 results')).toBeInTheDocument();
     });
   });
+
+  it('polls until background lazy refresh finishes and clears the refreshing state', async () => {
+    mockedGetModels
+      .mockResolvedValueOnce({
+        ...SAMPLE_CATALOG,
+        refreshing: true,
+        models: [SAMPLE_CATALOG.models[0]],
+      })
+      .mockResolvedValueOnce({
+        ...SAMPLE_CATALOG,
+        refreshing: false,
+      });
+
+    const user = userEvent.setup();
+    render(<ModelCombobox fieldPath="model" value="" onChange={vi.fn()} />);
+
+    await user.click(screen.getByRole('combobox', { name: 'model' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Refreshing…' })).toBeDisabled();
+    });
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('button', { name: 'Refresh' })).not.toBeDisabled();
+        expect(screen.getByText('google:gemini-3-flash-preview')).toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
+  });
 });

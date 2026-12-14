@@ -204,6 +204,7 @@ export function ModelCombobox({
   const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const requestSeqRef = useRef(0);
+  const manualRefreshInFlightRef = useRef(false);
   const listboxId = useId();
 
   const activeCapability =
@@ -240,6 +241,18 @@ export function ModelCombobox({
     }, 150);
     return () => window.clearTimeout(timer);
   }, [open, disabled, queryTerm, activeCapability, fetchCatalog]);
+
+  // Poll while a server-side lazy background refresh is in flight so newly fetched
+  // models appear live and the Refresh spinner clears automatically.
+  useEffect(() => {
+    if (!open || disabled || !refreshing || loading || manualRefreshInFlightRef.current) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void fetchCatalog(queryTerm, activeCapability);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [open, disabled, refreshing, loading, queryTerm, activeCapability, fetchCatalog]);
 
   // Close popover on outside click.
   useEffect(() => {
@@ -286,6 +299,7 @@ export function ModelCombobox({
 
   const handleRefresh = async () => {
     if (disabled || refreshing) return;
+    manualRefreshInFlightRef.current = true;
     setRefreshing(true);
     setFetchError(null);
     try {
@@ -295,6 +309,7 @@ export function ModelCombobox({
     } catch (err) {
       setFetchError(err instanceof AdminApiError ? err.message : 'Failed to refresh model catalog');
     } finally {
+      manualRefreshInFlightRef.current = false;
       setRefreshing(false);
     }
   };
