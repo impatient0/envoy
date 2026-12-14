@@ -127,6 +127,13 @@ public class ImageSummaryService {
             LlmResponse response = llmRouter.complete(llmRequest);
             String summary = response.textContent() == null ? "" : response.textContent().strip();
             if (summary.isEmpty()) {
+                log.warn(
+                        "Async image summary returned empty text for chat_id={} msg_id={} model={} stop_reason={} reasoning_tokens={}",
+                        request.chatId(),
+                        request.msgId(),
+                        resolvedModel,
+                        response.stopReason(),
+                        response.usage() != null ? response.usage().reasoningTokens() : 0);
                 return Optional.empty();
             }
 

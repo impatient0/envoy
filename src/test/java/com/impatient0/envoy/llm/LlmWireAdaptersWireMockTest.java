@@ -12,6 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.ReasoningEffort;
 import java.net.http.HttpClient;
@@ -1446,6 +1447,160 @@ class LlmWireAdaptersWireMockTest {
             assertThat(nonGeminiRaw).doesNotContain("extra_content");
             assertThat(nonGeminiRaw).doesNotContain("thought_signature");
         }
+    }
+
+    @Test
+    void openRouterRetriesOnceWithLowEffortAndTokenFloorOnMandatoryReasoningHttp400() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .inScenario("or-mandatory-reasoning")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willReturn(aResponse()
+                        .withStatus(400)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"error\":{\"message\":\"Reasoning is mandatory for this endpoint and cannot be disabled.\",\"code\":400}}"))
+                .willSetStateTo("retried"));
+
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .inScenario("or-mandatory-reasoning")
+                .whenScenarioStateIs("retried")
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-or-retry",
+                                  "model": "openai/gpt-5-mini",
+                                  "choices": [{
+                                    "message": { "role": "assistant", "content": "concise summary" },
+                                    "finish_reason": "stop"
+                                  }],
+                                  "usage": {
+                                    "prompt_tokens": 120,
+                                    "completion_tokens": 180,
+                                    "completion_tokens_details": { "reasoning_tokens": 150 }
+                                  }
+                                }
+                                """)));
+
+        LlmRequest compactNoneRequest = LlmFixtures.request(
+                42L,
+                "tg-chat-42",
+                "openrouter:openai/gpt-5-mini",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.NONE,
+                List.of(),
+                List.of(new PromptBlock("Summarize", false)),
+                List.of(LlmMessage.userText("Describe image")),
+                256);
+
+        LlmResponse response = router.complete(compactNoneRequest);
+
+        assertThat(response.id()).isEqualTo("gen-or-retry");
+        assertThat(response.textContent()).isEqualTo("concise summary");
+        assertThat(response.usage().reasoningTokens()).isEqualTo(150);
+
+        wireMock.verify(2, postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
+        var events = wireMock.getAllServeEvents();
+        JsonNode firstReq = JSON_MAPPER.readTree(events.get(1).getRequest().getBodyAsString());
+        assertThat(firstReq.path("reasoning").path("enabled").asBoolean()).isFalse();
+        assertThat(firstReq.path("reasoning").has("effort")).isFalse();
+        assertThat(firstReq.path("max_tokens").asInt()).isEqualTo(256);
+
+        JsonNode retryReq = JSON_MAPPER.readTree(events.get(0).getRequest().getBodyAsString());
+        assertThat(retryReq.path("reasoning").path("effort").asString()).isEqualTo("low");
+        assertThat(retryReq.path("reasoning").has("enabled")).isFalse();
+        assertThat(retryReq.path("max_tokens").asInt()).isEqualTo(1024);
+
+        // Higher caller maxTokens (> 1024) must be preserved on mandatory-reasoning retry.
+        wireMock.resetAll();
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .inScenario("or-mandatory-high-cap")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willReturn(aResponse()
+                        .withStatus(400)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"error\":{\"message\":\"Reasoning cannot be disabled for this model.\"}}"))
+                .willSetStateTo("retried"));
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .inScenario("or-mandatory-high-cap")
+                .whenScenarioStateIs("retried")
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"id\":\"gen-or-2048\",\"model\":\"openai/gpt-5-mini\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}")));
+
+        LlmRequest highCapRequest = LlmFixtures.request(
+                42L,
+                "tg-chat-42",
+                "openrouter:openai/gpt-5-mini",
+                CacheTtl.FIVE_MINUTES,
+                ReasoningEffort.NONE,
+                List.of(),
+                List.of(new PromptBlock("Rules", false)),
+                List.of(LlmMessage.userText("Hi")),
+                2048);
+
+        assertThat(router.complete(highCapRequest).textContent()).isEqualTo("ok");
+        JsonNode highRetryReq = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        assertThat(highRetryReq.path("max_tokens").asInt()).isEqualTo(2048);
+        assertThat(highRetryReq.path("reasoning").path("effort").asString()).isEqualTo("low");
+    }
+
+    @Test
+    void doesNotRetryNonMandatory400Non400NonNoneOrNonOpenRouterAndCapsAtSingleRetry() {
+        // 1. Unrelated HTTP 400 on OpenRouter with ReasoningEffort.NONE fails immediately (1 request).
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(400)
+                        .withBody("{\"error\":{\"message\":\"Invalid parameter: reasoning.effort unsupported\"}}")));
+        assertThatThrownBy(() -> router.complete(sampleRequest("openrouter:openai/gpt-5-mini", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE)))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> assertThat(((LlmException) ex).statusCode()).isEqualTo(400));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
+
+        // 2. Non-400 status (e.g. 500) mentioning mandatory reasoning fails immediately (1 request).
+        wireMock.resetAll();
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(500)
+                        .withBody("{\"error\":{\"message\":\"Reasoning is mandatory\"}}")));
+        assertThatThrownBy(() -> router.complete(sampleRequest("openrouter:openai/gpt-5-mini", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE)))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> assertThat(((LlmException) ex).statusCode()).isEqualTo(500));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
+
+        // 3. Request already sent with ReasoningEffort.LOW fails immediately even on 400 mandatory reasoning (1 request).
+        wireMock.resetAll();
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(400)
+                        .withBody("{\"error\":{\"message\":\"Reasoning is mandatory and cannot be disabled.\"}}")));
+        assertThatThrownBy(() -> router.complete(sampleRequest("openrouter:openai/gpt-5-mini", CacheTtl.FIVE_MINUTES, ReasoningEffort.LOW)))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> assertThat(((LlmException) ex).statusCode()).isEqualTo(400));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
+
+        // 4. Non-OpenRouter endpoint (AI Tunnel) fails immediately without retry (1 request).
+        wireMock.resetAll();
+        wireMock.stubFor(post(urlEqualTo("/aitunnel/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(400)
+                        .withBody("{\"error\":{\"message\":\"Reasoning is mandatory and cannot be disabled.\"}}")));
+        assertThatThrownBy(() -> router.complete(sampleRequest("aitunnel:claude-sonnet-5.5", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE)))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> assertThat(((LlmException) ex).statusCode()).isEqualTo(400));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/aitunnel/v1/chat/completions")));
+
+        // 5. Persistent 400 mandatory reasoning on OpenRouter retries at most once (2 requests total, no loop).
+        wireMock.resetAll();
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(400)
+                        .withBody("{\"error\":{\"message\":\"Reasoning is mandatory and cannot be disabled.\"}}")));
+        assertThatThrownBy(() -> router.complete(sampleRequest("openrouter:openai/gpt-5-mini", CacheTtl.FIVE_MINUTES, ReasoningEffort.NONE)))
+                .isInstanceOf(LlmException.class)
+                .satisfies(ex -> assertThat(((LlmException) ex).statusCode()).isEqualTo(400));
+        wireMock.verify(2, postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
     }
 
     private static LlmRequest withRequestTimeout(LlmRequest base, Duration timeout) {
