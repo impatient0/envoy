@@ -9,6 +9,7 @@ import type {
 import { LoginView } from './features/auth/LoginView';
 import { ContactDetailPage } from './features/contacts/ContactDetailPage';
 import { ContactsPage } from './features/contacts/ContactsPage';
+import { OwnerProfilePage } from './features/owner-profile/OwnerProfilePage';
 import { OverviewPage } from './features/overview/OverviewPage';
 import {
   DefaultsPage,
@@ -167,6 +168,10 @@ export function DashboardApp() {
         <Route
           path="/defaults"
           element={<DefaultsPage policies={policies} onRefresh={refreshData} />}
+        />
+        <Route
+          path="/owner-profile"
+          element={<OwnerProfilePage onRefresh={refreshData} />}
         />
         <Route
           path="/profiles"

@@ -151,10 +151,17 @@ class AdminModelsIntegrationTest {
                 .andExpect(jsonPath("$.providers.length()").value(5))
                 .andExpect(jsonPath("$.providers[?(@.provider=='aitunnel')].status").value(hasItem("error")))
                 .andExpect(jsonPath("$.models[*].policy_value").value(hasItem("google/gemini-3-flash-preview")))
+                // Both unsupported (Anthropic text+image) and unverified unknown-modality models are excluded under capability=audio
+                .andExpect(jsonPath("$.models[*].policy_value").value(not(hasItem("anthropic:claude-sonnet-4-5"))))
+                .andExpect(jsonPath("$.models[*].policy_value").value(not(hasItem("google:gemini-2.5-flash"))))
+                .andExpect(jsonPath("$.models[*].policy_value").value(not(hasItem("moonshot:kimi-k2-0711-preview"))));
+
+        // Omitting capability ("Show all") returns unknown-modality models as well
+        mockMvc.perform(get("/admin/api/models")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.models[*].policy_value").value(hasItem("google:gemini-2.5-flash")))
-                .andExpect(jsonPath("$.models[*].policy_value").value(hasItem("moonshot:kimi-k2-0711-preview")))
-                // Anthropic (text,image) is excluded under capability=audio
-                .andExpect(jsonPath("$.models[*].policy_value").value(not(hasItem("anthropic:claude-sonnet-4-5"))));
+                .andExpect(jsonPath("$.models[*].policy_value").value(hasItem("moonshot:kimi-k2-0711-preview")));
 
         // Fix aitunnel and refresh single provider
         wireMock.stubFor(WireMock.get(urlEqualTo("/aitunnel/v1/models"))

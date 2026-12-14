@@ -18,6 +18,10 @@ import type {
   ForceWakeResult,
   GlobalLiveSummaryResponse,
   JsonValue,
+  ModelCatalogCapability,
+  ModelCatalogResponse,
+  OwnerProfileMutationResponse,
+  OwnerProfileResponse,
   PacingAutoFitRequest,
   PacingAutoFitResponse,
   PacingSimulateRequest,
@@ -25,6 +29,7 @@ import type {
   PoliciesOverviewResponse,
   PolicyReloadResponse,
   PragmaticsUpdateRequest,
+  RefreshModelsResponse,
   ScopeProvenance,
   ScopeType,
   SendHumanMessageResult,
@@ -529,5 +534,64 @@ export const adminApi = {
         body: bundle,
       },
     );
+  },
+
+  // Owner Profile Editor (ADR 0019 §2)
+  getOwnerProfile(): Promise<OwnerProfileResponse> {
+    return requestJson<OwnerProfileResponse>('/admin/api/owner-profile');
+  },
+
+  updateOwnerProfile(
+    content: string,
+    evictActiveSessions = false,
+  ): Promise<OwnerProfileMutationResponse> {
+    return requestJson<OwnerProfileMutationResponse>('/admin/api/owner-profile', {
+      method: 'PUT',
+      body: {
+        content,
+        evict_active_sessions: evictActiveSessions,
+      },
+    });
+  },
+
+  resetOwnerProfile(evictActiveSessions = false): Promise<OwnerProfileMutationResponse> {
+    const qs = evictActiveSessions ? '?evict_active_sessions=true' : '?evict_active_sessions=false';
+    return requestJson<OwnerProfileMutationResponse>(`/admin/api/owner-profile${qs}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // Provider-Backed Model Catalog (ADR 0019 §4)
+  getModels(
+    params: {
+      q?: string;
+      capability?: ModelCatalogCapability;
+      provider?: string;
+      limit?: number;
+    } = {},
+  ): Promise<ModelCatalogResponse> {
+    const search = new URLSearchParams();
+    if (params.q && params.q.trim().length > 0) {
+      search.set('q', params.q.trim());
+    }
+    if (params.capability) {
+      search.set('capability', params.capability);
+    }
+    if (params.provider && params.provider.trim().length > 0) {
+      search.set('provider', params.provider.trim());
+    }
+    if (params.limit !== undefined) {
+      search.set('limit', String(params.limit));
+    }
+    const qs = search.toString();
+    return requestJson<ModelCatalogResponse>(`/admin/api/models${qs ? `?${qs}` : ''}`);
+  },
+
+  refreshModels(provider?: string): Promise<RefreshModelsResponse> {
+    const trimmed = provider?.trim();
+    return requestJson<RefreshModelsResponse>('/admin/api/models/refresh', {
+      method: 'POST',
+      body: trimmed ? { provider: trimmed } : {},
+    });
   },
 };
