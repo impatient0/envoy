@@ -193,14 +193,6 @@ public final class DialogMcpClient implements DialogClient {
      * Internal runner-only viewport hold trimmer (never exposed to LLM tool schemas; Cadence Protocol v1.1 §4.3).
      */
     @Override
-    public LeaveChatResponse leaveChat() {
-        return leaveChat(null, null);
-    }
-
-    /**
-     * Internal runner-only viewport hold trimmer (never exposed to LLM tool schemas; Cadence Protocol v1.1 §4.3).
-     */
-    @Override
     public LeaveChatResponse leaveChat(Double afterSec, Double offlineDelaySec) {
         validateNonNegativeDuration(afterSec, "afterSec");
         validateNonNegativeDuration(offlineDelaySec, "offlineDelaySec");

@@ -17,6 +17,7 @@ import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
 import com.impatient0.envoy.mcp.InboxStatusResponse;
+import com.impatient0.envoy.mcp.LeaveChatResponse;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
 import com.impatient0.envoy.mcp.OutboundBubble;
@@ -904,6 +905,11 @@ class DialogTurnWakeIntegrationTest {
             return new OutboundJobRecord(
                     jobId, 0L, "send_message", List.of(), null, null, true, null,
                     "sent", List.of(), null, 0L, 0L);
+        }
+
+        @Override
+        public LeaveChatResponse leaveChat(Double afterSec, Double offlineDelaySec) {
+            return new LeaveChatResponse("closed", 0L, false);
         }
 
         @Override

@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
+import com.impatient0.envoy.mcp.LeaveChatResponse;
 import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
@@ -473,6 +474,11 @@ class StealthEscalationHandlerTest {
                 Boolean startTyping,
                 Double typingDelaySec,
                 Double mediaIngestionSpeed) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public LeaveChatResponse leaveChat(Double afterSec, Double offlineDelaySec) {
             throw new UnsupportedOperationException();
         }
 
