@@ -31,6 +31,7 @@ Strict validation rules:
 - If `include_excerpts` is `false` in the input payload, return `"excerpts": []` and synthesize only `pragmatic_notes` from the pooled snippets.
 - If `include_stickers` is `false` in the input payload, do NOT select sticker-only owner turns or mention sticker habits in `pragmatic_notes`.
 - When `include_excerpts` is `true`, select up to `target_excerpts` diverse, register-representative, topic-generalizable exchanges spread across distinct source conversations (`c1_*`, `c2_*`, ...) and slots (`multi_bubble_reply`, `owner_opener`, `quote_reply`, `reaction`, `concise_or_reaction`).
+- Per-chat excerpt diversity ceiling: when multiple source chats supply valid candidates in `candidates` (`active_chats >= 2` distinct `cK_*` prefixes), select at most `max(2, ceil(target_excerpts / active_chats) + 1)` excerpts from any single `cK_*` chat prefix.
 - Every `msg_id` in `msg_ids` MUST belong strictly to the cited `snippet_id` in `candidates`.
 - Never invent, guess, or mix `msg_id`s across different snippets, and never select overlapping `"owner"` turns (or duplicate pure reaction targets) across different excerpts.
 - Preserve self-contained peer context when trimming a multi-turn candidate's `msg_ids`, and never select a `quote_reply` excerpt whose `reply_to_msg_id` target message is absent from `msg_ids`.

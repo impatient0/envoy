@@ -176,7 +176,7 @@ public class StyleProfileExtractorService {
                 fetchedStyles, f -> f.profile().topEmojis(), MAX_POOLED_TOP_EMOJIS);
         List<String> topReactions = aggregateRankedStrings(
                 fetchedStyles, f -> f.profile().topReactions(), MAX_POOLED_TOP_EMOJIS);
-        List<PooledSnippet> pooledSnippets = poolCandidatesProportionally(
+        List<PooledSnippet> pooledSnippets = poolCandidatesFairly(
                 fetchedStyles, config.maxCandidateSnippets());
 
         CuratedStyleProfile curatedStyle;
@@ -491,14 +491,14 @@ public class StyleProfileExtractorService {
     }
 
     /**
-     * Computes {@code sample_size_turns}-weighted average {@link StyleMetrics} across selected
-     * chats with {@code sample_size_turns > 0} and non-null metrics (ADR 0017 §4).
+     * Computes {@code sqrt(sample_size_turns)}-damped weighted average {@link StyleMetrics} across
+     * selected chats with {@code sample_size_turns > 0} and non-null metrics (ADR 0017 §4).
      */
     static StyleMetrics computeWeightedMetrics(List<FetchedChatStyle> fetchedStyles) {
         if (fetchedStyles == null || fetchedStyles.isEmpty()) {
             return null;
         }
-        long totalWeight = 0L;
+        double totalWeight = 0.0;
         double meanBubblesSum = 0.0;
         double medianBubbleCharsSum = 0.0;
         double lowercaseFracSum = 0.0;
@@ -511,11 +511,12 @@ public class StyleProfileExtractorService {
             if (item == null || item.profile() == null) {
                 continue;
             }
-            int weight = item.profile().sampleSizeTurns();
+            int sampleTurns = item.profile().sampleSizeTurns();
             StyleMetrics m = item.profile().metrics();
-            if (weight <= 0 || m == null) {
+            if (sampleTurns <= 0 || m == null) {
                 continue;
             }
+            double weight = Math.sqrt(sampleTurns);
             totalWeight += weight;
             meanBubblesSum += weight * m.meanBubbles();
             medianBubbleCharsSum += weight * m.medianBubbleChars();
@@ -525,7 +526,7 @@ public class StyleProfileExtractorService {
             stickerShareSum += weight * m.stickerShare();
             reactionRateSum += weight * m.reactionRate();
         }
-        if (totalWeight <= 0L) {
+        if (totalWeight <= 0.0) {
             return null;
         }
         return new StyleMetrics(
@@ -539,33 +540,39 @@ public class StyleProfileExtractorService {
     }
 
     /**
-     * Pools candidate snippets proportionally across selected chats up to {@code maxCandidateSnippets}
-     * using synthetic snippet IDs ({@code c1_s1}, {@code c2_s1}, ...) so raw {@code chat_id}s never
-     * enter LLM prompts or persisted templates (ADR 0017 §4).
+     * Pools candidate snippets using equal-per-chat quotas with sparse-chat unused capacity
+     * redistribution up to {@code maxCandidateSnippets}, selecting stratified (kind- and
+     * evenly-strided) snippets per chat under synthetic IDs ({@code c1_s1}, {@code c2_s1}, ...) so
+     * raw {@code chat_id}s never enter LLM prompts or persisted templates (ADR 0017 §4).
      */
-    static List<PooledSnippet> poolCandidatesProportionally(
+    static List<PooledSnippet> poolCandidatesFairly(
             List<FetchedChatStyle> fetchedStyles, int maxCandidateSnippets) {
         if (fetchedStyles == null || fetchedStyles.isEmpty() || maxCandidateSnippets <= 0) {
             return List.of();
         }
-        List<FetchedChatStyle> active = fetchedStyles.stream()
-                .filter(f -> f != null && f.profile() != null && !f.profile().candidates().isEmpty())
-                .toList();
+        record ActiveChatCandidates(FetchedChatStyle chat, List<StyleCandidateSnippet> valid) {}
+        List<ActiveChatCandidates> active = new ArrayList<>();
+        for (FetchedChatStyle f : fetchedStyles) {
+            if (f == null || f.profile() == null || f.profile().candidates().isEmpty()) {
+                continue;
+            }
+            List<StyleCandidateSnippet> valid = f.profile().candidates().stream()
+                    .filter(s -> s != null && s.messages() != null && !s.messages().isEmpty())
+                    .toList();
+            if (!valid.isEmpty()) {
+                active.add(new ActiveChatCandidates(f, valid));
+            }
+        }
         if (active.isEmpty()) {
             return List.of();
         }
 
         int n = active.size();
         int[] avail = new int[n];
-        long[] weights = new long[n];
         int totalAvail = 0;
-        long totalWeight = 0L;
         for (int i = 0; i < n; i++) {
-            StyleProfile p = active.get(i).profile();
-            avail[i] = p.candidates().size();
-            weights[i] = Math.max(1L, p.sampleSizeTurns());
+            avail[i] = active.get(i).valid().size();
             totalAvail += avail[i];
-            totalWeight += weights[i];
         }
 
         int[] alloc = new int[n];
@@ -573,67 +580,143 @@ public class StyleProfileExtractorService {
             System.arraycopy(avail, 0, alloc, 0, n);
         } else {
             int remaining = maxCandidateSnippets;
-            double[] remainders = new double[n];
-            for (int i = 0; i < n; i++) {
-                double exact = (maxCandidateSnippets * (double) weights[i]) / totalWeight;
-                int base = (int) Math.min(avail[i], Math.floor(exact));
-                if (base == 0 && maxCandidateSnippets >= n) {
-                    base = 1;
-                }
-                alloc[i] = base;
-                remaining -= base;
-                remainders[i] = exact - base;
-            }
             while (remaining > 0) {
-                int bestIdx = -1;
-                double bestRem = Double.NEGATIVE_INFINITY;
+                int hungryCount = 0;
                 for (int i = 0; i < n; i++) {
-                    if (alloc[i] < avail[i] && remainders[i] > bestRem) {
-                        bestRem = remainders[i];
-                        bestIdx = i;
+                    if (alloc[i] < avail[i]) {
+                        hungryCount++;
                     }
                 }
-                if (bestIdx < 0) {
+                if (hungryCount == 0) {
                     break;
                 }
-                alloc[bestIdx]++;
-                remainders[bestIdx] -= 1.0;
-                remaining--;
-            }
-            while (remaining < 0) {
-                int trimIdx = -1;
-                double lowestRem = Double.POSITIVE_INFINITY;
-                for (int i = 0; i < n; i++) {
-                    if (alloc[i] > 1 && remainders[i] < lowestRem) {
-                        lowestRem = remainders[i];
-                        trimIdx = i;
+                int share = remaining / hungryCount;
+                if (share > 0) {
+                    for (int i = 0; i < n; i++) {
+                        int deficit = avail[i] - alloc[i];
+                        if (deficit > 0) {
+                            int add = Math.min(deficit, share);
+                            alloc[i] += add;
+                            remaining -= add;
+                        }
+                    }
+                } else {
+                    for (int i = 0; i < n && remaining > 0; i++) {
+                        if (alloc[i] < avail[i]) {
+                            alloc[i]++;
+                            remaining--;
+                        }
                     }
                 }
-                if (trimIdx < 0) {
-                    break;
-                }
-                alloc[trimIdx]--;
-                remainders[trimIdx] += 1.0;
-                remaining++;
             }
         }
 
         List<PooledSnippet> pooled = new ArrayList<>();
         for (int i = 0; i < n; i++) {
-            FetchedChatStyle chat = active.get(i);
-            int chatOrdinal = chat.chatIdx() + 1;
-            int quota = alloc[i];
-            List<StyleCandidateSnippet> rawCandidates = chat.profile().candidates();
-            for (int j = 0; j < quota; j++) {
-                StyleCandidateSnippet raw = rawCandidates.get(j);
-                if (raw == null || raw.messages().isEmpty()) {
-                    continue;
-                }
+            ActiveChatCandidates entry = active.get(i);
+            int chatOrdinal = entry.chat().chatIdx() + 1;
+            List<StyleCandidateSnippet> selected = selectStratifiedCandidates(entry.valid(), alloc[i]);
+            for (int j = 0; j < selected.size(); j++) {
+                StyleCandidateSnippet raw = selected.get(j);
                 String syntheticId = "c" + chatOrdinal + "_s" + (j + 1);
-                pooled.add(new PooledSnippet(chat.chatIdx(), syntheticId, raw.kind(), raw.messages()));
+                pooled.add(new PooledSnippet(entry.chat().chatIdx(), syntheticId, raw.kind(), raw.messages()));
             }
         }
         return List.copyOf(pooled);
+    }
+
+    private static List<StyleCandidateSnippet> selectStratifiedCandidates(
+            List<StyleCandidateSnippet> candidates, int quota) {
+        if (quota <= 0 || candidates.isEmpty()) {
+            return List.of();
+        }
+        if (quota >= candidates.size()) {
+            return candidates;
+        }
+
+        Map<String, List<Integer>> indicesByKind = new LinkedHashMap<>();
+        for (int i = 0; i < candidates.size(); i++) {
+            String rawKind = candidates.get(i).kind();
+            String normKind = rawKind == null ? "" : rawKind.strip().toLowerCase(Locale.ROOT);
+            indicesByKind.computeIfAbsent(normKind, ignored -> new ArrayList<>()).add(i);
+        }
+
+        List<List<Integer>> kindBuckets = List.copyOf(indicesByKind.values());
+        int kindCount = kindBuckets.size();
+        int[] kindQuota = new int[kindCount];
+        if (kindCount == 1) {
+            kindQuota[0] = quota;
+        } else {
+            int remaining = quota;
+            double[] remainders = new double[kindCount];
+            for (int k = 0; k < kindCount; k++) {
+                int kindAvail = kindBuckets.get(k).size();
+                double exact = (quota * (double) kindAvail) / candidates.size();
+                int base = (int) Math.min(kindAvail, Math.floor(exact));
+                if (base == 0 && quota >= kindCount) {
+                    base = 1;
+                }
+                kindQuota[k] = base;
+                remaining -= base;
+                remainders[k] = exact - base;
+            }
+            while (remaining > 0) {
+                int bestK = -1;
+                double bestRem = Double.NEGATIVE_INFINITY;
+                for (int k = 0; k < kindCount; k++) {
+                    if (kindQuota[k] < kindBuckets.get(k).size() && remainders[k] > bestRem) {
+                        bestRem = remainders[k];
+                        bestK = k;
+                    }
+                }
+                if (bestK < 0) {
+                    break;
+                }
+                kindQuota[bestK]++;
+                remainders[bestK] -= 1.0;
+                remaining--;
+            }
+            while (remaining < 0) {
+                int trimK = -1;
+                double lowestRem = Double.POSITIVE_INFINITY;
+                for (int k = 0; k < kindCount; k++) {
+                    if (kindQuota[k] > 1 && remainders[k] < lowestRem) {
+                        lowestRem = remainders[k];
+                        trimK = k;
+                    }
+                }
+                if (trimK < 0) {
+                    break;
+                }
+                kindQuota[trimK]--;
+                remainders[trimK] += 1.0;
+                remaining++;
+            }
+        }
+
+        List<Integer> selectedIndices = new ArrayList<>(quota);
+        for (int k = 0; k < kindCount; k++) {
+            int q = kindQuota[k];
+            if (q <= 0) {
+                continue;
+            }
+            List<Integer> bucket = kindBuckets.get(k);
+            int bucketSize = bucket.size();
+            if (q >= bucketSize) {
+                selectedIndices.addAll(bucket);
+            } else {
+                for (int step = 0; step < q; step++) {
+                    int pos = (int) (((2L * step + 1) * bucketSize) / (2L * q));
+                    selectedIndices.add(bucket.get(pos));
+                }
+            }
+        }
+        selectedIndices.sort(Integer::compareTo);
+        List<StyleCandidateSnippet> result = new ArrayList<>(selectedIndices.size());
+        for (int idx : selectedIndices) {
+            result.add(candidates.get(idx));
+        }
+        return result;
     }
 
     /**
@@ -945,7 +1028,7 @@ public class StyleProfileExtractorService {
         return true;
     }
 
-    private static PooledPragmatics poolPragmatics(
+    static PooledPragmatics poolPragmatics(
             List<StickerEmojiContextResponse> contexts, boolean includeStickers) {
         Map<String, AggregatedSticker> stickersById = new LinkedHashMap<>();
         Map<String, AggregatedEmoji> emojisBySymbol = new LinkedHashMap<>();
@@ -1016,29 +1099,35 @@ public class StyleProfileExtractorService {
                 visionCandidates);
     }
 
-    private static List<String> aggregateRankedStrings(
+    static List<String> aggregateRankedStrings(
             List<FetchedChatStyle> fetchedStyles,
             java.util.function.Function<FetchedChatStyle, List<String>> extractor,
             int limit) {
-        Map<String, Long> scores = new LinkedHashMap<>();
+        if (fetchedStyles == null || fetchedStyles.isEmpty() || limit <= 0) {
+            return List.of();
+        }
+        Map<String, Double> scores = new LinkedHashMap<>();
         for (FetchedChatStyle item : fetchedStyles) {
+            if (item == null || item.profile() == null) {
+                continue;
+            }
             List<String> list = extractor.apply(item);
             if (list == null || list.isEmpty()) {
                 continue;
             }
-            long weight = Math.max(1, item.profile().sampleSizeTurns());
+            double weight = Math.sqrt(Math.max(1, item.profile().sampleSizeTurns()));
             for (int i = 0; i < list.size(); i++) {
                 String val = list.get(i);
                 if (val == null || val.isBlank()) {
                     continue;
                 }
                 String cleaned = val.strip();
-                long rankWeight = weight * Math.max(1, list.size() - i);
-                scores.merge(cleaned, rankWeight, Long::sum);
+                double rankWeight = weight * Math.max(1, list.size() - i);
+                scores.merge(cleaned, rankWeight, Double::sum);
             }
         }
         return scores.entrySet().stream()
-                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+                .sorted(Map.Entry.<String, Double>comparingByValue().reversed())
                 .limit(limit)
                 .map(Map.Entry::getKey)
                 .toList();
@@ -1105,7 +1194,7 @@ public class StyleProfileExtractorService {
         private final boolean animated;
         private int totalSendCount;
         private Long sampleMsgId;
-        private final List<ContextWindow> samples = new ArrayList<>();
+        private final List<List<ContextWindow>> samplesByChat = new ArrayList<>();
 
         private AggregatedSticker(StickerContextEntry first) {
             this.stickerId = first.stickerId().strip();
@@ -1120,7 +1209,7 @@ public class StyleProfileExtractorService {
             if ((sampleMsgId == null || sampleMsgId <= 0) && entry.sampleMsgId() != null && entry.sampleMsgId() > 0) {
                 sampleMsgId = entry.sampleMsgId();
             }
-            appendSamples(samples, entry.samples());
+            collectValidSamples(samplesByChat, entry.samples());
         }
 
         private StickerContextEntry toEntry() {
@@ -1131,14 +1220,14 @@ public class StyleProfileExtractorService {
                     animated,
                     totalSendCount,
                     sampleMsgId,
-                    List.copyOf(samples));
+                    interleaveSamplesRoundRobin(samplesByChat, MAX_SAMPLES_PER_PRAGMATICS_ITEM));
         }
     }
 
     private static final class AggregatedEmoji {
         private final String emoji;
         private int totalSendCount;
-        private final List<ContextWindow> samples = new ArrayList<>();
+        private final List<List<ContextWindow>> samplesByChat = new ArrayList<>();
 
         private AggregatedEmoji(String emoji) {
             this.emoji = emoji;
@@ -1146,18 +1235,21 @@ public class StyleProfileExtractorService {
 
         private void merge(EmojiContextEntry entry) {
             totalSendCount += Math.max(0, entry.ownerSendCount());
-            appendSamples(samples, entry.samples());
+            collectValidSamples(samplesByChat, entry.samples());
         }
 
         private EmojiContextEntry toEntry() {
-            return new EmojiContextEntry(emoji, totalSendCount, List.copyOf(samples));
+            return new EmojiContextEntry(
+                    emoji,
+                    totalSendCount,
+                    interleaveSamplesRoundRobin(samplesByChat, MAX_SAMPLES_PER_PRAGMATICS_ITEM));
         }
     }
 
     private static final class AggregatedReaction {
         private final String emoji;
         private int totalReactionCount;
-        private final List<ContextWindow> samples = new ArrayList<>();
+        private final List<List<ContextWindow>> samplesByChat = new ArrayList<>();
 
         private AggregatedReaction(String emoji) {
             this.emoji = emoji;
@@ -1165,26 +1257,57 @@ public class StyleProfileExtractorService {
 
         private void merge(ReactionContextEntry entry) {
             totalReactionCount += Math.max(0, entry.ownerReactionCount());
-            appendSamples(samples, entry.samples());
+            collectValidSamples(samplesByChat, entry.samples());
         }
 
         private ReactionContextEntry toEntry() {
-            return new ReactionContextEntry(emoji, totalReactionCount, List.copyOf(samples));
+            return new ReactionContextEntry(
+                    emoji,
+                    totalReactionCount,
+                    interleaveSamplesRoundRobin(samplesByChat, MAX_SAMPLES_PER_PRAGMATICS_ITEM));
         }
     }
 
-    private static void appendSamples(List<ContextWindow> target, List<ContextWindow> incoming) {
-        if (incoming == null || incoming.isEmpty() || target.size() >= MAX_SAMPLES_PER_PRAGMATICS_ITEM) {
+    private static void collectValidSamples(
+            List<List<ContextWindow>> samplesByChat, List<ContextWindow> incoming) {
+        if (incoming == null || incoming.isEmpty()) {
             return;
         }
+        List<ContextWindow> valid = new ArrayList<>(incoming.size());
         for (ContextWindow w : incoming) {
-            if (target.size() >= MAX_SAMPLES_PER_PRAGMATICS_ITEM) {
-                break;
-            }
-            if (w != null && !w.messages().isEmpty()) {
-                target.add(w);
+            if (w != null && w.messages() != null && !w.messages().isEmpty()) {
+                valid.add(w);
             }
         }
+        if (!valid.isEmpty()) {
+            samplesByChat.add(valid);
+        }
+    }
+
+    private static List<ContextWindow> interleaveSamplesRoundRobin(
+            List<List<ContextWindow>> samplesByChat, int maxSamples) {
+        if (samplesByChat.isEmpty() || maxSamples <= 0) {
+            return List.of();
+        }
+        List<ContextWindow> out = new ArrayList<>(Math.min(maxSamples, MAX_SAMPLES_PER_PRAGMATICS_ITEM));
+        int round = 0;
+        while (out.size() < maxSamples) {
+            boolean addedAny = false;
+            for (List<ContextWindow> chatSamples : samplesByChat) {
+                if (round < chatSamples.size()) {
+                    out.add(chatSamples.get(round));
+                    addedAny = true;
+                    if (out.size() >= maxSamples) {
+                        break;
+                    }
+                }
+            }
+            if (!addedAny) {
+                break;
+            }
+            round++;
+        }
+        return List.copyOf(out);
     }
 
     public record ExtractRequest(
@@ -1275,7 +1398,7 @@ public class StyleProfileExtractorService {
 
     private record ChatMsgKey(int chatIdx, long msgId) {}
 
-    private record PooledPragmatics(
+    record PooledPragmatics(
             int totalSampleStickerMsgs,
             int totalSampleReactionMsgs,
             List<StickerContextEntry> stickers,
