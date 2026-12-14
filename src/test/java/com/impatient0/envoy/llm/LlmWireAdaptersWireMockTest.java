@@ -1603,6 +1603,103 @@ class LlmWireAdaptersWireMockTest {
         wireMock.verify(2, postRequestedFor(urlEqualTo("/openrouter/v1/chat/completions")));
     }
 
+    @Test
+    void googleEnforcesMaxOutputTokensFloorOnlyOnMandatoryThinkingNoneUpgrades() throws Exception {
+        wireMock.stubFor(post(com.github.tomakehurst.wiremock.client.WireMock.urlMatching(
+                        "/google/v1beta/models/.*:generateContent"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "responseId": "gem-floor",
+                                  "modelVersion": "gemini",
+                                  "candidates": [{
+                                    "content": { "role": "model", "parts": [{ "text": "concise" }] },
+                                    "finishReason": "STOP"
+                                  }]
+                                }
+                                """)));
+
+        // Mandatory-thinking Gemini 3/3.1 Pro models on ReasoningEffort.NONE upgrade to thinkingLevel="low"
+        // and enforce the 1024 maxOutputTokens floor on compact utility caps (e.g., 256).
+        for (String proModel : List.of("google:gemini-3-pro", "google:gemini-3.1-pro")) {
+            wireMock.resetRequests();
+            router.complete(compactGoogleRequest(proModel, ReasoningEffort.NONE, 256));
+            JsonNode genCfg = JSON_MAPPER.readTree(
+                            wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString())
+                    .path("generationConfig");
+            assertThat(genCfg.path("maxOutputTokens").asInt()).isEqualTo(1024);
+            assertThat(genCfg.path("thinkingConfig").path("thinkingLevel").asString()).isEqualTo("low");
+        }
+
+        // Mandatory-thinking Gemini 2.5 Pro on ReasoningEffort.NONE upgrades to thinkingBudget=128 and enforces 1024.
+        wireMock.resetRequests();
+        router.complete(compactGoogleRequest("google:gemini-2.5-pro", ReasoningEffort.NONE, 256));
+        JsonNode gem25ProCfg = JSON_MAPPER.readTree(
+                        wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString())
+                .path("generationConfig");
+        assertThat(gem25ProCfg.path("maxOutputTokens").asInt()).isEqualTo(1024);
+        assertThat(gem25ProCfg.path("thinkingConfig").path("thinkingBudget").asInt()).isEqualTo(128);
+
+        // Models allowing disabled/minimal thinking preserve compact caller maxTokens = 256.
+        for (String lightModel : List.of(
+                "google:gemini-1.5-pro",
+                "google:gemini-2.0-flash",
+                "google:gemini-2.5-flash",
+                "google:gemini-2.5-flash-lite",
+                "google:gemini-3-flash",
+                "google:gemini-3-flash-lite")) {
+            wireMock.resetRequests();
+            router.complete(compactGoogleRequest(lightModel, ReasoningEffort.NONE, 256));
+            JsonNode genCfg = JSON_MAPPER.readTree(
+                            wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString())
+                    .path("generationConfig");
+            assertThat(genCfg.path("maxOutputTokens").asInt())
+                    .as("maxOutputTokens for %s", lightModel)
+                    .isEqualTo(256);
+        }
+
+        // Larger caller budget (2048) is preserved on gemini-3.1-pro.
+        wireMock.resetRequests();
+        router.complete(compactGoogleRequest("google:gemini-3.1-pro", ReasoningEffort.NONE, 2048));
+        JsonNode highCapCfg = JSON_MAPPER.readTree(
+                        wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString())
+                .path("generationConfig");
+        assertThat(highCapCfg.path("maxOutputTokens").asInt()).isEqualTo(2048);
+
+        // Explicit non-NONE ReasoningEffort preserves caller maxTokens verbatim.
+        wireMock.resetRequests();
+        router.complete(compactGoogleRequest("google:gemini-3.1-pro", ReasoningEffort.LOW, 256));
+        JsonNode explicitLowCfg = JSON_MAPPER.readTree(
+                        wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString())
+                .path("generationConfig");
+        assertThat(explicitLowCfg.path("maxOutputTokens").asInt()).isEqualTo(256);
+        assertThat(explicitLowCfg.path("thinkingConfig").path("thinkingLevel").asString()).isEqualTo("low");
+
+        // Uncapped request (maxTokens <= 0) keeps maxOutputTokens omitted.
+        wireMock.resetRequests();
+        router.complete(compactGoogleRequest("google:gemini-3.1-pro", ReasoningEffort.NONE, 0));
+        JsonNode uncappedCfg = JSON_MAPPER.readTree(
+                        wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString())
+                .path("generationConfig");
+        assertThat(uncappedCfg.has("maxOutputTokens")).isFalse();
+        assertThat(uncappedCfg.path("thinkingConfig").path("thinkingLevel").asString()).isEqualTo("low");
+    }
+
+    private static LlmRequest compactGoogleRequest(String model, ReasoningEffort effort, int maxTokens) {
+        return LlmFixtures.request(
+                42L,
+                "tg-chat-42",
+                model,
+                CacheTtl.FIVE_MINUTES,
+                effort,
+                List.of(),
+                List.of(new PromptBlock("Summarize", false)),
+                List.of(LlmMessage.userText("Describe image")),
+                maxTokens);
+    }
+
     private static LlmRequest withRequestTimeout(LlmRequest base, Duration timeout) {
         return new LlmRequest(
                 base.chatId(),

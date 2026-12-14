@@ -353,4 +353,73 @@ class ImageSummaryServiceWireMockTest {
         assertThat(retryReq.path("reasoning").has("enabled")).isFalse();
         assertThat(retryReq.path("max_tokens").asInt()).isGreaterThanOrEqualTo(1024);
     }
+
+    @Test
+    void enforcesMaxOutputTokensFloorForMandatoryThinkingNativeGoogleGeminiProWithVisionSummaryModelSame()
+            throws Exception {
+        LlmProperties.ProviderConfig googleCfg = new LlmProperties.ProviderConfig();
+        googleCfg.setPreset(LlmPreset.GOOGLE);
+        googleCfg.setBaseUrl(wireMock.baseUrl() + "/google/v1beta");
+        googleCfg.setApiKey("gem-test-key");
+        googleCfg.setMaxTokens(512);
+        llmProps.getProviders().put("google", googleCfg);
+
+        LlmRouter googleRouter = LlmFixtures.router(llmProps, Duration.ofSeconds(10));
+        MediaProperties mediaProps = new MediaProperties();
+        mediaProps.getVisionSummary().setContextMessageCount(6);
+        ImageSummaryService googleSummaryService = new ImageSummaryService(
+                googleRouter, artifactRepo, mediaProps, Clock.fixed(NOW, ZoneOffset.UTC), Runnable::run);
+
+        ResolvedPolicy sameGeminiProPolicy = PolicyFixtures.resolvedPolicyBuilder(friendPolicy)
+                .chatId(106L)
+                .chatOverrideApplied(false)
+                .model("google:gemini-3.1-pro")
+                .visionSummaryModel("same")
+                .build();
+
+        wireMock.stubFor(post(urlEqualTo("/google/v1beta/models/gemini-3.1-pro:generateContent"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "responseId": "gem-sum-1",
+                                  "modelVersion": "gemini-3.1-pro",
+                                  "candidates": [{
+                                    "content": {
+                                      "role": "model",
+                                      "parts": [{ "text": "Two iced lattes and a paper receipt on a wooden cafe table." }]
+                                    },
+                                    "finishReason": "STOP"
+                                  }],
+                                  "usageMetadata": {
+                                    "promptTokenCount": 210,
+                                    "candidatesTokenCount": 18,
+                                    "thoughtsTokenCount": 140
+                                  }
+                                }
+                                """)));
+
+        Optional<String> result = googleSummaryService.summarizeAsync(new ImageSummaryService.SummaryRequest(
+                106L,
+                94L,
+                "photo",
+                "image/jpeg",
+                1024L,
+                null,
+                "coffee break",
+                sameGeminiProPolicy,
+                List.of(new LlmContentPart.ImagePart("image/jpeg", "AQID")),
+                List.of("[#93] peer: grabbed coffee"))).join();
+
+        assertThat(result).contains("Two iced lattes and a paper receipt on a wooden cafe table.");
+        MediaArtifact stored = artifactRepo.findByChatIdAndMsgId(106L, 94L).orElseThrow();
+        assertThat(stored.summaryText()).isEqualTo("Two iced lattes and a paper receipt on a wooden cafe table.");
+
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/google/v1beta/models/gemini-3.1-pro:generateContent")));
+        JsonNode req = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        JsonNode genCfg = req.path("generationConfig");
+        assertThat(genCfg.path("maxOutputTokens").asInt()).isGreaterThanOrEqualTo(1024);
+        assertThat(genCfg.path("thinkingConfig").path("thinkingLevel").asString()).isEqualTo("low");
+    }
 }
