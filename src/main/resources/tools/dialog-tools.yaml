@@ -192,7 +192,7 @@ tools:
                 description: "Non-blank message bubble text."
               reply_to_msg_id:
                 type: integer
-                description: "Optional message ID to quote-reply to when this bubble targets an earlier peer message with at least one message after it, such as interleaved threads, a mid-delivery active_outbound_job, distinct earlier points in a multi-topic burst, or a directive requesting a quote-reply. Omit reply_to_msg_id when replying directly to the very last message in the chat or responding naturally to the latest peer burst as a single unit."
+                description: "Optional positive message ID to quote-reply to whenever anchoring a bubble keeps the thread clear, such as pivoting to an earlier peer message after a mid-burst interruption (active_outbound_job or aborted_draft_recovery, especially if sent_bubbles already landed), interleaved or split threads, distinct earlier messages in a multi-topic burst, or a directive requesting a quote-reply. Leave reply_to_msg_id unset when replying directly to the very last message in the chat or responding to the latest peer burst as a single unambiguous unit."
             required:
               - text
         mark_read:
