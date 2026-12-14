@@ -41,7 +41,7 @@ Envoy replaces the saturated `defaults.focus.read_beat_min`, `defaults.focus.rea
   - Photos (`photo`):
     bounded per-photo glance time (default `~3s` per photo, capped per burst, scaled inversely by `media_ingestion_speed`).
   - Documents (`document`):
-    bounded skim time from `MediaArtifact.extractedText` at `2x` `reading_chars_per_sec` (capped around `20–30s`, scaled by `media_ingestion_speed`).
+    bounded skim time from `MediaArtifact.extractedText` at `2x` `reading_chars_per_sec` (capped around `20–30s`, scaled by `media_ingestion_speed`), falling back to a modest fixed document-glance estimate (`~8s / media_ingestion_speed`) when `extractedText` is unavailable (such as in offline pacing traces).
   - Light multiplicative jitter (`±15%`) is applied, and the burst sum is clamped to `[min_ingestion_delay, max_ingestion_delay]`.
 
 ### 2. Retirement of `early_read_before_llm` (Uniform In-Chat-Only Semantics) & Early-LLM Execution
@@ -70,10 +70,20 @@ Cadence Protocol `v1.11` ([`docs/cadence-protocol.md`](../cadence-protocol.md)) 
   Whenever `tg-cadence` executes `ReadHistory` (`mark_as_read`, outbound write `mark_read`, or live-viewport reactive ack), it inspects newly acknowledged peer messages for `media_type in ("voice", "video_note")`.
   For each such item, `tg-cadence` schedules an asynchronous per-chat listen-receipt task that waits a short tap-play jitter (scaled inversely by `media_ingestion_speed`), invokes Telethon `messages.ReadMessageContentsRequest(id=[msg_id])`, and enforces a per-chat cooldown of `duration_sec / media_ingestion_speed` (with light jitter) before marking the next queued voice/video note as played — mirroring real Telegram sequential auto-play.
   All pending listen-receipt tasks for a chat are cancelled immediately when `in_chat` closes (`leave_chat` / viewport expiry / offline teardown), on `human_takeover`, or on `pause_autonomy`.
+- **Optional privacy-safe `media_type` and `media_duration_sec` on `/mcp/ro` `get_pacing_history` (`PacingMessage`):**
+  Extends `get_pacing_history.chats[].messages[]` with optional nullable `media_type` (`string | null`) and `media_duration_sec` (`number | null`) metadata (zero plaintext) so Dashboard Pacing Workbench previews and `PacingAutoFitService` model voice/video/photo ingestion and `media_grace` faithfully rather than inflating `pickup_curve` / `focus` delays to compensate for missing media listening times.
 - **Cross-repo deployment sequencing:**
-  Because `tg-cadence` validates MCP tool arguments strictly, `tg-cadence` MUST implement and deploy Cadence Protocol `v1.11` (`reading_pause_sec`, `media_ingestion_speed`, and async `ReadMessageContents`) before or alongside deploying Envoy's `IG1` slice.
+  Because `tg-cadence` validates MCP tool arguments strictly, `tg-cadence` MUST implement and deploy Cadence Protocol `v1.11` (`reading_pause_sec`, `media_ingestion_speed`, async `ReadMessageContents`, and optional `get_pacing_history` `media_type` / `media_duration_sec`) before or alongside deploying Envoy's `IG1` slice.
 
-### 4. Quote-Reply Interruption Nudge & Style-Header Alignment (`QR1`)
+### 4. Offline Pacing Simulator & Pacing Workbench Parity
+
+- **Unified `TraceMessage` media metadata:**
+  Extend `MessagesDbTraceReader.TraceMessage` with `mediaDurationSec` (populated from `messages.media_meta_json` in `MessagesDbTraceReader` and from `PacingHistoryResponse.PacingMessage` in `PacingWorkbenchService`, alongside `mediaType`).
+- **Exact production timing parity in `OfflinePacingSimulator`:**
+  Retire the simulator's `early_read_before_llm` branches, local `1.5–15s` `computeReadingPause`, and `read_beat_max`-capped in-chat overlap;
+  instead invoke `FocusPacingEngine`'s universal ingestion calculator directly so cold wakes simulate `readAt = llmDoneAt` and `typingStartAt = llmDoneAt + ingestionSec`, warm `in_chat` turns simulate `readAt = turnStart`, `typingStartAt = turnStart + max(0, ingestionSec - settleElapsed)`, and `firstReplyAt = max(llmDoneAt, typingStartAt) + remainingTyping`, and documents without `extractedText` use the `~8s / media_ingestion_speed` fallback glance estimate.
+
+### 5. Quote-Reply Interruption Nudge & Style-Header Alignment (`QR1`)
 
 - In `PromptAssembler`, whenever `<turn_state>` includes `aborted_draft_recovery`, append a concise contextual hint nudging the model to consider setting `reply_to_msg_id` on the opening bubble when pivoting to an earlier peer message or resuming a split thread after an interruption (especially when `sent_bubbles` is non-empty).
 - In `src/main/resources/prompts/dm-runtime-rules.md`, soften the defensive quote-reply omission bias so natural mid-interruption / multi-thread quote-replies are encouraged, and align rule #4's authoritative style-section reference so it covers both `## Owner's Writing Style in This Chat` and `## Owner's Writing Style (Reference Template: ...)` library profiles ([ADR 0017 §3](0017-style-profile-library-and-three-tier-style-control.md)).
@@ -87,6 +97,9 @@ Cadence Protocol `v1.11` ([`docs/cadence-protocol.md`](../cadence-protocol.md)) 
 - **Adding a dedicated Envoy-driven `mark_contents_read` MCP tool or `read_contents_msg_ids` parameter:**
   Rejected because marking voice/video notes played after `ReadHistory` (with sequential auto-play cooldowns) is a Telegram client motor mechanic that `tg-cadence` already has full visibility to execute locally (including on live-viewport reactive acks) with zero extra MCP round-trips;
   passing `media_ingestion_speed` gives Envoy all behavioral control it needs.
+- **Leaving `get_pacing_history` text-only or joining `envoy.db` `media_artifacts` lengths into `OfflinePacingSimulator` / `PacingWorkbenchService`:**
+  Leaving `get_pacing_history` without `media_type` and `media_duration_sec` would cause Pacing Workbench Auto-Fit to distort `pickup_curve` / `focus` parameters on voice-heavy chats;
+  conversely, joining `media_artifacts` extracted-document lengths into the simulator adds unnecessary DB coupling for rare PDF/DOCX messages when a fixed `~8s / media_ingestion_speed` fallback suffices.
 - **Unconditionally rendering Block 2 library style excerpts as synthetic `ASSISTANT`/`TOOL_RESULT` turns in Block 3:**
   Deferred to a `Waiting on an external trigger` backlog item because injecting synthetic exchanges from other contacts directly into Block 3 risks cross-topic bleed ([ADR 0017 §3](0017-style-profile-library-and-three-tier-style-control.md));
   we test targeted `QR1` prompt/interruption nudges first.
