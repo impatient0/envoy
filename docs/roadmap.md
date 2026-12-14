@@ -78,6 +78,14 @@ concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative
 
 ## Completed Milestones
 
+- **Universal Ingestion Delay, `early_read_before_llm` Retirement, Cadence Protocol `v1.11`, Quote-Reply Interruption Nudges, Style-Library Extractor Fairness, & Mandatory-Thinking Vision Resilience (Waves 1–2, `QR1`–`IG1`)** ([ADR 0020](adr/0020-universal-ingestion-delay-and-cadence-v1-11.md), [ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0017](adr/0017-style-profile-library-and-three-tier-style-control.md), [`docs/cadence-protocol.md`](cadence-protocol.md)):
+  Completed across two Gear 2 waves plus post-wave overload cleanup:
+  contextual Block 4 `aborted_draft_recovery` quote-reply nudges, softened `reply_to_msg_id` guidance across `dm-runtime-rules.md` and `dialog-tools.yaml`, and library-template Block 2 header alignment (`QR1`);
+  equal-per-chat candidate quotas with sparse-chat redistribution, kind-proportional bucket-midpoint striding, and round-robin pragmatics interleaving in `StyleProfileExtractorService`;
+  automatic `effort: "low"` + `1024`-token retry on OpenRouter mandatory-reasoning HTTP `400` responses plus a `1024` `maxOutputTokens` floor on mandatory-thinking Gemini models;
+  universal content-aware text/media ingestion-delay calculation (`defaults.focus.{min_ingestion_delay,max_ingestion_delay,reading_chars_per_sec,media_ingestion_speed}`), clean retirement of `early_read_before_llm` (`EarlyReadMode`) in favor of uniform in-chat-only pre-LLM reads, Cadence Protocol `v1.11` (`reading_pause_sec`, `media_ingestion_speed`, `tg-cadence`-native async `ReadMessageContents` listen receipts, and optional `get_pacing_history` `media_type` / `media_duration_sec`), and exact `OfflinePacingSimulator` / Pacing Workbench timing parity (`IG1`);
+  and removal of unused `FocusPacingEngine` and default `DialogClient` convenience overloads.
+
 - **Dashboard Owner Profile Editor (`config_overrides`) & Provider-Backed Model Picker (Waves 1–2, `OP1`–`MP2`)** ([ADR 0019](adr/0019-owner-profile-editor-and-provider-model-picker.md), [ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
   Completed across Gear 2 backend Wave 1 (`OP1`, `MP1`) and Gear 1 Dashboard UI Wave 2 (`OP2`, `MP2`):
   Flyway `V13__config_overrides.sql` allowlisted global `config_overrides` table (`ConfigOverrideKey.OWNER_PROFILE`), live `mtime`-checked `config/owner-profile.md` baseline coexistence preserving `/app/config:ro`, `CacheSessionStore.evictAll()`, Prompt Inspector SQLite vs. file provenance, `ReplayEvalCli` `--envoy-db` parity, `AdminUiController` SPA route registration, and `GET`/`PUT`/`DELETE /admin/api/owner-profile` with opt-in cache eviction (`OP1`);

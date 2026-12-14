@@ -6,7 +6,7 @@ description: Promotes the 7 relationship-dependent behavioral focus.* fields to 
 
 ## Status
 
-Accepted (extends [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md) and [ADR 0007](0007-policy-overrides-admin-api-and-dashboard.md); consumes Cadence Protocol `v1.4` `get_pacing_history` in [`docs/cadence-protocol.md`](../cadence-protocol.md); `ContactDetailPage` tab bar extended with `Live Monitor` in [ADR 0009](0009-live-contact-monitor-and-control-plane.md)).
+Accepted (extends [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md) and [ADR 0007](0007-policy-overrides-admin-api-and-dashboard.md); consumes Cadence Protocol `v1.4` `get_pacing_history` in [`docs/cadence-protocol.md`](../cadence-protocol.md); `ContactDetailPage` tab bar extended with `Live Monitor` in [ADR 0009](0009-live-contact-monitor-and-control-plane.md); `defaults.focus.read_beat_*` replaced by universal ingestion delay parameters and `v1.11` `get_pacing_history` media timing metadata in [ADR 0020](0020-universal-ingestion-delay-and-cadence-v1-11.md)).
 
 ## Context
 

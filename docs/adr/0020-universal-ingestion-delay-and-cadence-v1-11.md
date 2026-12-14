@@ -10,7 +10,7 @@ Accepted (refines [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md)
 
 ## Context
 
-Live production testing on `hermaion` surfaced three concrete behavioral and pacing defects in Envoy's message-ingestion and reply flow:
+Live production testing surfaced three concrete behavioral and pacing defects in Envoy's message-ingestion and reply flow:
 
 1. **Superhuman voice-note reply speed and missing Telegram listen receipts:**
    A `93`-second peer voice note received an accurate reply in `14` seconds (and an `83`-second voice note in `13` seconds), while `tg-cadence` never sent Telegram `messages.ReadMessageContents` so the voice bubbles stayed marked unlistened on the peer's client.
@@ -86,7 +86,7 @@ Cadence Protocol `v1.11` ([`docs/cadence-protocol.md`](../cadence-protocol.md)) 
 ### 5. Quote-Reply Interruption Nudge & Style-Header Alignment (`QR1`)
 
 - In `PromptAssembler`, whenever `<turn_state>` includes `aborted_draft_recovery`, append a concise contextual hint nudging the model to consider setting `reply_to_msg_id` on the opening bubble when pivoting to an earlier peer message or resuming a split thread after an interruption (especially when `sent_bubbles` is non-empty).
-- In `src/main/resources/prompts/dm-runtime-rules.md`, soften the defensive quote-reply omission bias so natural mid-interruption / multi-thread quote-replies are encouraged, and align rule #4's authoritative style-section reference so it covers both `## Owner's Writing Style in This Chat` and `## Owner's Writing Style (Reference Template: ...)` library profiles ([ADR 0017 §3](0017-style-profile-library-and-three-tier-style-control.md)).
+- In `src/main/resources/prompts/dm-runtime-rules.md` and `src/main/resources/tools/dialog-tools.yaml`, soften the defensive quote-reply omission bias so natural mid-interruption / multi-thread quote-replies are encouraged, and align rule #4's authoritative style-section reference so it covers both `## Owner's Writing Style in This Chat` and `## Owner's Writing Style (Reference Template: ...)` library profiles ([ADR 0017 §3](0017-style-profile-library-and-three-tier-style-control.md)).
 
 ## Rejected Alternatives
 
