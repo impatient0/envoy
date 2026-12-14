@@ -39,6 +39,7 @@ import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.runner.StyleProfileExtractorService.ExtractRequest;
 import com.impatient0.envoy.runner.StyleProfileExtractorService.ExtractionPreview;
 import com.impatient0.envoy.runner.StyleProfileExtractorService.FetchedChatStyle;
+import com.impatient0.envoy.runner.StyleProfileExtractorService.PooledPragmatics;
 import com.impatient0.envoy.runner.StyleProfileExtractorService.PooledSnippet;
 import com.impatient0.envoy.runner.StyleProfileExtractorService.RedactionHighlight;
 import com.impatient0.envoy.runner.StyleProfileExtractorService.StyleExtractionException;
@@ -292,11 +293,14 @@ class StyleProfileExtractorServiceTest {
         ExtractionPreview preview = service.extractPreview(new ExtractRequest(
                 List.of(chatA, chatB), 90, true, true, false, "Keep neutral tone for clients"));
 
-        // Verify weighted average metrics (weights 30 and 10 -> 0.75 * A + 0.25 * B).
-        assertThat(preview.metrics().meanBubbles()).isCloseTo(1.75, within(1e-6));
-        assertThat(preview.metrics().medianBubbleChars()).isCloseTo(25.0, within(1e-6));
-        assertThat(preview.metrics().lowercaseFrac()).isCloseTo(0.4, within(1e-6));
-        assertThat(preview.metrics().trailingPeriodFrac()).isCloseTo(0.3, within(1e-6));
+        // Verify sqrt(sample_size_turns)-damped weighted average metrics (weights sqrt(30) and sqrt(10)).
+        double wA = Math.sqrt(30.0);
+        double wB = Math.sqrt(10.0);
+        double wTotal = wA + wB;
+        assertThat(preview.metrics().meanBubbles()).isCloseTo((wA * 2.0 + wB * 1.0) / wTotal, within(1e-6));
+        assertThat(preview.metrics().medianBubbleChars()).isCloseTo((wA * 20.0 + wB * 40.0) / wTotal, within(1e-6));
+        assertThat(preview.metrics().lowercaseFrac()).isCloseTo((wA * 0.5 + wB * 0.1) / wTotal, within(1e-6));
+        assertThat(preview.metrics().trailingPeriodFrac()).isCloseTo((wA * 0.2 + wB * 0.6) / wTotal, within(1e-6));
 
         // Verify zero raw chat_ids leaked to any LLM request.
         ArgumentCaptor<LlmRequest> reqCaptor = ArgumentCaptor.forClass(LlmRequest.class);
@@ -407,27 +411,178 @@ class StyleProfileExtractorServiceTest {
     }
 
     @Test
-    void poolsCandidatesProportionallyUpToCap() {
-        List<StyleCandidateSnippet> c1Snips = new ArrayList<>();
-        for (int i = 1; i <= 10; i++) {
-            c1Snips.add(new StyleCandidateSnippet("a" + i, "reply", List.of(
-                    McpFixtures.styleCandidateMessage(i, "owner", 100L + i, "a" + i, null, null, null, List.of()))));
-        }
-        List<StyleCandidateSnippet> c2Snips = new ArrayList<>();
-        for (int i = 1; i <= 10; i++) {
-            c2Snips.add(new StyleCandidateSnippet("b" + i, "reply", List.of(
-                    McpFixtures.styleCandidateMessage(i, "owner", 200L + i, "b" + i, null, null, null, List.of()))));
-        }
+    void poolsCandidatesEquallyWithSparseChatRedistribution() {
+        List<StyleCandidateSnippet> c1Snips = snippetSequence("a", "reply", 10, 100L);
+        List<StyleCandidateSnippet> c2Snips = snippetSequence("b", "reply", 10, 200L);
 
-        List<PooledSnippet> pooled = StyleProfileExtractorService.poolCandidatesProportionally(
+        // Extreme sample_size_turns skew (800 vs 20) still yields equal 5/5 candidate quotas.
+        List<PooledSnippet> equalSplit = StyleProfileExtractorService.poolCandidatesFairly(
                 List.of(
-                        new FetchedChatStyle(0, 100L, new StyleProfile(80, 10L, List.of(), List.of(), null, c1Snips)),
+                        new FetchedChatStyle(0, 100L, new StyleProfile(800, 10L, List.of(), List.of(), null, c1Snips)),
                         new FetchedChatStyle(1, 200L, new StyleProfile(20, 10L, List.of(), List.of(), null, c2Snips))),
                 10);
+        assertThat(equalSplit).hasSize(10);
+        assertThat(equalSplit.stream().filter(s -> s.syntheticSnippetId().startsWith("c1_")).count()).isEqualTo(5);
+        assertThat(equalSplit.stream().filter(s -> s.syntheticSnippetId().startsWith("c2_")).count()).isEqualTo(5);
 
-        assertThat(pooled).hasSize(10);
-        assertThat(pooled.stream().filter(s -> s.syntheticSnippetId().startsWith("c1_")).count()).isEqualTo(8);
-        assertThat(pooled.stream().filter(s -> s.syntheticSnippetId().startsWith("c2_")).count()).isEqualTo(2);
+        // 5 chats with sparse counts [2, 5, 20, 20, 20] under cap 40 -> [2, 5, 11, 11, 11].
+        List<PooledSnippet> redistributed = StyleProfileExtractorService.poolCandidatesFairly(
+                List.of(
+                        new FetchedChatStyle(0, 1L, new StyleProfile(10, 1L, List.of(), List.of(), null, snippetSequence("c1", "reply", 2, 100L))),
+                        new FetchedChatStyle(1, 2L, new StyleProfile(10, 1L, List.of(), List.of(), null, snippetSequence("c2", "reply", 5, 200L))),
+                        new FetchedChatStyle(2, 3L, new StyleProfile(10, 1L, List.of(), List.of(), null, snippetSequence("c3", "reply", 20, 300L))),
+                        new FetchedChatStyle(3, 4L, new StyleProfile(10, 1L, List.of(), List.of(), null, snippetSequence("c4", "reply", 20, 400L))),
+                        new FetchedChatStyle(4, 5L, new StyleProfile(10, 1L, List.of(), List.of(), null, snippetSequence("c5", "reply", 20, 500L)))),
+                40);
+        assertThat(redistributed).hasSize(40);
+        assertThat(redistributed.stream().filter(s -> s.syntheticSnippetId().startsWith("c1_")).count()).isEqualTo(2);
+        assertThat(redistributed.stream().filter(s -> s.syntheticSnippetId().startsWith("c2_")).count()).isEqualTo(5);
+        assertThat(redistributed.stream().filter(s -> s.syntheticSnippetId().startsWith("c3_")).count()).isEqualTo(11);
+        assertThat(redistributed.stream().filter(s -> s.syntheticSnippetId().startsWith("c4_")).count()).isEqualTo(11);
+        assertThat(redistributed.stream().filter(s -> s.syntheticSnippetId().startsWith("c5_")).count()).isEqualTo(11);
+    }
+
+    @Test
+    void selectsStratifiedNonPrefixCandidatesAcrossPositionsAndKinds() {
+        // Single kind: 10 chronological snippets capped to quota 4 should NOT take oldest prefix [t1..t4].
+        List<StyleCandidateSnippet> chronoSnips = snippetSequence("m", "reply", 10, 1000L);
+        List<PooledSnippet> strided = StyleProfileExtractorService.poolCandidatesFairly(
+                List.of(new FetchedChatStyle(0, 100L, new StyleProfile(50, 10L, List.of(), List.of(), null, chronoSnips))),
+                4);
+        assertThat(strided).hasSize(4);
+        List<String> selectedTexts = strided.stream()
+                .map(s -> s.messages().getFirst().text())
+                .toList();
+        assertThat(selectedTexts).containsExactly("m2", "m4", "m7", "m9");
+
+        // Multi-kind: 12 replies + 4 owner_initiated + 4 quote_reply capped to quota 6 -> preserves all 3 kinds.
+        List<StyleCandidateSnippet> multiKind = new ArrayList<>();
+        multiKind.addAll(snippetSequence("r", "reply", 12, 1000L));
+        multiKind.addAll(snippetSequence("o", "owner_initiated", 4, 2000L));
+        multiKind.addAll(snippetSequence("q", "quote_reply", 4, 3000L));
+        List<PooledSnippet> stratifiedByKind = StyleProfileExtractorService.poolCandidatesFairly(
+                List.of(new FetchedChatStyle(0, 100L, new StyleProfile(50, 20L, List.of(), List.of(), null, multiKind))),
+                6);
+        assertThat(stratifiedByKind).hasSize(6);
+        assertThat(stratifiedByKind.stream().map(PooledSnippet::kind).distinct().toList())
+                .containsExactlyInAnyOrder("reply", "owner_initiated", "quote_reply");
+        // Verify replies span beyond the first 4 oldest entries.
+        assertThat(stratifiedByKind.stream()
+                .filter(s -> "reply".equals(s.kind()))
+                .map(s -> s.messages().getFirst().text())
+                .anyMatch(t -> t.equals("r8") || t.equals("r11"))).isTrue();
+    }
+
+    @Test
+    void dampsWeightedMetricsAndRankedStringsWithSqrtSampleTurns() {
+        // One high-volume chat (1000 turns) vs four peer chats (100 turns each):
+        // linear weighting gives 1000 vs 400 (high-volume wins); sqrt gives 31.62 vs 40 (peers outweigh).
+        FetchedChatStyle highVolume = new FetchedChatStyle(0, 1L, new StyleProfile(
+                1000,
+                10L,
+                List.of("💀"),
+                List.of("👎"),
+                new StyleMetrics(5.0, 50.0, 0.0, 1.0, 1.0, 0.5, 0.5),
+                List.of()));
+        List<FetchedChatStyle> all = new ArrayList<>();
+        all.add(highVolume);
+        for (int i = 1; i <= 4; i++) {
+            all.add(new FetchedChatStyle(i, i + 1L, new StyleProfile(
+                    100,
+                    10L,
+                    List.of("❤️"),
+                    List.of("🔥"),
+                    new StyleMetrics(1.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0),
+                    List.of())));
+        }
+
+        StyleMetrics metrics = StyleProfileExtractorService.computeWeightedMetrics(all);
+        double expectedMeanBubbles = (Math.sqrt(1000) * 5.0 + 4.0 * Math.sqrt(100) * 1.0)
+                / (Math.sqrt(1000) + 4.0 * Math.sqrt(100));
+        assertThat(metrics.meanBubbles()).isCloseTo(expectedMeanBubbles, within(1e-6));
+        assertThat(metrics.meanBubbles()).isLessThan(3.0);
+
+        List<String> topEmojis = StyleProfileExtractorService.aggregateRankedStrings(
+                all, f -> f.profile().topEmojis(), 10);
+        assertThat(topEmojis).containsExactly("❤️", "💀");
+
+        List<String> topReactions = StyleProfileExtractorService.aggregateRankedStrings(
+                all, f -> f.profile().topReactions(), 10);
+        assertThat(topReactions).containsExactly("🔥", "👎");
+    }
+
+    @Test
+    void interleavesRun2PragmaticsSamplesRoundRobinAcrossSourceChats() {
+        List<StickerEmojiContextResponse> contexts = new ArrayList<>();
+        for (int chatIdx = 1; chatIdx <= 3; chatIdx++) {
+            long chatId = 1000L * chatIdx;
+            List<ContextWindow> stickerSamples = new ArrayList<>();
+            List<ContextWindow> emojiSamples = new ArrayList<>();
+            List<ContextWindow> reactionSamples = new ArrayList<>();
+            for (int s = 1; s <= 6; s++) {
+                long msgId = chatId + s;
+                stickerSamples.add(new ContextWindow(List.of(
+                        McpFixtures.styleCandidateMessage(msgId, "owner", 100L + s, "c" + chatIdx + "_stk_" + s, null, "sticker", null, List.of()))));
+                emojiSamples.add(new ContextWindow(List.of(
+                        McpFixtures.styleCandidateMessage(msgId + 100, "owner", 200L + s, "c" + chatIdx + "_em_" + s, null, null, null, List.of()))));
+                reactionSamples.add(new ContextWindow(List.of(
+                        McpFixtures.styleCandidateMessage(msgId + 200, "peer", 300L + s, "c" + chatIdx + "_rx_" + s, null, null, null, List.of(new MessageReaction("❤️", 1, true))))));
+            }
+            contexts.add(new StickerEmojiContextResponse(
+                    chatId,
+                    6,
+                    6,
+                    chatId + 1,
+                    List.of(new StickerContextEntry("stk_shared", "pack", "😎", false, 6, chatId + 1, stickerSamples)),
+                    List.of(new EmojiContextEntry("🔥", 6, emojiSamples)),
+                    List.of(new ReactionContextEntry("❤️", 6, reactionSamples))));
+        }
+
+        PooledPragmatics pooled = StyleProfileExtractorService.poolPragmatics(contexts, true);
+
+        List<String> stickerSampleTexts = pooled.stickers().getFirst().samples().stream()
+                .map(w -> w.messages().getFirst().text())
+                .toList();
+        assertThat(stickerSampleTexts).containsExactly(
+                "c1_stk_1", "c2_stk_1", "c3_stk_1",
+                "c1_stk_2", "c2_stk_2", "c3_stk_2",
+                "c1_stk_3", "c2_stk_3");
+
+        List<String> emojiSampleTexts = pooled.emojis().getFirst().samples().stream()
+                .map(w -> w.messages().getFirst().text())
+                .toList();
+        assertThat(emojiSampleTexts).containsExactly(
+                "c1_em_1", "c2_em_1", "c3_em_1",
+                "c1_em_2", "c2_em_2", "c3_em_2",
+                "c1_em_3", "c2_em_3");
+
+        List<String> reactionSampleTexts = pooled.reactions().getFirst().samples().stream()
+                .map(w -> w.messages().getFirst().text())
+                .toList();
+        assertThat(reactionSampleTexts).containsExactly(
+                "c1_rx_1", "c2_rx_1", "c3_rx_1",
+                "c1_rx_2", "c2_rx_2", "c3_rx_2",
+                "c1_rx_3", "c2_rx_3");
+    }
+
+    @Test
+    void styleContractPromptEnforcesPerChatExcerptDiversityCeiling() {
+        String contract = StyleProfileExtractorService.defaultStyleContractPrompt();
+        assertThat(contract).contains("max(2, ceil(target_excerpts / active_chats) + 1)");
+        assertThat(contract).contains("cK_*");
+    }
+
+    private static List<StyleCandidateSnippet> snippetSequence(
+            String prefix, String kind, int count, long baseTs) {
+        List<StyleCandidateSnippet> out = new ArrayList<>(count);
+        for (int i = 1; i <= count; i++) {
+            out.add(new StyleCandidateSnippet(
+                    prefix + i,
+                    kind,
+                    List.of(McpFixtures.styleCandidateMessage(
+                            i, "owner", baseTs + i, prefix + i, null, null, null, List.of()))));
+        }
+        return out;
     }
 
     @Test
