@@ -511,17 +511,9 @@ public class FocusPacingEngine {
      * fixed fallback when extracted text is absent), applies light {@code ±15%} multiplicative jitter,
      * and clamps to {@code [min_ingestion_delay, max_ingestion_delay]}.
      */
-    public double computeIngestionDelaySec(List<IngestionItem> items) {
-        return computeIngestionDelaySec(focusConfig(), items);
-    }
-
     public double computeIngestionDelaySec(ResolvedPolicy policy, List<IngestionItem> items) {
         Objects.requireNonNull(policy, "policy must not be null");
-        return computeIngestionDelaySec(policy.focus(), items);
-    }
-
-    public double computeIngestionDelaySec(PolicyCatalog.Defaults.Focus cfg, List<IngestionItem> items) {
-        Objects.requireNonNull(cfg, "focus must not be null");
+        PolicyCatalog.Defaults.Focus cfg = Objects.requireNonNull(policy.focus(), "focus must not be null");
         double minSec = Math.max(0.0, cfg.minIngestionDelay().toMillis() / 1000.0);
         double maxSec = Math.max(minSec, cfg.maxIngestionDelay().toMillis() / 1000.0);
         double readingCps = Math.max(1e-6, cfg.readingCharsPerSec());
