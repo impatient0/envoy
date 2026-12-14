@@ -239,12 +239,15 @@ class PromptAssemblerTest {
 
         String toolsYaml = Files.readString(Path.of("src/main/resources/tools/dialog-tools.yaml"));
         assertThat(toolsYaml)
+                .contains("anchoring a bubble keeps the thread clear")
                 .contains("active_outbound_job")
-                .contains("interleaved threads")
-                .contains("earlier peer message with at least one message after it")
-                .contains("Omit reply_to_msg_id")
+                .contains("aborted_draft_recovery")
+                .contains("sent_bubbles")
+                .contains("interleaved or split threads")
+                .contains("Leave reply_to_msg_id unset")
+                .doesNotContain("Omit reply_to_msg_id")
                 .contains("very last message")
-                .contains("latest peer burst as a single unit")
+                .contains("latest peer burst as a single unambiguous unit")
                 .doesNotContain("You MUST set reply_to_msg_id")
                 .doesNotContain("NEVER set reply_to_msg_id")
                 .doesNotContain("typing_delay_sec");
