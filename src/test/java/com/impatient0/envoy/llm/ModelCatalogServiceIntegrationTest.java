@@ -167,36 +167,146 @@ class ModelCatalogServiceIntegrationTest {
         stubAllFiveProvidersSuccess();
         service.refresh(null);
 
-        // audio: excludes anthropic (text,image) and anthropic/claude-text-only (text),
-        // keeps openrouter audio model ("supported") and google/moonshot/routes ("unknown"),
-        // ranking "supported" ahead of "unknown".
+        // audio: requires confirmed audio support ("supported"); excludes unsupported and unknown models.
         ModelCatalogResponse audio = service.queryModels(null, "audio", null, null);
         assertThat(audio.models())
                 .extracting(ModelCatalogEntryView::policyValue, ModelCatalogEntryView::capabilityMatch)
-                .doesNotContain(
-                        org.assertj.core.groups.Tuple.tuple("anthropic:claude-sonnet-4-5", "unsupported"),
-                        org.assertj.core.groups.Tuple.tuple("anthropic/claude-text-only", "unsupported"))
-                .startsWith(org.assertj.core.groups.Tuple.tuple("google/gemini-3-flash-preview", "supported"));
-        assertThat(audio.models())
-                .filteredOn(m -> "unknown".equals(m.capabilityMatch()))
-                .extracting(ModelCatalogEntryView::policyValue)
-                .contains("google:gemini-2.5-flash", "moonshot:kimi-k2", "fast-gemini", "text-only-route");
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple("google/gemini-3-flash-preview", "supported"));
 
-        // vision: excludes supports-vision=false route and text-only openrouter model,
-        // keeps openrouter multimodal, anthropic (text,image), and unknown providers.
+        // vision: requires confirmed vision support ("supported"); excludes supports-vision=false,
+        // text-only, and unknown-modality models.
         ModelCatalogResponse vision = service.queryModels("gemini", "vision", null, null);
         assertThat(vision.models())
                 .extracting(ModelCatalogEntryView::policyValue, ModelCatalogEntryView::capabilityMatch)
                 .containsExactly(
-                        org.assertj.core.groups.Tuple.tuple("google/gemini-3-flash-preview", "supported"),
-                        org.assertj.core.groups.Tuple.tuple("fast-gemini", "unknown"),
-                        org.assertj.core.groups.Tuple.tuple("google:gemini-2.5-flash", "unknown"));
+                        org.assertj.core.groups.Tuple.tuple("google/gemini-3-flash-preview", "supported"));
+
+        // Omitting capability ("Show all") returns unknown and unsupported models as well.
+        ModelCatalogResponse allGemini = service.queryModels("gemini", null, null, null);
+        assertThat(allGemini.models())
+                .extracting(ModelCatalogEntryView::policyValue)
+                .contains("google/gemini-3-flash-preview", "fast-gemini", "google:gemini-2.5-flash");
 
         // Prefix query match on unannotated vs supported when capability is omitted
         ModelCatalogResponse allTextOnly = service.queryModels("text-only-route", null, null, null);
         assertThat(allTextOnly.models())
                 .extracting(ModelCatalogEntryView::policyValue)
                 .containsExactly("text-only-route");
+    }
+
+    @Test
+    void crossReferencesMissingNonPricingMetadataByExactIdThenStrictVendorLeaf() {
+        wireMock.stubFor(get(urlEqualTo("/openrouter/v1/models"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "data": [
+                                    {
+                                      "id": "google/gemini-3-flash-preview",
+                                      "name": "OpenRouter: Gemini 3 Flash",
+                                      "context_length": 1000000,
+                                      "architecture": {
+                                        "input_modalities": ["text", "image", "audio"],
+                                        "output_modalities": ["text"]
+                                      },
+                                      "pricing": { "prompt": "0.00000015", "completion": "0.0000006" }
+                                    },
+                                    {
+                                      "id": "anthropic/claude-haiku-4.5",
+                                      "name": "Anthropic: Claude Haiku 4.5",
+                                      "context_length": 200000,
+                                      "architecture": {
+                                        "input_modalities": ["text", "image"],
+                                        "output_modalities": ["text"]
+                                      },
+                                      "pricing": { "prompt": "0.0000008", "completion": "0.000004" }
+                                    }
+                                  ]
+                                }
+                                """)));
+        wireMock.stubFor(get(urlEqualTo("/google/v1beta/models?pageSize=1000"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "models": [
+                                    {
+                                      "name": "models/gemini-3-flash-preview",
+                                      "displayName": "Gemini 3 Flash Direct",
+                                      "inputTokenLimit": 1048576,
+                                      "supportedGenerationMethods": ["generateContent"]
+                                    }
+                                  ]
+                                }
+                                """)));
+        // Moonshot (OpenAI-compat) exposes bare IDs with zero metadata
+        wireMock.stubFor(get(urlEqualTo("/moonshot/v1/models"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "data": [
+                                    { "id": "claude-haiku-4.5" },
+                                    { "id": "google/gemini-3-flash-preview" },
+                                    { "id": "mystery-model" }
+                                  ]
+                                }
+                                """)));
+        stubAnthropicEmpty();
+
+        service.refresh(null);
+
+        // 1. Google direct keeps its own displayName + contextLength, inherits modalities via <vendor>/<leaf> <-> <leaf>,
+        //    and NEVER copies OpenRouter pricing.
+        ModelCatalogResponse googleAudio = service.queryModels("gemini-3-flash", "audio", null, null);
+        assertThat(googleAudio.models())
+                .filteredOn(m -> "google:gemini-3-flash-preview".equals(m.policyValue()))
+                .singleElement()
+                .satisfies(m -> {
+                    assertThat(m.displayName()).isEqualTo("Gemini 3 Flash Direct");
+                    assertThat(m.contextLength()).isEqualTo(1048576);
+                    assertThat(m.inputModalities()).containsExactlyInAnyOrder("text", "image", "audio");
+                    assertThat(m.outputModalities()).containsExactly("text");
+                    assertThat(m.promptPricePerMillion()).isNull();
+                    assertThat(m.completionPricePerMillion()).isNull();
+                    assertThat(m.capabilityMatch()).isEqualTo("supported");
+                });
+
+        // 2. Exact model_id match on moonshot inherits all non-pricing metadata, never pricing.
+        assertThat(googleAudio.models())
+                .filteredOn(m -> "moonshot:google/gemini-3-flash-preview".equals(m.policyValue()))
+                .singleElement()
+                .satisfies(m -> {
+                    assertThat(m.displayName()).isEqualTo("OpenRouter: Gemini 3 Flash");
+                    assertThat(m.contextLength()).isEqualTo(1000000);
+                    assertThat(m.inputModalities()).containsExactlyInAnyOrder("text", "image", "audio");
+                    assertThat(m.promptPricePerMillion()).isNull();
+                    assertThat(m.completionPricePerMillion()).isNull();
+                });
+
+        // 3. Bare claude-haiku-4.5 on moonshot inherits text+image from openrouter, so it is EXCLUDED from audio
+        //    and INCLUDED in vision (while mystery-model with unknown modalities is excluded from both).
+        assertThat(googleAudio.models())
+                .extracting(ModelCatalogEntryView::policyValue)
+                .doesNotContain("moonshot:claude-haiku-4.5", "moonshot:mystery-model");
+
+        ModelCatalogResponse vision = service.queryModels("haiku", "vision", null, null);
+        assertThat(vision.models())
+                .extracting(ModelCatalogEntryView::policyValue)
+                .containsExactlyInAnyOrder("anthropic/claude-haiku-4.5", "moonshot:claude-haiku-4.5");
+        assertThat(vision.models())
+                .filteredOn(m -> "moonshot:claude-haiku-4.5".equals(m.policyValue()))
+                .singleElement()
+                .satisfies(m -> {
+                    assertThat(m.displayName()).isEqualTo("Anthropic: Claude Haiku 4.5");
+                    assertThat(m.contextLength()).isEqualTo(200000);
+                    assertThat(m.promptPricePerMillion()).isNull();
+                });
     }
 
     @Test

@@ -14,7 +14,42 @@ import type {
   ModelCatalogEntry,
   ModelCatalogProviderStatus,
 } from '../../api/types';
-import { Badge, Button } from '../../ui/primitives';
+import { Button } from '../../ui/primitives';
+
+type OptionPillTone = 'neutral' | 'stat' | 'override' | 'ok';
+
+const OPTION_PILL_TONES: Record<OptionPillTone, string> = {
+  neutral: 'bg-[var(--surface-subtle)] text-[var(--ink-muted)] border-[var(--border-subtle)]',
+  stat: 'bg-[var(--surface-canvas)] text-[var(--ink-muted)] border-[var(--border-subtle)]',
+  override: 'bg-[var(--override-bg)] text-[var(--override-ink)] border-[var(--override-border)]',
+  ok: 'bg-[var(--ok-bg)] text-[var(--ok-ink)] border-[var(--ok-border)]',
+};
+
+function OptionPill({
+  tone,
+  mono = false,
+  title,
+  children,
+}: {
+  tone: OptionPillTone;
+  mono?: boolean;
+  title?: string;
+  children: string;
+}) {
+  return (
+    <span
+      title={title}
+      className={[
+        'inline-flex items-center justify-center h-5 px-2 rounded-[var(--radius-pill)] border',
+        'font-medium leading-none whitespace-nowrap select-none tabular-nums',
+        mono ? 'font-mono text-[10px]' : 'text-[10.5px]',
+        OPTION_PILL_TONES[tone],
+      ].join(' ')}
+    >
+      {children}
+    </span>
+  );
+}
 
 export interface SentinelOption {
   value: string;
@@ -122,7 +157,7 @@ function formatPricePerMillion(
   if (completion === null || completion === undefined) {
     return fmt(prompt);
   }
-  return `${fmt(prompt)}/${fmt(completion)}`;
+  return `${fmt(prompt)} / ${fmt(completion)}`;
 }
 
 type FlatOption =
@@ -302,6 +337,8 @@ export function ModelCombobox({
   };
 
   const failedProviders = providers.filter((p) => p.status === 'error');
+  const configuredProviderCount = providers.filter((p) => p.configured || p.model_count > 0).length;
+  const hasSearchQuery = queryTerm.trim().length > 0;
   const errorTooltip = failedProviders
     .map((p) => `${p.provider}: ${p.error ?? 'fetch failed'}`)
     .join('\n');
@@ -395,7 +432,11 @@ export function ModelCombobox({
                 <span>
                   {loading
                     ? 'Searching…'
-                    : `${models.length} match${models.length === 1 ? '' : 'es'}`}
+                    : hasSearchQuery
+                      ? `${models.length >= 50 ? '50+' : models.length} result${models.length === 1 ? '' : 's'}`
+                      : configuredProviderCount > 0
+                        ? `${configuredProviderCount} provider${configuredProviderCount === 1 ? '' : 's'} · type to filter`
+                        : 'Type to search catalog'}
                 </span>
               )}
 
@@ -500,6 +541,7 @@ export function ModelCombobox({
                     Boolean(entry.display_name) &&
                     entry.display_name !== entry.model_id &&
                     entry.display_name !== entry.policy_value;
+                  const hasSpecPills = Boolean(hasVision || hasAudio || ctxLabel || priceLabel);
 
                   return (
                     <div
@@ -513,37 +555,55 @@ export function ModelCombobox({
                         selectValue(entry.policy_value);
                       }}
                       className={[
-                        'px-3 py-2 cursor-pointer transition-colors space-y-1',
+                        'px-3 py-2 cursor-pointer transition-colors',
                         isHighlighted ? 'bg-[var(--accent-soft)]/60' : 'hover:bg-[var(--surface-subtle)]',
                       ].join(' ')}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-mono font-medium text-[var(--ink-primary)] truncate">
+                        <span className="text-xs font-mono font-semibold text-[var(--ink-primary)] truncate">
                           {entry.policy_value}
                         </span>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {entry.is_route_alias ? <Badge tone="accent">route</Badge> : null}
-                          <Badge tone="neutral" mono>
+                        <div className="inline-flex items-center gap-1 shrink-0">
+                          {entry.is_route_alias ? (
+                            <OptionPill
+                              tone="override"
+                              title="Explicit envoy.llm.model-routes entry in application.yaml"
+                            >
+                              route
+                            </OptionPill>
+                          ) : null}
+                          <OptionPill tone="neutral" mono>
                             {entry.provider}
-                          </Badge>
+                          </OptionPill>
                           {isSelected ? (
                             <Check className="w-3.5 h-3.5 text-[var(--accent)]" />
                           ) : null}
                         </div>
                       </div>
 
-                      {(showDisplayName || hasVision || hasAudio || ctxLabel || priceLabel) ? (
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
-                          {showDisplayName ? (
-                            <span className="truncate max-w-[200px]">{entry.display_name}</span>
+                      {showDisplayName ? (
+                        <div className="mt-0.5 text-[11px] text-[var(--ink-muted)] truncate">
+                          {entry.display_name}
+                        </div>
+                      ) : null}
+
+                      {hasSpecPills ? (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                          {hasVision ? <OptionPill tone="ok">vision</OptionPill> : null}
+                          {hasAudio ? <OptionPill tone="ok">audio</OptionPill> : null}
+                          {ctxLabel ? (
+                            <OptionPill tone="stat" mono title="Context window">
+                              {ctxLabel}
+                            </OptionPill>
                           ) : null}
-                          {hasVision ? <Badge tone="ok">vision</Badge> : null}
-                          {hasAudio ? <Badge tone="ok">audio</Badge> : null}
-                          {ctxLabel ? <span className="font-mono">{ctxLabel}</span> : null}
                           {priceLabel ? (
-                            <span className="font-mono" title="Prompt / completion USD per 1M tokens">
+                            <OptionPill
+                              tone="stat"
+                              mono
+                              title="Prompt / completion USD per 1M tokens"
+                            >
                               {priceLabel}
-                            </span>
+                            </OptionPill>
                           ) : null}
                         </div>
                       ) : null}

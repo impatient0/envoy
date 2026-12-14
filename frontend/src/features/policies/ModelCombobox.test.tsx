@@ -123,7 +123,7 @@ describe('ModelCombobox', () => {
     expect(screen.getByText('moonshotai/kimi-k3.1-pro')).toBeInTheDocument();
     expect(screen.getByText('route')).toBeInTheDocument();
     expect(screen.getByText('1M ctx')).toBeInTheDocument();
-    expect(screen.getByText('$0.15/$0.60')).toBeInTheDocument();
+    expect(screen.getByText('$0.15 / $0.60')).toBeInTheDocument();
     expect(screen.getByText('1 provider error')).toBeInTheDocument();
 
     // Toggle "Show all" clears capability filter.
@@ -174,5 +174,28 @@ describe('ModelCombobox', () => {
     // ArrowDown twice: index 0 = sentinel 'none', index 1 = 'moonshotai/kimi-k3.1-pro'.
     await user.keyboard('{ArrowDown}{ArrowDown}{Enter}');
     expect(onChange).toHaveBeenLastCalledWith('moonshotai/kimi-k3.1-pro');
+  });
+
+  it('hides match count on empty search and displays result count when searching', async () => {
+    const user = userEvent.setup();
+
+    function ControlledWrapper() {
+      const [val, setVal] = useState('');
+      return <ModelCombobox fieldPath="model" value={val} onChange={setVal} />;
+    }
+
+    render(<ControlledWrapper />);
+    const input = screen.getByRole('combobox', { name: 'model' });
+    await user.click(input);
+
+    await waitFor(() => {
+      expect(screen.getByText('2 providers · type to filter')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/matches/i)).not.toBeInTheDocument();
+
+    await user.type(input, 'gemini');
+    await waitFor(() => {
+      expect(screen.getByText('2 results')).toBeInTheDocument();
+    });
   });
 });

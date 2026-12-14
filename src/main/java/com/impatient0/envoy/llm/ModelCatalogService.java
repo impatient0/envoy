@@ -480,6 +480,8 @@ public class ModelCatalogService {
             byPolicyValue.put(policyValue, candidate);
         }
 
+        enrichMissingMetadataAcrossProviders(byProviderAndModel, byPolicyValue);
+
         for (Map.Entry<String, LlmProperties.ModelRouteConfig> routeEntry :
                 llmProperties.getModelRoutes().entrySet()) {
             String rawKey = routeEntry.getKey();
@@ -532,7 +534,9 @@ public class ModelCatalogService {
                 continue;
             }
             CapabilityMatch capabilityMatch = evaluateCapability(candidate, requestedCapability);
-            if (requestedCapability != null && capabilityMatch == CapabilityMatch.UNSUPPORTED) {
+            // ADR 0019 §4 (amended): when capability is requested, require confirmed support
+            // (after cross-provider metadata enrichment); omitting capability returns all models.
+            if (requestedCapability != null && capabilityMatch != CapabilityMatch.SUPPORTED) {
                 continue;
             }
             int queryRank = computeQueryMatchRank(candidate, normalizedQuery, queryTokens);
@@ -645,6 +649,174 @@ public class ModelCatalogService {
             return 3;
         }
         return -1;
+    }
+
+    /**
+     * Enriches cached entries that lack non-pricing metadata ({@code displayName},
+     * {@code contextLength}, {@code inputModalities}, {@code outputModalities}) by
+     * cross-referencing other providers' cached entries (exact {@code model_id} first, then
+     * strict {@code <vendor>/<leaf> <-> <leaf>} suffix match). Existing partial metadata on
+     * an entry is never overwritten, and pricing remains strictly provider-specific (ADR 0019 §3).
+     */
+    private static void enrichMissingMetadataAcrossProviders(
+            Map<String, CatalogCandidate> byProviderAndModel,
+            Map<String, CatalogCandidate> byPolicyValue) {
+        if (byProviderAndModel.size() < 2) {
+            return;
+        }
+        Map<String, List<CatalogCandidate>> exactIndex = new LinkedHashMap<>();
+        Map<String, List<CatalogCandidate>> vendorLeafIndex = new LinkedHashMap<>();
+        Map<String, List<CatalogCandidate>> bareLeafIndex = new LinkedHashMap<>();
+
+        for (CatalogCandidate c : byProviderAndModel.values()) {
+            String lower = c.modelId().toLowerCase(Locale.ROOT);
+            exactIndex.computeIfAbsent(lower, ignored -> new ArrayList<>()).add(c);
+            String vendorLeaf = extractStrictVendorLeaf(lower);
+            if (vendorLeaf != null) {
+                vendorLeafIndex.computeIfAbsent(vendorLeaf, ignored -> new ArrayList<>()).add(c);
+            } else if (lower.indexOf('/') < 0) {
+                bareLeafIndex.computeIfAbsent(lower, ignored -> new ArrayList<>()).add(c);
+            }
+        }
+
+        for (Map.Entry<String, CatalogCandidate> entry : byProviderAndModel.entrySet()) {
+            CatalogCandidate c = entry.getValue();
+            if (c.displayName() != null
+                    && c.contextLength() != null
+                    && c.inputModalities() != null
+                    && c.outputModalities() != null) {
+                continue;
+            }
+            String lower = c.modelId().toLowerCase(Locale.ROOT);
+            List<CatalogCandidate> exactPeers = filterOtherProviders(exactIndex.get(lower), c.provider());
+            String vendorLeaf = extractStrictVendorLeaf(lower);
+            List<CatalogCandidate> suffixPeers = vendorLeaf != null
+                    ? filterOtherProviders(bareLeafIndex.get(vendorLeaf), c.provider())
+                    : (lower.indexOf('/') < 0
+                            ? filterOtherProviders(vendorLeafIndex.get(lower), c.provider())
+                            : List.of());
+
+            if (exactPeers.isEmpty() && suffixPeers.isEmpty()) {
+                continue;
+            }
+
+            String displayName = c.displayName();
+            if (displayName == null) {
+                displayName = pickUnanimous(exactPeers, CatalogCandidate::displayName);
+                if (displayName == null) {
+                    displayName = pickUnanimous(suffixPeers, CatalogCandidate::displayName);
+                }
+            }
+
+            Integer contextLength = c.contextLength();
+            if (contextLength == null) {
+                contextLength = pickUnanimous(exactPeers, CatalogCandidate::contextLength);
+                if (contextLength == null) {
+                    contextLength = pickUnanimous(suffixPeers, CatalogCandidate::contextLength);
+                }
+            }
+
+            List<String> inputModalities = c.inputModalities();
+            if (inputModalities == null) {
+                inputModalities = pickUnanimousModalities(exactPeers, CatalogCandidate::inputModalities);
+                if (inputModalities == null) {
+                    inputModalities = pickUnanimousModalities(suffixPeers, CatalogCandidate::inputModalities);
+                }
+            }
+
+            List<String> outputModalities = c.outputModalities();
+            if (outputModalities == null) {
+                outputModalities = pickUnanimousModalities(exactPeers, CatalogCandidate::outputModalities);
+                if (outputModalities == null) {
+                    outputModalities = pickUnanimousModalities(suffixPeers, CatalogCandidate::outputModalities);
+                }
+            }
+
+            if (Objects.equals(displayName, c.displayName())
+                    && Objects.equals(contextLength, c.contextLength())
+                    && Objects.equals(inputModalities, c.inputModalities())
+                    && Objects.equals(outputModalities, c.outputModalities())) {
+                continue;
+            }
+
+            CatalogCandidate enriched = new CatalogCandidate(
+                    c.policyValue(),
+                    c.provider(),
+                    c.modelId(),
+                    displayName,
+                    c.isRouteAlias(),
+                    contextLength,
+                    inputModalities,
+                    outputModalities,
+                    c.promptPricePerMillion(),
+                    c.completionPricePerMillion(),
+                    c.explicitSupportsVision());
+            entry.setValue(enriched);
+            byPolicyValue.put(enriched.policyValue(), enriched);
+        }
+    }
+
+    private static String extractStrictVendorLeaf(String modelIdLower) {
+        int slash = modelIdLower.indexOf('/');
+        if (slash <= 0 || slash >= modelIdLower.length() - 1) {
+            return null;
+        }
+        if (modelIdLower.indexOf('/', slash + 1) >= 0) {
+            return null;
+        }
+        return modelIdLower.substring(slash + 1);
+    }
+
+    private static List<CatalogCandidate> filterOtherProviders(
+            List<CatalogCandidate> candidates, String selfProvider) {
+        if (candidates == null || candidates.isEmpty()) {
+            return List.of();
+        }
+        List<CatalogCandidate> others = new ArrayList<>(candidates.size());
+        for (CatalogCandidate candidate : candidates) {
+            if (!candidate.provider().equals(selfProvider)) {
+                others.add(candidate);
+            }
+        }
+        return others;
+    }
+
+    private static <T> T pickUnanimous(
+            List<CatalogCandidate> peers, java.util.function.Function<CatalogCandidate, T> extractor) {
+        T found = null;
+        for (CatalogCandidate peer : peers) {
+            T val = extractor.apply(peer);
+            if (val == null) {
+                continue;
+            }
+            if (found == null) {
+                found = val;
+            } else if (!found.equals(val)) {
+                return null;
+            }
+        }
+        return found;
+    }
+
+    private static List<String> pickUnanimousModalities(
+            List<CatalogCandidate> peers,
+            java.util.function.Function<CatalogCandidate, List<String>> extractor) {
+        List<String> found = null;
+        Set<String> foundSet = null;
+        for (CatalogCandidate peer : peers) {
+            List<String> val = extractor.apply(peer);
+            if (val == null || val.isEmpty()) {
+                continue;
+            }
+            Set<String> valSet = Set.copyOf(val);
+            if (found == null) {
+                found = val;
+                foundSet = valSet;
+            } else if (!foundSet.equals(valSet)) {
+                return null;
+            }
+        }
+        return found;
     }
 
     private static boolean slugLeafStartsWith(String modelIdLower, String query) {
