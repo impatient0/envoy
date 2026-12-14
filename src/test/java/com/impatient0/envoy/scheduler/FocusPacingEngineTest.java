@@ -23,39 +23,45 @@ class FocusPacingEngineTest {
     @Test
     void decaysExponentiallyReconcilesViewportAndResetsOnTakeover() {
         FocusPacingEngine engine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.5);
+        ResolvedPolicy chat1 = resolver.resolve(1L, List.of("friend"));
+        ResolvedPolicy chat2 = resolver.resolve(2L, List.of("friend"));
+        ResolvedPolicy chat3 = resolver.resolve(3L, List.of("friend"));
+        ResolvedPolicy chat4 = resolver.resolve(4L, List.of("friend"));
         Instant t0 = Instant.parse("2026-12-01T12:00:00Z");
 
-        assertThat(engine.currentFocus(1L, t0)).isZero();
+        assertThat(engine.currentFocus(chat1, 1L, t0)).isZero();
 
         // 1 bubble boost: 1 - (1 - 0) * (1 - 0.10)^1 = 0.10
-        double f1 = engine.recordPeerMessages(1L, 1, false, null, t0);
+        double f1 = engine.recordPeerMessages(chat1, 1L, 1, false, null, t0);
         assertThat(f1).isCloseTo(0.10, within(1e-9));
 
         // 2 more bubbles immediately: 1 - (1 - 0.10) * 0.90^2 = 1 - 0.729 = 0.271
-        double f2 = engine.recordPeerMessages(1L, 2, false, null, t0);
+        double f2 = engine.recordPeerMessages(chat1, 1L, 2, false, null, t0);
         assertThat(f2).isCloseTo(0.271, within(1e-9));
 
         // Half-life = 150s -> after 150s focus halves cleanly
-        assertThat(engine.currentFocus(1L, t0.plus(Duration.ofSeconds(150)))).isCloseTo(0.271 / 2.0, within(1e-9));
+        assertThat(engine.currentFocus(chat1, 1L, t0.plus(Duration.ofSeconds(150))))
+                .isCloseTo(0.271 / 2.0, within(1e-9));
 
         // Restart viewport reconciliation: daemon_in_chat=true floors at in_chat_reconcile_focus (0.75)
-        double reconciledInChat = engine.reconcileViewport(2L, true, null, t0);
+        double reconciledInChat = engine.reconcileViewport(chat2, 2L, true, null, t0);
         assertThat(reconciledInChat).isCloseTo(0.75, within(1e-9));
 
         // Restart viewport reconciliation: last_daemon_in_chat_at 150s ago floors at 0.75 / 2 = 0.375
-        double reconciledRecent = engine.reconcileViewport(3L, false, t0.minus(Duration.ofSeconds(150)).getEpochSecond(), t0);
+        double reconciledRecent = engine.reconcileViewport(
+                chat3, 3L, false, t0.minus(Duration.ofSeconds(150)).getEpochSecond(), t0);
         assertThat(reconciledRecent).isCloseTo(0.375, within(1e-9));
 
         // human_takeover zeroes focus immediately
         engine.resetOnTakeover(1L);
-        assertThat(engine.currentFocus(1L, t0)).isZero();
+        assertThat(engine.currentFocus(chat1, 1L, t0)).isZero();
 
         // Saturating outbound boosts: f' = 1 - (1 - f) * (1 - boost) (never snaps directly to 1.0)
-        double afterHighDwell = engine.recordOutboundSend(4L, 0.60, t0);
+        double afterHighDwell = engine.recordOutboundSend(chat4, 4L, 0.60, t0);
         assertThat(afterHighDwell).isCloseTo(0.60, within(1e-9));
-        double afterSecondHighDwell = engine.recordOutboundSend(4L, 0.60, t0);
+        double afterSecondHighDwell = engine.recordOutboundSend(chat4, 4L, 0.60, t0);
         assertThat(afterSecondHighDwell).isCloseTo(0.84, within(1e-9));
-        double afterAck = engine.recordOutboundAck(4L, t0);
+        double afterAck = engine.recordOutboundAck(chat4, 4L, t0);
         assertThat(afterAck).isCloseTo(1.0 - (1.0 - 0.84) * (1.0 - 0.15), within(1e-9));
     }
 
@@ -97,6 +103,7 @@ class FocusPacingEngineTest {
     void samplesExactClosedFormWeibullSurvivalTimesAndReadBeatBounds() {
         double u = Math.exp(-1.0); // -ln(u) = 1.0
         FocusPacingEngine engine = SchedulerFixtures.focusPacingEngine(catalog, () -> u);
+        ResolvedPolicy friendPolicy = resolver.resolve(1L, List.of("friend"));
 
         // With hold_shape = 1.8 and f0 = 0.0: T = tauLow * (-ln u)^(1/k) / Gamma(1 + 1/k)
         PolicyCatalog.Defaults.Focus cfg = catalog.defaults().focus();
@@ -106,14 +113,14 @@ class FocusPacingEngineTest {
         assertThat(FocusPacingEngine.gamma(2.0)).isCloseTo(1.0, within(1e-12));
         assertThat(FocusPacingEngine.gamma(1.5)).isCloseTo(Math.sqrt(Math.PI) / 2.0, within(1e-12));
 
-        double lowHold = engine.sampleHoldInChatSec(0.0);
+        double lowHold = engine.sampleHoldInChatSec(friendPolicy, 0.0);
         assertThat(lowHold).isCloseTo(8.0 / gammaFactor, within(1e-6));
 
         // Monotonicity in focus0 and verify exact Weibull-decay cumulative hazard identity:
         // [Gamma(1 + 1/k) * Lambda_1(T)]^k == -ln(u)
-        double midHold = engine.sampleHoldInChatSec(0.5);
-        double highHold = engine.sampleHoldInChatSec(0.8);
-        double fullHold = engine.sampleHoldInChatSec(1.0);
+        double midHold = engine.sampleHoldInChatSec(friendPolicy, 0.5);
+        double highHold = engine.sampleHoldInChatSec(friendPolicy, 0.8);
+        double fullHold = engine.sampleHoldInChatSec(friendPolicy, 1.0);
         assertThat(lowHold).isLessThan(midHold);
         assertThat(midHold).isLessThan(highHold);
         assertThat(highHold).isLessThan(fullHold);
@@ -129,9 +136,10 @@ class FocusPacingEngineTest {
 
         // k = 1.0 reduces cleanly to exponential survival at f0 = 0 (T = tauLow * (-ln u) = 8.0s)
         PolicyCatalog k1Catalog = withFocusOverrides(catalog, 1.0, cfg.halfLife(), Duration.ofSeconds(240));
+        ResolvedPolicy k1Policy = PolicyResolver.forStaticCatalog(k1Catalog).resolve(1L, List.of("friend"));
         FocusPacingEngine k1Engine = SchedulerFixtures.focusPacingEngine(k1Catalog, () -> u);
-        assertThat(k1Engine.sampleHoldInChatSec(0.0)).isCloseTo(8.0, within(1e-6));
-        double k1High = k1Engine.sampleHoldInChatSec(0.8);
+        assertThat(k1Engine.sampleHoldInChatSec(k1Policy, 0.0)).isCloseTo(8.0, within(1e-6));
+        double k1High = k1Engine.sampleHoldInChatSec(k1Policy, 0.8);
         double k1Lambda1 = (1.0 / (kd * tauLow))
                 * Math.log((tauLow * Math.exp(kd * k1High) + deltaTau * 0.8) / (tauLow + deltaTau * 0.8));
         assertThat(k1Lambda1).isCloseTo(1.0, within(1e-6));
@@ -139,7 +147,8 @@ class FocusPacingEngineTest {
         // Monotonicity in uniform draw U (smaller U -> longer survival)
         FocusPacingEngine p90Engine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.1);
         FocusPacingEngine p10Engine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.9);
-        assertThat(p90Engine.sampleHoldInChatSec(0.5)).isGreaterThan(p10Engine.sampleHoldInChatSec(0.5));
+        assertThat(p90Engine.sampleHoldInChatSec(friendPolicy, 0.5))
+                .isGreaterThan(p10Engine.sampleHoldInChatSec(friendPolicy, 0.5));
 
         // Empirical constant-focus mean at f0 = 0 matches tauLow = 8.0s via Gamma(1 + 1/k) normalization
         double sum = 0.0;
@@ -147,25 +156,25 @@ class FocusPacingEngineTest {
         for (int i = 0; i < n; i++) {
             double ui = (i + 0.5) / n;
             FocusPacingEngine sampleEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> ui);
-            sum += sampleEngine.sampleHoldInChatSec(0.0);
+            sum += sampleEngine.sampleHoldInChatSec(friendPolicy, 0.0);
         }
         assertThat(sum / n).isCloseTo(8.0, within(0.15));
 
         // Overflow safety under extreme tail u = 1e-12 and fast half-life (kd * tauLow * eEff >> 1000)
         PolicyCatalog extremeCatalog = withFocusOverrides(catalog, 1.8, Duration.ofMillis(10), Duration.ofSeconds(100_000));
+        ResolvedPolicy extremePolicy = PolicyResolver.forStaticCatalog(extremeCatalog).resolve(1L, List.of("friend"));
         FocusPacingEngine extremeTailEngine = SchedulerFixtures.focusPacingEngine(extremeCatalog, () -> 1e-12);
-        double extremeHold = extremeTailEngine.sampleHoldInChatSec(1.0);
+        double extremeHold = extremeTailEngine.sampleHoldInChatSec(extremePolicy, 1.0);
         assertThat(extremeHold).isFinite().isPositive().isLessThanOrEqualTo(100_000.0);
 
         // Offline linger scales smoothly with focus and clamps to [minOffline, maxOffline]
-        double lowOff = engine.sampleOfflineDelaySec(0.0);
-        double highOff = engine.sampleOfflineDelaySec(1.0);
+        double lowOff = engine.sampleOfflineDelaySec(friendPolicy, 0.0);
+        double highOff = engine.sampleOfflineDelaySec(friendPolicy, 1.0);
         assertThat(lowOff).isCloseTo(10.0, within(1e-6));
         assertThat(highOff).isCloseTo(30.0, within(1e-6));
 
         // Universal content-aware ingestion delay (ADR 0020 §1):
         // Empty / short burst clamps to min_ingestion_delay (1.0s)
-        ResolvedPolicy friendPolicy = resolver.resolve(1L, List.of("friend"));
         FocusPacingEngine neutralEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.5);
         assertThat(neutralEngine.computeIngestionDelaySec(friendPolicy, List.of())).isCloseTo(1.0, within(1e-9));
         assertThat(neutralEngine.computeIngestionDelaySec(friendPolicy, List.of(
@@ -336,9 +345,9 @@ class FocusPacingEngineTest {
         // Hold time and chat-scoped offline delay respect resolved focus
         assertThat(engine.sampleHoldInChatSec(stickyChat, 0.0))
                 .isGreaterThan(engine.sampleHoldInChatSec(defaultChat, 0.0));
-        assertThat(engine.sampleHoldInChatSec(stickyChat, 201L, t1))
-                .isGreaterThan(engine.sampleHoldInChatSec(defaultChat, 101L, t1));
-        assertThat(engine.sampleOfflineDelaySec(stickyChat, 201L, t1))
+        assertThat(engine.sampleHoldInChatSec(stickyChat, engine.currentFocus(stickyChat, 201L, t1)))
+                .isGreaterThan(engine.sampleHoldInChatSec(defaultChat, engine.currentFocus(defaultChat, 101L, t1)));
+        assertThat(engine.sampleOfflineDelaySec(stickyChat, engine.currentFocus(stickyChat, 201L, t1)))
                 .isGreaterThanOrEqualTo(5.0);
     }
 
@@ -352,7 +361,7 @@ class FocusPacingEngineTest {
         engine.recordPeerMessages(friend, 10L, 1, false, null, t0);
         Instant t1 = t0.plusSeconds(150); // decayed to 0.05
 
-        FocusPacingEngine.FocusSnapshot decayedOnly = engine.snapshot(friend, 10L, t1);
+        FocusPacingEngine.FocusSnapshot decayedOnly = engine.snapshot(friend, 10L, false, null, t1);
         assertThat(decayedOnly.focus()).isCloseTo(0.05, within(1e-9));
         assertThat(decayedOnly.minPickupSec()).isGreaterThan(0.0).isLessThanOrEqualTo(30.0);
         assertThat(decayedOnly.maxPickupSec()).isGreaterThanOrEqualTo(decayedOnly.minPickupSec())
@@ -375,6 +384,8 @@ class FocusPacingEngineTest {
     @Test
     void recordsCumulativeSaturatingBatchBoostsAcrossSendMessageStickerAndAck() {
         FocusPacingEngine engine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.5);
+        ResolvedPolicy chat55 = resolver.resolve(55L, List.of("friend"));
+        ResolvedPolicy chat56 = resolver.resolve(56L, List.of("friend"));
         Instant t0 = Instant.parse("2026-12-01T12:00:00Z");
         PolicyCatalog.Defaults.Focus cfg = catalog.defaults().focus();
 
@@ -382,9 +393,9 @@ class FocusPacingEngineTest {
         assertThat(FocusPacingEngine.stickerBoost(cfg)).isCloseTo(expectedStickerBoost, within(1e-12));
 
         // Seed initial focus = 0.20 via send_message(dwellBoost=0.20)
-        engine.recordOutboundSend(55L, 0.20, t0);
+        engine.recordOutboundSend(chat55, 55L, 0.20, t0);
         // Batch: 1 send_message (dwell=0.30) + 1 send_sticker + 2 acks (send_reaction + mark_as_read)
-        double afterBatch = engine.recordOutboundBatch(55L, true, 0.30, 1, 2, t0);
+        double afterBatch = engine.recordOutboundBatch(chat55, 55L, true, 0.30, 1, 2, t0);
         double expected = 1.0 - (1.0 - 0.20)
                 * (1.0 - 0.30)
                 * (1.0 - expectedStickerBoost)
@@ -392,7 +403,7 @@ class FocusPacingEngineTest {
         assertThat(afterBatch).isCloseTo(expected, within(1e-9));
 
         // Batch without send_message (1 sticker + 1 reaction) ignores dwellBoost
-        double afterStickerReaction = engine.recordOutboundBatch(56L, false, 0.90, 1, 1, t0);
+        double afterStickerReaction = engine.recordOutboundBatch(chat56, 56L, false, 0.90, 1, 1, t0);
         double expectedNoSend = 1.0 - (1.0 - expectedStickerBoost) * (1.0 - cfg.ackBoost());
         assertThat(afterStickerReaction).isCloseTo(expectedNoSend, within(1e-9));
     }

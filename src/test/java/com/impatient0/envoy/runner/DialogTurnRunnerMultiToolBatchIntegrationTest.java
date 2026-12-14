@@ -259,7 +259,8 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
                 * (1.0 - 0.60)
                 * (1.0 - FocusPacingEngine.stickerBoost(focusCfg))
                 * (1.0 - focusCfg.ackBoost());
-        assertThat(focusEngine.currentFocus(chatId, NOW)).isCloseTo(expectedFocus, within(1e-6));
+        assertThat(focusEngine.currentFocus(contactSettingsService.resolvePolicy(chatId), chatId, NOW))
+                .isCloseTo(expectedFocus, within(1e-6));
 
         // 7. Telemetry V11 + low-cardinality EnvoyMetrics + LastPromptSnapshotStore.
         TurnTelemetry row = telemetryRepo.findRecentByChatId(chatId, 5).getFirst();
@@ -527,7 +528,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         assertThat(client.readChatCount).isEqualTo(3);
         assertThat(client.callOrder).containsExactly("send_reaction");
         assertThat(client.sendMessageCalls).isEmpty();
-        assertThat(focusEngine.currentFocus(chatId, NOW)).isZero();
+        assertThat(focusEngine.currentFocus(contactSettingsService.resolvePolicy(chatId), chatId, NOW)).isZero();
 
         TurnTelemetry row = telemetryRepo.findRecentByChatId(chatId, 5).getFirst();
         assertThat(row.terminalAction()).isEqualTo("aborted_human_takeover");

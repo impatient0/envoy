@@ -358,7 +358,7 @@ class TgCadenceMcpClientsWireMockTest {
             assertThat(left.status()).isEqualTo("scheduled");
             assertThat(left.chatId()).isEqualTo(42L);
             assertThat(left.inChat()).isTrue();
-            assertThat(client.leaveChat().chatId()).isEqualTo(42L);
+            assertThat(client.leaveChat(null, null).chatId()).isEqualTo(42L);
 
             assertThatThrownBy(() -> client.sendMessage(List.of(), true, null, null, null, null, null, null))
                     .isInstanceOf(IllegalArgumentException.class);

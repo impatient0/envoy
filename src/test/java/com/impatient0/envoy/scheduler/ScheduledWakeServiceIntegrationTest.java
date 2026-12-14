@@ -481,7 +481,9 @@ class ScheduledWakeServiceIntegrationTest {
         assertThat(wakeRepo.findPendingByChatIdAndReason(6006L, ScheduledWakeService.REASON_INCOMING_BURST))
                 .isEmpty();
         assertThat(wakeRepo.findById(proactiveId).orElseThrow().status()).isEqualTo("pending");
-        assertThat(focusPacingEngine.currentFocus(6006L, clock.instant())).isZero();
+        assertThat(focusPacingEngine.currentFocus(
+                        contactSettingsService.resolvePolicy(6006L), 6006L, clock.instant()))
+                .isZero();
 
         // ADR 0006 §5: read_receipt must NEVER clear the pause latch, whereas outgoing_message does.
         long pausedChat = 6007L;
@@ -645,7 +647,8 @@ class ScheduledWakeServiceIntegrationTest {
             assertThat(observedCancelReason.get()).isEqualTo(DialogTurnContext.CancelReason.HUMAN_TAKEOVER);
             assertThat(wakeRepo.findPendingByChatIdAndReason(chatId, ScheduledWakeService.REASON_INCOMING_BURST))
                     .isEmpty();
-            assertThat(focusPacingEngine.currentFocus(chatId, t0)).isZero();
+            assertThat(focusPacingEngine.currentFocus(contactSettingsService.resolvePolicy(chatId), chatId, t0))
+                    .isZero();
             assertThat(blackoutRegistry.activeUntil(chatId)).contains(t0.plus(Duration.ofMinutes(3)));
 
             // 2. Post-takeover burst on 0s..0s zero-delay chat must NOT take immediateZeroDelay bypass during blackout;

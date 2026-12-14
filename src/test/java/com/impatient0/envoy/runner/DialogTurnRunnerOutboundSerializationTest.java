@@ -248,8 +248,10 @@ class DialogTurnRunnerOutboundSerializationTest {
         // 1. Terminal status "aborted_human_takeover"
         long chatStatusAbort = 9204L;
         contactSettingsService.updateSettings(chatStatusAbort, List.of("friend"), null, false, null, false);
-        focusEngine.recordPeerMessages(chatStatusAbort, 2, false, null, T0);
-        assertThat(focusEngine.currentFocus(chatStatusAbort, T0)).isPositive();
+        focusEngine.recordPeerMessages(
+                contactSettingsService.resolvePolicy(chatStatusAbort), chatStatusAbort, 2, false, null, T0);
+        assertThat(focusEngine.currentFocus(contactSettingsService.resolvePolicy(chatStatusAbort), chatStatusAbort, T0))
+                .isPositive();
 
         ScriptedDialogClient statusDialog = new ScriptedDialogClient(chatStatusAbort);
         statusDialog.readResponses.add(readChat(
@@ -267,14 +269,18 @@ class DialogTurnRunnerOutboundSerializationTest {
 
         assertThat(statusDialog.readChatCallCount).isEqualTo(1);
         assertThat(statusDialog.markAsReadCalls).isEmpty();
-        assertThat(focusEngine.currentFocus(chatStatusAbort, T0)).isZero();
+        assertThat(focusEngine.currentFocus(contactSettingsService.resolvePolicy(chatStatusAbort), chatStatusAbort, T0))
+                .isZero();
         wireMock.verify(0, postRequestedFor(urlEqualTo("/v1/chat/completions")));
 
         // 2. Silent-abort TgCadenceToolException ([human_takeover_active]) from getJobStatus
         long chatExceptionAbort = 9205L;
         contactSettingsService.updateSettings(chatExceptionAbort, List.of("friend"), null, false, null, false);
-        focusEngine.recordPeerMessages(chatExceptionAbort, 2, false, null, T0);
-        assertThat(focusEngine.currentFocus(chatExceptionAbort, T0)).isPositive();
+        focusEngine.recordPeerMessages(
+                contactSettingsService.resolvePolicy(chatExceptionAbort), chatExceptionAbort, 2, false, null, T0);
+        assertThat(focusEngine.currentFocus(
+                        contactSettingsService.resolvePolicy(chatExceptionAbort), chatExceptionAbort, T0))
+                .isPositive();
 
         ScriptedDialogClient exceptionDialog = new ScriptedDialogClient(chatExceptionAbort);
         exceptionDialog.readResponses.add(readChat(
@@ -292,7 +298,9 @@ class DialogTurnRunnerOutboundSerializationTest {
 
         assertThat(exceptionDialog.readChatCallCount).isEqualTo(1);
         assertThat(exceptionDialog.markAsReadCalls).isEmpty();
-        assertThat(focusEngine.currentFocus(chatExceptionAbort, T0)).isZero();
+        assertThat(focusEngine.currentFocus(
+                        contactSettingsService.resolvePolicy(chatExceptionAbort), chatExceptionAbort, T0))
+                .isZero();
         wireMock.verify(0, postRequestedFor(urlEqualTo("/v1/chat/completions")));
     }
 

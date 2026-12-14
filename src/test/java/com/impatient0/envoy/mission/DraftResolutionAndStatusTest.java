@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
+import com.impatient0.envoy.mcp.LeaveChatResponse;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
 import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
@@ -359,6 +360,11 @@ class DraftResolutionAndStatusTest {
                 Boolean startTyping,
                 Double typingDelaySec,
                 Double mediaIngestionSpeed) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public LeaveChatResponse leaveChat(Double afterSec, Double offlineDelaySec) {
             throw new UnsupportedOperationException();
         }
 

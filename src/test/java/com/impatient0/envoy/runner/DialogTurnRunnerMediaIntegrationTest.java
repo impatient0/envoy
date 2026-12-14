@@ -18,6 +18,7 @@ import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogClient;
+import com.impatient0.envoy.mcp.LeaveChatResponse;
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageRecord;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
@@ -1038,6 +1039,11 @@ class DialogTurnRunnerMediaIntegrationTest {
                 Double typingDelaySec,
                 Double mediaIngestionSpeed) {
             return new OutboundJobQueuedResponse("queued", "job-read-1", 0);
+        }
+
+        @Override
+        public LeaveChatResponse leaveChat(Double afterSec, Double offlineDelaySec) {
+            return new LeaveChatResponse("closed", 1L, false);
         }
 
         @Override

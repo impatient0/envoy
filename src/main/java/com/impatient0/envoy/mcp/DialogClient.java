@@ -74,28 +74,10 @@ public interface DialogClient extends AutoCloseable {
             Double mediaIngestionSpeed);
 
     /**
-     * Runner-internal viewport hold trim/close operation (never exposed to LLM toolpacks;
-     * Cadence Protocol v1.1 §4.3, ADR 0005 §1).
-     */
-    default LeaveChatResponse leaveChat() {
-        return leaveChat(null, null);
-    }
-
-    /**
      * Runner-internal viewport hold trim/close operation with explicit hold/offline timing
-     * (Cadence Protocol v1.1 §4.3, §5).
+     * (never exposed to LLM toolpacks; Cadence Protocol v1.1 §4.3, §5, ADR 0005 §1).
      */
-    default LeaveChatResponse leaveChat(Double afterSec, Double offlineDelaySec) {
-        return new LeaveChatResponse("closed", 0L, false);
-    }
-
-    /**
-     * Runner-internal mechanical job cancellation & viewport close (never exposed to LLM toolpacks;
-     * Cadence Protocol v1.2 §4.3, ADR 0006 §1).
-     */
-    default CancelOutboundJobsResponse cancelOutboundJobs() {
-        return cancelOutboundJobs(null);
-    }
+    LeaveChatResponse leaveChat(Double afterSec, Double offlineDelaySec);
 
     /**
      * Runner-internal mechanical job cancellation & viewport close (never exposed to LLM toolpacks;

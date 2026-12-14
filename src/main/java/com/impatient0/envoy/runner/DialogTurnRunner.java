@@ -1356,7 +1356,8 @@ public final class DialogTurnRunner implements TurnHandler {
         // ADR 0020 §2: Expand viewport headroom to max(early_read_headroom, ingestionSec + 30s) capped at 300s.
         double headroomSec = Math.min(
                 300.0, Math.max(focusPacingEngine.earlyReadHeadroomSec(), ingestionSec + 30.0));
-        double offlineSec = focusPacingEngine.sampleOfflineDelaySec(policy, chatId, clock.instant());
+        double offlineSec = focusPacingEngine.sampleOfflineDelaySec(
+                policy, focusPacingEngine.currentFocus(policy, chatId, clock.instant()));
         double settleElapsed = (settleElapsedSec != null && Double.isFinite(settleElapsedSec) && settleElapsedSec > 0.0)
                 ? settleElapsedSec
                 : 0.0;
@@ -1385,10 +1386,11 @@ public final class DialogTurnRunner implements TurnHandler {
             ResolvedPolicy policy, long chatId, boolean alreadyReadInChat, DialogClient dialogClient) {
         Instant now = clock.instant();
         // ADR 0005 §2–§3: Preserve active in-chat hold when cancelling pre-send typing after an already-read noop.
+        double currentFocus = focusPacingEngine.currentFocus(policy, chatId, now);
         double holdSec = alreadyReadInChat
-                ? focusPacingEngine.sampleHoldInChatSec(policy, focusPacingEngine.currentFocus(policy, chatId, now))
+                ? focusPacingEngine.sampleHoldInChatSec(policy, currentFocus)
                 : 0.0;
-        double offlineSec = focusPacingEngine.sampleOfflineDelaySec(policy, chatId, now);
+        double offlineSec = focusPacingEngine.sampleOfflineDelaySec(policy, currentFocus);
         try {
             dialogClient.leaveChat(holdSec, offlineSec);
         } catch (RuntimeException ex) {
