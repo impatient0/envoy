@@ -17,6 +17,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
@@ -27,8 +29,10 @@ import tools.jackson.databind.json.JsonMapper;
  */
 public final class OpenAiCompletionsLlmClient implements LlmClient {
 
+    private static final Logger log = LoggerFactory.getLogger(OpenAiCompletionsLlmClient.class);
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     static final String SYNTHETIC_THOUGHT_SIGNATURE_SENTINEL = "skip_thought_signature_validator";
+    static final int MANDATORY_REASONING_MIN_MAX_TOKENS = 1024;
 
     private final HttpClient httpClient;
     private final JsonMapper jsonMapper;
@@ -54,16 +58,62 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
                     route.providerName(), 0, false, "API key is not configured for provider '" + route.providerName() + "'");
         }
 
-        Map<String, Object> payload = buildRequestBody(request, route, preset);
+        ReasoningEffort requestedEffort =
+                request.reasoningEffort() == null ? ReasoningEffort.NONE : request.reasoningEffort();
+        int requestedMaxTokens = request.maxTokens() != null ? request.maxTokens() : config.getMaxTokens();
+        // ADR 0002 §2, ADR 0004 §2: allow per-request HTTP timeout overrides (e.g., 20s vision summary vs. 60s dialog turns).
+        Duration effectiveTimeout = request.requestTimeout() != null ? request.requestTimeout() : this.requestTimeout;
+
+        long startNanos = System.nanoTime();
+        HttpResponse<String> response = sendAttempt(
+                request, route, preset, requestedEffort, requestedMaxTokens, effectiveTimeout);
+        int status = response.statusCode();
+
+        // ADR 0003 §2: some OpenRouter reasoning models reject `reasoning: {"enabled": false}` with HTTP 400.
+        // Retry once with `effort: "low"` and a reasoning-safe output token floor so compact utility calls are not starved.
+        if (shouldRetryMandatoryReasoning(preset, requestedEffort, status, response.body())) {
+            int retryMaxTokens = requestedMaxTokens > 0
+                    ? Math.max(requestedMaxTokens, MANDATORY_REASONING_MIN_MAX_TOKENS)
+                    : requestedMaxTokens;
+            log.debug(
+                    "OpenRouter rejected disabled reasoning for provider='{}' model='{}'; retrying once with effort=low and max_tokens={}",
+                    route.providerName(),
+                    route.targetModel(),
+                    retryMaxTokens);
+            response = sendAttempt(
+                    request, route, preset, ReasoningEffort.LOW, retryMaxTokens, effectiveTimeout);
+            status = response.statusCode();
+        }
+
+        long latencyMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
+        if (status < 200 || status >= 300) {
+            boolean retryable = status == 429 || status >= 500;
+            throw new LlmException(
+                    route.providerName(),
+                    status,
+                    retryable,
+                    "Provider '" + route.providerName() + "' returned HTTP " + status + ": " + truncateError(response.body()));
+        }
+
+        return parseResponse(response.body(), route.providerName(), latencyMs);
+    }
+
+    private HttpResponse<String> sendAttempt(
+            LlmRequest request,
+            ResolvedLlmRoute route,
+            LlmPreset preset,
+            ReasoningEffort effectiveEffort,
+            int maxTokens,
+            Duration effectiveTimeout)
+            throws InterruptedException {
+        LlmProperties.ProviderConfig config = route.providerConfig();
+        Map<String, Object> payload = buildRequestBody(request, route, preset, effectiveEffort, maxTokens);
         String jsonBody;
         try {
             jsonBody = jsonMapper.writeValueAsString(payload);
         } catch (JacksonException ex) {
             throw new LlmException(route.providerName(), 0, false, "Failed to serialize LLM request", ex);
         }
-
-        // ADR 0002 §2, ADR 0004 §2: allow per-request HTTP timeout overrides (e.g., 20s vision summary vs. 60s dialog turns).
-        Duration effectiveTimeout = request.requestTimeout() != null ? request.requestTimeout() : this.requestTimeout;
 
         HttpRequest.Builder httpBuilder = HttpRequest.newBuilder()
                 .uri(resolveEndpoint(config.getBaseUrl()))
@@ -84,35 +134,23 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
             }
         }
 
-        long startNanos = System.nanoTime();
-        HttpResponse<String> response;
         try {
-            response = httpClient.send(httpBuilder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            return httpClient.send(httpBuilder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         } catch (IOException ex) {
             throw new LlmException(
                     route.providerName(), 0, true, "Transport error calling provider '" + route.providerName() + "': " + ex.getMessage(), ex);
         }
-        long latencyMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
-
-        int status = response.statusCode();
-        if (status < 200 || status >= 300) {
-            boolean retryable = status == 429 || status >= 500;
-            throw new LlmException(
-                    route.providerName(),
-                    status,
-                    retryable,
-                    "Provider '" + route.providerName() + "' returned HTTP " + status + ": " + truncateError(response.body()));
-        }
-
-        return parseResponse(response.body(), route.providerName(), latencyMs);
     }
 
-    Map<String, Object> buildRequestBody(LlmRequest request, ResolvedLlmRoute route, LlmPreset preset) {
-        LlmProperties.ProviderConfig config = route.providerConfig();
+    Map<String, Object> buildRequestBody(
+            LlmRequest request,
+            ResolvedLlmRoute route,
+            LlmPreset preset,
+            ReasoningEffort effectiveEffort,
+            int maxTokens) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", route.targetModel());
 
-        int maxTokens = request.maxTokens() != null ? request.maxTokens() : config.getMaxTokens();
         if (maxTokens > 0) {
             body.put("max_tokens", maxTokens);
         }
@@ -129,7 +167,7 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
 
         // ADR 0003 §2: preset-aware reasoning control (OpenRouter unified `reasoning`, Moonshot mutually exclusive
         // `thinking` vs `reasoning_effort`, Google/AI Tunnel `reasoning_effort` omitted when NONE).
-        applyReasoningEffort(body, preset, request.reasoningEffort());
+        applyReasoningEffort(body, preset, effectiveEffort);
 
         if (preset == LlmPreset.OPENROUTER
                 && route.openRouterRouting() != null
@@ -456,6 +494,29 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
         cc.put("type", "ephemeral");
         cc.put("ttl", ttl.yamlValue());
         return cc;
+    }
+
+    private static boolean shouldRetryMandatoryReasoning(
+            LlmPreset preset,
+            ReasoningEffort requestedEffort,
+            int status,
+            String responseBody) {
+        return preset == LlmPreset.OPENROUTER
+                && requestedEffort == ReasoningEffort.NONE
+                && status == 400
+                && isMandatoryReasoningError(responseBody);
+    }
+
+    static boolean isMandatoryReasoningError(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            return false;
+        }
+        String lower = responseBody.toLowerCase(Locale.ROOT);
+        return lower.contains("reasoning")
+                && (lower.contains("mandatory")
+                        || lower.contains("cannot be disabled")
+                        || lower.contains("cannot disable")
+                        || lower.contains("is required"));
     }
 
     private static void applyReasoningEffort(

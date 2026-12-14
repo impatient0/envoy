@@ -8,6 +8,7 @@ import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMoc
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import com.impatient0.envoy.llm.LlmContentPart;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
@@ -277,5 +278,79 @@ class ImageSummaryServiceWireMockTest {
 
         assertThat(timedOutResult).isEmpty();
         assertThat(artifactRepo.findByChatIdAndMsgId(104L, 92L)).isEmpty();
+    }
+
+    @Test
+    void succeedsWhenMandatoryReasoningOpenRouterModelRejectsDisabledReasoningWithVisionSummaryModelSame()
+            throws Exception {
+        ResolvedPolicy sameModelPolicy = PolicyFixtures.resolvedPolicyBuilder(friendPolicy)
+                .chatId(105L)
+                .chatOverrideApplied(false)
+                .model("openai/gpt-5-mini")
+                .visionSummaryModel("same")
+                .build();
+
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .inScenario("summary-mandatory-reasoning")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willReturn(aResponse()
+                        .withStatus(400)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"error\":{\"message\":\"Reasoning is mandatory for this endpoint and cannot be disabled.\",\"code\":400}}"))
+                .willSetStateTo("retried"));
+
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .inScenario("summary-mandatory-reasoning")
+                .whenScenarioStateIs("retried")
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "sum-retry-1",
+                                  "model": "openai/gpt-5-mini",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": "Two iced lattes and a paper receipt on a wooden cafe table."
+                                    },
+                                    "finish_reason": "stop"
+                                  }],
+                                  "usage": {
+                                    "prompt_tokens": 210,
+                                    "completion_tokens": 195,
+                                    "completion_tokens_details": { "reasoning_tokens": 170 }
+                                  }
+                                }
+                                """)));
+
+        Optional<String> result = summaryService.summarizeAsync(new ImageSummaryService.SummaryRequest(
+                105L,
+                93L,
+                "photo",
+                "image/jpeg",
+                1024L,
+                null,
+                "coffee break",
+                sameModelPolicy,
+                List.of(new LlmContentPart.ImagePart("image/jpeg", "AQID")),
+                List.of("[#92] peer: grabbed coffee"))).join();
+
+        assertThat(result).contains("Two iced lattes and a paper receipt on a wooden cafe table.");
+        MediaArtifact stored = artifactRepo.findByChatIdAndMsgId(105L, 93L).orElseThrow();
+        assertThat(stored.summaryText()).isEqualTo("Two iced lattes and a paper receipt on a wooden cafe table.");
+
+        wireMock.verify(2, postRequestedFor(urlEqualTo("/v1/chat/completions")));
+        var events = wireMock.getAllServeEvents();
+        JsonNode initialReq = JSON_MAPPER.readTree(events.get(1).getRequest().getBodyAsString());
+        assertThat(initialReq.path("model").asString()).isEqualTo("openai/gpt-5-mini");
+        assertThat(initialReq.path("reasoning").path("enabled").asBoolean()).isFalse();
+        assertThat(initialReq.path("max_tokens").asInt()).isEqualTo(256);
+
+        JsonNode retryReq = JSON_MAPPER.readTree(events.get(0).getRequest().getBodyAsString());
+        assertThat(retryReq.path("model").asString()).isEqualTo("openai/gpt-5-mini");
+        assertThat(retryReq.path("reasoning").path("effort").asString()).isEqualTo("low");
+        assertThat(retryReq.path("reasoning").has("enabled")).isFalse();
+        assertThat(retryReq.path("max_tokens").asInt()).isGreaterThanOrEqualTo(1024);
     }
 }
