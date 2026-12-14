@@ -15,7 +15,7 @@ Two high-friction operator workflows remained file-bound or error-prone in the e
 1. **Read-only startup-bound Owner Profile (`config/owner-profile.md`):**
    `PromptResourceLoader` reads `config/owner-profile.md` once at startup from `/app/config:ro` ([`docs/deployment.md`](../deployment.md)) into prompt-cache Block 1 ([ADR 0003 §1](0003-memory-prompt-caching-and-honcho-isolation.md)).
    Editing public owner identity or global communication/escalation boundaries required SSHing into the host and restarting the container.
-   Moreover, planned Disclosed Assistant Mode ([`docs/roadmap.md`](../roadmap.md#disclosed-assistant-mode-non-covert-persona-support)) will likely add companion global identity or profile documents alongside `config/owner-profile.md`.
+   Moreover, planned Disclosed Assistant Mode will likely add companion global identity or profile documents alongside `config/owner-profile.md`.
 2. **Unassisted free-text model slugs across five policy fields:**
    Operators had to remember and type exact provider-routed model identifiers (`<id>` for `default-provider`, `<provider>:<id>` for non-default providers, or `envoy.llm.model-routes` aliases) across five distinct policy fields (`model`, `stt_model`, `vision_summary_model`, `semantic_classifier.model`, and `style_curator.model`), each with different sentinel rules (`"none"`, `"same"`, blank `""`) and modality expectations.
 
@@ -42,7 +42,7 @@ CREATE TABLE config_overrides (
   `config/owner-profile.md` remains read-only on disk as the stock/host baseline.
   `OwnerProfileService` resolves the effective Block 1 Owner Profile dynamically:
   - When a `config_overrides` row exists for `owner_profile`, its `value_text` (trimmed; empty string `""` is valid and intentionally suppresses a disk baseline) is the effective profile (`source = "sqlite"`).
-  - When no SQLite row exists, Envoy serves the disk file at `envoy.runner.owner-profile-path`, cached by file `mtime` + size so host edits or `/admin/api/policies/reload` take effect without restarting the container (`source = "file"` when non-blank, `"empty"` when absent or blank).
+  - When no SQLite row exists, Envoy serves the disk file at `envoy.runner.owner-profile-path`, cached by file `mtime` + size on read so host edits take effect on the next cold wake or inspection without restarting the container (`source = "file"` when non-blank, `"empty"` when absent or blank).
   - Deleting the SQLite row (`DELETE /admin/api/owner-profile`) restores the disk baseline cleanly, matching `policy_overrides` reset semantics.
 - **Prompt Inspector provenance & `ReplayEvalCli` parity:**
   `PromptResourceLoader` delegates `ownerProfile()` (and provenance metadata) to a live supplier/provider backed by `OwnerProfileService` in Spring runtime while keeping deterministic static constructors for offline tests and CLI runs.
@@ -131,7 +131,7 @@ CREATE INDEX idx_llm_model_catalog_provider ON llm_model_catalog_entries (provid
   When `GET /admin/api/models` sees an eligible provider with no cached row or `fetched_at` older than `refresh-ttl`, it launches a coalesced single-flight virtual-thread refresh (serving any existing cached entries immediately and setting `refreshing: true`; on a completely empty cold cache it waits up to a short bounded window such as `2s` before returning so first-time opens populate promptly without hanging).
   Per-provider failures are isolated into `llm_model_catalog_providers.status = "error"` and `error_message` while retaining the last known good rows for that provider.
 
-### 4. `/admin/api/models` REST Contract & Soft Capability Filtering
+### 4. `/admin/api/models` REST Contract & `supported`-Only Capability Filtering
 
 Guarded by `EnvoyAdminAuthFilter`, `AdminModelsController` exposes:
 

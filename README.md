@@ -29,7 +29,7 @@ First-class **Disclosed Assistant Mode** (allowing per-relationship or dedicated
   Optional **Honcho** memory sync separates human messages from Envoy replies (`envoy_peer`) so AI turns never poison your personal profile, and tag-gated Scopes keep work, household, and personal memories strictly partitioned ([ADR 0003](docs/adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0006](docs/adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md)).
 - **Relationship-Stratified Policies & Embedded Control Dashboard:**
   Combine declarative YAML profiles (`friend`, `colleague`, `client`, fail-closed `untagged`, and composable modifiers like `vip` and `shadow`) with sparse runtime SQLite overrides.
-  Manage contacts, live SSE chat monitoring, shadow-draft approvals, manual takeover/composing holds, policy overrides, pacing curves, and per-chat or reusable library style profiles from the embedded React Dashboard at `/admin` or via the Owner Control MCP surface ([ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0007](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md), [ADR 0009](docs/adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0010](docs/adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md), [ADR 0017](docs/adr/0017-style-profile-library-and-three-tier-style-control.md)).
+  Manage contacts, live SSE chat monitoring, shadow-draft approvals, manual takeover/composing holds, policy overrides, Block 1 Owner Profile guidelines, provider-backed model picking, pacing curves, and per-chat or reusable library style profiles from the embedded React Dashboard at `/admin` or via the Owner Control MCP surface ([ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0007](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md), [ADR 0009](docs/adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0010](docs/adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md), [ADR 0017](docs/adr/0017-style-profile-library-and-three-tier-style-control.md), [ADR 0019](docs/adr/0019-owner-profile-editor-and-provider-model-picker.md)).
 - **Authentic Voice, Pragmatics, & Cache-Efficient Prompting:**
   A 4-block session-pinned prompt layout maximizes prefix cache hits across OpenRouter, Anthropic, Google Gemini, Moonshot, and OpenAI-compatible gateways.
   Async LLM curators learn per-chat multi-turn writing excerpts plus sticker, emoji, and reaction pragmatics from your real chat history alongside a reusable 3-tier **Style Profile Library** (`curator` | `off` | `library:<slug>`, multi-chat de-identifying extraction, and portable `.envoy-style.json` export/import), paired with ordered multi-tool write batching for natural multi-bubble, reaction, and sticker flows ([ADR 0003](docs/adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0012](docs/adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0013](docs/adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), [ADR 0015](docs/adr/0015-per-chat-reaction-pragmatics.md), [ADR 0016](docs/adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md), [ADR 0017](docs/adr/0017-style-profile-library-and-three-tier-style-control.md)).
@@ -39,7 +39,7 @@ First-class **Disclosed Assistant Mode** (allowing per-relationship or dedicated
 - **Multimodal Media Pipeline:**
   Policy-gates media on metadata before downloading bytes, then runs speech-to-text on voice and video notes, native vision on images, `ffmpeg` keyframe extraction on short videos, thumbnail previews on oversized escalations, and sandboxed parsing for safe documents ([ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md)).
 - **Bidirectional Owner Control & Multi-Contact Missions:**
-  Exposes an authenticated MCP server (`/mcp`) and signed webhooks so a driving agent like **Hermes Agent** can dispatch multi-contact outreach missions (*"Check with Alice, Bob, and Charlie about tomorrow's schedule and report back"*), track multi-hour async replies into structured outcomes, and receive a single consolidated summary ([ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md), [ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md)).
+  Exposes an authenticated MCP server (`/mcp`) and signed webhooks so a driving agent like **Hermes Agent** can dispatch multi-contact outreach missions (*"Check with Alice, Bob, and Charlie about tomorrow's schedule and report back"*), track multi-hour async replies into structured outcomes, and receive a single consolidated summary ([ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md), [ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0018](docs/adr/0018-owner-control-protocol-v2-and-ops-hygiene.md)).
 
 ---
 
@@ -68,10 +68,10 @@ Canonical topology, container deployment, and secret-pairing contracts live in [
 
 ## Configuration Overview
 
-Envoy separates behavioral rules, infrastructure defaults, and deployment secrets across three layers (see [`docs/deployment.md`](docs/deployment.md), [ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md#1-configurable-yaml-policy-engine-configuration-separation--multi-tag-resolution), and [ADR 0007](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md)):
+Envoy separates behavioral rules, infrastructure defaults, and deployment secrets across three layers (see [`docs/deployment.md`](docs/deployment.md), [ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md#1-configurable-yaml-policy-engine-configuration-separation--multi-tag-resolution), [ADR 0007](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md), and [ADR 0019](docs/adr/0019-owner-profile-editor-and-provider-model-picker.md)):
 
-1. **`config/policies.yaml` + SQLite `policy_overrides`:**
-   Declarative baseline for defaults, toolpacks, primary profiles, modifiers, and media/pacing rules, hot-reloaded and layered at runtime with sparse leaf-path overrides managed through `/admin` or `/mcp`.
+1. **`config/policies.yaml` + SQLite `policy_overrides` & `config_overrides`:**
+   Declarative baseline for defaults, toolpacks, primary profiles, modifiers, media/pacing rules, and optional `config/owner-profile.md`, hot-reloaded and layered at runtime with sparse leaf-path policy overrides and Block 1 Owner Profile overrides managed through `/admin` or `/mcp`.
 2. **`src/main/resources/application.yaml`:**
    Server ports, SQLite WAL / Flyway paths, timeouts, scheduler intervals, Admin UI/session settings, and LLM provider routes/presets.
 3. **`.env` (templated in `.env.example`):**
@@ -83,7 +83,9 @@ Envoy separates behavioral rules, infrastructure defaults, and deployment secret
 
 ```text
 envoy/
-├── .github/workflows/publish-ghcr.yaml  # CI Maven + frontend test gate + GHCR Docker image build & push
+├── .github/workflows/
+│   ├── live-llm-contracts.yaml          # Decoupled live LLM provider wire-contract CI workflow
+│   └── publish-ghcr.yaml                # CI Maven + frontend test gate + GHCR Docker image build & push
 ├── Dockerfile                           # Multi-stage Node 22 + Java 25 JRE + ffmpeg build with Leyden AOT cache
 ├── pom.xml
 ├── mvnw

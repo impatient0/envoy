@@ -214,7 +214,7 @@ Envoy calls only three tools on `/mcp` using its `mode: "control"` Bearer token 
 
 | Tool | Arguments | Returns | Notes |
 | :--- | :--- | :--- | :--- |
-| `mint_dialog_token` | `chat_id` (int, req), `mode` (`"ro" \| "rw"`, opt, default `"ro"`), `ttl_sec` (int, opt) | `MintedDialogTokenResponse` | Used by Envoy to mint a scoped single-chat `/mcp/dialog` token (`"ro"` for `shadow_draft` turns, `"rw"` for `autonomous` turns and owner-approved `approve_draft`). |
+| `mint_dialog_token` | `chat_id` (int, req), `mode` (`"ro" \| "rw"`, opt, default `"ro"`), `ttl_sec` (int, opt) | `MintedDialogTokenResponse` | Used by Envoy to mint a scoped single-chat `/mcp/dialog` token (`"ro"` for `shadow_draft` turns, `"rw"` for `autonomous` turns and owner-approved shadow drafts). |
 | `cancel_outbound_jobs` | `chat_id` (int, req), `reason` (str, opt) | `CancelOutboundJobsResponse` | Drains queued jobs, aborts any active job, and immediately closes any open viewport hold for `chat_id` (used when Envoy pauses a chat outside an open `/mcp/dialog` session). |
 | `send_human_message` | `chat_id` (int, req), `text` (str, req, non-blank), `reply_to_msg_id` (int, opt), `mark_read` (bool, opt, default `true`), `suppress_takeover_cooldown` (bool, opt, default `true`) | `SendHumanMessageResponse` | (`v1.5`) Synchronous owner-initiated manual send for brief Dashboard takeover; cancels any queued/active daemon outbound jobs for `chat_id` first, bypasses daemon motor typing/cadence and `human_active_in_chat_recently` checks, mirrors `origin = "human"` and updates `last_human_message_at`, and when `suppress_takeover_cooldown == true` avoids setting `human_active_in_chat_recently` or emitting a `human_takeover` lockout webhook; omitted from `/mcp/dialog` and `/mcp/ro`. |
 

@@ -17,6 +17,8 @@ Continuous integration ([`.github/workflows/publish-ghcr.yaml`](../.github/workf
 - `ghcr.io/impatient0/envoy:latest`
 - `ghcr.io/impatient0/envoy:sha-<short>` (prefer pinning this tag so rollbacks are reproducible)
 
+Live upstream LLM wire-contract checks run separately in [`.github/workflows/live-llm-contracts.yaml`](../.github/workflows/live-llm-contracts.yaml) ([ADR 0018](adr/0018-owner-control-protocol-v2-and-ops-hygiene.md)) so transient provider outages never block image builds.
+
 Image runtime facts ([`Dockerfile`](../Dockerfile), [ADR 0002](adr/0002-java25-stack-and-system-topology.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
 - Runs as non-root UID/GID `10001:10001` with working directory `/app`, listening on port `8770`.
 - Bundles `ffmpeg`, the embedded `/admin` Dashboard SPA (`ENVOY_ADMIN_UI_ENABLED=true` by default, gated behind `ENVOY_ADMIN_TOKEN` on `/admin/api/**`), and a pre-trained Java 25 Leyden AOT cache (`-XX:AOTCache=/app/envoy.aot`) used automatically by the entrypoint.
@@ -159,7 +161,7 @@ Hermes Agent is the tested reference implementation, wired as follows:
    - `--prompt "<route prompt>"` (and `--skills` if an Envoy skill is installed):
      because each webhook event runs in an isolated session and `--mirror-to-session` appends the delivered alert as a `user`-role message that Hermes merges with the owner's next Telegram reply, give the route an explicit prompt defining the three actors (contact → owner, Envoy → separate DM proxy acting on the owner's behalf, driving agent → relay) and instructing every delivered alert to end with a clear closing delimiter (for example `--- [End of Envoy webhook] ---`) so the owner's follow-up reply is never mistaken for webhook content.
 3. **Register Envoy's MCP server** only after Envoy's `/actuator/health` reports `UP`, because `hermes mcp add envoy --url http://envoy:8770/mcp --auth header` (authenticated with `ENVOY_MCP_TOKEN`) performs discovery on registration.
-   Restart the Hermes gateway afterwards so live sessions load all 16 Envoy MCP tools.
+   Restart the Hermes gateway afterwards so live sessions load all 11 Envoy MCP tools.
 
 Keep these steps out of every-deploy automation unless they check for an existing registration first:
 they mutate the control plane's own runtime state, restart its gateway (interrupting live owner sessions), and must be ordered after Envoy is healthy.
@@ -170,8 +172,8 @@ they mutate the control plane's own runtime state, restart its gateway (interrup
 
 | Container path | Mode | Contents & reload semantics |
 | :--- | :--- | :--- |
-| `/app/data` | Read-write, owned by `10001:10001` | `envoy.db` SQLite WAL operational state (including `chat_settings`, sparse `policy_overrides`, `chat_style_profiles`, `chat_pragmatics_profiles`, `style_library_profiles`, `sticker_visual_cache`, and `admin_contact_favorites`, plus `-wal` / `-shm` sidecars); Flyway applies schema migrations automatically on startup. |
-| `/app/config` | Read-only is sufficient; files readable by `10001` | `policies.yaml` (hot-reloaded atomically on file mtime change or `/admin/api/policies/reload` and recomposed with `policy_overrides`, retaining the last valid catalog on parse errors) and optional `owner-profile.md` (read once at startup because it sits in prompt-cache Block 1, so changes require a restart). |
+| `/app/data` | Read-write, owned by `10001:10001` | `envoy.db` SQLite WAL operational state (including `chat_settings`, sparse `policy_overrides`, `config_overrides`, `chat_style_profiles`, `chat_pragmatics_profiles`, `style_library_profiles`, `sticker_visual_cache`, `llm_model_catalog_providers`, `llm_model_catalog_entries`, and `admin_contact_favorites`, plus `-wal` / `-shm` sidecars); Flyway applies schema migrations automatically on startup. |
+| `/app/config` | Read-only is sufficient; files readable by `10001` | `policies.yaml` (hot-reloaded atomically on file mtime change or `/admin/api/policies/reload` and recomposed with `policy_overrides`, retaining the last valid catalog on parse errors) and optional `owner-profile.md` (checked by file `mtime` + size on read as the disk baseline under SQLite `config_overrides` `owner_profile` edits from `/admin`, propagating to new cold wakes naturally or immediately when active sessions are evicted per [ADR 0019](adr/0019-owner-profile-editor-and-provider-model-picker.md)). |
 
 - **Seed `policies.yaml` when absent:**
   Mounting a host directory over `/app/config` hides the `policies.yaml` baked into the image, so copy a baseline (from [`config/policies.yaml`](../config/policies.yaml) or the image's `/app/config/policies.yaml`) only when the host file is missing, then leave it untouched so on-host edits, private `chat_overrides`, and `owner-profile.md` persist across deployments.
@@ -179,7 +181,7 @@ they mutate the control plane's own runtime state, restart its gateway (interrup
   diff new upstream defaults against the host copy manually when upgrading.
   Skipping the `/app/config` mount keeps the image-baked policies, at the cost of rebuilding the image for every policy change.
 - **Owner profile:**
-  Create `owner-profile.md` from [`config/owner-profile.example.md`](../config/owner-profile.example.md) directly on the host (it holds personal data and stays out of git and images).
+  Create `owner-profile.md` from [`config/owner-profile.example.md`](../config/owner-profile.example.md) directly on the host as the read-only disk baseline (it holds personal data and stays out of git and images), or edit the live override in SQLite `config_overrides` via the `/admin` Dashboard's **Owner Profile** page ([ADR 0019](adr/0019-owner-profile-editor-and-provider-model-picker.md)).
 - **Backups:**
   Snapshot `envoy.db` with SQLite's online backup (`sqlite3 envoy.db ".backup '<dest>'"`) because copying a live WAL database file-by-file can capture an inconsistent state, and back up the config directory as plain files.
   Restore `envoy.db` from the online-backup snapshot rather than from raw `-wal` / `-shm` copies.
@@ -208,5 +210,5 @@ To preview the embedded 3-Tier Behavioral Control Dashboard locally against a li
 npm --prefix frontend run preview:local
 ```
 
-This invokes `scripts/preview-dashboard.sh`, which packages the Envoy JAR if needed (`--rebuild` forces a rebuild), starts a disposable local mock `tg-cadence` `/mcp/ro` stub (`127.0.0.1:8771`), boots Envoy on `127.0.0.1:8770` against `/tmp/envoy-ui-preview.db` seeded with sample contacts, overrides, style library profiles, a quarantine warning, pending wakes/drafts/directives, media artifacts, and 24-hour telemetry (`ENVOY_ADMIN_TOKEN=preview-token` by default), and launches the Vite dev server at `http://127.0.0.1:5173/admin/`.
+This invokes `scripts/preview-dashboard.sh`, which packages the Envoy JAR if needed (`--rebuild` forces a rebuild), starts a disposable local mock `tg-cadence` `/mcp/ro` stub (`127.0.0.1:8771`), boots Envoy on `127.0.0.1:8770` against `/tmp/envoy-ui-preview.db` seeded with sample contacts, policy and `owner_profile` overrides, cached provider model catalog entries, style library profiles, a quarantine warning, pending wakes/drafts/directives, media artifacts, and 24-hour telemetry (`ENVOY_ADMIN_TOKEN=preview-token` by default), and launches the Vite dev server at `http://127.0.0.1:5173/admin/`.
 Pressing `Ctrl+C` stops Vite, Envoy, and the mock `/mcp/ro` stub cleanly.
