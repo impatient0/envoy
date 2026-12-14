@@ -191,6 +191,8 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
   [`docs/adr/0018-owner-control-protocol-v2-and-ops-hygiene.md`](docs/adr/0018-owner-control-protocol-v2-and-ops-hygiene.md).
 - Dashboard Owner Profile Editor (`V13` allowlisted `config_overrides` table layered over `/app/config:ro` `config/owner-profile.md`, opt-in Block 1 `CacheSessionStore.evictAll()`, `/admin/api/owner-profile`, `/owner-profile` UI) and protocol-dispatched Provider Model Catalog & Search-as-You-Type Model Picker (`V14` `llm_model_catalog_providers` / `llm_model_catalog_entries`, lazy TTL coalesced refresh, cross-provider metadata enrichment, strict `supported`-only capability filtering, `/admin/api/models`, reusable `ModelCombobox` across all 5 model fields):
   [`docs/adr/0019-owner-profile-editor-and-provider-model-picker.md`](docs/adr/0019-owner-profile-editor-and-provider-model-picker.md).
+- Universal Envoy ingestion-delay calculator (`defaults.focus.{min_ingestion_delay,max_ingestion_delay,reading_chars_per_sec,media_ingestion_speed}`), retirement of `early_read_before_llm` (`EarlyReadMode`) in favor of uniform in-chat-only pre-LLM reads, Cadence Protocol `v1.11` (`reading_pause_sec`, `media_ingestion_speed`, `tg-cadence`-native async `ReadMessageContents` listen receipts, optional `get_pacing_history` `media_type` / `media_duration_sec`), Simulator/Workbench parity, and `aborted_draft_recovery` quote-reply interruption nudges:
+  [`docs/adr/0020-universal-ingestion-delay-and-cadence-v1-11.md`](docs/adr/0020-universal-ingestion-delay-and-cadence-v1-11.md).
 
 ## Product Direction & Development Priorities
 

@@ -13,6 +13,10 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 
+- **Remove remaining MCP client convenience overloads on `DialogClient` and `TgCadenceControlClient`** ([`src/main/java/com/impatient0/envoy/mcp/DialogClient.java`](../src/main/java/com/impatient0/envoy/mcp/DialogClient.java), [`src/main/java/com/impatient0/envoy/mcp/DialogMcpClient.java`](../src/main/java/com/impatient0/envoy/mcp/DialogMcpClient.java), [`src/main/java/com/impatient0/envoy/mcp/TgCadenceControlClient.java`](../src/main/java/com/impatient0/envoy/mcp/TgCadenceControlClient.java)):
+  Remove the zero-production-caller `DialogClient.readChat()` convenience overload and the delegating `TgCadenceControlClient.mintDialogToken(long)`, `mintDialogToken(long, Integer)`, and `cancelOutboundJobs(long)` convenience overloads, updating all in-repo callers and tests to invoke the canonical signatures directly with zero compatibility shims.
+  Verification: `./mvnw -q test`.
+
 ## Gated on an in-flight milestone
 <!-- Clear scope, but blocked until a named feature or refactor lands; must state the exact unblocking condition. -->
 
