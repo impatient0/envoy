@@ -4,7 +4,6 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.CompositePolicyCatalogProvider.QuarantineWarning;
-import com.impatient0.envoy.policy.EarlyReadMode;
 import com.impatient0.envoy.policy.MediaAction;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyMode;
@@ -205,8 +204,6 @@ public class AdminPoliciesController {
             case REASONING_EFFORT ->
                 Arrays.stream(ReasoningEffort.values()).map(ReasoningEffort::yamlValue).toList();
             case CACHE_TTL -> Arrays.stream(CacheTtl.values()).map(CacheTtl::yamlValue).toList();
-            case EARLY_READ_MODE ->
-                Arrays.stream(EarlyReadMode.values()).map(EarlyReadMode::yamlValue).toList();
             case MEDIA_ACTION -> Arrays.stream(MediaAction.values()).map(MediaAction::yamlValue).toList();
             default -> null;
         };

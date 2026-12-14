@@ -97,7 +97,6 @@ const SAMPLE_TRACE_RESPONSE: PacingSimulateResponse = {
         display_name: 'Alex',
         profile: 'friend',
         tags: ['friend'],
-        early_read_before_llm: 'always_after_media_gate',
         availability_windows: ['10:00-23:30'],
         peer_messages: [{ msg_id: 1, ts_ms: 1795974000000, char_len: 20 }],
         human_replies: [
@@ -231,14 +230,6 @@ const FRIEND_FIELDS: FieldProvenance[] = [
     field_path: 'pickup_curve.max_delay',
     effective_value: '20m',
     baseline_value: '20m',
-    source_tier: 'profile',
-    overridden: false,
-    quarantined: false,
-  },
-  {
-    field_path: 'early_read_before_llm',
-    effective_value: 'always_after_media_gate',
-    baseline_value: 'always_after_media_gate',
     source_tier: 'profile',
     overridden: false,
     quarantined: false,

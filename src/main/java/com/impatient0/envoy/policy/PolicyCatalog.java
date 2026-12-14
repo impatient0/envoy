@@ -464,9 +464,10 @@ public record PolicyCatalog(
                 Duration maxOffline,
                 Duration earlyReadHeadroom,
                 double holdShape,
-                Duration readBeatMin,
-                Duration readBeatMax,
-                double readBeatCps) {
+                Duration minIngestionDelay,
+                Duration maxIngestionDelay,
+                double readingCharsPerSec,
+                double mediaIngestionSpeed) {
 
             public Focus {
                 requirePositive(halfLife, "defaults.focus.half_life");
@@ -508,13 +509,17 @@ public record PolicyCatalog(
                 if (!Double.isFinite(holdShape) || holdShape < 1.0) {
                     throw new PolicyValidationException("defaults.focus.hold_shape must be >= 1.0");
                 }
-                requireNonNegative(readBeatMin, "defaults.focus.read_beat_min");
-                requireNonNegative(readBeatMax, "defaults.focus.read_beat_max");
-                if (readBeatMax.compareTo(readBeatMin) < 0) {
-                    throw new PolicyValidationException("defaults.focus.read_beat_max must be >= read_beat_min");
+                requireNonNegative(minIngestionDelay, "defaults.focus.min_ingestion_delay");
+                requireNonNegative(maxIngestionDelay, "defaults.focus.max_ingestion_delay");
+                if (maxIngestionDelay.compareTo(minIngestionDelay) < 0) {
+                    throw new PolicyValidationException(
+                            "defaults.focus.max_ingestion_delay must be >= min_ingestion_delay");
                 }
-                if (!Double.isFinite(readBeatCps) || readBeatCps <= 0.0) {
-                    throw new PolicyValidationException("defaults.focus.read_beat_cps must be positive");
+                if (!Double.isFinite(readingCharsPerSec) || readingCharsPerSec <= 0.0) {
+                    throw new PolicyValidationException("defaults.focus.reading_chars_per_sec must be positive");
+                }
+                if (!Double.isFinite(mediaIngestionSpeed) || mediaIngestionSpeed <= 0.0) {
+                    throw new PolicyValidationException("defaults.focus.media_ingestion_speed must be positive");
                 }
             }
 
@@ -542,9 +547,10 @@ public record PolicyCatalog(
                         maxOffline,
                         earlyReadHeadroom,
                         holdShape,
-                        readBeatMin,
-                        readBeatMax,
-                        readBeatCps);
+                        minIngestionDelay,
+                        maxIngestionDelay,
+                        readingCharsPerSec,
+                        mediaIngestionSpeed);
             }
 
             private static void requirePositive(Duration value, String path) {
@@ -714,7 +720,6 @@ public record PolicyCatalog(
             MediaRules mediaRules,
             boolean explicitAvailabilityWindows,
             boolean explicitAllowEmergencyQuietHoursBypass,
-            EarlyReadMode earlyReadBeforeLlm,
             Integer styleSampleTurns,
             String sttModel,
             boolean sttExtractTone,
@@ -732,7 +737,6 @@ public record PolicyCatalog(
             allowedHonchoScopes = List.copyOf(allowedHonchoScopes);
             coldStartVoiceNotes = List.copyOf(coldStartVoiceNotes);
             instructions = instructions == null ? List.of() : List.copyOf(instructions);
-            Objects.requireNonNull(earlyReadBeforeLlm, "early_read_before_llm must not be null");
             if (styleSampleTurns != null && styleSampleTurns <= 0) {
                 throw new PolicyValidationException("style_sample_turns must be positive when specified");
             }
@@ -846,7 +850,6 @@ public record PolicyCatalog(
             List<String> instructions,
             PickupCurve.Patch pickupCurve,
             MediaRules.Patch mediaRules,
-            EarlyReadMode earlyReadBeforeLlm,
             Integer styleSampleTurns,
             String sttModel,
             Boolean sttExtractTone,

@@ -282,7 +282,6 @@ class MacroAvailabilityPlannerTest {
                 List.of(),
                 new PickupCurve(minDelay, maxDelay, multiplier, windows, emergencyBypass),
                 mediaRules,
-                com.impatient0.envoy.policy.EarlyReadMode.NEVER,
                 PolicyFixtures.DEFAULT_STYLE_SAMPLE_TURNS,
                 PolicyFixtures.DEFAULT_STT_MODEL,
                 PolicyFixtures.DEFAULT_STT_EXTRACT_TONE,

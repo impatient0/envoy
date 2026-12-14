@@ -310,7 +310,12 @@ class TgCadenceMcpClientsWireMockTest {
             OutboundJobQueuedResponse queued = client.sendMessage(
                     List.of(new OutboundBubble("hey!", 100L), OutboundBubble.plain("on my way")),
                     true,
-                    0.6);
+                    0.6,
+                    null,
+                    null,
+                    null,
+                    3.5,
+                    1.25);
             assertThat(queued.jobId()).isEqualTo("job-42");
             assertThat(queued.queuePosition()).isEqualTo(1);
 
@@ -331,18 +336,23 @@ class TgCadenceMcpClientsWireMockTest {
             assertThat(search.matches()).hasSize(1);
             assertThat(search.matches().getFirst().msgId()).isEqualTo(88L);
 
-            assertThat(client.sendReaction(100L, null, true, 0.5).jobId()).isEqualTo("job-react-1");
-            assertThat(client.sendReaction(100L, "🔥", true, 0.5, 12.0, 4.5).jobId()).isEqualTo("job-react-1");
-            assertThat(client.sendSticker("AgAD_cat_1").jobId()).isEqualTo("job-sticker-1");
-            assertThat(client.sendSticker("AgAD_cat_1", 100L, true, 0.4, 25.0, 6.0).jobId())
+            assertThat(client.sendReaction(100L, null, true, 0.5, null, null, null, null).jobId())
+                    .isEqualTo("job-react-1");
+            assertThat(client.sendReaction(100L, "🔥", true, 0.5, 12.0, 4.5, 1.5, 1.4).jobId())
+                    .isEqualTo("job-react-1");
+            assertThat(client.sendSticker("AgAD_cat_1", null, null, null, null, null, null, null).jobId())
                     .isEqualTo("job-sticker-1");
-            assertThat(client.sendMessage(List.of(OutboundBubble.plain("single")), true, 0.5, 20.0, 5.0).jobId())
+            assertThat(client.sendSticker("AgAD_cat_1", 100L, true, 0.4, 25.0, 6.0, 2.5, 1.5).jobId())
+                    .isEqualTo("job-sticker-1");
+            assertThat(client.sendMessage(
+                            List.of(OutboundBubble.plain("single")), true, 0.5, 20.0, 5.0, null, 0.0, 1.25)
+                    .jobId())
                     .isEqualTo("job-42");
             assertThat(client.editMessage(101L, "updated").jobId()).isEqualTo("job-edit-1");
             assertThat(client.deleteMessage(102L).jobId()).isEqualTo("job-del-1");
-            assertThat(client.markAsRead(100L).jobId()).isEqualTo("job-read-1");
-            assertThat(client.markAsRead(100L, 15.0, 3.0).jobId()).isEqualTo("job-read-1");
-            assertThat(client.markAsRead(100L, 45.0, 3.0, true, 2.2).jobId()).isEqualTo("job-read-1");
+            assertThat(client.markAsRead(100L, null, null, null, null, null).jobId()).isEqualTo("job-read-1");
+            assertThat(client.markAsRead(100L, 15.0, 3.0, null, null, null).jobId()).isEqualTo("job-read-1");
+            assertThat(client.markAsRead(100L, 45.0, 3.0, true, 2.2, 1.35).jobId()).isEqualTo("job-read-1");
 
             LeaveChatResponse left = client.leaveChat(1.5, 2.0);
             assertThat(left.status()).isEqualTo("scheduled");
@@ -350,27 +360,46 @@ class TgCadenceMcpClientsWireMockTest {
             assertThat(left.inChat()).isTrue();
             assertThat(client.leaveChat().chatId()).isEqualTo(42L);
 
-            assertThatThrownBy(() -> client.sendMessage(List.of(), true, null))
+            assertThatThrownBy(() -> client.sendMessage(List.of(), true, null, null, null, null, null, null))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> client.sendMessage(List.of(OutboundBubble.plain("bad")), true, null, -0.1, null))
+            assertThatThrownBy(() -> client.sendMessage(
+                            List.of(OutboundBubble.plain("bad")), true, null, -0.1, null, null, null, null))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> client.sendMessage(List.of(OutboundBubble.plain("bad")), true, null, Double.NaN, null))
+            assertThatThrownBy(() -> client.sendMessage(
+                            List.of(OutboundBubble.plain("bad")), true, null, Double.NaN, null, null, null, null))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> client.sendReaction(100L, "👍", true, null, null, Double.POSITIVE_INFINITY))
+            assertThatThrownBy(() -> client.sendMessage(
+                            List.of(OutboundBubble.plain("bad")), true, null, null, null, null, -0.5, null))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> client.markAsRead(100L, -1.0, 0.0))
+            assertThatThrownBy(() -> client.sendMessage(
+                            List.of(OutboundBubble.plain("bad")), true, null, null, null, null, null, 0.0))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> client.markAsRead(100L, 10.0, 1.0, true, -0.5))
+            assertThatThrownBy(() -> client.sendReaction(
+                            100L, "👍", true, null, null, Double.POSITIVE_INFINITY, null, null))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> client.markAsRead(100L, 10.0, 1.0, true, Double.NaN))
+            assertThatThrownBy(() -> client.sendReaction(100L, "👍", true, null, null, null, -1.0, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> client.sendReaction(100L, "👍", true, null, null, null, null, -1.0))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> client.markAsRead(100L, -1.0, 0.0, null, null, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> client.markAsRead(100L, 10.0, 1.0, true, -0.5, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> client.markAsRead(100L, 10.0, 1.0, true, Double.NaN, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> client.markAsRead(100L, 10.0, 1.0, true, 1.0, 0.0))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> client.leaveChat(-0.5, null))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> client.sendSticker("   "))
+            assertThatThrownBy(() -> client.sendSticker("   ", null, null, null, null, null, null, null))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> client.sendSticker("AgAD_cat_1", 0L, true, null))
+            assertThatThrownBy(() -> client.sendSticker("AgAD_cat_1", 0L, true, null, null, null, null, null))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> client.sendSticker("AgAD_cat_1", null, true, null, -1.0, null))
+            assertThatThrownBy(() -> client.sendSticker("AgAD_cat_1", null, true, null, -1.0, null, null, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> client.sendSticker("AgAD_cat_1", null, true, null, null, null, -0.2, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> client.sendSticker("AgAD_cat_1", null, true, null, null, null, null, Double.NaN))
                     .isInstanceOf(IllegalArgumentException.class);
 
             // Cadence Protocol v1.8 §6: [sticker_not_found] classifies cleanly as non-silent STICKER_NOT_FOUND.
@@ -379,7 +408,7 @@ class TgCadenceMcpClientsWireMockTest {
                     dialogToken,
                     "send_sticker",
                     "Error executing tool send_sticker: [sticker_not_found] Unknown sticker_id");
-            assertThatThrownBy(() -> client.sendSticker("missing_id"))
+            assertThatThrownBy(() -> client.sendSticker("missing_id", null, null, null, null, null, null, null))
                     .isInstanceOf(TgCadenceToolException.class)
                     .satisfies(ex -> {
                         TgCadenceToolException toolEx = (TgCadenceToolException) ex;
@@ -395,7 +424,8 @@ class TgCadenceMcpClientsWireMockTest {
                     "send_message",
                     "Error executing tool send_message: [human_takeover_active] Owner replied manually");
 
-            assertThatThrownBy(() -> client.sendMessage(List.of(OutboundBubble.plain("hello?")), true, null))
+            assertThatThrownBy(() -> client.sendMessage(
+                            List.of(OutboundBubble.plain("hello?")), true, null, null, null, null, null, null))
                     .isInstanceOf(TgCadenceToolException.class)
                     .satisfies(ex -> {
                         TgCadenceToolException toolEx = (TgCadenceToolException) ex;
@@ -414,14 +444,17 @@ class TgCadenceMcpClientsWireMockTest {
                 .withHeader("Authorization", equalTo("Bearer " + dialogToken))
                 .withRequestBody(matchingJsonPath("$.params.name", equalTo("send_reaction")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.msg_id", equalTo("100")))
-                .withRequestBody(matchingJsonPath("$.params.arguments[?(@.emoji == null)]")));
+                .withRequestBody(matchingJsonPath("$.params.arguments.reading_pause_sec", equalTo("1.5")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.media_ingestion_speed", equalTo("1.4"))));
         wireMock.verify(postRequestedFor(urlEqualTo("/mcp/dialog"))
                 .withHeader("Authorization", equalTo("Bearer " + dialogToken))
                 .withRequestBody(matchingJsonPath("$.params.name", equalTo("send_sticker")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.sticker_id", equalTo("AgAD_cat_1")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.reply_to_msg_id", equalTo("100")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.hold_in_chat_sec", equalTo("25.0")))
-                .withRequestBody(matchingJsonPath("$.params.arguments.offline_delay_sec", equalTo("6.0"))));
+                .withRequestBody(matchingJsonPath("$.params.arguments.offline_delay_sec", equalTo("6.0")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.reading_pause_sec", equalTo("2.5")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.media_ingestion_speed", equalTo("1.5"))));
         wireMock.verify(postRequestedFor(urlEqualTo("/mcp/dialog"))
                 .withHeader("Authorization", equalTo("Bearer " + dialogToken))
                 .withRequestBody(matchingJsonPath("$.params.name", equalTo("send_message")))
@@ -429,13 +462,17 @@ class TgCadenceMcpClientsWireMockTest {
                 .withRequestBody(matchingJsonPath("$.params.arguments.bubbles[0].reply_to_msg_id", equalTo("100")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.bubbles[1].text", equalTo("on my way")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.bubbles[1][?(!@.reply_to_msg_id)]"))
+                .withRequestBody(matchingJsonPath("$.params.arguments.reading_pause_sec", equalTo("3.5")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.media_ingestion_speed", equalTo("1.25")))
                 .withRequestBody(matchingJsonPath("$.params.arguments[?(!@.text)]"))
                 .withRequestBody(matchingJsonPath("$.params.arguments[?(!@.reply_to_msg_id)]")));
         wireMock.verify(postRequestedFor(urlEqualTo("/mcp/dialog"))
                 .withHeader("Authorization", equalTo("Bearer " + dialogToken))
                 .withRequestBody(matchingJsonPath("$.params.name", equalTo("send_message")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.hold_in_chat_sec", equalTo("20.0")))
-                .withRequestBody(matchingJsonPath("$.params.arguments.offline_delay_sec", equalTo("5.0"))));
+                .withRequestBody(matchingJsonPath("$.params.arguments.offline_delay_sec", equalTo("5.0")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.reading_pause_sec", equalTo("0.0")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.media_ingestion_speed", equalTo("1.25"))));
         wireMock.verify(postRequestedFor(urlEqualTo("/mcp/dialog"))
                 .withHeader("Authorization", equalTo("Bearer " + dialogToken))
                 .withRequestBody(matchingJsonPath("$.params.name", equalTo("mark_as_read")))
@@ -447,7 +484,8 @@ class TgCadenceMcpClientsWireMockTest {
                 .withRequestBody(matchingJsonPath("$.params.name", equalTo("mark_as_read")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.hold_in_chat_sec", equalTo("45.0")))
                 .withRequestBody(matchingJsonPath("$.params.arguments.start_typing", equalTo("true")))
-                .withRequestBody(matchingJsonPath("$.params.arguments.typing_delay_sec", equalTo("2.2"))));
+                .withRequestBody(matchingJsonPath("$.params.arguments.typing_delay_sec", equalTo("2.2")))
+                .withRequestBody(matchingJsonPath("$.params.arguments.media_ingestion_speed", equalTo("1.35"))));
         wireMock.verify(postRequestedFor(urlEqualTo("/mcp/dialog"))
                 .withHeader("Authorization", equalTo("Bearer " + dialogToken))
                 .withRequestBody(matchingJsonPath("$.params.name", equalTo("leave_chat")))

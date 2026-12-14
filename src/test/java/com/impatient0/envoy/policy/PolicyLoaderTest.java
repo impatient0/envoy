@@ -70,9 +70,10 @@ class PolicyLoaderTest {
         assertThat(defaults.focus().maxHold()).isEqualTo(Duration.ofSeconds(240));
         assertThat(defaults.focus().holdShape()).isEqualTo(1.8);
         assertThat(defaults.focus().earlyReadHeadroom()).isEqualTo(Duration.ofSeconds(45));
-        assertThat(defaults.focus().readBeatMin()).isEqualTo(Duration.ofMillis(1200));
-        assertThat(defaults.focus().readBeatMax()).isEqualTo(Duration.ofMillis(4500));
-        assertThat(defaults.focus().readBeatCps()).isEqualTo(35.0);
+        assertThat(defaults.focus().minIngestionDelay()).isEqualTo(Duration.ofSeconds(1));
+        assertThat(defaults.focus().maxIngestionDelay()).isEqualTo(Duration.ofSeconds(180));
+        assertThat(defaults.focus().readingCharsPerSec()).isEqualTo(25.0);
+        assertThat(defaults.focus().mediaIngestionSpeed()).isEqualTo(1.25);
         assertThat(defaults.urgentMinDelay()).isEqualTo(Duration.ofSeconds(1));
         assertThat(defaults.urgentMaxDelay()).isEqualTo(Duration.ofSeconds(60));
         assertThat(defaults.emergencyMinDelay()).isEqualTo(Duration.ZERO);
@@ -92,10 +93,6 @@ class PolicyLoaderTest {
         assertThat(defaults.dynamicContextBudgetTokens()).isEqualTo(35_000);
         assertThat(defaults.allowUntaggedActiveMode()).isFalse();
         assertThat(defaults.typingPatience()).isEqualTo(0.65);
-        assertThat(friend.earlyReadBeforeLlm()).isEqualTo(EarlyReadMode.ALWAYS_AFTER_MEDIA_GATE);
-        assertThat(catalog.primaryProfiles().get("client").earlyReadBeforeLlm()).isEqualTo(EarlyReadMode.IN_CHAT_ONLY);
-        assertThat(catalog.primaryProfiles().get("colleague").earlyReadBeforeLlm()).isEqualTo(EarlyReadMode.IN_CHAT_ONLY);
-        assertThat(untagged.earlyReadBeforeLlm()).isEqualTo(EarlyReadMode.NEVER);
         assertThat(friend.styleSampleTurns()).isEqualTo(8);
         assertThat(friend.initialHistoryBudgetTokens()).isEqualTo(20_000);
         assertThat(friend.dynamicContextBudgetTokens()).isEqualTo(35_000);
@@ -138,9 +135,10 @@ class PolicyLoaderTest {
                     min_offline: 4s
                     max_offline: 50s
                     early_read_headroom: 30s
-                    read_beat_min: 900ms
-                    read_beat_max: 3500ms
-                    read_beat_cps: 40.0
+                    min_ingestion_delay: 900ms
+                    max_ingestion_delay: 120s
+                    reading_chars_per_sec: 30.0
+                    media_ingestion_speed: 1.5
                   urgent_min_delay: 2s
                   urgent_max_delay: 30s
                   emergency_min_delay: 1s
@@ -199,9 +197,10 @@ class PolicyLoaderTest {
         assertThat(d.focus().peerMessageBoost()).isEqualTo(0.3);
         assertThat(d.focus().holdShape()).isEqualTo(2.2);
         assertThat(d.focus().earlyReadHeadroom()).isEqualTo(Duration.ofSeconds(30));
-        assertThat(d.focus().readBeatMin()).isEqualTo(Duration.ofMillis(900));
-        assertThat(d.focus().readBeatMax()).isEqualTo(Duration.ofMillis(3500));
-        assertThat(d.focus().readBeatCps()).isEqualTo(40.0);
+        assertThat(d.focus().minIngestionDelay()).isEqualTo(Duration.ofMillis(900));
+        assertThat(d.focus().maxIngestionDelay()).isEqualTo(Duration.ofSeconds(120));
+        assertThat(d.focus().readingCharsPerSec()).isEqualTo(30.0);
+        assertThat(d.focus().mediaIngestionSpeed()).isEqualTo(1.5);
         assertThat(d.urgentMinDelay()).isEqualTo(Duration.ofSeconds(2));
         assertThat(d.urgentMaxDelay()).isEqualTo(Duration.ofSeconds(30));
         assertThat(d.emergencyMinDelay()).isEqualTo(Duration.ofSeconds(1));
@@ -253,21 +252,26 @@ class PolicyLoaderTest {
                 .hasMessageContaining("hold_shape");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        baselineYaml().replace("read_beat_min: 1200ms", "read_beat_min: -PT1S")))
+                        baselineYaml().replace("min_ingestion_delay: 1s", "min_ingestion_delay: -PT1S")))
                 .isInstanceOf(PolicyValidationException.class)
-                .hasMessageContaining("read_beat_min");
+                .hasMessageContaining("min_ingestion_delay");
 
         assertThatThrownBy(() -> loader.loadYaml(
                         baselineYaml()
-                                .replace("read_beat_min: 1200ms", "read_beat_min: 5s")
-                                .replace("read_beat_max: 4500ms", "read_beat_max: 2s")))
+                                .replace("min_ingestion_delay: 1s", "min_ingestion_delay: 10s")
+                                .replace("max_ingestion_delay: 180s", "max_ingestion_delay: 2s")))
                 .isInstanceOf(PolicyValidationException.class)
-                .hasMessageContaining("read_beat_max");
+                .hasMessageContaining("max_ingestion_delay");
 
         assertThatThrownBy(() -> loader.loadYaml(
-                        baselineYaml().replace("read_beat_cps: 35.0", "read_beat_cps: 0.0")))
+                        baselineYaml().replace("reading_chars_per_sec: 25.0", "reading_chars_per_sec: 0.0")))
                 .isInstanceOf(PolicyValidationException.class)
-                .hasMessageContaining("read_beat_cps");
+                .hasMessageContaining("reading_chars_per_sec");
+
+        assertThatThrownBy(() -> loader.loadYaml(
+                        baselineYaml().replace("media_ingestion_speed: 1.25", "media_ingestion_speed: 0.0")))
+                .isInstanceOf(PolicyValidationException.class)
+                .hasMessageContaining("media_ingestion_speed");
 
         assertThatThrownBy(() -> loader.loadYaml(
                         baselineYaml()

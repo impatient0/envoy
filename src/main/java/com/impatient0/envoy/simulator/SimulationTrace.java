@@ -37,7 +37,6 @@ public record SimulationTrace(
             @JsonProperty("display_name") String displayName,
             @JsonProperty("profile") String profile,
             @JsonProperty("tags") List<String> tags,
-            @JsonProperty("early_read_before_llm") String earlyReadBeforeLlm,
             @JsonProperty("availability_windows") List<String> availabilityWindows,
             @JsonProperty("peer_messages") List<PeerMessagePoint> peerMessages,
             @JsonProperty("human_replies") List<HumanReplyPoint> humanReplies) {

@@ -227,11 +227,17 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
                 "see you at 7",
                 "[sticker: Smiling cat waving]");
 
-        // 3. mark_read=true on index 0 only; mark_read=false on writes 1..2; typing_credit_sec=null since send_message is index 1.
+        // 3. mark_read=true on index 0 only; mark_read=false on writes 1..2; reading_pause_sec applied on index 0 only (0.0 on writes 1..2); typing_credit_sec=null since send_message is index 1.
         assertThat(client.sendReactionCalls.getFirst().markRead()).isTrue();
+        assertThat(client.sendReactionCalls.getFirst().readingPauseSec()).isCloseTo(1.0, within(1e-6));
+        assertThat(client.sendReactionCalls.getFirst().mediaIngestionSpeed()).isCloseTo(1.25, within(1e-9));
         assertThat(client.sendMessageCalls.getFirst().markRead()).isFalse();
         assertThat(client.sendMessageCalls.getFirst().typingCreditSec()).isNull();
+        assertThat(client.sendMessageCalls.getFirst().readingPauseSec()).isCloseTo(0.0, within(1e-9));
+        assertThat(client.sendMessageCalls.getFirst().mediaIngestionSpeed()).isCloseTo(1.25, within(1e-9));
         assertThat(client.sendStickerCalls.getFirst().markRead()).isFalse();
+        assertThat(client.sendStickerCalls.getFirst().readingPauseSec()).isCloseTo(0.0, within(1e-9));
+        assertThat(client.sendStickerCalls.getFirst().mediaIngestionSpeed()).isCloseTo(1.25, within(1e-9));
 
         // 4. Bridge hold (5.0s, null offline) on writes 0..1; survival hold & offline delay on final write 2.
         assertThat(client.sendReactionCalls.getFirst().holdInChatSec()).isEqualTo(5.0);
@@ -669,7 +675,9 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
             Double patience,
             Double holdInChatSec,
             Double offlineDelaySec,
-            Double typingCreditSec) {}
+            Double typingCreditSec,
+            Double readingPauseSec,
+            Double mediaIngestionSpeed) {}
 
     private record RecordedSendReaction(
             long msgId,
@@ -677,7 +685,9 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
             Boolean markRead,
             Double patience,
             Double holdInChatSec,
-            Double offlineDelaySec) {}
+            Double offlineDelaySec,
+            Double readingPauseSec,
+            Double mediaIngestionSpeed) {}
 
     private record RecordedSendSticker(
             String stickerId,
@@ -685,7 +695,9 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
             Boolean markRead,
             Double patience,
             Double holdInChatSec,
-            Double offlineDelaySec) {}
+            Double offlineDelaySec,
+            Double readingPauseSec,
+            Double mediaIngestionSpeed) {}
 
     private static final class RecordingDialogClient implements DialogClient {
         private final long chatId;
@@ -734,30 +746,29 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
-            return sendMessage(bubbles, markRead, patience, null, null, null);
-        }
-
-        @Override
         public OutboundJobQueuedResponse sendMessage(
                 List<OutboundBubble> bubbles,
                 Boolean markRead,
                 Double patience,
                 Double holdInChatSec,
                 Double offlineDelaySec,
-                Double typingCreditSec) {
+                Double typingCreditSec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             if (onWriteHook != null) {
                 onWriteHook.run();
             }
             callOrder.add("send_message");
             sendMessageCalls.add(new RecordedSendMessage(
-                    bubbles, markRead, patience, holdInChatSec, offlineDelaySec, typingCreditSec));
+                    bubbles,
+                    markRead,
+                    patience,
+                    holdInChatSec,
+                    offlineDelaySec,
+                    typingCreditSec,
+                    readingPauseSec,
+                    mediaIngestionSpeed));
             return new OutboundJobQueuedResponse("queued", "job-msg-" + sendMessageCalls.size(), 1);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse sendReaction(long msgId, String emoji, Boolean markRead, Double patience) {
-            return sendReaction(msgId, emoji, markRead, patience, null, null);
         }
 
         @Override
@@ -767,13 +778,22 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
                 Boolean markRead,
                 Double patience,
                 Double holdInChatSec,
-                Double offlineDelaySec) {
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             if (onWriteHook != null) {
                 onWriteHook.run();
             }
             callOrder.add("send_reaction");
             sendReactionCalls.add(new RecordedSendReaction(
-                    msgId, emoji, markRead, patience, holdInChatSec, offlineDelaySec));
+                    msgId,
+                    emoji,
+                    markRead,
+                    patience,
+                    holdInChatSec,
+                    offlineDelaySec,
+                    readingPauseSec,
+                    mediaIngestionSpeed));
             return new OutboundJobQueuedResponse("queued", "job-react-" + sendReactionCalls.size(), 1);
         }
 
@@ -784,7 +804,9 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
                 Boolean markRead,
                 Double patience,
                 Double holdInChatSec,
-                Double offlineDelaySec) {
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             if (nextSendStickerException != null) {
                 RuntimeException ex = nextSendStickerException;
                 nextSendStickerException = null;
@@ -795,7 +817,14 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
             }
             callOrder.add("send_sticker");
             sendStickerCalls.add(new RecordedSendSticker(
-                    stickerId, replyToMsgId, markRead, patience, holdInChatSec, offlineDelaySec));
+                    stickerId,
+                    replyToMsgId,
+                    markRead,
+                    patience,
+                    holdInChatSec,
+                    offlineDelaySec,
+                    readingPauseSec,
+                    mediaIngestionSpeed));
             return new OutboundJobQueuedResponse("queued", "job-stk-" + sendStickerCalls.size(), 1);
         }
 
@@ -812,25 +841,19 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse markAsRead(long upToMsgId) {
-            return markAsRead(upToMsgId, null, null);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse markAsRead(long upToMsgId, Double holdInChatSec, Double offlineDelaySec) {
-            callOrder.add("mark_as_read");
-            return new OutboundJobQueuedResponse("queued", "job-read-1", 1);
-        }
-
-        @Override
         public OutboundJobQueuedResponse markAsRead(
                 long upToMsgId,
                 Double holdInChatSec,
                 Double offlineDelaySec,
                 Boolean startTyping,
-                Double typingDelaySec) {
-            // Early-read pre-LLM path uses 5-arg markAsRead; keep distinct from LLM-emitted mark_as_read writes.
-            return new OutboundJobQueuedResponse("queued", "job-early-read", 1);
+                Double typingDelaySec,
+                Double mediaIngestionSpeed) {
+            if (Boolean.TRUE.equals(startTyping)) {
+                // Early-read pre-LLM path passes startTyping=true; keep distinct from LLM-emitted mark_as_read writes.
+                return new OutboundJobQueuedResponse("queued", "job-early-read", 1);
+            }
+            callOrder.add("mark_as_read");
+            return new OutboundJobQueuedResponse("queued", "job-read-1", 1);
         }
 
         @Override

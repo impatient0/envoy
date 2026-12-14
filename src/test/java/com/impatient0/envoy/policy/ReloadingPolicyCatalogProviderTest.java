@@ -42,9 +42,10 @@ class ReloadingPolicyCatalogProviderTest {
         String updated = original
                 .replace("model: moonshotai/kimi-k3.1-pro", "model: anthropic/claude-sonnet-5.5")
                 .replace("hold_shape: 1.8", "hold_shape: 2.4")
-                .replace("read_beat_min: 1200ms", "read_beat_min: 1500ms")
-                .replace("read_beat_max: 4500ms", "read_beat_max: 5000ms")
-                .replace("read_beat_cps: 35.0", "read_beat_cps: 45.0")
+                .replace("min_ingestion_delay: 1s", "min_ingestion_delay: 1500ms")
+                .replace("max_ingestion_delay: 180s", "max_ingestion_delay: 120s")
+                .replace("reading_chars_per_sec: 25.0", "reading_chars_per_sec: 30.0")
+                .replace("media_ingestion_speed: 1.25", "media_ingestion_speed: 1.5")
                 .replace(
                         "chat_overrides: {}",
                         "chat_overrides:\n  101:\n    stt_model: openai/whisper-large-v3");
@@ -56,9 +57,10 @@ class ReloadingPolicyCatalogProviderTest {
         assertThat(afterHotReload.sttModel()).isEqualTo("openai/whisper-large-v3");
         assertThat(provider.current().chatOverrides()).containsKey(101L);
         assertThat(provider.current().defaults().focus().holdShape()).isEqualTo(2.4);
-        assertThat(provider.current().defaults().focus().readBeatMin()).isEqualTo(java.time.Duration.ofMillis(1500));
-        assertThat(provider.current().defaults().focus().readBeatMax()).isEqualTo(java.time.Duration.ofMillis(5000));
-        assertThat(provider.current().defaults().focus().readBeatCps()).isEqualTo(45.0);
+        assertThat(provider.current().defaults().focus().minIngestionDelay()).isEqualTo(java.time.Duration.ofMillis(1500));
+        assertThat(provider.current().defaults().focus().maxIngestionDelay()).isEqualTo(java.time.Duration.ofSeconds(120));
+        assertThat(provider.current().defaults().focus().readingCharsPerSec()).isEqualTo(30.0);
+        assertThat(provider.current().defaults().focus().mediaIngestionSpeed()).isEqualTo(1.5);
 
         // 2. Write broken YAML with a new mtime -> logs warning, retains previous valid catalog untouched.
         Files.writeString(policyFile, "primary_profiles:\n  untagged: [broken", StandardCharsets.UTF_8);

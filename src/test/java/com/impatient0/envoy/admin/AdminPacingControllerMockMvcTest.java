@@ -63,15 +63,15 @@ class AdminPacingControllerMockMvcTest {
         long msgId = 1L;
         for (int i = 0; i < pairCount; i++) {
             long ts = t0 + (i * 7_200L);
-            msgs.add(new PacingMessage(msgId++, false, "peer", ts, 24, true));
-            msgs.add(new PacingMessage(msgId++, true, "human", ts + delaySec, 16, false));
+            msgs.add(new PacingMessage(msgId++, false, "peer", ts, 24, true, null, null));
+            msgs.add(new PacingMessage(msgId++, true, "human", ts + delaySec, 16, false, null, null));
         }
         if (includeDaemonSession) {
             long daemonStart = t0 + (pairCount * 7_200L) + 5_000L;
-            msgs.add(new PacingMessage(msgId++, false, "peer", daemonStart, 20, false));
-            msgs.add(new PacingMessage(msgId++, true, "daemon", daemonStart + 15L, 25, false));
-            msgs.add(new PacingMessage(msgId++, false, "peer", daemonStart + 300L, 12, false));
-            msgs.add(new PacingMessage(msgId++, true, "human", daemonStart + 330L, 12, false));
+            msgs.add(new PacingMessage(msgId++, false, "peer", daemonStart, 20, false, null, null));
+            msgs.add(new PacingMessage(msgId++, true, "daemon", daemonStart + 15L, 25, false, null, null));
+            msgs.add(new PacingMessage(msgId++, false, "peer", daemonStart + 300L, 12, false, null, null));
+            msgs.add(new PacingMessage(msgId++, true, "human", daemonStart + 330L, 12, false, null, null));
         }
         return new PacingHistoryResponse(
                 t0 - 60,

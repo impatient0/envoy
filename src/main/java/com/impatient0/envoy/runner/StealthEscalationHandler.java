@@ -122,7 +122,12 @@ public final class StealthEscalationHandler implements EscalationHandler {
             queued = dialogClient.sendMessage(
                     request.softStallBubbles().stream().map(OutboundBubble::plain).toList(),
                     markRead,
-                    request.typingPatience());
+                    request.typingPatience(),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null);
         } catch (TgCadenceToolException ex) {
             if (ex.isSilentAbort()) {
                 // ADR 0004 §4: clean silent abort on [human_takeover_active] (no pause, no cancel, no Hermes alert).

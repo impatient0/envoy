@@ -163,9 +163,10 @@ class PolicyOverrideSchemaTest {
                 "focus.min_offline",
                 "focus.max_offline",
                 "focus.early_read_headroom",
-                "focus.read_beat_min",
-                "focus.read_beat_max",
-                "focus.read_beat_cps");
+                "focus.min_ingestion_delay",
+                "focus.max_ingestion_delay",
+                "focus.reading_chars_per_sec",
+                "focus.media_ingestion_speed");
 
         for (String field : promotedFocusFields) {
             for (ScopeType scope : ScopeType.values()) {

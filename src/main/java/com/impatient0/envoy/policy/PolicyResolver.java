@@ -183,7 +183,6 @@ public final class PolicyResolver {
         private List<String> instructions;
         private PickupCurve pickupCurve;
         private MediaRules mediaRules;
-        private EarlyReadMode earlyReadBeforeLlm;
         private Integer styleSampleTurns;
         private String sttModel;
         private boolean sttExtractTone;
@@ -208,7 +207,6 @@ public final class PolicyResolver {
                 List<String> instructions,
                 PickupCurve pickupCurve,
                 MediaRules mediaRules,
-                EarlyReadMode earlyReadBeforeLlm,
                 Integer styleSampleTurns,
                 String sttModel,
                 boolean sttExtractTone,
@@ -231,7 +229,6 @@ public final class PolicyResolver {
             this.instructions = new ArrayList<>(instructions);
             this.pickupCurve = pickupCurve;
             this.mediaRules = mediaRules;
-            this.earlyReadBeforeLlm = earlyReadBeforeLlm;
             this.styleSampleTurns = styleSampleTurns;
             this.sttModel = sttModel;
             this.sttExtractTone = sttExtractTone;
@@ -263,7 +260,6 @@ public final class PolicyResolver {
                     primary.instructions(),
                     primary.pickupCurve(),
                     primary.mediaRules(),
-                    primary.earlyReadBeforeLlm(),
                     primary.styleSampleTurns(),
                     primary.sttModel(),
                     primary.sttExtractTone(),
@@ -316,9 +312,6 @@ public final class PolicyResolver {
             if (patch.mediaRules() != null) {
                 mediaRules = mediaRules.applyPatch(patch.mediaRules());
             }
-            if (patch.earlyReadBeforeLlm() != null) {
-                earlyReadBeforeLlm = patch.earlyReadBeforeLlm();
-            }
             if (patch.styleSampleTurns() != null) {
                 styleSampleTurns = patch.styleSampleTurns();
             }
@@ -370,7 +363,6 @@ public final class PolicyResolver {
                     instructions,
                     pickupCurve,
                     mediaRules,
-                    earlyReadBeforeLlm,
                     styleSampleTurns,
                     sttModel,
                     sttExtractTone,

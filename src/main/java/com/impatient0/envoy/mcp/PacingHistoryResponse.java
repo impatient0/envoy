@@ -36,7 +36,7 @@ public record PacingHistoryResponse(
     }
 
     /**
-     * Strictly non-plaintext per-message timing and structural metadata (Cadence Protocol v1.4 §4.2, §5).
+     * Strictly non-plaintext per-message timing and structural metadata (Cadence Protocol v1.4 / v1.11 §4.2, §5).
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record PacingMessage(
@@ -45,5 +45,7 @@ public record PacingHistoryResponse(
             @JsonProperty("origin") String origin,
             @JsonProperty("timestamp") long timestamp,
             @JsonProperty("char_len") int charLen,
-            @JsonProperty("ends_with_question") boolean endsWithQuestion) {}
+            @JsonProperty("ends_with_question") boolean endsWithQuestion,
+            @JsonProperty("media_type") String mediaType,
+            @JsonProperty("media_duration_sec") Double mediaDurationSec) {}
 }

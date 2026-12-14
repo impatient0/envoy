@@ -751,7 +751,6 @@ public final class PacingAutoFitService {
                             existing.mediaRules(),
                             existing.explicitAvailabilityWindows(),
                             existing.explicitAllowEmergencyQuietHoursBypass(),
-                            existing.earlyReadBeforeLlm(),
                             existing.styleSampleTurns(),
                             existing.sttModel(),
                             existing.sttExtractTone(),
@@ -789,7 +788,7 @@ public final class PacingAutoFitService {
                     PolicyPatch updated = existing == null
                             ? new PolicyPatch(
                                     null, null, null, null, null, null, null, null, null, null,
-                                    nextCurve, null, null, null, null, null, null, null, null, null,
+                                    nextCurve, null, null, null, null, null, null, null, null,
                                     nextFocusPatch, null, null)
                             : new PolicyPatch(
                                     existing.mode(),
@@ -804,7 +803,6 @@ public final class PacingAutoFitService {
                                     existing.instructions(),
                                     nextCurve,
                                     existing.mediaRules(),
-                                    existing.earlyReadBeforeLlm(),
                                     existing.styleSampleTurns(),
                                     existing.sttModel(),
                                     existing.sttExtractTone(),

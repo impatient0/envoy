@@ -323,7 +323,9 @@ class DialogTurnRunnerPreemptionTest {
                     Double patience,
                     Double holdInChatSec,
                     Double offlineDelaySec,
-                    Double typingDelaySec) {
+                    Double typingDelaySec,
+                    Double readingPauseSec,
+                    Double mediaIngestionSpeed) {
                 if (bubbles.equals(List.of(OutboundBubble.plain("first reply")))) {
                     inSendMessage.countDown();
                     try {
@@ -334,7 +336,14 @@ class DialogTurnRunnerPreemptionTest {
                     }
                 }
                 return super.sendMessage(
-                        bubbles, markRead, patience, holdInChatSec, offlineDelaySec, typingDelaySec);
+                        bubbles,
+                        markRead,
+                        patience,
+                        holdInChatSec,
+                        offlineDelaySec,
+                        typingDelaySec,
+                        readingPauseSec,
+                        mediaIngestionSpeed);
             }
         };
         sendClient.messages.add(peerMsg(sendChatId, 301L, "msg 1", T0.minusSeconds(10)));
@@ -651,7 +660,21 @@ class DialogTurnRunnerPreemptionTest {
 
                 @Override
                 public OutboundJobQueuedResponse markAsRead(
-                        long upToMsgId, Double holdInChatSec, Double offlineDelaySec) {
+                        long upToMsgId,
+                        Double holdInChatSec,
+                        Double offlineDelaySec,
+                        Boolean startTyping,
+                        Double typingDelaySec,
+                        Double mediaIngestionSpeed) {
+                    if (Boolean.TRUE.equals(startTyping)) {
+                        return super.markAsRead(
+                                upToMsgId,
+                                holdInChatSec,
+                                offlineDelaySec,
+                                startTyping,
+                                typingDelaySec,
+                                mediaIngestionSpeed);
+                    }
                     awaitWriteWindow();
                     return new OutboundJobQueuedResponse("queued", "job-mr-1", 1);
                 }
@@ -890,27 +913,17 @@ class DialogTurnRunnerPreemptionTest {
 
         @Override
         public OutboundJobQueuedResponse sendMessage(
-                List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
-            return sendMessage(bubbles, markRead, patience, null, null, null);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse sendMessage(
                 List<OutboundBubble> bubbles,
                 Boolean markRead,
                 Double patience,
                 Double holdInChatSec,
                 Double offlineDelaySec,
-                Double typingDelaySec) {
+                Double typingDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             sentMessages.add(bubbles.stream().map(OutboundBubble::text).toList());
             return new OutboundJobQueuedResponse(
                     "queued", "job-" + jobSeq.incrementAndGet(), 1);
-        }
-
-        @Override
-        public OutboundJobQueuedResponse sendReaction(
-                long msgId, String emoji, Boolean markRead, Double patience) {
-            return sendReaction(msgId, emoji, markRead, patience, null, null);
         }
 
         @Override
@@ -920,10 +933,26 @@ class DialogTurnRunnerPreemptionTest {
                 Boolean markRead,
                 Double patience,
                 Double holdInChatSec,
-                Double offlineDelaySec) {
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             sentReactions.add(msgId + ":" + emoji);
             return new OutboundJobQueuedResponse(
                     "queued", "job-react-" + jobSeq.incrementAndGet(), 1);
+        }
+
+        @Override
+        public OutboundJobQueuedResponse sendSticker(
+                String stickerId,
+                Long replyToMsgId,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
+            return new OutboundJobQueuedResponse(
+                    "queued", "job-sticker-" + jobSeq.incrementAndGet(), 1);
         }
 
         @Override
@@ -937,17 +966,13 @@ class DialogTurnRunnerPreemptionTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse markAsRead(long upToMsgId) {
-            return markAsRead(upToMsgId, null, null, null, null);
-        }
-
-        @Override
         public OutboundJobQueuedResponse markAsRead(
                 long upToMsgId,
                 Double holdInChatSec,
                 Double offlineDelaySec,
                 Boolean startTyping,
-                Double typingDelaySec) {
+                Double typingDelaySec,
+                Double mediaIngestionSpeed) {
             markAsReadCalls.add(upToMsgId);
             unreadCount.set(0);
             return new OutboundJobQueuedResponse(

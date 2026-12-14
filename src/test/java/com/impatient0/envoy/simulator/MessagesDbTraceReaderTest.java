@@ -160,11 +160,11 @@ class MessagesDbTraceReaderTest {
         createPureV12MessagesDb(withMediaDb);
         try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + withMediaDb.toAbsolutePath())) {
             insertContact(conn, 10L, "Alice");
-            insertMessage(conn, 10L, 1L, 0, "peer", "plain", null, 1_700_000_000L);
-            insertMessage(conn, 10L, 2L, 0, "peer", null, "photo", 1_700_000_001L);
-            insertMessage(conn, 10L, 3L, 0, "peer", "clip", "VIDEO", 1_700_000_002L);
-            insertMessage(conn, 10L, 4L, 0, "peer", "doc", "document", 1_700_000_003L);
-            insertMessage(conn, 10L, 5L, 0, "peer", null, "sticker", 1_700_000_004L);
+            insertMessage(conn, 10L, 1L, 0, "peer", "plain", null, null, 1_700_000_000L);
+            insertMessage(conn, 10L, 2L, 0, "peer", null, "photo", null, 1_700_000_001L);
+            insertMessage(conn, 10L, 3L, 0, "peer", "clip", "VIDEO", "{\"duration_sec\":42.5}", 1_700_000_002L);
+            insertMessage(conn, 10L, 4L, 0, "peer", "doc", "document", "{bad json", 1_700_000_003L);
+            insertMessage(conn, 10L, 5L, 0, "peer", null, "sticker", null, 1_700_000_004L);
         }
 
         MessagesDbTraceReader reader = new MessagesDbTraceReader(JSON_MAPPER);
@@ -173,10 +173,13 @@ class MessagesDbTraceReaderTest {
         assertThat(withMedia.contacts().getFirst().messages())
                 .extracting(TraceMessage::mediaType)
                 .containsExactly(null, "photo", "VIDEO", "document", "sticker");
+        assertThat(withMedia.contacts().getFirst().messages())
+                .extracting(TraceMessage::mediaDurationSec)
+                .containsExactly(null, null, 42.5, null, null);
 
-        // fromText and metadataOnly factories default mediaType to null when omitted.
-        assertThat(TraceMessage.fromText(1L, 1L, false, "peer", "hi", null, 100L).mediaType()).isNull();
-        assertThat(TraceMessage.metadataOnly(1L, 1L, false, "peer", 100L, 2, false).mediaType()).isNull();
+        // fromText and metadataOnly factories default mediaType and mediaDurationSec to null when omitted.
+        assertThat(TraceMessage.fromText(1L, 1L, false, "peer", "hi", null, null, 100L).mediaType()).isNull();
+        assertThat(TraceMessage.metadataOnly(1L, 1L, false, "peer", 100L, 2, false, null, null).mediaType()).isNull();
 
         // Minimal legacy fixture without media_type column loads cleanly with null mediaType.
         Path noMediaDb = tempDir.resolve("messages-no-media-col.db");
@@ -286,7 +289,7 @@ class MessagesDbTraceReaderTest {
     private static void insertMessage(
             Connection conn, long chatId, long msgId, int isOutgoing, String origin, String text, long ts)
             throws Exception {
-        insertMessage(conn, chatId, msgId, isOutgoing, origin, text, null, ts);
+        insertMessage(conn, chatId, msgId, isOutgoing, origin, text, null, null, ts);
     }
 
     private static void insertMessage(
@@ -297,11 +300,12 @@ class MessagesDbTraceReaderTest {
             String origin,
             String text,
             String mediaType,
+            String mediaMetaJson,
             long ts)
             throws Exception {
         try (PreparedStatement ps = conn.prepareStatement("""
-                INSERT INTO messages (chat_id, msg_id, is_outgoing, origin, text, media_type, timestamp, ingested_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO messages (chat_id, msg_id, is_outgoing, origin, text, media_type, media_meta_json, timestamp, ingested_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """)) {
             ps.setLong(1, chatId);
             ps.setLong(2, msgId);
@@ -317,8 +321,13 @@ class MessagesDbTraceReaderTest {
             } else {
                 ps.setString(6, mediaType);
             }
-            ps.setLong(7, ts);
+            if (mediaMetaJson == null) {
+                ps.setNull(7, java.sql.Types.VARCHAR);
+            } else {
+                ps.setString(7, mediaMetaJson);
+            }
             ps.setLong(8, ts);
+            ps.setLong(9, ts);
             ps.executeUpdate();
         }
     }

@@ -39,10 +39,10 @@ class OfflinePacingSimulatorMetadataTest {
                 List.of("friend"),
                 null,
                 List.of(
-                        TraceMessage.metadataOnly(501L, 1L, false, "peer", t0, 42, false),
-                        TraceMessage.metadataOnly(501L, 2L, true, "human", t0 + 15, 28, true),
-                        TraceMessage.metadataOnly(501L, 3L, false, "peer", t0 + 1_800, 16, false),
-                        TraceMessage.metadataOnly(501L, 4L, true, "human", t0 + 1_815, 10, false)));
+                        TraceMessage.metadataOnly(501L, 1L, false, "peer", t0, 42, false, null, null),
+                        TraceMessage.metadataOnly(501L, 2L, true, "human", t0 + 15, 28, true, null, null),
+                        TraceMessage.metadataOnly(501L, 3L, false, "peer", t0 + 1_800, 16, false, null, null),
+                        TraceMessage.metadataOnly(501L, 4L, true, "human", t0 + 1_815, 10, false, null, null)));
 
         // Contact 2: plaintext present -> CLOSING_TOKENS ("ok") must still classify as LOW dwell.
         ContactTrace plaintextContact = new ContactTrace(
@@ -60,7 +60,7 @@ class OfflinePacingSimulatorMetadataTest {
                 "ObserveFriend",
                 List.of("friend"),
                 PolicyMode.OBSERVE_ONLY,
-                List.of(TraceMessage.metadataOnly(503L, 1L, false, "peer", t0, 15, false)));
+                List.of(TraceMessage.metadataOnly(503L, 1L, false, "peer", t0, 15, false, null, null)));
 
         TraceDataset dataset = SimulatorFixtures.traceDataset(
                 List.of(metadataContact, plaintextContact, observeOnlyContact), 7);
@@ -124,9 +124,9 @@ class OfflinePacingSimulatorMetadataTest {
                 List.of("friend"),
                 null,
                 List.of(
-                        TraceMessage.metadataOnly(601L, 1L, false, "peer", t0, 10, false),
+                        TraceMessage.metadataOnly(601L, 1L, false, "peer", t0, 10, false, null, null),
                         // 2h later (>= 3600s session gap)
-                        TraceMessage.metadataOnly(601L, 2L, true, "human", t0 + 7_200L, 10, false)));
+                        TraceMessage.metadataOnly(601L, 2L, true, "human", t0 + 7_200L, 10, false, null, null)));
 
         // Without sessionGapSec -> pairs across 2h gap (count=1)
         assertThat(OfflinePacingSimulator.extractHumanBaseline(List.of(contact), 86_400L, 0L).count())

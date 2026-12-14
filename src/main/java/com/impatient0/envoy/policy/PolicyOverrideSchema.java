@@ -96,13 +96,15 @@ public final class PolicyOverrideSchema {
         register(defaults, "focus.max_offline", FieldType.DURATION,
                 "Upper bound on sampled offline transition delay.");
         register(defaults, "focus.early_read_headroom", FieldType.DURATION,
-                "Minimum remaining hold time required to mark messages read before LLM inference.");
-        register(defaults, "focus.read_beat_min", FieldType.DURATION,
-                "Minimum human reading pause before starting to type a reply.");
-        register(defaults, "focus.read_beat_max", FieldType.DURATION,
-                "Maximum human reading pause before starting to type a reply.");
-        register(defaults, "focus.read_beat_cps", FieldType.DOUBLE,
-                "Reading speed in characters per second used to scale the read-beat delay.");
+                "Minimum viewport hold time when marking in-chat messages read before LLM inference.");
+        register(defaults, "focus.min_ingestion_delay", FieldType.DURATION,
+                "Minimum content-aware ingestion delay floor across unread peer bursts.");
+        register(defaults, "focus.max_ingestion_delay", FieldType.DURATION,
+                "Maximum content-aware ingestion delay ceiling across unread peer bursts.");
+        register(defaults, "focus.reading_chars_per_sec", FieldType.DOUBLE,
+                "Reading speed in characters per second used to scale text and caption ingestion delays.");
+        register(defaults, "focus.media_ingestion_speed", FieldType.DOUBLE,
+                "Speed multiplier (>0) for consuming voice/audio/video durations, photos, and documents.");
         register(defaults, "urgent_min_delay", FieldType.DURATION,
                 "Minimum pickup delay for messages classified as urgent.");
         register(defaults, "urgent_max_delay", FieldType.DURATION,
@@ -205,8 +207,6 @@ public final class PolicyOverrideSchema {
                 "Fallback tone/style hints used when a chat lacks enough history for StyleProfile sampling.");
         register(chat, "instructions", FieldType.STRING_LIST,
                 "System behavioral instructions for this tier (composed additively: profile -> modifiers -> chat).");
-        register(chat, "early_read_before_llm", FieldType.EARLY_READ_MODE,
-                "When to mark incoming messages read before LLM inference finishes.");
         register(chat, "style_sample_turns", FieldType.INTEGER,
                 "Override number of recent owner turns sampled into StyleProfile on session wake.");
         register(chat, "stt_model", FieldType.STRING,
@@ -360,7 +360,6 @@ public final class PolicyOverrideSchema {
         POLICY_MODE,
         REASONING_EFFORT,
         CACHE_TTL,
-        EARLY_READ_MODE,
         MEDIA_ACTION,
         STYLE_PROFILE
     }
@@ -518,12 +517,6 @@ public final class PolicyOverrideSchema {
                     throw new PolicyValidationException(fieldPath + " must be a cache_ttl string");
                 }
                 yield StringNode.valueOf(parseEnum(() -> CacheTtl.fromYaml(rawValue.asString()).yamlValue()));
-            }
-            case EARLY_READ_MODE -> {
-                if (!rawValue.isString()) {
-                    throw new PolicyValidationException(fieldPath + " must be an early_read_before_llm string");
-                }
-                yield StringNode.valueOf(parseEnum(() -> EarlyReadMode.fromYaml(rawValue.asString()).yamlValue()));
             }
             case MEDIA_ACTION -> {
                 if (!rawValue.isString()) {

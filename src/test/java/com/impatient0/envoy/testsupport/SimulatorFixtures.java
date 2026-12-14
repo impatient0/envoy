@@ -27,7 +27,7 @@ public final class SimulatorFixtures {
             String origin,
             String text,
             long timestampSec) {
-        return TraceMessage.fromText(chatId, msgId, isOutgoing, origin, text, null, timestampSec);
+        return TraceMessage.fromText(chatId, msgId, isOutgoing, origin, text, null, null, timestampSec);
     }
 
     public static SimulationConfig simulationConfig(

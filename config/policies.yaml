@@ -35,9 +35,10 @@ defaults:
     min_offline: 5s
     max_offline: 60s
     early_read_headroom: 45s
-    read_beat_min: 1200ms
-    read_beat_max: 4500ms
-    read_beat_cps: 35.0
+    min_ingestion_delay: 1s
+    max_ingestion_delay: 180s
+    reading_chars_per_sec: 25.0
+    media_ingestion_speed: 1.25
   urgent_min_delay: 1s
   urgent_max_delay: 60s
   emergency_min_delay: 0s
@@ -144,7 +145,6 @@ primary_profiles:
     cache_ttl: 5m
     session_idle_ttl: 5m
     cold_start_voice_notes: []
-    early_read_before_llm: never
     pickup_curve:
       min_delay: 0s
       max_delay: 0s
@@ -211,7 +211,6 @@ primary_profiles:
     instructions:
       - "Do not invent false concrete claims about the owner's work, accounts, or recent events not present in chat history, memory, or owner profile; keep casual banter light and deflect naturally at a high level rather than escalating minor unknowns."
       - "Match the friend's energy and banter naturally: pick up jokes, teasing, and conversational hooks in the owner's voice instead of giving dry one-word confirmations, while still letting settled threads close cleanly."
-    early_read_before_llm: always_after_media_gate
     pickup_curve:
       min_delay: 30s
       max_delay: 20m
@@ -291,7 +290,6 @@ primary_profiles:
       - "Polite, direct, concise professional warmth; clear commitments and follow-ups."
     instructions:
       - "Never guess or fabricate technical, schedule, or commitment details not grounded in chat history, memory, owner profile, or tools; escalate to the owner when uncertain."
-    early_read_before_llm: in_chat_only
     pickup_curve:
       min_delay: 2m
       max_delay: 15m
@@ -370,7 +368,6 @@ primary_profiles:
       - "Clear, courteous, reliable business communication; never overcommit timelines or pricing."
     instructions:
       - "Never guess or fabricate pricing, timelines, deliverables, or factual commitments not grounded in chat history, memory, owner profile, or tools; escalate to the owner when uncertain."
-    early_read_before_llm: in_chat_only
     pickup_curve:
       min_delay: 1m
       max_delay: 10m

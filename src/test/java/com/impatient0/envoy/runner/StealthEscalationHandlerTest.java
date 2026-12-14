@@ -411,7 +411,15 @@ class StealthEscalationHandlerTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
+        public OutboundJobQueuedResponse sendMessage(
+                List<OutboundBubble> bubbles,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double typingCreditSec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             if (throwTakeoverOnSend) {
                 calls.add("send_takeover");
                 throw TgCadenceToolException.fromToolErrorText("send_message", "[human_takeover_active] owner replied");
@@ -422,7 +430,28 @@ class StealthEscalationHandlerTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendReaction(long msgId, String emoji, Boolean markRead, Double patience) {
+        public OutboundJobQueuedResponse sendReaction(
+                long msgId,
+                String emoji,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public OutboundJobQueuedResponse sendSticker(
+                String stickerId,
+                Long replyToMsgId,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             throw new UnsupportedOperationException();
         }
 
@@ -437,7 +466,13 @@ class StealthEscalationHandlerTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse markAsRead(long upToMsgId) {
+        public OutboundJobQueuedResponse markAsRead(
+                long upToMsgId,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Boolean startTyping,
+                Double typingDelaySec,
+                Double mediaIngestionSpeed) {
             throw new UnsupportedOperationException();
         }
 

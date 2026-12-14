@@ -524,7 +524,8 @@ class DialogTurnRunnerMediaIntegrationTest {
         String block4Text = dialogReq.get("messages").get(2).get("content").get(0).get("text").asString();
         assertThat(block4Text)
                 .contains("[media_gate: decline_naturally msg_id=32")
-                .contains("recently_in_chat: true");
+                .contains("unread_count: 1")
+                .doesNotContain("recently_in_chat: true");
     }
 
     @Test
@@ -979,15 +980,43 @@ class DialogTurnRunnerMediaIntegrationTest {
 
         @Override
         public OutboundJobQueuedResponse sendMessage(
-                List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
+                List<OutboundBubble> bubbles,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double typingCreditSec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             this.lastSendMarkRead = markRead;
             this.sentBubbles.add(bubbles.stream().map(OutboundBubble::text).toList());
             return new OutboundJobQueuedResponse("queued", "job-1", 0);
         }
 
         @Override
-        public OutboundJobQueuedResponse sendReaction(long msgId, String emoji, Boolean markRead, Double patience) {
+        public OutboundJobQueuedResponse sendReaction(
+                long msgId,
+                String emoji,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             return new OutboundJobQueuedResponse("queued", "job-react-1", 0);
+        }
+
+        @Override
+        public OutboundJobQueuedResponse sendSticker(
+                String stickerId,
+                Long replyToMsgId,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
+            return new OutboundJobQueuedResponse("queued", "job-sticker-1", 0);
         }
 
         @Override
@@ -1001,7 +1030,13 @@ class DialogTurnRunnerMediaIntegrationTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse markAsRead(long upToMsgId) {
+        public OutboundJobQueuedResponse markAsRead(
+                long upToMsgId,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Boolean startTyping,
+                Double typingDelaySec,
+                Double mediaIngestionSpeed) {
             return new OutboundJobQueuedResponse("queued", "job-read-1", 0);
         }
 

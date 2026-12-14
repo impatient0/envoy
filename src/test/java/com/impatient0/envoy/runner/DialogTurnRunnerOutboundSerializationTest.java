@@ -398,8 +398,8 @@ class DialogTurnRunnerOutboundSerializationTest {
         Clock liveClock = new MutableClock(virtualNow);
         LlmRouter timingRouter = timingLlmRouter(virtualNow, Duration.ofMillis(1600));
 
-        // 1. Default policies.yaml read_beat_min=1.2s -> shortened beat clamps to upper bound 1.0s;
-        //    1600ms LLM latency yields typingCreditSec = 1.6 - 1.0 = 0.6s.
+        // 1. Default policies.yaml min_ingestion_delay=1s -> 25 chars / 25 cps * jitter clamps to 1.0s;
+        //    1600ms LLM latency yields typingCreditSec = 1.6 - 1.0 = 0.6s and readingPauseSec = 0.0s.
         ScriptedDialogClient dialog = new ScriptedDialogClient(chatId);
         dialog.readResponses.add(readChat(chatId, 0, true, null, null, List.of(
                 peerMsg(chatId, 70L, "you still coming tonight?"))));
@@ -415,17 +415,18 @@ class DialogTurnRunnerOutboundSerializationTest {
         assertThat(readCall.upToMsgId()).isEqualTo(70L);
         assertThat(readCall.startTyping()).isTrue();
         assertThat(readCall.typingDelaySec()).isCloseTo(1.0, within(1e-6));
+        assertThat(readCall.mediaIngestionSpeed()).isCloseTo(1.25, within(1e-9));
         assertThat(dialog.sendCalls).hasSize(1);
         assertThat(dialog.sendCalls.getFirst().typingCreditSec())
                 .isNotNull()
                 .isCloseTo(0.6, within(1e-6));
+        assertThat(dialog.sendCalls.getFirst().readingPauseSec()).isCloseTo(0.0, within(1e-6));
 
-        // 2. Also verify lower bound clamp (0.5s) when computedReadBeatSec < 0.5s (e.g. after outbound wait finishes).
+        // 2. Also verify lowered min_ingestion_delay (0.2s) passes exact typingDelaySec (no 0.5s floor) after outbound wait.
         long chatLowBeat = 9210L;
         contactSettingsService.updateSettings(chatLowBeat, List.of("friend"), null, false, null, false);
         String shortBeatYaml = java.nio.file.Files.readString(Path.of("config/policies.yaml"))
-                .replace("read_beat_min: 1200ms", "read_beat_min: 100ms")
-                .replace("read_beat_max: 4500ms", "read_beat_max: 300ms");
+                .replace("min_ingestion_delay: 1s", "min_ingestion_delay: 200ms");
         PolicyCatalog shortBeatCatalog = new PolicyLoader().loadYaml(shortBeatYaml);
         FocusPacingEngine shortBeatFocus = SchedulerFixtures.focusPacingEngine(shortBeatCatalog, () -> Math.exp(-1.0));
         ScriptedDialogClient lowBeatDialog = new ScriptedDialogClient(chatLowBeat);
@@ -482,11 +483,12 @@ class DialogTurnRunnerOutboundSerializationTest {
 
         assertThat(lowBeatDialog.markAsReadCalls).hasSize(1);
         assertThat(lowBeatDialog.markAsReadCalls.getFirst().startTyping()).isTrue();
-        assertThat(lowBeatDialog.markAsReadCalls.getFirst().typingDelaySec()).isCloseTo(0.5, within(1e-6));
+        assertThat(lowBeatDialog.markAsReadCalls.getFirst().typingDelaySec()).isCloseTo(0.2, within(1e-6));
         assertThat(lowBeatDialog.sendCalls).hasSize(1);
         assertThat(lowBeatDialog.sendCalls.getFirst().typingCreditSec())
                 .isNotNull()
-                .isCloseTo(1.1, within(1e-6));
+                .isCloseTo(1.4, within(1e-6));
+        assertThat(lowBeatDialog.sendCalls.getFirst().readingPauseSec()).isCloseTo(0.0, within(1e-6));
     }
 
     @Test
@@ -706,11 +708,16 @@ class DialogTurnRunnerOutboundSerializationTest {
             Double holdInChatSec,
             Double offlineDelaySec,
             Boolean startTyping,
-            Double typingDelaySec) {}
+            Double typingDelaySec,
+            Double mediaIngestionSpeed) {}
 
     private record LeaveChatCall(Double afterSec, Double offlineDelaySec) {}
 
-    private record SendCall(List<String> bubbles, Double typingCreditSec) {}
+    private record SendCall(
+            List<String> bubbles,
+            Double typingCreditSec,
+            Double readingPauseSec,
+            Double mediaIngestionSpeed) {}
 
     private static final class NoopReadOnlyClient implements TgCadenceReadOnlyOperations {
         @Override
@@ -767,25 +774,47 @@ class DialogTurnRunnerOutboundSerializationTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse sendMessage(List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
-            return sendMessage(bubbles, markRead, patience, null, null, null);
-        }
-
-        @Override
         public OutboundJobQueuedResponse sendMessage(
                 List<OutboundBubble> bubbles,
                 Boolean markRead,
                 Double patience,
                 Double holdInChatSec,
                 Double offlineDelaySec,
-                Double typingCreditSec) {
-            sendCalls.add(new SendCall(bubbles.stream().map(OutboundBubble::text).toList(), typingCreditSec));
+                Double typingCreditSec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
+            sendCalls.add(new SendCall(
+                    bubbles.stream().map(OutboundBubble::text).toList(),
+                    typingCreditSec,
+                    readingPauseSec,
+                    mediaIngestionSpeed));
             return new OutboundJobQueuedResponse("queued", "job-send-new", 1);
         }
 
         @Override
-        public OutboundJobQueuedResponse sendReaction(long msgId, String emoji, Boolean markRead, Double patience) {
+        public OutboundJobQueuedResponse sendReaction(
+                long msgId,
+                String emoji,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
             return new OutboundJobQueuedResponse("queued", "job-react", 1);
+        }
+
+        @Override
+        public OutboundJobQueuedResponse sendSticker(
+                String stickerId,
+                Long replyToMsgId,
+                Boolean markRead,
+                Double patience,
+                Double holdInChatSec,
+                Double offlineDelaySec,
+                Double readingPauseSec,
+                Double mediaIngestionSpeed) {
+            return new OutboundJobQueuedResponse("queued", "job-sticker", 1);
         }
 
         @Override
@@ -799,19 +828,21 @@ class DialogTurnRunnerOutboundSerializationTest {
         }
 
         @Override
-        public OutboundJobQueuedResponse markAsRead(long upToMsgId) {
-            return markAsRead(upToMsgId, null, null, null, null);
-        }
-
-        @Override
         public OutboundJobQueuedResponse markAsRead(
                 long upToMsgId,
                 Double holdInChatSec,
                 Double offlineDelaySec,
                 Boolean startTyping,
-                Double typingDelaySec) {
+                Double typingDelaySec,
+                Double mediaIngestionSpeed) {
             markAsReadCalls.add(
-                    new MarkAsReadCall(upToMsgId, holdInChatSec, offlineDelaySec, startTyping, typingDelaySec));
+                    new MarkAsReadCall(
+                            upToMsgId,
+                            holdInChatSec,
+                            offlineDelaySec,
+                            startTyping,
+                            typingDelaySec,
+                            mediaIngestionSpeed));
             return new OutboundJobQueuedResponse("queued", "job-read", 1);
         }
 

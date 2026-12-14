@@ -163,11 +163,43 @@ class FocusPacingEngineTest {
         assertThat(lowOff).isCloseTo(10.0, within(1e-6));
         assertThat(highOff).isCloseTo(30.0, within(1e-6));
 
-        // Char-scaled in-chat read/think beat: clamp(1.2 + max(0, unreadChars) / 35.0, 1.2, 4.5)
-        assertThat(engine.computeInChatReadBeatSec(-10)).isCloseTo(1.2, within(1e-9));
-        assertThat(engine.computeInChatReadBeatSec(0)).isCloseTo(1.2, within(1e-9));
-        assertThat(engine.computeInChatReadBeatSec(35)).isCloseTo(2.2, within(1e-9));
-        assertThat(engine.computeInChatReadBeatSec(500)).isCloseTo(4.5, within(1e-9));
+        // Universal content-aware ingestion delay (ADR 0020 §1):
+        // Empty / short burst clamps to min_ingestion_delay (1.0s)
+        FocusPacingEngine neutralEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.5);
+        assertThat(neutralEngine.computeIngestionDelaySec(List.of())).isCloseTo(1.0, within(1e-9));
+        assertThat(neutralEngine.computeIngestionDelaySec(List.of(
+                new FocusPacingEngine.IngestionItem(10, null, null, null)))).isCloseTo(1.0, within(1e-9));
+        // 100 chars at 25 cps -> 4.0s
+        assertThat(neutralEngine.computeIngestionDelaySec(List.of(
+                new FocusPacingEngine.IngestionItem(100, null, null, null)))).isCloseTo(4.0, within(1e-9));
+        // 90s voice note at speed 1.25 -> 72.0s; + 25 char caption -> 73.0s
+        assertThat(neutralEngine.computeIngestionDelaySec(List.of(
+                new FocusPacingEngine.IngestionItem(25, "voice", 90.0, null)))).isCloseTo(73.0, within(1e-9));
+        // Photo glance (3s / 1.25 = 2.4s each, capped at 15s / 1.25 = 12s per burst)
+        assertThat(neutralEngine.computeIngestionDelaySec(List.of(
+                new FocusPacingEngine.IngestionItem(0, "photo", null, null)))).isCloseTo(2.4, within(1e-9));
+        assertThat(neutralEngine.computeIngestionDelaySec(List.of(
+                new FocusPacingEngine.IngestionItem(0, "photo", null, null),
+                new FocusPacingEngine.IngestionItem(0, "photo", null, null),
+                new FocusPacingEngine.IngestionItem(0, "photo", null, null),
+                new FocusPacingEngine.IngestionItem(0, "photo", null, null),
+                new FocusPacingEngine.IngestionItem(0, "photo", null, null),
+                new FocusPacingEngine.IngestionItem(0, "photo", null, null)))).isCloseTo(12.0, within(1e-9));
+        // Document with extractedText (500 chars at 2x 25 cps = 10s / 1.25 = 8.0s) and without (8s / 1.25 = 6.4s)
+        assertThat(neutralEngine.computeIngestionDelaySec(List.of(
+                new FocusPacingEngine.IngestionItem(0, "document", null, "x".repeat(500))))).isCloseTo(8.0, within(1e-9));
+        assertThat(neutralEngine.computeIngestionDelaySec(List.of(
+                new FocusPacingEngine.IngestionItem(0, "document", null, null)))).isCloseTo(6.4, within(1e-9));
+        // Very long voice note clamps to max_ingestion_delay (180.0s)
+        assertThat(neutralEngine.computeIngestionDelaySec(List.of(
+                new FocusPacingEngine.IngestionItem(0, "voice", 500.0, null)))).isCloseTo(180.0, within(1e-9));
+        // Multiplicative ±15% jitter (sampleUnit 0.0 -> 0.85x, sampleUnit 1.0 -> 1.15x)
+        FocusPacingEngine lowJitterEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> 0.0);
+        FocusPacingEngine highJitterEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> 1.0);
+        assertThat(lowJitterEngine.computeIngestionDelaySec(List.of(
+                new FocusPacingEngine.IngestionItem(250, null, null, null)))).isCloseTo(8.5, within(1e-9));
+        assertThat(highJitterEngine.computeIngestionDelaySec(List.of(
+                new FocusPacingEngine.IngestionItem(250, null, null, null)))).isCloseTo(11.5, within(1e-9));
     }
 
     private static PolicyCatalog withFocusOverrides(
@@ -191,9 +223,10 @@ class FocusPacingEngineTest {
                 f.maxOffline(),
                 f.earlyReadHeadroom(),
                 holdShape,
-                f.readBeatMin(),
-                f.readBeatMax(),
-                f.readBeatCps());
+                f.minIngestionDelay(),
+                f.maxIngestionDelay(),
+                f.readingCharsPerSec(),
+                f.mediaIngestionSpeed());
         return new PolicyCatalog(
                 d.withFocus(updatedFocus),
                 base.toolpacks(),

@@ -33,7 +33,7 @@ export const DEFAULTS_SECTIONS: readonly SectionDef[] = [
   {
     id: 'focus',
     label: 'Focus Engine',
-    description: 'Probabilistic attention decay, warm pickup, viewport hold, offline gap, and read-beat timing.',
+    description: 'Probabilistic attention decay, warm pickup, viewport hold, offline gap, and ingestion delay timing.',
     match: (p) => p.startsWith('focus.'),
   },
   {
@@ -84,8 +84,7 @@ export const TIER_POLICY_SECTIONS: readonly SectionDef[] = [
       p === 'cache_ttl' ||
       p === 'session_idle_ttl' ||
       p === 'honcho_sync' ||
-      p === 'allowed_honcho_scopes' ||
-      p === 'early_read_before_llm',
+      p === 'allowed_honcho_scopes',
   },
   {
     id: 'persona',

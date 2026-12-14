@@ -215,7 +215,15 @@ class PacingHistoryClientTest {
     void deserializesResponseIgnoringUnknownFieldsAndExposingZeroPlaintextFields() {
         assertThat(PacingHistoryResponse.PacingMessage.class.getRecordComponents())
                 .extracting(RecordComponent::getName)
-                .containsExactly("msgId", "isOutgoing", "origin", "timestamp", "charLen", "endsWithQuestion");
+                .containsExactly(
+                        "msgId",
+                        "isOutgoing",
+                        "origin",
+                        "timestamp",
+                        "charLen",
+                        "endsWithQuestion",
+                        "mediaType",
+                        "mediaDurationSec");
 
         String json = """
                 {
@@ -238,6 +246,8 @@ class PacingHistoryClientTest {
                           "timestamp": 1795974000,
                           "char_len": 25,
                           "ends_with_question": true,
+                          "media_type": "voice",
+                          "media_duration_sec": 74.5,
                           "unexpected_plaintext_probe": "must be ignored"
                         },
                         {
@@ -270,8 +280,8 @@ class PacingHistoryClientTest {
         assertThat(chat.totalMessagesInWindow()).isEqualTo(42);
         assertThat(chat.truncated()).isTrue();
         assertThat(chat.messages()).containsExactly(
-                new PacingHistoryResponse.PacingMessage(400L, false, "peer", 1_795_974_000L, 25, true),
-                new PacingHistoryResponse.PacingMessage(401L, true, "daemon", 1_795_974_018L, 14, false));
+                new PacingHistoryResponse.PacingMessage(400L, false, "peer", 1_795_974_000L, 25, true, "voice", 74.5),
+                new PacingHistoryResponse.PacingMessage(401L, true, "daemon", 1_795_974_018L, 14, false, null, null));
 
         PacingHistoryResponse nullLists = new PacingHistoryResponse(null, null, false, null);
         assertThat(nullLists.chats()).isEmpty();

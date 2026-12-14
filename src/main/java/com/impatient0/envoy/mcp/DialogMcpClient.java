@@ -48,28 +48,14 @@ public final class DialogMcpClient implements DialogClient {
 
     @Override
     public OutboundJobQueuedResponse sendMessage(
-            List<OutboundBubble> bubbles, Boolean markRead, Double patience) {
-        return sendMessage(bubbles, markRead, patience, null, null, null);
-    }
-
-    @Override
-    public OutboundJobQueuedResponse sendMessage(
-            List<OutboundBubble> bubbles,
-            Boolean markRead,
-            Double patience,
-            Double holdInChatSec,
-            Double offlineDelaySec) {
-        return sendMessage(bubbles, markRead, patience, holdInChatSec, offlineDelaySec, null);
-    }
-
-    @Override
-    public OutboundJobQueuedResponse sendMessage(
             List<OutboundBubble> bubbles,
             Boolean markRead,
             Double patience,
             Double holdInChatSec,
             Double offlineDelaySec,
-            Double typingCreditSec) {
+            Double typingCreditSec,
+            Double readingPauseSec,
+            Double mediaIngestionSpeed) {
         Objects.requireNonNull(bubbles, "bubbles must not be null");
         if (bubbles.isEmpty()) {
             throw new IllegalArgumentException("bubbles must not be empty");
@@ -81,23 +67,22 @@ public final class DialogMcpClient implements DialogClient {
         validateNonNegativeDuration(holdInChatSec, "holdInChatSec");
         validateNonNegativeDuration(offlineDelaySec, "offlineDelaySec");
         validateNonNegativeDuration(typingCreditSec, "typingCreditSec");
+        validateNonNegativeDuration(readingPauseSec, "readingPauseSec");
+        validatePositiveNumber(mediaIngestionSpeed, "mediaIngestionSpeed");
         Map<String, Object> args = new HashMap<>();
         // Cadence Protocol v1.6 §4.3 / ADR 0011 §1: structured per-bubble quote-replies replace top-level text/reply_to_msg_id.
         args.put("bubbles", List.copyOf(validatedBubbles));
         putIfNonNull(args, "mark_read", markRead);
         putIfNonNull(args, "patience", patience);
-        // Cadence Protocol v1.1 §4.3 / ADR 0005 §1: runner-injected survival hold, offline linger, & typing credit.
+        // Cadence Protocol v1.1 / v1.11 §4.3 / ADR 0005 §1 / ADR 0020 §3: runner-injected survival hold, offline linger,
+        // typing credit, universal reading pause, and media ingestion speed.
         putIfNonNull(args, "hold_in_chat_sec", holdInChatSec);
         putIfNonNull(args, "offline_delay_sec", offlineDelaySec);
         putIfNonNull(args, "typing_credit_sec", typingCreditSec);
+        putIfNonNull(args, "reading_pause_sec", readingPauseSec);
+        putIfNonNull(args, "media_ingestion_speed", mediaIngestionSpeed);
         return McpTransportSupport.callTool(
                 client, jsonMapper, "send_message", args, OutboundJobQueuedResponse.class);
-    }
-
-    @Override
-    public OutboundJobQueuedResponse sendReaction(
-            long msgId, String emoji, Boolean markRead, Double patience) {
-        return sendReaction(msgId, emoji, markRead, patience, null, null);
     }
 
     @Override
@@ -107,9 +92,13 @@ public final class DialogMcpClient implements DialogClient {
             Boolean markRead,
             Double patience,
             Double holdInChatSec,
-            Double offlineDelaySec) {
+            Double offlineDelaySec,
+            Double readingPauseSec,
+            Double mediaIngestionSpeed) {
         validateNonNegativeDuration(holdInChatSec, "holdInChatSec");
         validateNonNegativeDuration(offlineDelaySec, "offlineDelaySec");
+        validateNonNegativeDuration(readingPauseSec, "readingPauseSec");
+        validatePositiveNumber(mediaIngestionSpeed, "mediaIngestionSpeed");
         Map<String, Object> args = new HashMap<>();
         args.put("msg_id", msgId);
         // Explicitly allow null emoji to clear an existing reaction on tg-cadence.
@@ -118,14 +107,10 @@ public final class DialogMcpClient implements DialogClient {
         putIfNonNull(args, "patience", patience);
         putIfNonNull(args, "hold_in_chat_sec", holdInChatSec);
         putIfNonNull(args, "offline_delay_sec", offlineDelaySec);
+        putIfNonNull(args, "reading_pause_sec", readingPauseSec);
+        putIfNonNull(args, "media_ingestion_speed", mediaIngestionSpeed);
         return McpTransportSupport.callTool(
                 client, jsonMapper, "send_reaction", args, OutboundJobQueuedResponse.class);
-    }
-
-    @Override
-    public OutboundJobQueuedResponse sendSticker(
-            String stickerId, Long replyToMsgId, Boolean markRead, Double patience) {
-        return sendSticker(stickerId, replyToMsgId, markRead, patience, null, null);
     }
 
     @Override
@@ -135,7 +120,9 @@ public final class DialogMcpClient implements DialogClient {
             Boolean markRead,
             Double patience,
             Double holdInChatSec,
-            Double offlineDelaySec) {
+            Double offlineDelaySec,
+            Double readingPauseSec,
+            Double mediaIngestionSpeed) {
         if (stickerId == null || stickerId.isBlank()) {
             throw new IllegalArgumentException("stickerId must not be blank");
         }
@@ -144,14 +131,18 @@ public final class DialogMcpClient implements DialogClient {
         }
         validateNonNegativeDuration(holdInChatSec, "holdInChatSec");
         validateNonNegativeDuration(offlineDelaySec, "offlineDelaySec");
+        validateNonNegativeDuration(readingPauseSec, "readingPauseSec");
+        validatePositiveNumber(mediaIngestionSpeed, "mediaIngestionSpeed");
         Map<String, Object> args = new HashMap<>();
-        // Cadence Protocol v1.8 §4.3 / ADR 0013 §1: standalone send_sticker with runner-injected hold & offline linger.
+        // Cadence Protocol v1.8 / v1.11 §4.3 / ADR 0013 §1 / ADR 0020 §3: standalone send_sticker with runner-injected pacing.
         args.put("sticker_id", stickerId.strip());
         putIfNonNull(args, "reply_to_msg_id", replyToMsgId);
         putIfNonNull(args, "mark_read", markRead);
         putIfNonNull(args, "patience", patience);
         putIfNonNull(args, "hold_in_chat_sec", holdInChatSec);
         putIfNonNull(args, "offline_delay_sec", offlineDelaySec);
+        putIfNonNull(args, "reading_pause_sec", readingPauseSec);
+        putIfNonNull(args, "media_ingestion_speed", mediaIngestionSpeed);
         return McpTransportSupport.callTool(
                 client, jsonMapper, "send_sticker", args, OutboundJobQueuedResponse.class);
     }
@@ -173,32 +164,17 @@ public final class DialogMcpClient implements DialogClient {
     }
 
     @Override
-    public OutboundJobQueuedResponse markAsRead(long upToMsgId) {
-        return markAsRead(upToMsgId, null, null, null);
-    }
-
-    @Override
-    public OutboundJobQueuedResponse markAsRead(
-            long upToMsgId, Double holdInChatSec, Double offlineDelaySec) {
-        return markAsRead(upToMsgId, holdInChatSec, offlineDelaySec, null);
-    }
-
-    @Override
-    public OutboundJobQueuedResponse markAsRead(
-            long upToMsgId, Double holdInChatSec, Double offlineDelaySec, Boolean startTyping) {
-        return markAsRead(upToMsgId, holdInChatSec, offlineDelaySec, startTyping, null);
-    }
-
-    @Override
     public OutboundJobQueuedResponse markAsRead(
             long upToMsgId,
             Double holdInChatSec,
             Double offlineDelaySec,
             Boolean startTyping,
-            Double typingDelaySec) {
+            Double typingDelaySec,
+            Double mediaIngestionSpeed) {
         validateNonNegativeDuration(holdInChatSec, "holdInChatSec");
         validateNonNegativeDuration(offlineDelaySec, "offlineDelaySec");
         validateNonNegativeDuration(typingDelaySec, "typingDelaySec");
+        validatePositiveNumber(mediaIngestionSpeed, "mediaIngestionSpeed");
         Map<String, Object> args = new HashMap<>();
         args.put("up_to_msg_id", upToMsgId);
         putIfNonNull(args, "hold_in_chat_sec", holdInChatSec);
@@ -206,8 +182,9 @@ public final class DialogMcpClient implements DialogClient {
         if (Boolean.TRUE.equals(startTyping)) {
             args.put("start_typing", true);
         }
-        // Cadence Protocol v1.3 §4.3, ADR 0005 §3: runner-injected char-scaled pre-send read/think beat.
+        // Cadence Protocol v1.3 / v1.11 §4.3, ADR 0020 §3: runner-injected ingestion typing delay & media ingestion speed.
         putIfNonNull(args, "typing_delay_sec", typingDelaySec);
+        putIfNonNull(args, "media_ingestion_speed", mediaIngestionSpeed);
         return McpTransportSupport.callTool(
                 client, jsonMapper, "mark_as_read", args, OutboundJobQueuedResponse.class);
     }
@@ -267,6 +244,12 @@ public final class DialogMcpClient implements DialogClient {
     private static void validateNonNegativeDuration(Double value, String name) {
         if (value != null && (!Double.isFinite(value) || value < 0.0)) {
             throw new IllegalArgumentException(name + " must be a finite non-negative number");
+        }
+    }
+
+    private static void validatePositiveNumber(Double value, String name) {
+        if (value != null && (!Double.isFinite(value) || value <= 0.0)) {
+            throw new IllegalArgumentException(name + " must be a finite positive number");
         }
     }
 

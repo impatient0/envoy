@@ -24,7 +24,6 @@ public record ResolvedPolicy(
         List<String> instructions,
         PickupCurve pickupCurve,
         MediaRules mediaRules,
-        EarlyReadMode earlyReadBeforeLlm,
         Integer styleSampleTurns,
         String sttModel,
         boolean sttExtractTone,
@@ -49,7 +48,6 @@ public record ResolvedPolicy(
         instructions = instructions == null ? List.of() : List.copyOf(instructions);
         Objects.requireNonNull(pickupCurve, "pickupCurve must not be null");
         Objects.requireNonNull(mediaRules, "mediaRules must not be null");
-        Objects.requireNonNull(earlyReadBeforeLlm, "earlyReadBeforeLlm must not be null");
         if (styleSampleTurns != null && styleSampleTurns <= 0) {
             throw new PolicyValidationException("styleSampleTurns must be positive when specified");
         }
