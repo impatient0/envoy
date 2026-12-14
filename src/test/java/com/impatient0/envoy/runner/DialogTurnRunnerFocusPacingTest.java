@@ -487,8 +487,11 @@ class DialogTurnRunnerFocusPacingTest {
 
         // 2. [human_takeover_active] on in-chat pre-LLM mark_as_read -> silent abort BEFORE LLM, zero focus
         long chatTakeover = 9003L;
-        focusEngine.recordPeerMessages(chatTakeover, 2, true, null, clock.instant());
-        assertThat(focusEngine.currentFocus(chatTakeover, clock.instant())).isPositive();
+        focusEngine.recordPeerMessages(
+                contactSettingsService.resolvePolicy(chatTakeover), chatTakeover, 2, true, null, clock.instant());
+        assertThat(focusEngine.currentFocus(
+                        contactSettingsService.resolvePolicy(chatTakeover), chatTakeover, clock.instant()))
+                .isPositive();
 
         fakeDialog.throwTakeoverOnMarkAsRead = true;
         fakeDialog.nextReadChat = readChat(chatTakeover, List.of("friend"), 1, true,
@@ -499,7 +502,9 @@ class DialogTurnRunnerFocusPacingTest {
         runner.handle(RunnerFixtures.dialogTurnContext(chatTakeover, takeoverBurst, List.of(takeoverBurst), () -> false));
 
         wireMock.verify(0, postRequestedFor(urlEqualTo("/v1/chat/completions")));
-        assertThat(focusEngine.currentFocus(chatTakeover, clock.instant())).isZero();
+        assertThat(focusEngine.currentFocus(
+                        contactSettingsService.resolvePolicy(chatTakeover), chatTakeover, clock.instant()))
+                .isZero();
     }
 
     @Test

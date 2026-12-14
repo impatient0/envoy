@@ -548,13 +548,16 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                 "[human_takeover_active] Owner is active");
 
         DialogTurnRunner takeoverRunner = createRunner(noOpReadOnly(), takeoverDialog);
-        focusEngine.recordPeerMessages(takeoverChat, 1, false, null, NOW);
-        assertThat(focusEngine.currentFocus(takeoverChat, NOW)).isPositive();
+        focusEngine.recordPeerMessages(
+                contactSettingsService.resolvePolicy(takeoverChat), takeoverChat, 1, false, null, NOW);
+        assertThat(focusEngine.currentFocus(contactSettingsService.resolvePolicy(takeoverChat), takeoverChat, NOW))
+                .isPositive();
 
         IncomingBurstWebhookPayload burst1 = webhook(takeoverChat, 500L, "ping");
         takeoverRunner.handle(RunnerFixtures.dialogTurnContext(takeoverChat, burst1, List.of(burst1), () -> false));
 
-        assertThat(focusEngine.currentFocus(takeoverChat, NOW)).isZero();
+        assertThat(focusEngine.currentFocus(contactSettingsService.resolvePolicy(takeoverChat), takeoverChat, NOW))
+                .isZero();
         assertThat(telemetryRepo.findRecentByChatId(takeoverChat, 5).getFirst().terminalAction())
                 .isEqualTo("aborted_human_takeover");
         assertThat(activityTracker.findByChatId(takeoverChat))

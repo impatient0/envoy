@@ -54,16 +54,12 @@ public class FocusPacingEngine {
      * Returns the decayed {@code focus} value in {@code [0.0, 1.0]} for {@code chatId} at {@code now}
      * without mutating state.
      */
-    public double currentFocus(long chatId, Instant now) {
-        return currentFocus(focusConfig(), chatId, now);
-    }
-
     public double currentFocus(ResolvedPolicy policy, long chatId, Instant now) {
         Objects.requireNonNull(policy, "policy must not be null");
         return currentFocus(policy.focus(), chatId, now);
     }
 
-    public double currentFocus(PolicyCatalog.Defaults.Focus focus, long chatId, Instant now) {
+    private double currentFocus(PolicyCatalog.Defaults.Focus focus, long chatId, Instant now) {
         Objects.requireNonNull(focus, "focus must not be null");
         Objects.requireNonNull(now, "now must not be null");
         FocusState state = states.get(chatId);
@@ -78,23 +74,13 @@ public class FocusPacingEngine {
      * ({@code daemon_in_chat} / {@code last_daemon_in_chat_at}) across cold starts or restarts (ADR 0005 §2).
      */
     public double reconcileViewport(
-            long chatId, boolean daemonInChat, Long lastDaemonInChatAtSec, Instant now) {
-        return reconcileViewport(focusConfig(), chatId, daemonInChat, lastDaemonInChatAtSec, now);
-    }
-
-    public double reconcileViewport(
-            ResolvedPolicy policy, long chatId, boolean daemonInChat, Long lastDaemonInChatAtSec, Instant now) {
-        Objects.requireNonNull(policy, "policy must not be null");
-        return reconcileViewport(policy.focus(), chatId, daemonInChat, lastDaemonInChatAtSec, now);
-    }
-
-    public double reconcileViewport(
-            PolicyCatalog.Defaults.Focus focus,
+            ResolvedPolicy policy,
             long chatId,
             boolean daemonInChat,
             Long lastDaemonInChatAtSec,
             Instant now) {
-        Objects.requireNonNull(focus, "focus must not be null");
+        Objects.requireNonNull(policy, "policy must not be null");
+        PolicyCatalog.Defaults.Focus focus = Objects.requireNonNull(policy.focus(), "focus must not be null");
         Objects.requireNonNull(now, "now must not be null");
         FocusState updated = states.compute(chatId, (id, prev) -> {
             double base = prev == null ? 0.0 : decay(prev.focus(), prev.updatedAt(), now, focus);
@@ -109,15 +95,6 @@ public class FocusPacingEngine {
      * and applying saturating boosts {@code f' = 1 - (1 - f) * (1 - b_peer)^n} (ADR 0005 §2).
      */
     public double recordPeerMessages(
-            long chatId,
-            int messageCount,
-            boolean daemonInChat,
-            Long lastDaemonInChatAtSec,
-            Instant now) {
-        return recordPeerMessages(focusConfig(), chatId, messageCount, daemonInChat, lastDaemonInChatAtSec, now);
-    }
-
-    public double recordPeerMessages(
             ResolvedPolicy policy,
             long chatId,
             int messageCount,
@@ -125,17 +102,7 @@ public class FocusPacingEngine {
             Long lastDaemonInChatAtSec,
             Instant now) {
         Objects.requireNonNull(policy, "policy must not be null");
-        return recordPeerMessages(policy.focus(), chatId, messageCount, daemonInChat, lastDaemonInChatAtSec, now);
-    }
-
-    public double recordPeerMessages(
-            PolicyCatalog.Defaults.Focus focus,
-            long chatId,
-            int messageCount,
-            boolean daemonInChat,
-            Long lastDaemonInChatAtSec,
-            Instant now) {
-        Objects.requireNonNull(focus, "focus must not be null");
+        PolicyCatalog.Defaults.Focus focus = Objects.requireNonNull(policy.focus(), "focus must not be null");
         Objects.requireNonNull(now, "now must not be null");
         int n = Math.max(1, messageCount);
         FocusState updated = states.compute(chatId, (id, prev) -> {
@@ -150,18 +117,10 @@ public class FocusPacingEngine {
     /**
      * Boosts {@code focus} after an outbound {@code send_message} using the classifier-mapped {@code dwellBoost}.
      */
-    public double recordOutboundSend(long chatId, double dwellBoost, Instant now) {
-        return recordOutboundSend(focusConfig(), chatId, dwellBoost, now);
-    }
-
-    public double recordOutboundSend(ResolvedPolicy policy, long chatId, double dwellBoost, Instant now) {
-        Objects.requireNonNull(policy, "policy must not be null");
-        return recordOutboundSend(policy.focus(), chatId, dwellBoost, now);
-    }
-
     public double recordOutboundSend(
-            PolicyCatalog.Defaults.Focus focus, long chatId, double dwellBoost, Instant now) {
-        Objects.requireNonNull(focus, "focus must not be null");
+            ResolvedPolicy policy, long chatId, double dwellBoost, Instant now) {
+        Objects.requireNonNull(policy, "policy must not be null");
+        PolicyCatalog.Defaults.Focus focus = Objects.requireNonNull(policy.focus(), "focus must not be null");
         Objects.requireNonNull(now, "now must not be null");
         double safeBoost = Double.isFinite(dwellBoost) && dwellBoost > 0.0 ? Math.min(1.0, dwellBoost) : 0.0;
         FocusState updated = states.compute(chatId, (id, prev) -> {
@@ -177,17 +136,9 @@ public class FocusPacingEngine {
      * Applies a lighter {@code ack_boost} after lightweight outbound acknowledgements
      * ({@code send_reaction} or explicit {@code mark_as_read}).
      */
-    public double recordOutboundAck(long chatId, Instant now) {
-        return recordOutboundAck(focusConfig(), chatId, now);
-    }
-
     public double recordOutboundAck(ResolvedPolicy policy, long chatId, Instant now) {
         Objects.requireNonNull(policy, "policy must not be null");
-        return recordOutboundAck(policy.focus(), chatId, now);
-    }
-
-    public double recordOutboundAck(PolicyCatalog.Defaults.Focus focus, long chatId, Instant now) {
-        Objects.requireNonNull(focus, "focus must not be null");
+        PolicyCatalog.Defaults.Focus focus = Objects.requireNonNull(policy.focus(), "focus must not be null");
         Objects.requireNonNull(now, "now must not be null");
         double ackBoost = clampUnit(focus.ackBoost());
         FocusState updated = states.compute(chatId, (id, prev) -> {
@@ -206,16 +157,6 @@ public class FocusPacingEngine {
      * {@code ack_boost} per {@code send_reaction} / {@code mark_as_read} (ADR 0016 §3).
      */
     public double recordOutboundBatch(
-            long chatId,
-            boolean hasSendMessage,
-            double dwellBoost,
-            int stickerCount,
-            int ackCount,
-            Instant now) {
-        return recordOutboundBatch(focusConfig(), chatId, hasSendMessage, dwellBoost, stickerCount, ackCount, now);
-    }
-
-    public double recordOutboundBatch(
             ResolvedPolicy policy,
             long chatId,
             boolean hasSendMessage,
@@ -224,18 +165,7 @@ public class FocusPacingEngine {
             int ackCount,
             Instant now) {
         Objects.requireNonNull(policy, "policy must not be null");
-        return recordOutboundBatch(policy.focus(), chatId, hasSendMessage, dwellBoost, stickerCount, ackCount, now);
-    }
-
-    public double recordOutboundBatch(
-            PolicyCatalog.Defaults.Focus focus,
-            long chatId,
-            boolean hasSendMessage,
-            double dwellBoost,
-            int stickerCount,
-            int ackCount,
-            Instant now) {
-        Objects.requireNonNull(focus, "focus must not be null");
+        PolicyCatalog.Defaults.Focus focus = Objects.requireNonNull(policy.focus(), "focus must not be null");
         Objects.requireNonNull(now, "now must not be null");
         double safeDwell = hasSendMessage && Double.isFinite(dwellBoost) && dwellBoost > 0.0
                 ? Math.min(1.0, dwellBoost)
@@ -277,14 +207,6 @@ public class FocusPacingEngine {
      */
     public void resetOnTakeover(long chatId) {
         states.remove(chatId);
-    }
-
-    /**
-     * Returns a read-only pacing snapshot (live decayed {@code focus}, derived pickup delay range,
-     * and expected mean viewport hold) for {@code chatId} without mutating internal focus state (ADR 0009 §3).
-     */
-    public FocusSnapshot snapshot(ResolvedPolicy policy, long chatId, Instant now) {
-        return snapshot(policy, chatId, false, null, now);
     }
 
     /**
@@ -405,31 +327,9 @@ public class FocusPacingEngine {
      * {@code S(t) = exp(-[Gamma(1 + 1/k) * Lambda_1(t)]^k)} with linear mean hold
      * {@code tau(f) = tau_low + (tau_high - tau_low) * f} (ADR 0005 §2).
      */
-    public double sampleHoldInChatSec(long chatId, Instant now) {
-        return sampleHoldInChatSec(focusConfig(), chatId, now);
-    }
-
-    public double sampleHoldInChatSec(ResolvedPolicy policy, long chatId, Instant now) {
-        Objects.requireNonNull(policy, "policy must not be null");
-        return sampleHoldInChatSec(policy.focus(), chatId, now);
-    }
-
-    public double sampleHoldInChatSec(PolicyCatalog.Defaults.Focus focus, long chatId, Instant now) {
-        Objects.requireNonNull(focus, "focus must not be null");
-        return sampleHoldInChatSec(focus, currentFocus(focus, chatId, now));
-    }
-
-    public double sampleHoldInChatSec(double focus0) {
-        return sampleHoldInChatSec(focusConfig(), focus0);
-    }
-
     public double sampleHoldInChatSec(ResolvedPolicy policy, double focus0) {
         Objects.requireNonNull(policy, "policy must not be null");
-        return sampleHoldInChatSec(policy.focus(), focus0);
-    }
-
-    public double sampleHoldInChatSec(PolicyCatalog.Defaults.Focus cfg, double focus0) {
-        Objects.requireNonNull(cfg, "focus must not be null");
+        PolicyCatalog.Defaults.Focus cfg = Objects.requireNonNull(policy.focus(), "focus must not be null");
         double maxHoldSec = cfg.maxHold().toMillis() / 1000.0;
         if (maxHoldSec <= 0.0) {
             return 0.0;
@@ -459,31 +359,9 @@ public class FocusPacingEngine {
     /**
      * Samples {@code offline_delay_sec} from the focus-modulated chat-list linger hazard (ADR 0005 §2).
      */
-    public double sampleOfflineDelaySec(long chatId, Instant now) {
-        return sampleOfflineDelaySec(focusConfig(), chatId, now);
-    }
-
-    public double sampleOfflineDelaySec(ResolvedPolicy policy, long chatId, Instant now) {
-        Objects.requireNonNull(policy, "policy must not be null");
-        return sampleOfflineDelaySec(policy.focus(), chatId, now);
-    }
-
-    public double sampleOfflineDelaySec(PolicyCatalog.Defaults.Focus focus, long chatId, Instant now) {
-        Objects.requireNonNull(focus, "focus must not be null");
-        return sampleOfflineDelaySec(focus, currentFocus(focus, chatId, now));
-    }
-
-    public double sampleOfflineDelaySec(double focus0) {
-        return sampleOfflineDelaySec(focusConfig(), focus0);
-    }
-
     public double sampleOfflineDelaySec(ResolvedPolicy policy, double focus0) {
         Objects.requireNonNull(policy, "policy must not be null");
-        return sampleOfflineDelaySec(policy.focus(), focus0);
-    }
-
-    public double sampleOfflineDelaySec(PolicyCatalog.Defaults.Focus cfg, double focus0) {
-        Objects.requireNonNull(cfg, "focus must not be null");
+        PolicyCatalog.Defaults.Focus cfg = Objects.requireNonNull(policy.focus(), "focus must not be null");
         double minSec = cfg.minOffline().toMillis() / 1000.0;
         double maxSec = cfg.maxOffline().toMillis() / 1000.0;
         if (maxSec <= minSec) {

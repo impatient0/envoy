@@ -301,7 +301,7 @@ public class LiveContactQueryService {
         FocusPacingEngine.FocusSnapshot focus = connector.reachable()
                 ? focusPacingEngine.snapshot(
                         policy, chatId, connector.daemonInChat(), connector.lastDaemonInChatAt(), now)
-                : focusPacingEngine.snapshot(policy, chatId, now);
+                : focusPacingEngine.snapshot(policy, chatId, false, null, now);
 
         WarmSessionSummary warmSession = sessionStore.peek(chatId)
                 .map(session -> toWarmSessionSummary(session, policy, now))
@@ -383,7 +383,7 @@ public class LiveContactQueryService {
         FocusPacingEngine.FocusSnapshot focusSnapshot = cachedConnector != null
                 ? focusPacingEngine.snapshot(
                         policy, chatId, cachedConnector.daemonInChat(), cachedConnector.lastDaemonInChatAt(), now)
-                : focusPacingEngine.snapshot(policy, chatId, now);
+                : focusPacingEngine.snapshot(policy, chatId, false, null, now);
         ChatActivityTracker.ChatActivity activity = activityTracker.findByChatId(chatId).orElse(null);
         PendingWakeSummary earliestWake = pendingWakes.isEmpty() ? null : pendingWakes.getFirst();
         ConnectorLiveState cachedConnectorLive = (cachedConnector != null && cachedConnector.hasActiveConnectorWork())
