@@ -10,26 +10,6 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
-- **Slice `OP2`: Dashboard Owner Profile Editor UI (`/owner-profile`)** ([ADR 0019 §5](adr/0019-owner-profile-editor-and-provider-model-picker.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
-  - **Execution:**
-    Gear 1 (Interactive Pairing — human-gated UI under `.rig/rules/ui-change-gate.md`), Wave 2 (`OP1` landed on `main`).
-  - **Core files:**
-    [`frontend/src/App.tsx`](../frontend/src/App.tsx), [`frontend/src/features/shell/DashboardShell.tsx`](../frontend/src/features/shell/DashboardShell.tsx), [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), [`scripts/preview-dashboard.sh`](../scripts/preview-dashboard.sh), plus new `OwnerProfilePage` feature module and Vitest tests.
-  - **Acceptance criteria:**
-    Add the `Owner Profile` navigation entry under `Global` (`/owner-profile`), Markdown editor with live token count, override vs. file-baseline provenance badge, baseline preview and Reset-to-baseline confirmation, sticky save bar with opt-in *"Also evict N active cache sessions now"* toggle defaulting to `false`, preview stub fixtures, and Vitest coverage.
-  - **Verification:**
-    `npm --prefix frontend test && npm --prefix frontend run build`.
-
-- **Slice `MP2`: Dashboard Search-as-You-Type `ModelCombobox` Across All 5 Model Policy Fields** ([ADR 0019 §5](adr/0019-owner-profile-editor-and-provider-model-picker.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)):
-  - **Execution:**
-    Gear 1 (Interactive Pairing — human-gated UI under `.rig/rules/ui-change-gate.md`), Wave 2 (`MP1` landed on `main`).
-  - **Core files:**
-    [`frontend/src/features/policies/PolicyFieldEditor.tsx`](../frontend/src/features/policies/PolicyFieldEditor.tsx), [`frontend/src/api/client.ts`](../frontend/src/api/client.ts), [`frontend/src/api/types.ts`](../frontend/src/api/types.ts), [`scripts/preview-dashboard.sh`](../scripts/preview-dashboard.sh), plus new reusable `ModelCombobox` component and Vitest tests.
-  - **Acceptance criteria:**
-    Wire a keyboard-accessible search-as-you-type `ModelCombobox` across all 5 model fields (`model`, `stt_model`, `vision_summary_model`, `semantic_classifier.model`, `style_curator.model`) backed by `/admin/api/models`, supporting unrestricted free-text entry, per-field sentinel quick-picks (`"none"`, `"same"`, `""`), soft capability filtering (`audio` on `stt_model`, `image` on `vision_summary_model`) with a 1-click *"Show all models"* toggle, provider/capability/context/price metadata badges when present, inline Refresh button with per-provider status feedback, preview stub fixtures, and Vitest coverage.
-  - **Verification:**
-    `npm --prefix frontend test && npm --prefix frontend run build`.
-
 ## Ready, unblocked
 <!-- Clear scope, identified Core files, and unambiguous acceptance criteria (Open Decisions = 0); can be picked up by a Worker subagent at any time without human input. -->
 

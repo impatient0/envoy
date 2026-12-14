@@ -120,6 +120,9 @@ CREATE INDEX idx_llm_model_catalog_provider ON llm_model_catalog_entries (provid
   Providers added to `envoy.llm.providers` automatically appear in catalog queries and lazy refreshes;
   providers removed from `envoy.llm.providers` are excluded from query responses immediately and pruned from SQLite on refresh.
   Configured `envoy.llm.model-routes` entries are merged dynamically as synthetic route aliases (`is_route_alias = true`, `policy_value = <routeKey>`, honoring explicit `supports-vision: false` metadata when set).
+- **Cross-provider non-pricing metadata enrichment:**
+  Before applying `model-routes` and capability filtering, `ModelCatalogService` enriches cached entries missing any non-pricing metadata (`display_name`, `context_length`, `input_modalities`, `output_modalities`) from other providers' cached entries—matching exact `model_id` first, then strict `<vendor>/<leaf> <-> <leaf>` suffix match—requiring unanimous agreement across matching peer providers.
+  Existing partial metadata supplied by a provider is never overwritten, and pricing (`prompt_price_per_million`, `completion_price_per_million`) remains strictly provider-specific and is never cross-referenced.
 - **Exact `LlmRouter` `policy_value` formatting:**
   Server computes each entry's insertable `policy_value` using `LlmRouter`'s exact resolution rule:
   bare `model_id` when `provider.equals(defaultProvider)`, `<provider>:<model_id>` for non-default providers, and exact route key for `model-routes`.
@@ -165,8 +168,8 @@ Guarded by `EnvoyAdminAuthFilter`, `AdminModelsController` exposes:
     ]
   }
   ```
-  - `capability_match` is `"supported"` (confirmed by metadata), `"unknown"` (provider omits modality metadata, e.g. Google/Moonshot/AI Tunnel or unannotated `model-routes`), or `"unsupported"` (explicitly lacks requested modality).
-  - When `capability` is passed, soft filtering excludes **only** `"unsupported"` entries (retaining both `"supported"` and `"unknown"` entries, ranking `"supported"` and exact/prefix query matches ahead of `"unknown"`).
+  - `capability_match` is `"supported"` (confirmed by provider or cross-referenced metadata), `"unknown"` (no modality metadata available), or `"unsupported"` (explicitly lacks requested modality).
+  - When `capability` is passed (`vision`, `audio`, or `text`), `ModelCatalogService` returns only `"supported"` entries by default (excluding both `"unsupported"` and unverified `"unknown"` models so metadata-sparse gateways never leak non-audio models into `stt_model`).
   - Omitting `capability` returns the full catalog unfiltered (used by the dropdown's *"Show all models"* toggle and general text model fields).
 - **`POST /admin/api/models/refresh`** (optional JSON body `{ "provider": "<name>" }`) → executes a coalesced refresh across all eligible providers (or the single named provider) and returns `{ "providers": [...] }`.
 
@@ -177,7 +180,7 @@ Guarded by `EnvoyAdminAuthFilter`, `AdminModelsController` exposes:
   This page is intentionally positioned under `Global` so future Disclosed Assistant Mode identity settings can live in the same navigation area without refactoring routes.
 - **Reusable `ModelCombobox` across all 5 model fields (`MP2`):**
   Wired into `PolicyFieldEditor.tsx` for `model`, `stt_model`, `vision_summary_model`, `semantic_classifier.model`, and `style_curator.model`.
-  Supports keyboard-accessible search-as-you-type filtering, unrestricted free-text entry (never blocking uncataloged slugs), pinned per-field sentinel quick-picks (`"none"` on `model`; `"same"` on `vision_summary_model`; `""` [disabled] on `semantic_classifier.model`; `""` [disabled] & `"same"` on `style_curator.model`; none on `stt_model`), soft capability filtering (`audio` on `stt_model`, `image` on `vision_summary_model`) with a 1-click *"Show all models"* toggle, provider badges + optional capability/context/price metadata rendered when present, and an inline catalog Refresh button with per-provider status tooltips.
+  Supports keyboard-accessible search-as-you-type filtering, unrestricted free-text entry (never blocking uncataloged slugs), pinned per-field sentinel quick-picks (`"none"` on `model`; `"same"` on `vision_summary_model`; `""` [disabled] on `semantic_classifier.model`; `""` [disabled] & `"same"` on `style_curator.model`; none on `stt_model`), `supported`-only capability filtering (`audio` on `stt_model`, `vision` on `vision_summary_model`) with a 1-click *"Show all"* toggle, Option A uniform `20px` all-pills option cards (`route`, `provider`, `vision`/`audio`, context window, `$in / $out` pricing on a dedicated bottom pill rail with display name on a quiet subtitle line), query-only result count display (hiding the 50-item cutoff on empty search), 1s polling while a lazy background refresh is in flight (`refreshing: true`), and an inline catalog Refresh button with per-provider status tooltips.
 
 ## Rejected Alternatives
 
@@ -192,9 +195,9 @@ Guarded by `EnvoyAdminAuthFilter`, `AdminModelsController` exposes:
   Rejected in favor of protocol-dispatched fetchers (`LlmPreset.Protocol`) and normalized `V14` tables without `CHECK` constraints so all configured providers (including `moonshot`, `aitunnel`, and future providers) work automatically from `application.yaml` with SQL-indexed queries and clean per-provider status tracking.
 - **Unconditional network fetch on container startup:**
   Rejected to preserve fast Java 25 startup, avoid unsolicited outbound HTTPS requests on headless (`ENVOY_ADMIN_UI_ENABLED=false`) nodes, and keep offline test suites deterministic without special-case network stubs.
-- **Hard capability filtering on `stt_model` and `vision_summary_model`:**
-  Rejected because Google Gemini's `ListModels` API and OpenAI-compatible gateways (`moonshot`, `aitunnel`) omit explicit `input_modalities` fields;
-  hard filtering would erroneously hide valid Gemini STT/vision models, whereas soft filtering hides only confirmed-incompatible entries and preserves a 1-click *"Show all models"* escape hatch.
+- **Keeping unverified `unknown`-modality models visible under capability filters without cross-provider enrichment:**
+  Rejected after live preview testing showed bare OpenAI-compatible gateways (such as AI Tunnel) leaking non-audio models like Claude Haiku into `stt_model` while OpenRouter hid them;
+  cross-referencing non-pricing metadata across providers (exact `model_id` then strict `<vendor>/<leaf> <-> <leaf>`) paired with `supported`-only default capability filtering and the 1-click *"Show all"* escape hatch keeps valid Google/AI Tunnel multimodal models visible while filtering out incompatible or unverified entries cleanly.
 
 ## Consequences
 
