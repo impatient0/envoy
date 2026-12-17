@@ -875,8 +875,8 @@ public final class PromptAssembler {
                     toolResultParts.add(new LlmContentPart.ToolResultPart(
                             toolCallId, "send_reaction", "{\"status\":\"queued\"}", false));
                 }
-                messages.add(new LlmMessage(LlmMessage.Role.ASSISTANT, assistantParts, false, null));
-                messages.add(new LlmMessage(LlmMessage.Role.TOOL_RESULT, toolResultParts, false, null));
+                messages.add(new LlmMessage(LlmMessage.Role.ASSISTANT, assistantParts, false, null, List.of()));
+                messages.add(new LlmMessage(LlmMessage.Role.TOOL_RESULT, toolResultParts, false, null, List.of()));
                 lastTs = peerMsg.timestamp();
                 i++;
                 continue;
@@ -946,8 +946,8 @@ public final class PromptAssembler {
             }
 
             if (!assistantParts.isEmpty()) {
-                messages.add(new LlmMessage(LlmMessage.Role.ASSISTANT, assistantParts, false, null));
-                messages.add(new LlmMessage(LlmMessage.Role.TOOL_RESULT, toolResultParts, false, null));
+                messages.add(new LlmMessage(LlmMessage.Role.ASSISTANT, assistantParts, false, null, List.of()));
+                messages.add(new LlmMessage(LlmMessage.Role.TOOL_RESULT, toolResultParts, false, null, List.of()));
             }
             for (MessageRecord extra : nonGroundedOwnerMedia) {
                 userLines.add(formatMessageLine(

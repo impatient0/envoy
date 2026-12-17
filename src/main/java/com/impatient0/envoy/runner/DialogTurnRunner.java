@@ -2085,9 +2085,9 @@ public final class DialogTurnRunner implements TurnHandler {
                 LlmMessage lastUser = initialMessages.removeLast();
                 List<LlmContentPart> combinedParts = new ArrayList<>(lastUser.parts());
                 combinedParts.addAll(activeImages);
-                initialMessages.add(new LlmMessage(LlmMessage.Role.USER, combinedParts, false, null));
+                initialMessages.add(new LlmMessage(LlmMessage.Role.USER, combinedParts, false, null, List.of()));
             } else {
-                initialMessages.add(new LlmMessage(LlmMessage.Role.USER, List.copyOf(activeImages), false, null));
+                initialMessages.add(new LlmMessage(LlmMessage.Role.USER, List.copyOf(activeImages), false, null, List.of()));
             }
         }
 
@@ -2146,7 +2146,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 parts.add(new LlmContentPart.TextPart(deltaText));
             }
             parts.addAll(activeImages);
-            session.appendHistoryMessage(new LlmMessage(LlmMessage.Role.USER, parts, false, null));
+            session.appendHistoryMessage(new LlmMessage(LlmMessage.Role.USER, parts, false, null, List.of()));
         }
         for (MessageRecord m : readResponse.messages()) {
             session.advanceWatermark(m.msgId(), m.timestamp());
@@ -2260,7 +2260,11 @@ public final class DialogTurnRunner implements TurnHandler {
                         call.id(), call.name(), call.arguments(), call.thoughtSignature(), false));
             }
             LlmMessage assistantMsg = new LlmMessage(
-                    LlmMessage.Role.ASSISTANT, assistantParts, false, response.reasoningContent());
+                    LlmMessage.Role.ASSISTANT,
+                    assistantParts,
+                    false,
+                    response.reasoningContent(),
+                    response.reasoningDetails());
 
             LlmContentPart.ToolResultPart[] resultSlots = new LlmContentPart.ToolResultPart[calls.size()];
             boolean turnFinished = false;
@@ -2629,7 +2633,11 @@ public final class DialogTurnRunner implements TurnHandler {
 
             if (!abortedByTakeover) {
                 LlmMessage toolResultMsg = new LlmMessage(
-                        LlmMessage.Role.TOOL_RESULT, List.copyOf(Arrays.asList(resultSlots)), false, null);
+                        LlmMessage.Role.TOOL_RESULT,
+                        List.copyOf(Arrays.asList(resultSlots)),
+                        false,
+                        null,
+                        List.of());
                 workingHistory.add(assistantMsg);
                 workingHistory.add(toolResultMsg);
                 committedDelta.add(assistantMsg);

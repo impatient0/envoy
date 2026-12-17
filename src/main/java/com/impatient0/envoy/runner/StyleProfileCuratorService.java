@@ -13,7 +13,6 @@ import com.impatient0.envoy.mcp.StyleCandidateSnippet;
 import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.mcp.StyleProfile;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
-import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.ResolvedPolicy;
@@ -417,7 +416,7 @@ public class StyleProfileCuratorService {
                 chatId,
                 "style-curator-" + chatId,
                 targetModel,
-                CacheTtl.FIVE_MINUTES,
+                null,
                 config.reasoningEffort(),
                 List.of(),
                 List.of(new PromptBlock(systemPrompt, false)),

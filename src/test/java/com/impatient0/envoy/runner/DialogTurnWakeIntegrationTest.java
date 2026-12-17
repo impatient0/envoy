@@ -745,10 +745,10 @@ class DialogTurnWakeIntegrationTest {
                         LlmMessage.userText("hi"),
                         new LlmMessage(LlmMessage.Role.ASSISTANT,
                                 List.of(new LlmContentPart.ToolUsePart("c1", "send_message", Map.of(), null, true)),
-                                false, null),
+                                false, null, List.of()),
                         new LlmMessage(LlmMessage.Role.TOOL_RESULT,
                                 List.of(new LlmContentPart.ToolResultPart("c1", "send_message", "{\"status\":\"queued\"}", false)),
-                                false, null)),
+                                false, null, List.of())),
                 NOW.minusSeconds(400));
         assertThat(DialogTurnRunner.resolveBlock4TimeSinceLastMessageSec(
                 syntheticTailSession, NOW, List.of(), List.of())).isEqualTo(400L);

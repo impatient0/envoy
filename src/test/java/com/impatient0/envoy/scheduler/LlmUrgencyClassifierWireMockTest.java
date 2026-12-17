@@ -80,7 +80,8 @@ class LlmUrgencyClassifierWireMockTest {
                 .contains("dark humor")
                 .contains("memes/stickers")
                 .contains("hyperbole");
-        assertThat(req.get("messages").get(0).get("content").get(0).get("text").asString())
+        assertThat(req.has("prompt_cache_key")).isFalse();
+        assertThat(req.get("messages").get(0).get("content").asString())
                 .isEqualTo(PromptResourceLoader.loadClasspathResource(LlmUrgencyClassifier.SYSTEM_PROMPT_CLASSPATH));
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))

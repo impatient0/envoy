@@ -162,6 +162,10 @@ public final class GoogleGeminiLlmClient implements LlmClient {
         if (!generationConfig.isEmpty()) {
             body.put("generationConfig", generationConfig);
         }
+        if (!request.isCachingEnabled()) {
+            // Opt one-shot utility calls out of Gemini implicit cache writes (avoids 1.25x write surcharge).
+            body.put("cacheControl", Map.of("mode", "OFF"));
+        }
 
         return body;
     }
@@ -327,6 +331,7 @@ public final class GoogleGeminiLlmClient implements LlmClient {
                 parsed.modelVersion(),
                 text.isEmpty() ? null : text.toString(),
                 thinking.isEmpty() ? null : thinking.toString(),
+                List.of(),
                 toolCalls,
                 candidate.finishReason(),
                 usage,
@@ -391,6 +396,8 @@ public final class GoogleGeminiLlmClient implements LlmClient {
                 case LOW -> 1024;
                 case MEDIUM -> 4096;
                 case HIGH -> 8192;
+                case XHIGH -> 16384;
+                case MAX -> 24576;
             };
             thinkingConfig.put("thinkingBudget", budget);
             thinkingConfig.put("includeThoughts", effective != ReasoningEffort.NONE);
@@ -403,6 +410,9 @@ public final class GoogleGeminiLlmClient implements LlmClient {
                 && (slug.startsWith("gemini-3-pro") || slug.startsWith("gemini-3.0-pro"))) {
             // Legacy gemini-3-pro* models (non-gemini-3.1-*) reject "medium"; clamp to "low".
             level = "low";
+        } else if (effective == ReasoningEffort.XHIGH || effective == ReasoningEffort.MAX) {
+            // Gemini thinkingLevel caps at "high"; clamp higher cross-provider tiers cleanly.
+            level = "high";
         } else {
             level = effective.yamlValue();
         }

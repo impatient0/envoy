@@ -515,7 +515,7 @@ class AdminRestApiMockMvcTest {
                                 new LlmContentPart.TextPart("<conversation_history>hi</conversation_history>"),
                                 new LlmContentPart.ImagePart("image/png", "AAAA")),
                         true,
-                        null)),
+                        null, List.of())),
                 "<turn_state>now</turn_state>",
                 1,
                 "send_message",

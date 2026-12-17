@@ -8,6 +8,9 @@ import java.util.Objects;
 
 /**
  * Explicit 4-block wire request passed to {@link LlmRouter} without Spring AI advisors or prompt rewriting (ADR 0002, ADR 0003).
+ *
+ * <p>A {@code null} {@code cacheTtl} explicitly disables prompt caching for one-shot utility calls (omitting
+ * {@code cache_control} breakpoints on OpenRouter/Anthropic and emitting {@code cacheControl: {"mode": "OFF"}} on Gemini).
  */
 public record LlmRequest(
         long chatId,
@@ -24,7 +27,6 @@ public record LlmRequest(
     public LlmRequest {
         Objects.requireNonNull(stickySessionId, "stickySessionId must not be null");
         Objects.requireNonNull(model, "model must not be null");
-        Objects.requireNonNull(cacheTtl, "cacheTtl must not be null");
         Objects.requireNonNull(reasoningEffort, "reasoningEffort must not be null");
         if (requestTimeout != null && (requestTimeout.isZero() || requestTimeout.isNegative())) {
             throw new IllegalArgumentException("requestTimeout must be positive when provided");
@@ -32,5 +34,9 @@ public record LlmRequest(
         tools = tools == null ? List.of() : List.copyOf(tools);
         systemBlocks = systemBlocks == null ? List.of() : List.copyOf(systemBlocks);
         messages = messages == null ? List.of() : List.copyOf(messages);
+    }
+
+    public boolean isCachingEnabled() {
+        return cacheTtl != null;
     }
 }

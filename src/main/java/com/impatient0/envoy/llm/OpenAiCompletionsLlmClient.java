@@ -156,12 +156,19 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
         }
 
         // Sticky routing & prefix-cache affinity per preset (ADR 0003 §2).
+        boolean cachingEnabled = request.isCachingEnabled();
         switch (preset) {
             case AITUNNEL, OPENROUTER -> {
                 body.put("session_id", request.stickySessionId());
-                body.put("prompt_cache_key", request.stickySessionId());
+                if (cachingEnabled) {
+                    body.put("prompt_cache_key", request.stickySessionId());
+                }
             }
-            case MOONSHOT -> body.put("prompt_cache_key", request.stickySessionId());
+            case MOONSHOT -> {
+                if (cachingEnabled) {
+                    body.put("prompt_cache_key", request.stickySessionId());
+                }
+            }
             case ANTHROPIC, GOOGLE -> throw new IllegalStateException("Unexpected non-OpenAI preset: " + preset);
         }
 
@@ -191,7 +198,7 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
         }
 
         List<Map<String, Object>> wireMessages = new ArrayList<>();
-        boolean useCacheControl = preset.supportsExplicitCacheControl();
+        boolean useCacheControl = cachingEnabled && preset.supportsExplicitCacheControl();
         Map<String, Object> cacheControl = useCacheControl ? cacheControlObject(request.cacheTtl()) : null;
 
         if (!request.systemBlocks().isEmpty()) {
@@ -339,6 +346,10 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
                         && !msg.reasoningContent().isBlank()) {
                     assistantMsg.put("reasoning_content", msg.reasoningContent());
                 }
+                if (preset == LlmPreset.OPENROUTER && !msg.reasoningDetails().isEmpty()) {
+                    // OpenRouter preserves Anthropic signed thinking blocks across multi-round tool calls via `reasoning_details`.
+                    assistantMsg.put("reasoning_details", msg.reasoningDetails());
+                }
                 target.add(assistantMsg);
             }
             case TOOL_RESULT -> {
@@ -388,7 +399,11 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
         ChatChoice choice = parsed.choices().getFirst();
         ChatMessage message = choice.message();
         String textContent = message != null ? message.content() : null;
-        String reasoningContent = message != null ? message.reasoningContent() : null;
+        String reasoningContent = message == null
+                ? null
+                : firstNonBlank(message.reasoningContent(), message.reasoning());
+        List<Map<String, Object>> reasoningDetails =
+                message != null && message.reasoningDetails() != null ? message.reasoningDetails() : List.of();
 
         List<LlmToolCall> toolCalls = new ArrayList<>();
         if (message != null && message.toolCalls() != null) {
@@ -411,6 +426,7 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
                 parsed.model(),
                 textContent,
                 reasoningContent,
+                reasoningDetails,
                 toolCalls,
                 choice.finishReason(),
                 usage,
@@ -572,6 +588,13 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
         return compact.length() <= 1200 ? compact : compact.substring(0, 1200) + "...";
     }
 
+    private static String firstNonBlank(String primary, String fallback) {
+        if (primary != null && !primary.isBlank()) {
+            return primary;
+        }
+        return (fallback != null && !fallback.isBlank()) ? fallback : null;
+    }
+
     @JsonIgnoreProperties(ignoreUnknown = true)
     record ChatCompletionResponse(
             @JsonProperty("id") String id,
@@ -589,6 +612,8 @@ public final class OpenAiCompletionsLlmClient implements LlmClient {
             @JsonProperty("role") String role,
             @JsonProperty("content") String content,
             @JsonProperty("reasoning_content") String reasoningContent,
+            @JsonProperty("reasoning") String reasoning,
+            @JsonProperty("reasoning_details") List<Map<String, Object>> reasoningDetails,
             @JsonProperty("tool_calls") List<WireToolCall> toolCalls) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)

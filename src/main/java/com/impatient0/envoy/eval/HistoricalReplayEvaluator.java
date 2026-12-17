@@ -621,7 +621,11 @@ public final class HistoricalReplayEvaluator {
                         call.id(), call.name(), call.arguments(), call.thoughtSignature(), false));
             }
             LlmMessage assistantMsg = new LlmMessage(
-                    LlmMessage.Role.ASSISTANT, assistantParts, false, response.reasoningContent());
+                    LlmMessage.Role.ASSISTANT,
+                    assistantParts,
+                    false,
+                    response.reasoningContent(),
+                    response.reasoningDetails());
 
             LlmContentPart.ToolResultPart[] resultSlots = new LlmContentPart.ToolResultPart[calls.size()];
             boolean turnFinished = false;
@@ -882,7 +886,11 @@ public final class HistoricalReplayEvaluator {
             }
 
             LlmMessage toolResultMsg = new LlmMessage(
-                    LlmMessage.Role.TOOL_RESULT, List.copyOf(Arrays.asList(resultSlots)), false, null);
+                    LlmMessage.Role.TOOL_RESULT,
+                    List.copyOf(Arrays.asList(resultSlots)),
+                    false,
+                    null,
+                    List.of());
             workingHistory.add(assistantMsg);
             workingHistory.add(toolResultMsg);
 
@@ -1017,8 +1025,8 @@ public final class HistoricalReplayEvaluator {
                     new LlmContentPart.ToolResultPart(toolCallId, "noop", "{\"status\":\"ok\"}", false));
         }
 
-        session.appendHistoryMessage(new LlmMessage(LlmMessage.Role.ASSISTANT, assistantParts, false, null));
-        session.appendHistoryMessage(new LlmMessage(LlmMessage.Role.TOOL_RESULT, toolResultParts, false, null));
+        session.appendHistoryMessage(new LlmMessage(LlmMessage.Role.ASSISTANT, assistantParts, false, null, List.of()));
+        session.appendHistoryMessage(new LlmMessage(LlmMessage.Role.TOOL_RESULT, toolResultParts, false, null, List.of()));
 
         // ADR 0014 §2: match DialogTurnRunner.reconcileWarmSession — render Turn k's tool-sent messages
         // with origin="daemon" in <new_messages> so reply-to #ids resolve and baseline Block 3 matches production,

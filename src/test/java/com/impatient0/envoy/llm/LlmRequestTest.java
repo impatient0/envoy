@@ -26,6 +26,25 @@ class LlmRequestTest {
                 null);
 
         assertThat(request.requestTimeout()).isNull();
+        assertThat(request.isCachingEnabled()).isTrue();
+    }
+
+    @Test
+    void nullCacheTtlExplicitlyDisablesCachingForOneShotCalls() {
+        LlmRequest request = new LlmRequest(
+                42L,
+                "pacing-42",
+                "google:gemini-4-hydrogen",
+                null,
+                ReasoningEffort.NONE,
+                List.of(),
+                List.of(new PromptBlock("classifier rules", false)),
+                List.of(LlmMessage.userText("hi")),
+                48,
+                null);
+
+        assertThat(request.cacheTtl()).isNull();
+        assertThat(request.isCachingEnabled()).isFalse();
     }
 
     @Test

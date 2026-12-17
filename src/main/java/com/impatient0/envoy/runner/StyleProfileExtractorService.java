@@ -19,7 +19,6 @@ import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.mcp.StyleProfile;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
 import com.impatient0.envoy.media.ImageSummaryService;
-import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyResolver;
@@ -265,7 +264,7 @@ public class StyleProfileExtractorService {
                 0L,
                 "style-library-extract-run1-" + UUID.randomUUID(),
                 targetModel,
-                CacheTtl.FIVE_MINUTES,
+                null,
                 config.reasoningEffort(),
                 List.of(),
                 List.of(new PromptBlock(systemPrompt, false)),
@@ -351,7 +350,7 @@ public class StyleProfileExtractorService {
                 0L,
                 "style-library-extract-run2-" + UUID.randomUUID(),
                 targetModel,
-                CacheTtl.FIVE_MINUTES,
+                null,
                 config.reasoningEffort(),
                 List.of(),
                 List.of(new PromptBlock(systemPrompt, false)),

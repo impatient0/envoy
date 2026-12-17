@@ -6,7 +6,6 @@ import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.llm.PromptBlock;
 import com.impatient0.envoy.observability.EnvoyMetrics;
-import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.ReasoningEffort;
@@ -70,7 +69,7 @@ public class LlmUrgencyClassifier {
                 chatId,
                 "urgency-" + chatId,
                 config.model(),
-                CacheTtl.FIVE_MINUTES,
+                null,
                 ReasoningEffort.NONE,
                 List.of(),
                 List.of(new PromptBlock(systemPrompt, false)),

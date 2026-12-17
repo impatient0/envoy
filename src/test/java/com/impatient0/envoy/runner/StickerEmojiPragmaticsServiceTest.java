@@ -295,6 +295,7 @@ class StickerEmojiPragmaticsServiceTest {
                                 "Visual summary for " + request.stickySessionId(),
                                 null,
                                 List.of(),
+                                List.of(),
                                 "stop",
                                 null,
                                 5L);

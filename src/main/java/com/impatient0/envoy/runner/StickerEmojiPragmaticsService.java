@@ -19,7 +19,6 @@ import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
 import com.impatient0.envoy.media.ImageSummaryService;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.VideoMediaProcessor;
-import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.ReasoningEffort;
@@ -892,7 +891,7 @@ public class StickerEmojiPragmaticsService {
                 chatId,
                 "pragmatics-curator-" + chatId,
                 targetModel,
-                CacheTtl.FIVE_MINUTES,
+                null,
                 config.reasoningEffort(),
                 List.of(),
                 List.of(new PromptBlock(contractPrompt, false)),
@@ -1346,11 +1345,11 @@ public class StickerEmojiPragmaticsService {
                 chatId,
                 "sticker-vision-" + entry.stickerId(),
                 visionModel,
-                CacheTtl.FIVE_MINUTES,
+                null,
                 ReasoningEffort.NONE,
                 List.of(),
                 List.of(new PromptBlock(visionSystemPrompt, false)),
-                List.of(new LlmMessage(LlmMessage.Role.USER, parts, false, null)),
+                List.of(new LlmMessage(LlmMessage.Role.USER, parts, false, null, List.of())),
                 VISION_MAX_OUTPUT_TOKENS,
                 visionSummaryTimeout);
 

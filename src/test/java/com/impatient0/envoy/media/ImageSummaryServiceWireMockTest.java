@@ -167,7 +167,8 @@ class ImageSummaryServiceWireMockTest {
 
         JsonNode req = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
         assertThat(req.get("model").asString()).isEqualTo(friendPolicy.model());
-        assertThat(req.get("messages").get(0).get("content").get(0).get("text").asString())
+        assertThat(req.has("prompt_cache_key")).isFalse();
+        assertThat(req.get("messages").get(0).get("content").asString())
                 .isEqualTo(PromptResourceLoader.loadClasspathResource(ImageSummaryService.SYSTEM_PROMPT_CLASSPATH));
         assertThat(req.get("messages").get(1).get("content").get(0).get("text").asString())
                 .contains("thinking about upgrading my kitchen")
@@ -230,7 +231,7 @@ class ImageSummaryServiceWireMockTest {
                 Duration.ofSeconds(10),
                 (request, delegate) -> {
                     captured.set(request);
-                    return new LlmResponse("sum-cap", request.model(), "Espresso cup on wood.", null, List.of(), "stop", LlmUsage.ZERO, 1L);
+                    return new LlmResponse("sum-cap", request.model(), "Espresso cup on wood.", null, List.of(), List.of(), "stop", LlmUsage.ZERO, 1L);
                 });
 
         ImageSummaryService capturingService = new ImageSummaryService(

@@ -5,13 +5,15 @@ import com.fasterxml.jackson.annotation.JsonValue;
 import java.util.Locale;
 
 /**
- * Reasoning effort cap passed to thinking-capable LLM routers such as Kimi K3.1 Pro (ADR 0003 §2).
+ * Reasoning effort cap passed to thinking-capable LLM providers and routers (ADR 0003 §2).
  */
 public enum ReasoningEffort {
     NONE("none"),
     LOW("low"),
     MEDIUM("medium"),
-    HIGH("high");
+    HIGH("high"),
+    XHIGH("xhigh"),
+    MAX("max");
 
     private final String yamlValue;
 

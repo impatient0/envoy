@@ -216,14 +216,14 @@ class AdminStyleLibraryIntegrationTest {
                             }
                           ]
                         }
-                        """, null, List.of(), "stop", LlmUsage.ZERO, 5L),
+                        """, null, List.of(), List.of(), "stop", LlmUsage.ZERO, 5L),
                 new LlmResponse("id-2", "openai/gpt-curator", """
                         {
                           "stickers": [],
                           "emojis": [{ "emoji": "👍", "meaning_and_register": "Crisp acknowledgment" }],
                           "reactions": [{ "emoji": "🔥", "when_to_use": "Milestone shipped" }]
                         }
-                        """, null, List.of(), "stop", LlmUsage.ZERO, 5L));
+                        """, null, List.of(), List.of(), "stop", LlmUsage.ZERO, 5L));
 
         MvcResult extractRes = mockMvc.perform(post("/admin/api/style-library/extract")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
