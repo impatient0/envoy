@@ -479,48 +479,24 @@ public final class DialogTurnRunner implements TurnHandler {
             Map<String, String> stickerVisualSummaries = loadStickerVisualSummaries(readResponse.messages());
             List<LlmContentPart.ImagePart> activeImages = collectActiveImages(mediaPlan.activeImagePartsByMsgId());
 
-            List<String> shapedToolNames;
-            if (session == null) {
-                // ADR 0005 §1, §5 / ADR 0012 §3 / ADR 0013 §3: resolve curated style & pragmatics profiles non-blockingly on cold wake.
-                WakeStyleResolution effectiveStyle = resolveStyleForColdWake(chatId, policy);
-                ResolvedPragmaticsProfile resolvedPragmatics = resolvePragmaticsForColdWake(chatId, policy);
-                boolean pragmaticsCurationActive = isPragmaticsCurationActive(policy);
-                Set<String> groundedStickerIds = extractGroundedStickerIds(resolvedPragmatics);
-                shapedToolNames = shapeTools(policy, activeDirectives, !groundedStickerIds.isEmpty());
-                session = wakeNewSession(
-                        chatId,
-                        latest.displayName(),
-                        latest.username(),
-                        settings.externalPeerId(),
-                        effectiveStyle,
-                        resolvedPragmatics,
-                        pragmaticsCurationActive,
-                        groundedStickerIds,
-                        policy,
-                        activeDirectives,
-                        shapedToolNames,
-                        fingerprint,
-                        readResponse,
-                        activePeerMessages,
-                        zoneId,
-                        turnStart,
-                        mergedArtifacts,
-                        mediaPlan.activeVisualMsgIds(),
-                        stickerVisualSummaries,
-                        activeImages);
-                sessionStore.put(session);
-                triggerColdWakeBackgroundCuration(chatId, policy, effectiveStyle);
-            } else {
-                reconcileWarmSession(
-                        session,
-                        readResponse,
-                        zoneId,
-                        mergedArtifacts,
-                        mediaPlan.activeVisualMsgIds(),
-                        stickerVisualSummaries,
-                        activeImages);
-                shapedToolNames = shapeTools(policy, activeDirectives, !session.groundedStickerIds().isEmpty());
-            }
+            PreparedTurnSession prepared = prepareTurnSession(
+                    chatId,
+                    latest.displayName(),
+                    latest.username(),
+                    settings.externalPeerId(),
+                    policy,
+                    activeDirectives,
+                    session,
+                    readResponse,
+                    activePeerMessages,
+                    zoneId,
+                    turnStart,
+                    mergedArtifacts,
+                    mediaPlan.activeVisualMsgIds(),
+                    stickerVisualSummaries,
+                    activeImages);
+            session = prepared.session();
+            List<String> shapedToolNames = prepared.shapedToolNames();
             List<LlmToolDefinition> toolDefs = toolCatalog.resolve(shapedToolNames);
 
             if (context.isCancelled()) {
@@ -533,7 +509,11 @@ public final class DialogTurnRunner implements TurnHandler {
                     chatId, latest.abortedDraft(), readResponse.lastAbortedDraft(), turnStart);
 
             Long timeSinceLastMessageSec = resolveBlock4TimeSinceLastMessageSec(
-                    session, turnStart, allBurstMessages, activePeerMessages);
+                    prepared.effectiveLastTimestampSec(),
+                    prepared.effectiveBlock3History(),
+                    turnStart,
+                    allBurstMessages,
+                    activePeerMessages);
             String block4Suffix = promptAssembler.buildBlock4VolatileSuffix(
                     turnStart,
                     zoneId,
@@ -559,6 +539,9 @@ public final class DialogTurnRunner implements TurnHandler {
             executeTurnLoop(
                     context,
                     session,
+                    prepared.isNewSession(),
+                    prepared.pendingColdWakeStyle(),
+                    prepared.warmDelta(),
                     policy,
                     target,
                     effectiveUnreadCount,
@@ -844,48 +827,24 @@ public final class DialogTurnRunner implements TurnHandler {
             Map<String, String> stickerVisualSummaries = loadStickerVisualSummaries(readResponse.messages());
             List<LlmContentPart.ImagePart> activeImages = collectActiveImages(mediaPlan.activeImagePartsByMsgId());
 
-            List<String> shapedToolNames;
-            if (session == null) {
-                // ADR 0005 §1, §5 / ADR 0012 §3 / ADR 0013 §3: resolve curated style & pragmatics profiles non-blockingly on cold wake.
-                WakeStyleResolution effectiveStyle = resolveStyleForColdWake(chatId, policy);
-                ResolvedPragmaticsProfile resolvedPragmatics = resolvePragmaticsForColdWake(chatId, policy);
-                boolean pragmaticsCurationActive = isPragmaticsCurationActive(policy);
-                Set<String> groundedStickerIds = extractGroundedStickerIds(resolvedPragmatics);
-                shapedToolNames = shapeTools(policy, activeDirectives, !groundedStickerIds.isEmpty());
-                session = wakeNewSession(
-                        chatId,
-                        displayName,
-                        username,
-                        externalPeerId,
-                        effectiveStyle,
-                        resolvedPragmatics,
-                        pragmaticsCurationActive,
-                        groundedStickerIds,
-                        policy,
-                        activeDirectives,
-                        shapedToolNames,
-                        fingerprint,
-                        readResponse,
-                        activePeerMessages,
-                        zoneId,
-                        turnStart,
-                        mergedArtifacts,
-                        mediaPlan.activeVisualMsgIds(),
-                        stickerVisualSummaries,
-                        activeImages);
-                sessionStore.put(session);
-                triggerColdWakeBackgroundCuration(chatId, policy, effectiveStyle);
-            } else {
-                reconcileWarmSession(
-                        session,
-                        readResponse,
-                        zoneId,
-                        mergedArtifacts,
-                        mediaPlan.activeVisualMsgIds(),
-                        stickerVisualSummaries,
-                        activeImages);
-                shapedToolNames = shapeTools(policy, activeDirectives, !session.groundedStickerIds().isEmpty());
-            }
+            PreparedTurnSession prepared = prepareTurnSession(
+                    chatId,
+                    displayName,
+                    username,
+                    externalPeerId,
+                    policy,
+                    activeDirectives,
+                    session,
+                    readResponse,
+                    activePeerMessages,
+                    zoneId,
+                    turnStart,
+                    mergedArtifacts,
+                    mediaPlan.activeVisualMsgIds(),
+                    stickerVisualSummaries,
+                    activeImages);
+            session = prepared.session();
+            List<String> shapedToolNames = prepared.shapedToolNames();
             List<LlmToolDefinition> toolDefs = toolCatalog.resolve(shapedToolNames);
 
             if (context.isCancelled()) {
@@ -897,7 +856,11 @@ public final class DialogTurnRunner implements TurnHandler {
             AbortedDraftSummary newlySurfacedAbort = resolveNewlySurfacedAbort(
                     chatId, wakeAbortedDraft, readResponse.lastAbortedDraft(), turnStart);
             Long timeSinceLastMessageSec = resolveBlock4TimeSinceLastMessageSec(
-                    session, turnStart, burstMessages, activePeerMessages);
+                    prepared.effectiveLastTimestampSec(),
+                    prepared.effectiveBlock3History(),
+                    turnStart,
+                    burstMessages,
+                    activePeerMessages);
             String block4Suffix = promptAssembler.buildBlock4VolatileSuffix(
                     turnStart,
                     zoneId,
@@ -923,6 +886,9 @@ public final class DialogTurnRunner implements TurnHandler {
             executeTurnLoop(
                     context,
                     session,
+                    prepared.isNewSession(),
+                    prepared.pendingColdWakeStyle(),
+                    prepared.warmDelta(),
                     policy,
                     target,
                     effectiveUnreadCount,
@@ -1492,11 +1458,12 @@ public final class DialogTurnRunner implements TurnHandler {
         return maxId;
     }
 
-    private static List<TurnPacingClassifier.TurnContextLine> recentContextLines(CacheSession session) {
-        if (session == null || session.seenSnapshots().isEmpty()) {
+    private static List<TurnPacingClassifier.TurnContextLine> recentContextLines(
+            Map<Long, CacheSession.MessageSnapshot> snapshots) {
+        if (snapshots == null || snapshots.isEmpty()) {
             return List.of();
         }
-        List<CacheSession.MessageSnapshot> ordered = session.seenSnapshots().entrySet().stream()
+        List<CacheSession.MessageSnapshot> ordered = snapshots.entrySet().stream()
                 .filter(e -> e.getKey() != null && e.getValue() != null)
                 .filter(e -> e.getValue().text() != null && !e.getValue().text().isBlank())
                 .sorted(Map.Entry.comparingByKey())
@@ -2080,16 +2047,7 @@ public final class DialogTurnRunner implements TurnHandler {
             windowStartMsgId = keptMessages.getFirst().msgId();
         }
 
-        if (!activeImages.isEmpty()) {
-            if (!initialMessages.isEmpty() && initialMessages.getLast().role() == LlmMessage.Role.USER) {
-                LlmMessage lastUser = initialMessages.removeLast();
-                List<LlmContentPart> combinedParts = new ArrayList<>(lastUser.parts());
-                combinedParts.addAll(activeImages);
-                initialMessages.add(new LlmMessage(LlmMessage.Role.USER, combinedParts, false, null, List.of()));
-            } else {
-                initialMessages.add(new LlmMessage(LlmMessage.Role.USER, List.copyOf(activeImages), false, null, List.of()));
-            }
-        }
+        appendActiveImages(initialMessages, activeImages);
 
         String stickySessionId = "tg-chat-" + chatId;
         String sessionKey = stickySessionId + "-" + UUID.randomUUID().toString().substring(0, 8);
@@ -2123,35 +2081,152 @@ public final class DialogTurnRunner implements TurnHandler {
         return policyOverrideService.resolvePromptPolicyOrigins(chatId, effectiveTags);
     }
 
-    private void reconcileWarmSession(
+    private PreparedTurnSession prepareTurnSession(
+            long chatId,
+            String displayName,
+            String username,
+            String externalPeerId,
+            ResolvedPolicy policy,
+            List<Directive> activeDirectives,
+            CacheSession existingSession,
+            ReadChatResponse readResponse,
+            List<MessageRecord> activePeerMessages,
+            ZoneId zoneId,
+            Instant turnStart,
+            Map<Long, MediaArtifact> mergedArtifacts,
+            Set<Long> activeVisualMsgIds,
+            Map<String, String> stickerVisualSummaries,
+            List<LlmContentPart.ImagePart> activeImages) {
+        if (existingSession == null) {
+            // ADR 0005 §1, §5 / ADR 0012 §3 / ADR 0013 §3 / ADR 0021 §2.2:
+            // build cold session in-memory and defer sessionStore.put + curation until turn commit.
+            WakeStyleResolution effectiveStyle = resolveStyleForColdWake(chatId, policy);
+            ResolvedPragmaticsProfile resolvedPragmatics = resolvePragmaticsForColdWake(chatId, policy);
+            boolean pragmaticsCurationActive = isPragmaticsCurationActive(policy);
+            Set<String> groundedStickerIds = extractGroundedStickerIds(resolvedPragmatics);
+            List<String> shapedToolNames = shapeTools(policy, activeDirectives, !groundedStickerIds.isEmpty());
+            CacheSession.SessionFingerprint fingerprint = CacheSession.SessionFingerprint.of(policy, activeDirectives);
+            CacheSession newSession = wakeNewSession(
+                    chatId,
+                    displayName,
+                    username,
+                    externalPeerId,
+                    effectiveStyle,
+                    resolvedPragmatics,
+                    pragmaticsCurationActive,
+                    groundedStickerIds,
+                    policy,
+                    activeDirectives,
+                    shapedToolNames,
+                    fingerprint,
+                    readResponse,
+                    activePeerMessages,
+                    zoneId,
+                    turnStart,
+                    mergedArtifacts,
+                    activeVisualMsgIds,
+                    stickerVisualSummaries,
+                    activeImages);
+            return new PreparedTurnSession(newSession, true, effectiveStyle, null, shapedToolNames);
+        }
+        List<String> shapedToolNames = shapeTools(
+                policy, activeDirectives, !existingSession.groundedStickerIds().isEmpty());
+        WarmReconciliationDelta warmDelta = computeWarmReconciliation(
+                existingSession,
+                readResponse,
+                zoneId,
+                mergedArtifacts,
+                activeVisualMsgIds,
+                stickerVisualSummaries,
+                shapedToolNames,
+                activeImages);
+        return new PreparedTurnSession(existingSession, false, null, warmDelta, shapedToolNames);
+    }
+
+    private WarmReconciliationDelta computeWarmReconciliation(
             CacheSession session,
             ReadChatResponse readResponse,
             ZoneId zoneId,
             Map<Long, MediaArtifact> mediaArtifacts,
             Set<Long> activeVisualMsgIds,
             Map<String, String> stickerVisualSummaries,
+            List<String> shapedToolNames,
             List<LlmContentPart.ImagePart> activeImages) {
-        String deltaText = promptAssembler.renderHistoryChunk(
+        int coldStartMultiturnOwnerTurns =
+                policyResolver.catalogProvider().current().defaults().coldStartMultiturnOwnerTurns();
+        int warmMaxOwnerTurns = coldStartMultiturnOwnerTurns > 0 ? Integer.MAX_VALUE : 0;
+        Map<Long, CacheSession.MessageSnapshot> workingSnapshots = new LinkedHashMap<>(session.seenSnapshots());
+        List<LlmMessage> deltaMessages = new ArrayList<>(promptAssembler.renderWarmHistory(
                 readResponse.messages(),
-                session.seenSnapshots(),
+                workingSnapshots,
                 session.lastTimestampSec(),
                 zoneId,
-                false,
                 mediaArtifacts,
                 activeVisualMsgIds,
-                stickerVisualSummaries);
-        if (!deltaText.isEmpty() || !activeImages.isEmpty()) {
-            List<LlmContentPart> parts = new ArrayList<>();
-            if (!deltaText.isEmpty()) {
-                parts.add(new LlmContentPart.TextPart(deltaText));
+                stickerVisualSummaries,
+                shapedToolNames,
+                session.groundedStickerIds(),
+                warmMaxOwnerTurns,
+                session.turnCount()));
+        appendActiveImages(deltaMessages, activeImages);
+
+        long maxMsgId = session.lastReconciledMsgId();
+        Long maxTimestampSec = session.lastTimestampSec();
+        if (readResponse.messages() != null) {
+            for (MessageRecord m : readResponse.messages()) {
+                if (m == null) {
+                    continue;
+                }
+                if (m.msgId() > maxMsgId) {
+                    maxMsgId = m.msgId();
+                }
+                if (maxTimestampSec == null || m.timestamp() > maxTimestampSec) {
+                    maxTimestampSec = m.timestamp();
+                }
             }
-            parts.addAll(activeImages);
-            session.appendHistoryMessage(new LlmMessage(LlmMessage.Role.USER, parts, false, null, List.of()));
         }
-        for (MessageRecord m : readResponse.messages()) {
-            session.advanceWatermark(m.msgId(), m.timestamp());
+        return new WarmReconciliationDelta(
+                List.copyOf(deltaMessages), workingSnapshots, maxMsgId, maxTimestampSec);
+    }
+
+    private static void appendActiveImages(
+            List<LlmMessage> messages, List<LlmContentPart.ImagePart> activeImages) {
+        if (activeImages == null || activeImages.isEmpty()) {
+            return;
+        }
+        if (!messages.isEmpty() && messages.getLast().role() == LlmMessage.Role.USER) {
+            LlmMessage lastUser = messages.removeLast();
+            List<LlmContentPart> combinedParts = new ArrayList<>(lastUser.parts());
+            combinedParts.addAll(activeImages);
+            messages.add(new LlmMessage(LlmMessage.Role.USER, combinedParts, false, null, List.of()));
+        } else {
+            messages.add(new LlmMessage(LlmMessage.Role.USER, List.copyOf(activeImages), false, null, List.of()));
         }
     }
+
+    private record PreparedTurnSession(
+            CacheSession session,
+            boolean isNewSession,
+            WakeStyleResolution pendingColdWakeStyle,
+            WarmReconciliationDelta warmDelta,
+            List<String> shapedToolNames) {
+        Long effectiveLastTimestampSec() {
+            return warmDelta != null ? warmDelta.maxTimestampSec() : session.lastTimestampSec();
+        }
+
+        List<LlmMessage> effectiveBlock3History() {
+            if (warmDelta != null && !warmDelta.appendedMessages().isEmpty()) {
+                return warmDelta.appendedMessages();
+            }
+            return session.appendOnlyHistory();
+        }
+    }
+
+    private record WarmReconciliationDelta(
+            List<LlmMessage> appendedMessages,
+            Map<Long, CacheSession.MessageSnapshot> updatedSnapshots,
+            long maxMsgId,
+            Long maxTimestampSec) {}
 
     private AbortedDraftSummary resolveNewlySurfacedAbort(
             long chatId,
@@ -2169,6 +2244,9 @@ public final class DialogTurnRunner implements TurnHandler {
     private void executeTurnLoop(
             DialogTurnContext context,
             CacheSession session,
+            boolean isNewSession,
+            WakeStyleResolution pendingColdWakeStyle,
+            WarmReconciliationDelta warmDelta,
             ResolvedPolicy policy,
             TurnTarget target,
             int unreadCount,
@@ -2187,6 +2265,11 @@ public final class DialogTurnRunner implements TurnHandler {
                 new PromptBlock(session.block2Text(), true));
 
         List<LlmMessage> workingHistory = new ArrayList<>(session.appendOnlyHistory());
+        if (warmDelta != null && !warmDelta.appendedMessages().isEmpty()) {
+            workingHistory.addAll(warmDelta.appendedMessages());
+        }
+        Map<Long, CacheSession.MessageSnapshot> workingSnapshots =
+                warmDelta != null ? warmDelta.updatedSnapshots() : session.seenSnapshots();
         List<LlmMessage> committedDelta = new ArrayList<>();
         List<CommittedWrite> committedWritesInTurn = new ArrayList<>();
         LlmUsage totalUsage = LlmUsage.ZERO;
@@ -2287,7 +2370,8 @@ public final class DialogTurnRunner implements TurnHandler {
                 }
                 LlmToolCall call = calls.get(i);
                 startPhaseExecutingTool(context.chatId(), call.name());
-                ToolExecutionOutcome outcome = executeNonTerminalToolCall(call, session, target, dialogClient);
+                ToolExecutionOutcome outcome = executeNonTerminalToolCall(
+                        call, workingSnapshots, target, dialogClient);
                 resultSlots[i] = new LlmContentPart.ToolResultPart(
                         call.id(), call.name(), outcome.resultJson(), outcome.isError());
             }
@@ -2389,6 +2473,7 @@ public final class DialogTurnRunner implements TurnHandler {
                                     dupCall.name(),
                                     toJson(orderedMap(
                                             "status", "already_queued",
+                                            "origin", "envoy (proxy)",
                                             "deduplicated", true,
                                             "job_id", prior.jobId())),
                                     false);
@@ -2459,7 +2544,7 @@ public final class DialogTurnRunner implements TurnHandler {
 
                                 // Single turn-level cumulative pacing & TurnPacingClassifier (ADR 0016 §3).
                                 BatchPacingPlan pacingPlan = planBatchPacing(
-                                        validSpecs, session, policy, target, turnClassifiedPatience);
+                                        validSpecs, workingSnapshots, policy, target, turnClassifiedPatience);
                                 if (pacingPlan.classifiedPatience() != null) {
                                     turnClassifiedPatience = pacingPlan.classifiedPatience();
                                 }
@@ -2549,7 +2634,10 @@ public final class DialogTurnRunner implements TurnHandler {
                                         committedWritesInTurn.add(new CommittedWrite(
                                                 spec.toolName(), spec.canonicalArgsKey(), jobId));
                                         resultSlots[netStartIdx + j] = new LlmContentPart.ToolResultPart(
-                                                writeCall.id(), writeCall.name(), toJson(queued), false);
+                                                writeCall.id(),
+                                                writeCall.name(),
+                                                formatEnvoyWriteToolResult(queued),
+                                                false);
 
                                         if (supportsHoldParams(spec)) {
                                             holdInChatSec = jobHoldSec;
@@ -2712,11 +2800,26 @@ public final class DialogTurnRunner implements TurnHandler {
         }
         String executedActionsJson = toJson(executedActions);
 
-        // Persist strictly append-only Block 3 additions into CacheSession (Block 4 volatile suffix is never persisted).
-        for (LlmMessage deltaMsg : committedDelta) {
-            session.appendHistoryMessage(deltaMsg);
-        }
         Instant completedAt = clock.instant();
+        // Persist strictly append-only Block 3 additions into CacheSession only on completed non-takeover
+        // turns with committed tool exchanges so aborted wakes never leave dangling sessions or consecutive user turns.
+        if (!abortedByTakeover && !committedDelta.isEmpty()) {
+            if (warmDelta != null) {
+                for (LlmMessage warmMsg : warmDelta.appendedMessages()) {
+                    session.appendHistoryMessage(warmMsg);
+                }
+                session.seenSnapshots().putAll(warmDelta.updatedSnapshots());
+                session.advanceWatermark(warmDelta.maxMsgId(), warmDelta.maxTimestampSec());
+            }
+            for (LlmMessage deltaMsg : committedDelta) {
+                session.appendHistoryMessage(deltaMsg);
+            }
+            session.recordTurnCompleted(completedAt, lastRoundInputTokens);
+            if (isNewSession) {
+                sessionStore.put(session);
+                triggerColdWakeBackgroundCuration(context.chatId(), policy, pendingColdWakeStyle);
+            }
+        }
         if (lastRoundBlock3History != null && toolRounds > 0) {
             // ADR 0007 §7, ADR 0016 §4: Record bounded in-memory final-round 4-block snapshot with executed_actions.
             promptSnapshotStore.put(LastPromptSnapshotStore.capture(
@@ -2739,7 +2842,6 @@ public final class DialogTurnRunner implements TurnHandler {
                     totalUsage,
                     jsonMapper));
         }
-        session.recordTurnCompleted(completedAt, lastRoundInputTokens);
         if (abortedByTakeover) {
             if ("aborted_human_takeover".equals(terminalAction)) {
                 // ADR 0010 §2: Benign human takeover abort routes to interruption, not error.
@@ -2845,7 +2947,7 @@ public final class DialogTurnRunner implements TurnHandler {
 
     private ToolExecutionOutcome executeNonTerminalToolCall(
             LlmToolCall call,
-            CacheSession session,
+            Map<Long, CacheSession.MessageSnapshot> workingSnapshots,
             TurnTarget target,
             DialogClient dialogClient) {
         Map<String, Object> args = call.arguments() == null ? Map.of() : call.arguments();
@@ -2886,7 +2988,7 @@ public final class DialogTurnRunner implements TurnHandler {
                             target.chatId(), target.externalPeerId(), activePolicy, question);
                     yield ToolExecutionOutcome.nonTerminal(toJson(Map.of("answer", answer)));
                 }
-                case "record_directive_outcome" -> handleRecordDirectiveOutcome(args, session, target);
+                case "record_directive_outcome" -> handleRecordDirectiveOutcome(args, workingSnapshots, target);
                 case "list_jailed_docs" -> {
                     if (!jailedDocumentStore.isAvailable()) {
                         yield ToolExecutionOutcome.error(toJson(Map.of("error", "Document jail is not configured or unavailable")));
@@ -3129,7 +3231,7 @@ public final class DialogTurnRunner implements TurnHandler {
 
     private BatchPacingPlan planBatchPacing(
             List<ValidatedWriteSpec> validSpecs,
-            CacheSession session,
+            Map<Long, CacheSession.MessageSnapshot> workingSnapshots,
             ResolvedPolicy policy,
             TurnTarget target,
             Double turnClassifiedPatience) {
@@ -3196,7 +3298,7 @@ public final class DialogTurnRunner implements TurnHandler {
         }
 
         TurnPacingClassifier.PacingDecision pacing = turnPacingClassifier.classify(
-                target.chatId(), recentContextLines(session), classifierInputs);
+                target.chatId(), recentContextLines(workingSnapshots), classifierInputs);
         double dwellBoost = turnPacingClassifier.resolveDwellBoost(pacing.dwell());
         double effectivePatience = turnPacingClassifier.resolvePatience(pacing.patience(), target.typingPatience());
         String pacingDwell = pacing.dwell().name().toLowerCase(Locale.ROOT);
@@ -3313,22 +3415,23 @@ public final class DialogTurnRunner implements TurnHandler {
      * arrived on this wake or Block 3 ends on a synthetic/tool-result turn lacking a printed timestamp.
      */
     static Long resolveBlock4TimeSinceLastMessageSec(
-            CacheSession session,
+            Long lastTimestampSec,
+            List<LlmMessage> block3History,
             Instant turnStart,
             List<WebhookBurstMessage> burstMessages,
             List<MessageRecord> activePeerMessages) {
-        if (session == null || session.lastTimestampSec() == null || turnStart == null) {
+        if (lastTimestampSec == null || turnStart == null) {
             return null;
         }
-        long elapsedSec = turnStart.getEpochSecond() - session.lastTimestampSec();
+        long elapsedSec = turnStart.getEpochSecond() - lastTimestampSec;
         if (elapsedSec < PromptAssembler.GAP_ANNOTATION_THRESHOLD_SEC) {
             return null;
         }
         boolean noNewMessages = (burstMessages == null || burstMessages.isEmpty())
                 && (activePeerMessages == null || activePeerMessages.isEmpty());
-        List<LlmMessage> history = session.appendOnlyHistory();
-        boolean endsOnSyntheticTurn = !history.isEmpty()
-                && history.getLast().role() == LlmMessage.Role.TOOL_RESULT;
+        boolean endsOnSyntheticTurn = block3History != null
+                && !block3History.isEmpty()
+                && block3History.getLast().role() == LlmMessage.Role.TOOL_RESULT;
         return (noNewMessages || endsOnSyntheticTurn) ? elapsedSec : null;
     }
 
@@ -3598,7 +3701,9 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private ToolExecutionOutcome handleRecordDirectiveOutcome(
-            Map<String, Object> args, CacheSession session, TurnTarget target) {
+            Map<String, Object> args,
+            Map<Long, CacheSession.MessageSnapshot> workingSnapshots,
+            TurnTarget target) {
         String rawStatus = asString(args.get("status"));
         if (rawStatus == null || rawStatus.isBlank()) {
             return ToolExecutionOutcome.error(toJson(Map.of("error", "status is required")));
@@ -3650,7 +3755,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 return ToolExecutionOutcome.error(toJson(Map.of(
                         "error", "evidence_msg_id is required for status '" + status + "'")));
             }
-            CacheSession.MessageSnapshot snap = session.seenSnapshots().get(evidenceMsgId);
+            CacheSession.MessageSnapshot snap = workingSnapshots.get(evidenceMsgId);
             if (snap == null) {
                 return ToolExecutionOutcome.error(toJson(Map.of(
                         "error", "evidence_msg_id " + evidenceMsgId + " does not exist in observed chat messages")));
@@ -3694,6 +3799,20 @@ public final class DialogTurnRunner implements TurnHandler {
     private record DialogEndpoint(String url, String token, String mode) {}
 
     private record CachedDialogEndpoint(String url, String token, String mode, Instant expiresAt) {}
+
+    private String formatEnvoyWriteToolResult(OutboundJobQueuedResponse queued) {
+        String status = (queued != null && queued.status() != null && !queued.status().isBlank())
+                ? queued.status()
+                : "queued";
+        Map<String, Object> payload = orderedMap("status", status, "origin", "envoy (proxy)");
+        if (queued != null) {
+            if (queued.jobId() != null) {
+                payload.put("job_id", queued.jobId());
+            }
+            payload.put("queue_position", queued.queuePosition());
+        }
+        return toJson(payload);
+    }
 
     private String toJson(Object value) {
         return toJsonStatic(jsonMapper, value);

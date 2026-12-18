@@ -619,13 +619,8 @@ class DialogTurnRunnerPreemptionTest {
             assertThat(dialogClient.leaveChatCalls.get()).isZero();
             assertThat(wakeStatus.get()).isEqualTo(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
 
-            // CacheSession contains only the reconciled initial user history, with ZERO assistant/tool deltas.
-            CacheSession session = sessionStore.peek(chatId).orElseThrow();
-            assertThat(session.lastReconciledMsgId()).isEqualTo(501L);
-            assertThat(session.turnCount()).isZero();
-            assertThat(session.appendOnlyHistory()).hasSize(1);
-            assertThat(session.appendOnlyHistory().getFirst().role())
-                    .isEqualTo(com.impatient0.envoy.llm.LlmMessage.Role.USER);
+            // ADR 0021 §2.2: Pre-commit aborted cold wakes never persist a dangling turnCount == 0 CacheSession.
+            assertThat(sessionStore.peek(chatId)).isEmpty();
         }
     }
 

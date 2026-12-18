@@ -8,6 +8,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
+import com.impatient0.envoy.llm.LlmContentPart;
+import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.llm.LlmPreset;
 import com.impatient0.envoy.llm.LlmProperties;
 import com.impatient0.envoy.llm.LlmRouter;
@@ -76,6 +78,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.flywaydb.core.Flyway;
 import org.jdbi.v3.core.Jdbi;
@@ -117,6 +120,7 @@ class DialogTurnRunnerIntegrationTest {
     private DialogTurnRunner.DialogTokenMinter tokenMinter;
     private TgCadenceReadOnlyOperations stubbedRoOps;
     private List<String> mintedModes;
+    private AtomicBoolean pendingBurstPreempted;
     private DialogTurnRunner runner;
 
     @BeforeEach
@@ -159,6 +163,7 @@ class DialogTurnRunnerIntegrationTest {
         notifiedDrafts = new ArrayList<>();
         stubbedStyles = new java.util.LinkedHashMap<>();
         mintedModes = new ArrayList<>();
+        pendingBurstPreempted = new AtomicBoolean(false);
         contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
         seedDefaultContacts();
 
@@ -221,6 +226,7 @@ class DialogTurnRunnerIntegrationTest {
                 .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
                 .contactSettingsService(contactSettingsService)
                 .promptSnapshotStore(promptSnapshotStore)
+                .pendingBurstChecker(ignored -> pendingBurstPreempted.get())
                 .build();
     }
 
@@ -234,6 +240,9 @@ class DialogTurnRunnerIntegrationTest {
         contactSettingsService.updateSettings(9102L, List.of("client"), null, true, null, true);
         contactSettingsService.updateSettings(9201L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(9202L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(9301L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(9302L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(9303L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(9501L, List.of("client"), null, true, null, true);
         contactSettingsService.updateSettings(9502L, List.of("friend", "shadow"), null, true, null, true);
         contactSettingsService.updateSettings(9601L, List.of("friend"), null, true, null, true);
@@ -353,17 +362,36 @@ class DialogTurnRunnerIntegrationTest {
         String turn2Block4 = req2.get("messages").get(req2.get("messages").size() - 1).get("content").get(0).get("text").asString();
         assertThat(turn2Block4).doesNotContain("job-abort-1");
 
-        // Turn 2 Block 3 preserved Turn 1 history at index 1 in array shape (without cache_control) and appended manual owner phone reply cleanly.
+        // Turn 2 Block 3 preserved Turn 1 history at index 1 in array shape (without cache_control),
+        // tagged Turn 1 live write TOOL_RESULT with origin="envoy (proxy)", compacted delivered #102,
+        // and synthesized manual owner reply #103 via unified warm v4 without [owner phone reply].
         JsonNode turn2Block3History = req2.get("messages").get(1).get("content");
         assertThat(turn2Block3History.isArray()).isTrue();
         assertThat(turn2Block3History.get(0).has("cache_control")).isFalse();
         assertThat(turn2Block3History.get(0).get("text").asString())
                 .isEqualTo(req1.get("messages").get(1).get("content").get(0).get("text").asString());
-        String turn2Delta = req2.get("messages").get(4).get("content").get(0).get("text").asString();
-        assertThat(turn2Delta)
+        JsonNode turn1ToolResult = req2.get("messages").get(3);
+        assertThat(turn1ToolResult.get("role").asString()).isEqualTo("tool");
+        assertThat(turn1ToolResult.get("content").asString()).contains("\"origin\":\"envoy (proxy)\"");
+        String turn2DeliveredChunk = req2.get("messages").get(4).get("content").get(0).get("text").asString();
+        assertThat(turn2DeliveredChunk)
                 .contains("[delivered #102]")
-                .doesNotContain("envoy (proxy): yep!")
-                .contains("[owner phone reply] owner (human): actually 7:30 is safer");
+                .doesNotContain("envoy (proxy): yep!");
+        JsonNode warmOwnerAssistant = req2.get("messages").get(5);
+        assertThat(warmOwnerAssistant.get("role").asString()).isEqualTo("assistant");
+        assertThat(warmOwnerAssistant.get("tool_calls").get(0).get("function").get("name").asString())
+                .isEqualTo("send_message");
+        assertThat(warmOwnerAssistant.get("tool_calls").get(0).get("function").get("arguments").asString())
+                .contains("actually 7:30 is safer");
+        JsonNode warmOwnerToolResult = req2.get("messages").get(6);
+        assertThat(warmOwnerToolResult.get("role").asString()).isEqualTo("tool");
+        assertThat(warmOwnerToolResult.get("content").asString())
+                .isEqualTo("{\"status\":\"sent\",\"origin\":\"owner (human)\",\"msg_ids\":[103]}");
+        String turn2PeerChunk = req2.get("messages").get(7).get("content").get(0).get("text").asString();
+        assertThat(turn2PeerChunk)
+                .contains("peer: cool 7:30 it is")
+                .doesNotContain("[owner phone reply]");
+        assertThat(req2.toString()).doesNotContain("[owner phone reply]");
 
         // Telemetry recorded both turns with matching sessionKey and cache tokens.
         List<TurnTelemetry> rows = telemetryRepo.findRecentByChatId(chatId, 10);
@@ -544,6 +572,7 @@ class DialogTurnRunnerIntegrationTest {
                 .tgCadenceReadOnly(stubbedRoOps)
                 .contactSettingsService(contactSettingsService)
                 .promptSnapshotStore(promptSnapshotStore)
+                .pendingBurstChecker(ignored -> pendingBurstPreempted.get())
                 .build();
 
         long enabledChatId = 9102L;
@@ -688,6 +717,7 @@ class DialogTurnRunnerIntegrationTest {
                 .tgCadenceReadOnly(stubbedRoOps)
                 .contactSettingsService(contactSettingsService)
                 .promptSnapshotStore(promptSnapshotStore)
+                .pendingBurstChecker(ignored -> pendingBurstPreempted.get())
                 .build();
 
         long unavailableChatId = 9201L;
@@ -767,6 +797,7 @@ class DialogTurnRunnerIntegrationTest {
                 .tgCadenceReadOnly(stubbedRoOps)
                 .contactSettingsService(contactSettingsService)
                 .promptSnapshotStore(promptSnapshotStore)
+                .pendingBurstChecker(ignored -> pendingBurstPreempted.get())
                 .build();
 
         long availableChatId = 9202L;
@@ -857,6 +888,7 @@ class DialogTurnRunnerIntegrationTest {
                 .tgCadenceReadOnly(stubbedRoOps)
                 .contactSettingsService(contactSettingsService)
                 .promptSnapshotStore(promptSnapshotStore)
+                .pendingBurstChecker(ignored -> pendingBurstPreempted.get())
                 .build();
 
         // 1. Soft-Stall escalation (unread=0, large_video) propagates policy.typingPatience() and emits Hermes EscalationEvent.
@@ -972,6 +1004,7 @@ class DialogTurnRunnerIntegrationTest {
                 .tgCadenceReadOnly(stubbedRoOps)
                 .contactSettingsService(contactSettingsService)
                 .promptSnapshotStore(promptSnapshotStore)
+                .pendingBurstChecker(ignored -> pendingBurstPreempted.get())
                 .build();
 
         // 20 Cyrillic messages (~120 tokens each -> ~2400 tokens total, well over 500-token initial budget)
@@ -1116,6 +1149,7 @@ class DialogTurnRunnerIntegrationTest {
                 .tgCadenceReadOnly(stubbedRoOps)
                 .contactSettingsService(contactSettingsService)
                 .promptSnapshotStore(promptSnapshotStore)
+                .pendingBurstChecker(ignored -> pendingBurstPreempted.get())
                 .build();
 
         String longCyrillic = "Очень длинное непрочитанное сообщение ".repeat(25); // ~450 tokens each
@@ -1259,6 +1293,89 @@ class DialogTurnRunnerIntegrationTest {
         assertThat(assistantMsg.path("tool_calls").get(0)
                 .path("extra_content").path("google").path("thought_signature").asString())
                 .isEqualTo("sig_runner_round1");
+    }
+
+    @Test
+    void cancelledAndTakeoverAbortedColdAndWarmWakesLeaveNoDanglingSessionsOrMutations() throws Exception {
+        // 1. Cold wake aborted by [human_takeover_active] must NOT persist a turnCount == 0 session.
+        long coldTakeoverChat = 9301L;
+        fakeDialog.throwTakeoverOnSend = true;
+        fakeDialog.nextReadChat = readChat(coldTakeoverChat, 1, null, List.of(
+                msg(coldTakeoverChat, 10L, "peer", "hey", 1_764_320_000L, null, List.of())));
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"hi\"}]}", 100, 10, 0, 0, null)));
+        IncomingBurstWebhookPayload coldTakeoverBurst = webhook(
+                coldTakeoverChat, List.of("friend"), true, 1, null, null,
+                List.of(new WebhookBurstMessage(10L, "hey", null, null, null, "2026-11-28T10:00:00Z", false, null)));
+        runner.handle(RunnerFixtures.dialogTurnContext(
+                coldTakeoverChat, coldTakeoverBurst, List.of(coldTakeoverBurst), () -> false));
+        assertThat(sessionStore.peek(coldTakeoverChat)).isEmpty();
+        fakeDialog.throwTakeoverOnSend = false;
+
+        // 2. Cold wake preempted before commit must NOT persist turnCount == 0.
+        long coldCancelledChat = 9302L;
+        fakeDialog.nextReadChat = readChat(coldCancelledChat, 1, null, List.of(
+                msg(coldCancelledChat, 20L, "peer", "you around?", 1_764_320_010L, null, List.of())));
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"yep\"}]}", 100, 10, 0, 0, null)));
+        DialogTurnContext coldCancelledCtx = RunnerFixtures.dialogTurnContext(
+                coldCancelledChat,
+                webhook(coldCancelledChat, List.of("friend"), true, 1, null, null,
+                        List.of(new WebhookBurstMessage(20L, "you around?", null, null, null, "2026-11-28T10:00:10Z", false, null))),
+                List.of(),
+                () -> false);
+        pendingBurstPreempted.set(true);
+        runner.handle(coldCancelledCtx);
+        pendingBurstPreempted.set(false);
+        assertThat(sessionStore.peek(coldCancelledChat)).isEmpty();
+
+        // 3. Warm wake cancelled/preempted or takeover-aborted must NOT mutate existing CacheSession!
+        long warmChat = 9303L;
+        fakeDialog.nextReadChat = readChat(warmChat, 1, null, List.of(
+                msg(warmChat, 30L, "peer", "turn 1?", 1_764_320_020L, null, List.of())));
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"reply 1\"}]}", 120, 10, 0, 0, null)));
+        IncomingBurstWebhookPayload warmTurn1 = webhook(
+                warmChat, List.of("friend"), true, 1, null, null,
+                List.of(new WebhookBurstMessage(30L, "turn 1?", null, null, null, "2026-11-28T10:00:20Z", false, null)));
+        runner.handle(RunnerFixtures.dialogTurnContext(warmChat, warmTurn1, List.of(warmTurn1), () -> false));
+
+        CacheSession committed = sessionStore.peek(warmChat).orElseThrow();
+        assertThat(committed.turnCount()).isEqualTo(1);
+        int historySizeBefore = committed.appendOnlyHistory().size();
+        int snapshotsBefore = committed.seenSnapshots().size();
+        long watermarkBefore = committed.lastReconciledMsgId();
+
+        // Simulate a preempted warm wake with new unread messages (31, 32)
+        clock.advance(Duration.ofSeconds(20));
+        fakeDialog.nextReadChat = readChat(warmChat, 1, null, List.of(
+                msg(warmChat, 31L, "daemon", "reply 1", 1_764_320_025L, null, List.of()),
+                msg(warmChat, 32L, "peer", "turn 2?", 1_764_320_040L, null, List.of())));
+        pendingBurstPreempted.set(true);
+        IncomingBurstWebhookPayload warmTurn2Preempted = webhook(
+                warmChat, List.of("friend"), true, 1, null, null,
+                List.of(new WebhookBurstMessage(32L, "turn 2?", null, null, null, "2026-11-28T10:00:40Z", false, null)));
+        runner.handle(RunnerFixtures.dialogTurnContext(
+                warmChat, warmTurn2Preempted, List.of(warmTurn2Preempted), () -> false));
+        pendingBurstPreempted.set(false);
+
+        assertThat(committed.turnCount()).isEqualTo(1);
+        assertThat(committed.appendOnlyHistory()).hasSize(historySizeBefore);
+        assertThat(committed.appendOnlyHistory().getLast().role()).isEqualTo(LlmMessage.Role.TOOL_RESULT);
+        assertThat(committed.seenSnapshots()).hasSize(snapshotsBefore);
+        assertThat(committed.lastReconciledMsgId()).isEqualTo(watermarkBefore);
+
+        // Simulate a takeover-aborted warm wake: must ALSO leave committed session unmutated
+        fakeDialog.throwTakeoverOnSend = true;
+        runner.handle(RunnerFixtures.dialogTurnContext(
+                warmChat, warmTurn2Preempted, List.of(warmTurn2Preempted), () -> false));
+        fakeDialog.throwTakeoverOnSend = false;
+
+        assertThat(committed.turnCount()).isEqualTo(1);
+        assertThat(committed.appendOnlyHistory()).hasSize(historySizeBefore);
+        assertThat(committed.appendOnlyHistory().getLast().role()).isEqualTo(LlmMessage.Role.TOOL_RESULT);
+        assertThat(committed.seenSnapshots()).hasSize(snapshotsBefore);
+        assertThat(committed.lastReconciledMsgId()).isEqualTo(watermarkBefore);
     }
 
     private static com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder toolCallResponse(

@@ -174,11 +174,14 @@ class LlmLiveProviderContractTest {
                 LlmMessage.Role.TOOL_RESULT,
                 List.of(
                         new LlmContentPart.ToolResultPart(
-                                "hist_init_0_0_101", "send_reaction", "{\"status\":\"queued\"}", false),
+                                "hist_init_0_0_101",
+                                "send_reaction",
+                                "{\"status\":\"sent\",\"origin\":\"owner (human)\"}",
+                                false),
                         new LlmContentPart.ToolResultPart(
                                 "hist_init_0_1_102",
                                 "send_message",
-                                "{\"status\":\"queued\",\"msg_ids\":[102]}",
+                                "{\"status\":\"sent\",\"origin\":\"owner (human)\",\"msg_ids\":[102]}",
                                 false)),
                 false,
                 null, List.of());
