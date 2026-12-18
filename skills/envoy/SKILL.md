@@ -67,7 +67,7 @@ Envoy emits `event: "shadow_draft"` (`draft_id`, `chat_id`, `bubbles`, optional 
    Outreach missions and proactive directives send real Telegram messages in the owner's voice.
    Confirm the exact question, target contacts, and any commitment or time with the owner before dispatching, and never turn a tentative owner remark into a binding promise.
 3. **Choose `one_shot` vs. reply-awaiting `definition_of_done`:**
-   - Set `one_shot: true` for fire-and-forget announcements or verbatim sends requiring no peer reply (Envoy auto-resolves the directive as `confirmed` once `send_message` queues or an approved `shadow_draft` sends).
+   - Set `one_shot: true` for fire-and-forget announcements or verbatim sends requiring no peer reply (Envoy confirms explicitly when its turn calls `record_directive_outcome(status="confirmed")` alongside a committed outbound write or `save_shadow_draft`; in `shadow_draft` mode `outcome_summary` includes `(shadow_draft=<draft_id>, pending owner approval)`, so never report a pending draft as already sent).
    - Leave `one_shot: false` (default) when awaiting a peer reply, and write a concrete, checkable `definition_of_done` (for example, `"clear yes or no on Friday 18:00-22:00"`, not `"asked"`).
 4. **Dispatch & track:**
    Use `set_chat_directive` for a single-chat standing instruction (with `trigger_proactive_wake: true` to schedule a proactive wake) or `dispatch_outreach` for multi-contact missions (`completion_mode`: `collect_all`, `require_all_confirmed`, `quorum_confirmed`, or `first_confirmed`; `notify_on_progress: true` for per-contact `directive_resolved` webhooks).

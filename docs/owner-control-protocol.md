@@ -221,7 +221,7 @@ Emitted by `MissionService` when a multi-contact mission transitions out of `"ac
 ### 3.4 `directive_resolved`
 
 Emitted by `MissionService` whenever:
-1. A directive belonging to a mission with `notify_on_progress: true` is resolved by `DialogTurnRunner` (or `DraftResolutionService` upon `resolve_draft` with `decision: "approve"` for `one_shot: true` directives);
+1. A directive belonging to a mission with `notify_on_progress: true` is resolved by `DialogTurnRunner`;
    or
 2. A standalone chat directive (created via `set_chat_directive` with `mission_id = null`) resolves or expires past its `deadline_at` during the mission deadline sweep (`no_response`).
 
@@ -324,7 +324,7 @@ Every tool's `inputSchema` is an `object` with `additionalProperties: false` and
   - `definition_of_done` (string, required, non-blank):
     explicit condition required before Envoy may resolve a target directive (still overridable per target when a non-blank per-target `definition_of_done` is provided).
   - `one_shot` (`boolean | null`, opt, default `false`):
-    set `true` for fire-and-forget announcements or verbatim deliveries that require no peer confirmation (Envoy deterministically auto-resolves the directive as `"confirmed"` as soon as `send_message` queues—or when an approved `shadow_draft` sends—and never on `[human_takeover_active]`, `noop`, or `escalate_to_owner`);
+    set `true` for fire-and-forget announcements or verbatim deliveries that require no peer confirmation (Envoy confirms the `[ONE-SHOT]` directive explicitly only when the turn calls `record_directive_outcome(status="confirmed")` without `evidence_msg_id` and commits an outbound write or `save_shadow_draft` — annotating `outcome_summary` with `(shadow_draft=<draft_id>, pending owner approval)` in `shadow_draft` mode — and never on `noop`, `escalate_to_owner`, `[human_takeover_active]`, or unrelated replies);
     leave `false` (default) for reply-awaiting outreach where Envoy enforces post-directive `origin == "peer"` `evidence_msg_id` validation before resolving.
   - `completion_mode` (`string | null`, opt):
     `"collect_all"` (default when null/blank), `"require_all_confirmed"`, `"quorum_confirmed"`, or `"first_confirmed"` (parsed as `completion_mode: "quorum_confirmed"` with `quorum_count: 1`).
@@ -371,7 +371,7 @@ Every tool's `inputSchema` is an `object` with `additionalProperties: false` and
 #### `set_chat_directive`
 
 - **Arguments:**
-  `chat_id` (positive int, required), `instruction` (non-blank string, required), `definition_of_done` (non-blank string, required), `one_shot` (`boolean | null`, opt, default `false` — set `true` for fire-and-forget announcements/verbatim sends requiring no peer reply so Envoy auto-resolves on successful `send_message` or approved `shadow_draft`; leave `false` when awaiting a peer reply), `deadline_at` (`string | null`, opt ISO-8601 UTC), `trigger_proactive_wake` (`boolean | null`, opt, default `false`), `urgency` (`string | null`, opt: `"immediate" | "urgent" | "normal"` [default]).
+  `chat_id` (positive int, required), `instruction` (non-blank string, required), `definition_of_done` (non-blank string, required), `one_shot` (`boolean | null`, opt, default `false` — set `true` for fire-and-forget announcements/verbatim sends requiring no peer reply so Envoy confirms when the turn explicitly records `outcome="confirmed"` alongside a committed outbound write or `save_shadow_draft`, annotating `outcome_summary` with `(shadow_draft=<draft_id>, pending owner approval)` when drafted; leave `false` when awaiting a peer reply), `deadline_at` (`string | null`, opt ISO-8601 UTC), `trigger_proactive_wake` (`boolean | null`, opt, default `false`), `urgency` (`string | null`, opt: `"immediate" | "urgent" | "normal"` [default]).
 - **Result (`MissionTargetOutcome`):**
   `directive_id`, `chat_id`, `display_name` (opt), `instruction`, `definition_of_done`, `one_shot` (bool), `status` (`"active"` initially), `outcome_summary` (opt), `evidence_msg_id` (opt), `evidence_quote` (opt), `wrap_up_only` (bool), `deadline_at` (opt), `created_at`, `resolved_at` (opt).
   When `trigger_proactive_wake` is `true`, enforces contact eligibility (throwing `MissionEligibilityException` on failure) and schedules a proactive wake (`directive:<directive_id>`).
@@ -396,7 +396,7 @@ Every tool's `inputSchema` is an `object` with `additionalProperties: false` and
 - **Arguments:**
   `draft_id` (non-blank string, required), `decision` (enum `"approve" | "discard"`, required), `edited_bubbles` (`array[string] | null`, opt — replaces the stored draft bubbles when `decision == "approve"` and non-null/non-empty; rejected with `isError: true` if non-null when `decision == "discard"`).
 - **Behavior & Result:**
-  - When `decision == "approve"`, verifies the draft is `"pending"`, mints a single-chat `"rw"` token via `tg-cadence` `/mcp` (`mint_dialog_token(chat_id, mode="rw")`), sends the effective bubbles via `tg-cadence` `/mcp/dialog` `send_message(..., mark_read=true)`, marks the draft `"approved"`, auto-resolves any active `one_shot: true` directives on `draft.chat_id` as `"confirmed"`, and returns `ApproveDraftResult` (`draft_id`, `chat_id`, `status` `"approved"`, `job_id`, `job_status`, `queue_position` int, `bubbles_count` int, `bubbles` array of strings).
+  - When `decision == "approve"`, verifies the draft is `"pending"`, mints a single-chat `"rw"` token via `tg-cadence` `/mcp` (`mint_dialog_token(chat_id, mode="rw")`), sends the effective bubbles via `tg-cadence` `/mcp/dialog` `send_message(..., mark_read=true)`, marks the draft `"approved"`, and returns `ApproveDraftResult` (`draft_id`, `chat_id`, `status` `"approved"`, `job_id`, `job_status`, `queue_position` int, `bubbles_count` int, `bubbles` array of strings).
   - When `decision == "discard"`, marks the draft `"discarded"` without sending anything to Telegram and returns `DiscardDraftResult` (`draft_id`, `chat_id`, `status` `"discarded"`).
 
 #### `get_envoy_status`

@@ -2270,6 +2270,8 @@ public final class DialogTurnRunner implements TurnHandler {
         }
         Map<Long, CacheSession.MessageSnapshot> workingSnapshots =
                 warmDelta != null ? warmDelta.updatedSnapshots() : session.seenSnapshots();
+        Map<String, StagedOneShotConfirmation> stagedOneShotConfirmations = new LinkedHashMap<>();
+        String committedShadowDraftId = null;
         List<LlmMessage> committedDelta = new ArrayList<>();
         List<CommittedWrite> committedWritesInTurn = new ArrayList<>();
         LlmUsage totalUsage = LlmUsage.ZERO;
@@ -2371,7 +2373,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 LlmToolCall call = calls.get(i);
                 startPhaseExecutingTool(context.chatId(), call.name());
                 ToolExecutionOutcome outcome = executeNonTerminalToolCall(
-                        call, workingSnapshots, target, dialogClient);
+                        call, workingSnapshots, target, stagedOneShotConfirmations, dialogClient);
                 resultSlots[i] = new LlmContentPart.ToolResultPart(
                         call.id(), call.name(), outcome.resultJson(), outcome.isError());
             }
@@ -2420,6 +2422,9 @@ public final class DialogTurnRunner implements TurnHandler {
                                 firstAction.id(), firstAction.name(), outcome.resultJson(), outcome.isError());
                         if ("escalate_to_owner".equals(outcome.terminalAction())) {
                             escalationCalled = true;
+                        }
+                        if (outcome.shadowDraftId() != null) {
+                            committedShadowDraftId = outcome.shadowDraftId();
                         }
                         if (outcome.abortedByTakeover()) {
                             terminalAction = outcome.terminalAction();
@@ -2785,6 +2790,32 @@ public final class DialogTurnRunner implements TurnHandler {
             trimEarlyReadHoldSafely(policy, target.chatId(), earlyReadAlreadyReadInChat, dialogClient);
         }
 
+        // ADR 0021 §2.3: Commit staged [ONE-SHOT] confirmations strictly after an outbound write or
+        // save_shadow_draft commits in this turn (never on noop, escalate_to_owner, takeover, or preemption).
+        if (!abortedByTakeover
+                && !stagedOneShotConfirmations.isEmpty()
+                && (!committedWritesInTurn.isEmpty() || committedShadowDraftId != null)) {
+            for (StagedOneShotConfirmation staged : stagedOneShotConfirmations.values()) {
+                String finalSummary = (committedShadowDraftId != null)
+                        ? staged.summary() + " (shadow_draft=" + committedShadowDraftId + ", pending owner approval)"
+                        : staged.summary();
+                try {
+                    directiveOutcomeRecorder.recordOutcome(
+                            staged.directiveId(),
+                            "confirmed",
+                            finalSummary,
+                            staged.evidenceMsgId(),
+                            staged.evidenceQuote());
+                } catch (IllegalStateException | IllegalArgumentException ex) {
+                    log.debug(
+                            "Skipping staged one-shot confirmation for directive_id={} chat_id={}: {}",
+                            staged.directiveId(),
+                            target.chatId(),
+                            ex.getMessage());
+                }
+            }
+        }
+
         List<String> executedActions;
         if (!committedWritesInTurn.isEmpty()) {
             List<String> list = new ArrayList<>(committedWritesInTurn.size() + 1);
@@ -2949,6 +2980,7 @@ public final class DialogTurnRunner implements TurnHandler {
             LlmToolCall call,
             Map<Long, CacheSession.MessageSnapshot> workingSnapshots,
             TurnTarget target,
+            Map<String, StagedOneShotConfirmation> stagedOneShotConfirmations,
             DialogClient dialogClient) {
         Map<String, Object> args = call.arguments() == null ? Map.of() : call.arguments();
         try {
@@ -2988,7 +3020,8 @@ public final class DialogTurnRunner implements TurnHandler {
                             target.chatId(), target.externalPeerId(), activePolicy, question);
                     yield ToolExecutionOutcome.nonTerminal(toJson(Map.of("answer", answer)));
                 }
-                case "record_directive_outcome" -> handleRecordDirectiveOutcome(args, workingSnapshots, target);
+                case "record_directive_outcome" ->
+                        handleRecordDirectiveOutcome(args, workingSnapshots, target, stagedOneShotConfirmations);
                 case "list_jailed_docs" -> {
                     if (!jailedDocumentStore.isAvailable()) {
                         yield ToolExecutionOutcome.error(toJson(Map.of("error", "Document jail is not configured or unavailable")));
@@ -3074,8 +3107,8 @@ public final class DialogTurnRunner implements TurnHandler {
                             null);
                     shadowDraftRepository.insert(draft);
                     shadowDraftNotifier.notifyCreated(draft, policy, target.displayName());
-                    yield ToolExecutionOutcome.terminal(
-                            "save_shadow_draft", toJson(Map.of("draft_id", draft.draftId(), "status", "pending")));
+                    yield ToolExecutionOutcome.shadowDraft(
+                            draft.draftId(), toJson(Map.of("draft_id", draft.draftId(), "status", "pending")));
                 }
                 case "escalate_to_owner" -> {
                     String reason = asString(args.get("reason"));
@@ -3351,7 +3384,7 @@ public final class DialogTurnRunner implements TurnHandler {
         return switch (spec) {
             case ValidatedWriteSpec.SendMessage sm -> {
                 Boolean markRead = isFirstWriteOfTurn ? sm.requestedMarkRead() : Boolean.FALSE;
-                OutboundJobQueuedResponse queued = dialogClient.sendMessage(
+                yield dialogClient.sendMessage(
                         sm.bubbles(),
                         markRead,
                         effectivePatience,
@@ -3360,8 +3393,6 @@ public final class DialogTurnRunner implements TurnHandler {
                         typingCreditSec,
                         readingPauseSec,
                         mediaIngestionSpeed);
-                resolveActiveOneShotDirectives(chatId, queued);
-                yield queued;
             }
             case ValidatedWriteSpec.SendReaction sr -> {
                 Boolean markRead = isFirstWriteOfTurn ? sr.requestedMarkRead() : Boolean.FALSE;
@@ -3703,7 +3734,8 @@ public final class DialogTurnRunner implements TurnHandler {
     private ToolExecutionOutcome handleRecordDirectiveOutcome(
             Map<String, Object> args,
             Map<Long, CacheSession.MessageSnapshot> workingSnapshots,
-            TurnTarget target) {
+            TurnTarget target,
+            Map<String, StagedOneShotConfirmation> stagedOneShotConfirmations) {
         String rawStatus = asString(args.get("status"));
         if (rawStatus == null || rawStatus.isBlank()) {
             return ToolExecutionOutcome.error(toJson(Map.of("error", "status is required")));
@@ -3748,26 +3780,43 @@ public final class DialogTurnRunner implements TurnHandler {
         Long evidenceMsgId = asLong(args.get("evidence_msg_id"));
         String evidenceQuote = asString(args.get("evidence_quote"));
         String cleanQuote = (evidenceQuote == null || evidenceQuote.isBlank()) ? null : evidenceQuote.strip();
+        boolean oneShotConfirmed = "confirmed".equals(status) && targetDirective.oneShot();
 
-        // ADR 0004 §5 anti-completion-bias validation: peer-answered outcomes require post-directive peer evidence.
+        // ADR 0004 §5 & ADR 0021 §2.3: peer-answered outcomes require post-directive peer evidence, except
+        // [ONE-SHOT] confirmed outcomes which may omit evidence_msg_id and defer commit until a write/draft succeeds.
         if (!"needs_owner_input".equals(status)) {
             if (evidenceMsgId == null) {
-                return ToolExecutionOutcome.error(toJson(Map.of(
-                        "error", "evidence_msg_id is required for status '" + status + "'")));
+                if (!oneShotConfirmed) {
+                    return ToolExecutionOutcome.error(toJson(Map.of(
+                            "error", "evidence_msg_id is required for status '" + status + "'")));
+                }
+            } else {
+                CacheSession.MessageSnapshot snap = workingSnapshots.get(evidenceMsgId);
+                if (snap == null) {
+                    return ToolExecutionOutcome.error(toJson(Map.of(
+                            "error", "evidence_msg_id " + evidenceMsgId + " does not exist in observed chat messages")));
+                }
+                if (!"peer".equals(snap.origin())) {
+                    return ToolExecutionOutcome.error(toJson(Map.of(
+                            "error", "evidence_msg_id " + evidenceMsgId + " must reference a peer message (origin=" + snap.origin() + ")")));
+                }
+                if (snap.timestampSec() < targetDirective.createdAt().getEpochSecond()) {
+                    return ToolExecutionOutcome.error(toJson(Map.of(
+                            "error", "evidence_msg_id " + evidenceMsgId + " predates directive creation; cannot resolve prematurely without a post-directive peer reply")));
+                }
             }
-            CacheSession.MessageSnapshot snap = workingSnapshots.get(evidenceMsgId);
-            if (snap == null) {
-                return ToolExecutionOutcome.error(toJson(Map.of(
-                        "error", "evidence_msg_id " + evidenceMsgId + " does not exist in observed chat messages")));
-            }
-            if (!"peer".equals(snap.origin())) {
-                return ToolExecutionOutcome.error(toJson(Map.of(
-                        "error", "evidence_msg_id " + evidenceMsgId + " must reference a peer message (origin=" + snap.origin() + ")")));
-            }
-            if (snap.timestampSec() < targetDirective.createdAt().getEpochSecond()) {
-                return ToolExecutionOutcome.error(toJson(Map.of(
-                        "error", "evidence_msg_id " + evidenceMsgId + " predates directive creation; cannot resolve prematurely without a post-directive peer reply")));
-            }
+        }
+
+        if (oneShotConfirmed) {
+            stagedOneShotConfirmations.put(
+                    targetDirective.directiveId(),
+                    new StagedOneShotConfirmation(
+                            targetDirective.directiveId(), summary.strip(), evidenceMsgId, cleanQuote));
+            return ToolExecutionOutcome.nonTerminal(toJson(orderedMap(
+                    "directive_id", targetDirective.directiveId(),
+                    "status", "staged_pending_action",
+                    "one_shot", true,
+                    "note", "Will commit as confirmed once an outbound write or save_shadow_draft succeeds in this turn.")));
         }
 
         DirectiveOutcomeRecorder.Result recorded = directiveOutcomeRecorder.recordOutcome(
@@ -3775,17 +3824,8 @@ public final class DialogTurnRunner implements TurnHandler {
         return ToolExecutionOutcome.nonTerminal(toJson(recorded));
     }
 
-    private void resolveActiveOneShotDirectives(long chatId, OutboundJobQueuedResponse queued) {
-        // ADR 0004 §5: deterministically resolve fire-and-forget one_shot directives only after send_message succeeds.
-        List<Directive> activeDirectives = directiveRepository.findActiveByChatId(chatId);
-        String summary = "One-shot message queued (job_id=" + queued.jobId() + ")";
-        for (Directive directive : activeDirectives) {
-            if (directive.oneShot()) {
-                directiveOutcomeRecorder.recordOutcome(
-                        directive.directiveId(), "confirmed", summary, null, null);
-            }
-        }
-    }
+    private record StagedOneShotConfirmation(
+            String directiveId, String summary, Long evidenceMsgId, String evidenceQuote) {}
 
     private record TurnTarget(
             long chatId,
@@ -4020,30 +4060,35 @@ public final class DialogTurnRunner implements TurnHandler {
             boolean isError,
             String terminalAction,
             String resultJson,
-            String noopReason) {
+            String noopReason,
+            String shadowDraftId) {
 
         static ToolExecutionOutcome nonTerminal(String json) {
-            return new ToolExecutionOutcome(false, false, false, false, null, json, null);
+            return new ToolExecutionOutcome(false, false, false, false, null, json, null, null);
         }
 
         static ToolExecutionOutcome terminal(String action, String json) {
-            return new ToolExecutionOutcome(true, false, false, false, action, json, null);
+            return new ToolExecutionOutcome(true, false, false, false, action, json, null, null);
+        }
+
+        static ToolExecutionOutcome shadowDraft(String draftId, String json) {
+            return new ToolExecutionOutcome(true, false, false, false, "save_shadow_draft", json, null, draftId);
         }
 
         static ToolExecutionOutcome noop(String json, String noopReason) {
-            return new ToolExecutionOutcome(true, false, false, false, "noop", json, noopReason);
+            return new ToolExecutionOutcome(true, false, false, false, "noop", json, noopReason, null);
         }
 
         static ToolExecutionOutcome takeoverAbort(String action, String json) {
-            return new ToolExecutionOutcome(true, true, false, true, action, json, null);
+            return new ToolExecutionOutcome(true, true, false, true, action, json, null, null);
         }
 
         static ToolExecutionOutcome preemptedOutcome() {
-            return new ToolExecutionOutcome(true, false, true, false, "preempted", "{}", null);
+            return new ToolExecutionOutcome(true, false, true, false, "preempted", "{}", null, null);
         }
 
         static ToolExecutionOutcome error(String json) {
-            return new ToolExecutionOutcome(false, false, false, true, null, json, null);
+            return new ToolExecutionOutcome(false, false, false, true, null, json, null, null);
         }
     }
 }
