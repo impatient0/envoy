@@ -55,7 +55,7 @@ class CacheSessionTest {
                         new LlmContentPart.TextPart("photo"),
                         new LlmContentPart.ImagePart("image/jpeg", largeBase64)),
                 true,
-                null));
+                null, List.of()));
         int afterImage = session.estimatedTokens();
         assertThat(afterImage - baseline).isBetween(1200, 1220);
 
@@ -63,7 +63,7 @@ class CacheSessionTest {
                 LlmMessage.Role.USER,
                 List.of(new LlmContentPart.AudioPart("ogg", largeBase64)),
                 false,
-                null));
+                null, List.of()));
         int afterAudio = session.estimatedTokens();
         assertThat(afterAudio - afterImage).isBetween(256, 8200);
         // Appended messages must never retain stale cache breakpoints.

@@ -169,7 +169,7 @@ class LlmLiveProviderContractTest {
                                 null,
                                 true)),
                 false,
-                null);
+                null, List.of());
         LlmMessage syntheticMultiToolResult = new LlmMessage(
                 LlmMessage.Role.TOOL_RESULT,
                 List.of(
@@ -181,7 +181,7 @@ class LlmLiveProviderContractTest {
                                 "{\"status\":\"queued\",\"msg_ids\":[102]}",
                                 false)),
                 false,
-                null);
+                null, List.of());
         LlmMessage followUpPeer = LlmMessage.userText(
                 "<new_messages>\n[#103 11-30 12:01] peer: Want to go at 5?\n</new_messages>");
 
@@ -245,7 +245,7 @@ class LlmLiveProviderContractTest {
                         new LlmContentPart.TextPart("What dominant color is this solid image? Reply in 1-3 words."),
                         new LlmContentPart.ImagePart("image/png", pngBase64)),
                 false,
-                null);
+                null, List.of());
         LlmRequest request = LlmFixtures.request(
                 999003L,
                 "live-contract-vision-" + preset.configValue() + "-" + UUID.randomUUID(),
@@ -320,7 +320,7 @@ class LlmLiveProviderContractTest {
                         new LlmContentPart.TextPart("Is this audio clip a steady tone or speech? Reply in 1-3 words."),
                         new LlmContentPart.AudioPart("wav", wavBase64)),
                 false,
-                null);
+                null, List.of());
         LlmRequest request = LlmFixtures.request(
                 999004L,
                 sessionPrefix + "-" + UUID.randomUUID(),
@@ -352,7 +352,8 @@ class LlmLiveProviderContractTest {
             parts.add(LlmFixtures.toolUse(
                     call.id(), call.name(), call.arguments(), call.thoughtSignature()));
         }
-        return new LlmMessage(LlmMessage.Role.ASSISTANT, parts, false, response.reasoningContent());
+        return new LlmMessage(
+                LlmMessage.Role.ASSISTANT, parts, false, response.reasoningContent(), response.reasoningDetails());
     }
 
     private static LlmMessage buildToolResultMessage(List<LlmToolCall> toolCalls, String jsonContent) {
@@ -360,7 +361,7 @@ class LlmLiveProviderContractTest {
         for (LlmToolCall call : toolCalls) {
             results.add(new LlmContentPart.ToolResultPart(call.id(), call.name(), jsonContent, false));
         }
-        return new LlmMessage(LlmMessage.Role.TOOL_RESULT, results, false, null);
+        return new LlmMessage(LlmMessage.Role.TOOL_RESULT, results, false, null, List.of());
     }
 
     private static PresetEnv loadPresetEnvOrAssume(LlmPreset preset) {

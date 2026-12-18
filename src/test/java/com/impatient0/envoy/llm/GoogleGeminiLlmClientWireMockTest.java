@@ -160,7 +160,7 @@ class GoogleGeminiLlmClientWireMockTest {
                                 new LlmContentPart.AudioPart("ogg", "BAUG"),
                                 new LlmContentPart.AudioPart("mp3", "BwgJ")),
                         false,
-                        null)),
+                        null, List.of())),
                 512);
 
         LlmResponse resp = router.complete(req);
@@ -411,13 +411,13 @@ class GoogleGeminiLlmClientWireMockTest {
                                 List.of(LlmFixtures.toolUse(
                                         "c0", "read_chat", Map.of("limit", 5), "sig_r1")),
                                 false,
-                                null),
+                                null, List.of()),
                         new LlmMessage(
                                 LlmMessage.Role.TOOL_RESULT,
                                 List.of(new LlmContentPart.ToolResultPart(
                                         "c0", "read_chat", "{\"messages\":[]}", false)),
                                 false,
-                                null),
+                                null, List.of()),
                         LlmMessage.userText("Follow-up burst"),
                         LlmMessage.userText("Block 4 suffix")),
                 512));
@@ -591,7 +591,7 @@ class GoogleGeminiLlmClientWireMockTest {
                                         LlmFixtures.toolUse(c0.id(), c0.name(), c0.arguments(), c0.thoughtSignature()),
                                         LlmFixtures.toolUse(c1.id(), c1.name(), c1.arguments(), c1.thoughtSignature())),
                                 false,
-                                null),
+                                null, List.of()),
                         new LlmMessage(
                                 LlmMessage.Role.TOOL_RESULT,
                                 List.of(
@@ -600,7 +600,7 @@ class GoogleGeminiLlmClientWireMockTest {
                                         new LlmContentPart.ToolResultPart(
                                                 c1.id(), c1.name(), "plain error text", true)),
                                 false,
-                                null)),
+                                null, List.of())),
                 1024);
 
         LlmResponse resp2 = router.complete(round2);
@@ -741,12 +741,12 @@ class GoogleGeminiLlmClientWireMockTest {
                                 LlmMessage.Role.ASSISTANT,
                                 List.of(LlmFixtures.toolUse("c0", "noop", Map.of("reason", "step1"), null)),
                                 false,
-                                null),
+                                null, List.of()),
                         new LlmMessage(
                                 LlmMessage.Role.TOOL_RESULT,
                                 List.of(new LlmContentPart.ToolResultPart("c0", "noop", "{\"status\":\"ok\"}", false)),
                                 false,
-                                null),
+                                null, List.of()),
                         LlmMessage.userText("Follow-up burst")),
                 512));
 
@@ -803,7 +803,7 @@ class GoogleGeminiLlmClientWireMockTest {
                                         new LlmContentPart.ToolUsePart("c_prod_nosig", "noop", Map.of(), null, false),
                                         new LlmContentPart.ToolUsePart("c_synth_realsig", "noop", Map.of(), "real_sig_123", true)),
                                 false,
-                                null),
+                                null, List.of()),
                         new LlmMessage(
                                 LlmMessage.Role.TOOL_RESULT,
                                 List.of(
@@ -811,7 +811,7 @@ class GoogleGeminiLlmClientWireMockTest {
                                         new LlmContentPart.ToolResultPart("c_prod_nosig", "noop", "{\"status\":\"ok\"}", false),
                                         new LlmContentPart.ToolResultPart("c_synth_realsig", "noop", "{\"status\":\"ok\"}", false)),
                                 false,
-                                null),
+                                null, List.of()),
                         LlmMessage.userText("Turn 1")),
                 512));
 
@@ -823,6 +823,61 @@ class GoogleGeminiLlmClientWireMockTest {
                 .isEqualTo("skip_thought_signature_validator");
         assertThat(modelParts.get(1).has("thoughtSignature")).isFalse();
         assertThat(modelParts.get(2).path("thoughtSignature").asString()).isEqualTo("real_sig_123");
+    }
+
+    @Test
+    void nullCacheTtlEmitsCacheControlModeOffAndNonNullOmitsIt() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/v1beta/models/gemini-4-hydrogen:generateContent"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "responseId": "resp-cc-1",
+                                  "modelVersion": "gemini-4-hydrogen",
+                                  "candidates": [{
+                                    "content": { "role": "model", "parts": [{ "text": "ok" }] },
+                                    "finishReason": "STOP"
+                                  }]
+                                }
+                                """)));
+
+        LlmRequest oneShot = LlmFixtures.request(
+                42L,
+                "pacing-42",
+                "google:gemini-4-hydrogen",
+                null,
+                ReasoningEffort.NONE,
+                List.of(),
+                List.of(new PromptBlock("Classifier", false)),
+                List.of(LlmMessage.userText("hi")),
+                64);
+        router.complete(oneShot);
+
+        JsonNode oneShotBody = JSON_MAPPER.readTree(
+                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        assertThat(oneShotBody.path("cacheControl").path("mode").asString()).isEqualTo("OFF");
+
+        wireMock.resetRequests();
+        router.complete(basicRequest("google:gemini-4-hydrogen", ReasoningEffort.LOW));
+        JsonNode cachedBody = JSON_MAPPER.readTree(
+                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        assertThat(cachedBody.has("cacheControl")).isFalse();
+    }
+
+    @Test
+    void xhighAndMaxEffortsMapCleanlyForGemini25BudgetsAndGemini4ThinkingLevel() {
+        Map<String, Object> g25Xhigh = GoogleGeminiLlmClient.buildThinkingConfig("gemini-2.5-pro", ReasoningEffort.XHIGH);
+        assertThat(g25Xhigh).containsEntry("thinkingBudget", 16384).containsEntry("includeThoughts", true);
+
+        Map<String, Object> g25Max = GoogleGeminiLlmClient.buildThinkingConfig("gemini-2.5-pro", ReasoningEffort.MAX);
+        assertThat(g25Max).containsEntry("thinkingBudget", 24576).containsEntry("includeThoughts", true);
+
+        Map<String, Object> g4Xhigh = GoogleGeminiLlmClient.buildThinkingConfig("gemini-4-hydrogen", ReasoningEffort.XHIGH);
+        assertThat(g4Xhigh).containsEntry("thinkingLevel", "high").containsEntry("includeThoughts", true);
+
+        Map<String, Object> g4Max = GoogleGeminiLlmClient.buildThinkingConfig("gemini-4-hydrogen", ReasoningEffort.MAX);
+        assertThat(g4Max).containsEntry("thinkingLevel", "high").containsEntry("includeThoughts", true);
     }
 
     private static LlmRequest basicRequest(String model, ReasoningEffort effort) {

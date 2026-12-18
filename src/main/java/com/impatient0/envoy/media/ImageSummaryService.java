@@ -7,7 +7,6 @@ import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.llm.PromptBlock;
 import com.impatient0.envoy.llm.ResolvedLlmRoute;
-import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.ReasoningEffort;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.PromptResourceLoader;
@@ -116,11 +115,11 @@ public class ImageSummaryService {
                     request.chatId(),
                     "tg-chat-" + request.chatId(),
                     resolvedModel,
-                    CacheTtl.FIVE_MINUTES,
+                    null,
                     ReasoningEffort.NONE,
                     List.of(),
                     List.of(new PromptBlock(systemPrompt, false)),
-                    List.of(new LlmMessage(LlmMessage.Role.USER, parts, false, null)),
+                    List.of(new LlmMessage(LlmMessage.Role.USER, parts, false, null, List.of())),
                     256,
                     mediaProperties.getVisionSummary().getTimeout());
 

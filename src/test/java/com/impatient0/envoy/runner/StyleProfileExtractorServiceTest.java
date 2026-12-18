@@ -287,8 +287,8 @@ class StyleProfileExtractorServiceTest {
 
         when(llmRouter.complete(any()))
                 .thenReturn(
-                        new LlmResponse("id-1", "openai/gpt-curator", run1Response, null, List.of(), "stop", LlmUsage.ZERO, 5L),
-                        new LlmResponse("id-2", "openai/gpt-curator", run2Response, null, List.of(), "stop", LlmUsage.ZERO, 5L));
+                        new LlmResponse("id-1", "openai/gpt-curator", run1Response, null, List.of(), List.of(), "stop", LlmUsage.ZERO, 5L),
+                        new LlmResponse("id-2", "openai/gpt-curator", run2Response, null, List.of(), List.of(), "stop", LlmUsage.ZERO, 5L));
 
         ExtractionPreview preview = service.extractPreview(new ExtractRequest(
                 List.of(chatA, chatB), 90, true, true, false, "Keep neutral tone for clients"));
@@ -613,9 +613,9 @@ class StyleProfileExtractorServiceTest {
                         new byte[] {1, 2, 3, 4}, "image/webp", "sticker", "sticker.webp", false));
         when(llmRouter.complete(any()))
                 .thenReturn(
-                        new LlmResponse("id-1", "openai/gpt-curator", "{\"pragmatic_notes\":[\"Casual\"],\"excerpts\":[]}", null, List.of(), "stop", LlmUsage.ZERO, 5L),
-                        new LlmResponse("id-2", "openai/gpt-vision", "Cool sunglasses cat sticker", null, List.of(), "stop", LlmUsage.ZERO, 5L),
-                        new LlmResponse("id-3", "openai/gpt-curator", "{\"stickers\":[{\"sticker_id\":\"stk_new\",\"when_to_use\":\"Playful sign-off\",\"tone\":\"playful\"}],\"emojis\":[],\"reactions\":[]}", null, List.of(), "stop", LlmUsage.ZERO, 5L));
+                        new LlmResponse("id-1", "openai/gpt-curator", "{\"pragmatic_notes\":[\"Casual\"],\"excerpts\":[]}", null, List.of(), List.of(), "stop", LlmUsage.ZERO, 5L),
+                        new LlmResponse("id-2", "openai/gpt-vision", "Cool sunglasses cat sticker", null, List.of(), List.of(), "stop", LlmUsage.ZERO, 5L),
+                        new LlmResponse("id-3", "openai/gpt-curator", "{\"stickers\":[{\"sticker_id\":\"stk_new\",\"when_to_use\":\"Playful sign-off\",\"tone\":\"playful\"}],\"emojis\":[],\"reactions\":[]}", null, List.of(), List.of(), "stop", LlmUsage.ZERO, 5L));
 
         ExtractionPreview preview = service.extractPreview(
                 new ExtractRequest(List.of(chatId), null, false, true, true, null));
@@ -644,7 +644,7 @@ class StyleProfileExtractorServiceTest {
                           "pragmatic_notes": ["Concise"],
                           "excerpts": [{ "snippet_id": "c1_s1", "msg_ids": [1], "slot": "owner_opener" }]
                         }
-                        """, null, List.of(), "stop", LlmUsage.ZERO, 5L));
+                        """, null, List.of(), List.of(), "stop", LlmUsage.ZERO, 5L));
 
         ExtractionPreview preview = service.extractPreview(
                 new ExtractRequest(List.of(chatId), null, true, false, false, null));

@@ -229,12 +229,12 @@ class LlmWireAdaptersWireMockTest {
                                 LlmMessage.Role.ASSISTANT,
                                 List.of(LlmFixtures.toolUse("c0", "search_chat_history", Map.of("query", "rent"))),
                                 false,
-                                "prior chain of thought"),
+                                "prior chain of thought", List.of()),
                         new LlmMessage(
                                 LlmMessage.Role.TOOL_RESULT,
                                 List.of(new LlmContentPart.ToolResultPart("c0", "search_chat_history", "{\"matches\":[]}", false)),
                                 false,
-                                null),
+                                null, List.of()),
                         LlmMessage.userText("<turn_state>now</turn_state>")),
                 1024);
 
@@ -397,12 +397,12 @@ class LlmWireAdaptersWireMockTest {
                         new LlmContentPart.ImagePart("image/jpeg", "AQID"),
                         new LlmContentPart.AudioPart("ogg", "BAUG")),
                 true,
-                null);
+                null, List.of());
         LlmMessage uncachedImageOnly = new LlmMessage(
                 LlmMessage.Role.USER,
                 List.of(new LlmContentPart.ImagePart("image/png", "BwgJ")),
                 false,
-                null);
+                null, List.of());
 
         LlmRequest req = LlmFixtures.request(
                 42L,
@@ -472,7 +472,7 @@ class LlmWireAdaptersWireMockTest {
                         new LlmContentPart.TextPart("Transcribe"),
                         new LlmContentPart.AudioPart("wav", "UklGRg==")),
                 true,
-                null);
+                null, List.of());
 
         LlmRequest req = LlmFixtures.request(
                 42L,
@@ -520,7 +520,7 @@ class LlmWireAdaptersWireMockTest {
                         new LlmContentPart.TextPart("Look at this"),
                         new LlmContentPart.ImagePart("image/webp", "UklGRg==")),
                 true,
-                null);
+                null, List.of());
 
         LlmRequest imgReq = LlmFixtures.request(
                 42L,
@@ -561,7 +561,7 @@ class LlmWireAdaptersWireMockTest {
                         LlmMessage.Role.USER,
                         List.of(new LlmContentPart.AudioPart("mp3", "SUQz")),
                         false,
-                        null)),
+                        null, List.of())),
                 512);
 
         assertThatThrownBy(() -> router.complete(audioReq))
@@ -766,12 +766,12 @@ class LlmWireAdaptersWireMockTest {
                 LlmMessage.Role.ASSISTANT,
                 List.of(LlmFixtures.toolUse("c1", "noop", Map.of())),
                 false,
-                null);
+                null, List.of());
         LlmMessage toolResult = new LlmMessage(
                 LlmMessage.Role.TOOL_RESULT,
                 List.of(new LlmContentPart.ToolResultPart("c1", "noop", "{}", false)),
                 false,
-                null);
+                null, List.of());
         LlmMessage newUser = LlmMessage.userText("Turn 2 delta");
         LlmMessage block4Suffix = LlmMessage.userText("<turn_state>now</turn_state>");
 
@@ -838,7 +838,7 @@ class LlmWireAdaptersWireMockTest {
                     LlmMessage.Role.USER,
                     List.of(new LlmContentPart.TextPart("part A"), new LlmContentPart.TextPart("part B")),
                     false,
-                    null);
+                    null, List.of());
             LlmRequest req = LlmFixtures.request(
                     42L,
                     "tg-chat-42",
@@ -1067,14 +1067,14 @@ class LlmWireAdaptersWireMockTest {
                                                 call1.id(), call1.name(), call1.arguments(), call1.thoughtSignature()),
                                         LlmFixtures.toolUse("call_nosig", "noop", Map.of())),
                                 false,
-                                null),
+                                null, List.of()),
                         new LlmMessage(
                                 LlmMessage.Role.TOOL_RESULT,
                                 List.of(
                                         new LlmContentPart.ToolResultPart(call1.id(), call1.name(), "{\"matches\":[]}", false),
                                         new LlmContentPart.ToolResultPart("call_nosig", "noop", "{\"ok\":true}", false)),
                                 false,
-                                null)),
+                                null, List.of())),
                 1024);
 
         router.complete(round2);
@@ -1373,7 +1373,7 @@ class LlmWireAdaptersWireMockTest {
                                 new LlmContentPart.ToolUsePart(
                                         "c_real_sig", "noop", Map.of(), "sig_real_abc", false)),
                         false,
-                        null),
+                        null, List.of()),
                 new LlmMessage(
                         LlmMessage.Role.TOOL_RESULT,
                         List.of(
@@ -1381,7 +1381,7 @@ class LlmWireAdaptersWireMockTest {
                                 new LlmContentPart.ToolResultPart("c_prod_nosig", "noop", "{\"status\":\"ok\"}", false),
                                 new LlmContentPart.ToolResultPart("c_real_sig", "noop", "{\"status\":\"ok\"}", false)),
                         false,
-                        null),
+                        null, List.of()),
                 LlmMessage.userText("Turn 1"));
 
         // 1. OpenRouter Google/Gemini-* (case-insensitive) -> emits sentinel ONLY for synthetic && null signature
@@ -1413,13 +1413,13 @@ class LlmWireAdaptersWireMockTest {
                                     List.of(new LlmContentPart.ToolUsePart(
                                             "c_synth", "send_message", Map.of("text", List.of("hi")), null, true)),
                                     false,
-                                    null),
+                                    null, List.of()),
                             new LlmMessage(
                                     LlmMessage.Role.TOOL_RESULT,
                                     List.of(new LlmContentPart.ToolResultPart(
                                             "c_synth", "send_message", "{\"status\":\"queued\"}", false)),
                                     false,
-                                    null),
+                                    null, List.of()),
                             LlmMessage.userText("Turn 1")),
                     256));
         }
@@ -1698,6 +1698,126 @@ class LlmWireAdaptersWireMockTest {
                 List.of(new PromptBlock("Summarize", false)),
                 List.of(LlmMessage.userText("Describe image")),
                 maxTokens);
+    }
+
+    @Test
+    void openRouterParsesReasoningAndRoundTripsReasoningDetailsAcrossToolRounds() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/openrouter/v1/chat/completions"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "gen-or-r1",
+                                  "model": "anthropic/claude-sonnet-5.5",
+                                  "choices": [{
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": null,
+                                      "reasoning": "Peer is sick with a fever, respond warmly.",
+                                      "reasoning_details": [{
+                                        "type": "reasoning.text",
+                                        "text": "Peer is sick with a fever, respond warmly.",
+                                        "signature": "sig_anthropic_abc123",
+                                        "format": "anthropic-claude-v1"
+                                      }],
+                                      "tool_calls": [{
+                                        "id": "call_r1",
+                                        "type": "function",
+                                        "function": {
+                                          "name": "noop",
+                                          "arguments": "{}"
+                                        }
+                                      }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                  }],
+                                  "usage": {
+                                    "prompt_tokens": 100,
+                                    "completion_tokens": 40,
+                                    "completion_tokens_details": { "reasoning_tokens": 25 }
+                                  }
+                                }
+                                """)));
+
+        LlmResponse round1 = router.complete(
+                sampleRequest("openrouter:anthropic/claude-sonnet-5.5", CacheTtl.ONE_HOUR, ReasoningEffort.XHIGH));
+        assertThat(round1.reasoningContent()).isEqualTo("Peer is sick with a fever, respond warmly.");
+        assertThat(round1.reasoningDetails()).hasSize(1);
+        assertThat(round1.reasoningDetails().getFirst()).containsEntry("signature", "sig_anthropic_abc123");
+
+        JsonNode req1 = JSON_MAPPER.readTree(
+                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        assertThat(req1.path("reasoning").path("effort").asString()).isEqualTo("xhigh");
+
+        wireMock.resetRequests();
+        stubOkChat("/openrouter/v1/chat/completions");
+
+        LlmRequest round2Req = LlmFixtures.request(
+                42L,
+                "tg-chat-42",
+                "openrouter:anthropic/claude-sonnet-5.5",
+                CacheTtl.ONE_HOUR,
+                ReasoningEffort.MAX,
+                sampleTools(),
+                List.of(new PromptBlock("Block 1", true)),
+                List.of(
+                        LlmMessage.userText("hi"),
+                        new LlmMessage(
+                                LlmMessage.Role.ASSISTANT,
+                                List.of(LlmFixtures.toolUse("call_r1", "noop", Map.of())),
+                                false,
+                                round1.reasoningContent(),
+                                round1.reasoningDetails()),
+                        new LlmMessage(
+                                LlmMessage.Role.TOOL_RESULT,
+                                List.of(new LlmContentPart.ToolResultPart("call_r1", "noop", "{\"ok\":true}", false)),
+                                false,
+                                null,
+                                List.of())),
+                1024);
+        router.complete(round2Req);
+
+        JsonNode req2 = JSON_MAPPER.readTree(
+                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        assertThat(req2.path("reasoning").path("effort").asString()).isEqualTo("max");
+        JsonNode assistantWire = req2.path("messages").get(2);
+        assertThat(assistantWire.path("role").asString()).isEqualTo("assistant");
+        assertThat(assistantWire.path("reasoning_details")).hasSize(1);
+        assertThat(assistantWire.path("reasoning_details").get(0).path("signature").asString())
+                .isEqualTo("sig_anthropic_abc123");
+        assertThat(assistantWire.has("reasoning_content")).isFalse();
+    }
+
+    @Test
+    void nullCacheTtlDisablesCacheControlAndPromptCacheKeyOnOpenRouterAndAnthropic() throws Exception {
+        stubOkChat("/openrouter/v1/chat/completions");
+        router.complete(sampleRequest("openrouter:anthropic/claude-sonnet-5.5", null, ReasoningEffort.NONE));
+
+        JsonNode orBody = JSON_MAPPER.readTree(
+                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        assertThat(orBody.has("prompt_cache_key")).isFalse();
+        assertThat(orBody.toString()).doesNotContain("cache_control");
+
+        wireMock.resetRequests();
+        wireMock.stubFor(post(urlEqualTo("/anthropic/v1/messages"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                {
+                                  "id": "msg_nocache",
+                                  "model": "claude-sonnet-5.5",
+                                  "content": [{ "type": "text", "text": "ok" }],
+                                  "stop_reason": "end_turn",
+                                  "usage": { "input_tokens": 10, "output_tokens": 2 }
+                                }
+                                """)));
+        router.complete(sampleRequest("anthropic:claude-sonnet-5.5", null, ReasoningEffort.NONE));
+
+        JsonNode antBody = JSON_MAPPER.readTree(
+                wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
+        assertThat(antBody.toString()).doesNotContain("cache_control");
     }
 
     private static LlmRequest withRequestTimeout(LlmRequest base, Duration timeout) {

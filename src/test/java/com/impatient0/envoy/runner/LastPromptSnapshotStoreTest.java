@@ -82,17 +82,17 @@ class LastPromptSnapshotStoreTest {
                                 new LlmContentPart.ImagePart("image/jpeg", imageB64),
                                 new LlmContentPart.AudioPart("ogg", audioB64)),
                         true,
-                        null),
+                        null, List.of()),
                 new LlmMessage(
                         LlmMessage.Role.ASSISTANT,
                         List.of(LlmFixtures.toolUse("call_1", "recall_memory", Map.of("query", "dinner"))),
                         false,
-                        "Checking dinner plans first."),
+                        "Checking dinner plans first.", List.of()),
                 new LlmMessage(
                         LlmMessage.Role.TOOL_RESULT,
                         List.of(new LlmContentPart.ToolResultPart("call_1", "recall_memory", "{\"facts\":[]}", false)),
                         false,
-                        null));
+                        null, List.of()));
 
         List<LlmToolDefinition> tools = List.of(
                 new LlmToolDefinition("read_chat", "Read messages", LlmParameterSchema.ObjectSchema.EMPTY),

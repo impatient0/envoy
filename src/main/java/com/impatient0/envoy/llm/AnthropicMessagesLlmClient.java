@@ -103,7 +103,9 @@ public final class AnthropicMessagesLlmClient implements LlmClient {
         int maxTokens = request.maxTokens() != null ? request.maxTokens() : config.getMaxTokens();
         body.put("max_tokens", maxTokens > 0 ? maxTokens : 2048);
 
-        Map<String, Object> cacheControl = cacheControlObject(request.cacheTtl());
+        Map<String, Object> cacheControl = request.isCachingEnabled()
+                ? cacheControlObject(request.cacheTtl())
+                : null;
 
         if (!request.tools().isEmpty()) {
             List<Map<String, Object>> wireTools = new ArrayList<>(request.tools().size());
@@ -123,7 +125,7 @@ public final class AnthropicMessagesLlmClient implements LlmClient {
                 Map<String, Object> sb = new LinkedHashMap<>();
                 sb.put("type", "text");
                 sb.put("text", block.text());
-                if (block.cacheable()) {
+                if (cacheControl != null && block.cacheable()) {
                     sb.put("cache_control", cacheControl);
                 }
                 systemBlocks.add(sb);
@@ -197,7 +199,7 @@ public final class AnthropicMessagesLlmClient implements LlmClient {
                 blocks.add(b);
             }
         }
-        if (msg.cacheBreakpoint() && !blocks.isEmpty()) {
+        if (cacheControl != null && msg.cacheBreakpoint() && !blocks.isEmpty()) {
             blocks.getLast().put("cache_control", cacheControl);
         }
         return blocks;
@@ -270,6 +272,7 @@ public final class AnthropicMessagesLlmClient implements LlmClient {
                 parsed.model(),
                 text.isEmpty() ? null : text.toString(),
                 thinking.isEmpty() ? null : thinking.toString(),
+                List.of(),
                 toolCalls,
                 parsed.stopReason(),
                 usage,

@@ -99,7 +99,8 @@ class TurnPacingClassifierWireMockTest {
         assertThat(decision.patience()).isEqualTo(TurnPacingClassifier.Level.LOW);
 
         JsonNode req = JSON_MAPPER.readTree(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString());
-        assertThat(req.get("messages").get(0).get("content").get(0).get("text").asString())
+        assertThat(req.has("prompt_cache_key")).isFalse();
+        assertThat(req.get("messages").get(0).get("content").asString())
                 .isEqualTo(PromptResourceLoader.loadClasspathResource(TurnPacingClassifier.SYSTEM_PROMPT_CLASSPATH));
 
         assertThat(classifier.resolveDwellBoost(TurnPacingClassifier.Level.HIGH)).isEqualTo(0.60);

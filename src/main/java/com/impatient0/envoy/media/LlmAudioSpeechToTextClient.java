@@ -6,7 +6,6 @@ import com.impatient0.envoy.llm.LlmRequest;
 import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.llm.PromptBlock;
-import com.impatient0.envoy.policy.CacheTtl;
 import com.impatient0.envoy.policy.ReasoningEffort;
 import com.impatient0.envoy.runner.PromptResourceLoader;
 import java.util.Base64;
@@ -68,13 +67,14 @@ public class LlmAudioSpeechToTextClient implements SpeechToTextClient {
                         new LlmContentPart.TextPart(instruction),
                         new LlmContentPart.AudioPart(format, base64Audio)),
                 false,
-                null);
+                null,
+                List.of());
 
         LlmRequest request = new LlmRequest(
                 chatId,
                 "tg-chat-" + chatId,
                 normalizedModel,
-                CacheTtl.FIVE_MINUTES,
+                null,
                 ReasoningEffort.NONE,
                 List.of(),
                 List.of(new PromptBlock(verbatimGuard, false)),

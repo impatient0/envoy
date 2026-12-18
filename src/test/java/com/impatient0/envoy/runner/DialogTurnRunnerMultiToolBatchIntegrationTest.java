@@ -186,7 +186,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
                     "resp-1",
                     req.model(),
                     null,
-                    null,
+                    null, List.of(),
                     List.of(
                             LlmFixtures.toolCall("tc-dir", "record_directive_outcome", Map.of(
                                     "directive_id", "dir-9501",
@@ -644,7 +644,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
                 "resp",
                 req.model(),
                 null,
-                null,
+                null, List.of(),
                 calls,
                 "tool_calls",
                 new LlmUsage(100, 20, 0, 0, null, 0.001, 0),
