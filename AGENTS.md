@@ -193,6 +193,8 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
   [`docs/adr/0019-owner-profile-editor-and-provider-model-picker.md`](docs/adr/0019-owner-profile-editor-and-provider-model-picker.md).
 - Universal Envoy ingestion-delay calculator (`defaults.focus.{min_ingestion_delay,max_ingestion_delay,reading_chars_per_sec,media_ingestion_speed}`), retirement of `early_read_before_llm` (`EarlyReadMode`) in favor of uniform in-chat-only pre-LLM reads, Cadence Protocol `v1.11` (`reading_pause_sec`, `media_ingestion_speed`, `tg-cadence`-native async `ReadMessageContents` listen receipts, optional `get_pacing_history` `media_type` / `media_duration_sec`), Simulator/Workbench parity, and `aborted_draft_recovery` quote-reply interruption nudges:
   [`docs/adr/0020-universal-ingestion-delay-and-cadence-v1-11.md`](docs/adr/0020-universal-ingestion-delay-and-cadence-v1-11.md).
+- OpenRouter `reasoning` / `reasoning_details` continuity, extended `ReasoningEffort` (`xhigh` | `max`), nullable `LlmRequest.cacheTtl` opt-out (`cacheControl: {"mode": "OFF"}` on Gemini, no `cache_control` / `prompt_cache_key` on OpenRouter/Anthropic across all one-shot utility callers), Block 1 owner-authority / consequential-truth / force-majeure guardrails, and queued unified cold/warm `v4` + explicit `[ONE-SHOT]` confirmation hygiene:
+  [`docs/adr/0021-llm-reasoning-cache-optout-and-runtime-guardrails.md`](docs/adr/0021-llm-reasoning-cache-optout-and-runtime-guardrails.md).
 
 ## Product Direction & Development Priorities
 
