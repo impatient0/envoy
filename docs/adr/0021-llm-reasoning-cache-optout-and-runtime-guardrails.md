@@ -6,7 +6,7 @@ description: Defines Envoy's OpenRouter reasoning/reasoning_details round-trippi
 
 ## Status
 
-Accepted (extends [ADR 0003](0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0004](0004-policy-engine-media-pacing-and-missions.md), [ADR 0012](0012-prompt-overhaul-and-llm-curated-style-profiles.md), and [ADR 0014](0014-dialog-representation-eval-and-ab-framework.md); Part 1 landed in `fix/llm-reasoning-cache-and-rules`, Part 2 queued in [`docs/backlog.md`](../backlog.md)).
+Accepted (extends [ADR 0003](0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0004](0004-policy-engine-media-pacing-and-missions.md), [ADR 0012](0012-prompt-overhaul-and-llm-curated-style-profiles.md), and [ADR 0014](0014-dialog-representation-eval-and-ab-framework.md); Part 1 landed in `fix/llm-reasoning-cache-and-rules`, Part 2 landed in `fix/prompt-v4-oneshot-hygiene`).
 
 ## Context
 
@@ -45,7 +45,7 @@ Live production diagnostics on two Telegram DM cases (`266432237` and `188150482
 4. **Block 1 ground-truth & force-majeure rules:**
    - `src/main/resources/prompts/dm-runtime-rules.md` enforces an unconditional **Owner-Authority Invariant** (never contradict, retract, or dismiss `owner (human)` statements), a **Consequential Real-World Truth Boundary** (never fabricate live physical state/location/ETAs, event status, commitments/money, or third-party claims; use Mode 1 silent `escalate_to_owner` for unread unverifiable live-state messages; keep ordinary humor/warmth free), and **Mission Force-Majeure Early Exit** (keep ordinary hesitation active, but on concrete external blockers respond warmly without parroting mission wording and call `record_directive_outcome(status="needs_owner_input")` citing peer evidence).
 
-### 2. Follow-Up Prompt, Unified `v4`, & Explicit `[ONE-SHOT]` Hygiene (Queued)
+### 2. Follow-Up Prompt, Unified `v4`, & Explicit `[ONE-SHOT]` Hygiene (Landed)
 
 1. **Block 1 rules & tool-schema hygiene:**
    - Strip duplicated tool-argument prose and the duplicated `reply_to_msg_id` paragraph from Rule 2 in `src/main/resources/prompts/dm-runtime-rules.md` (keeping concise parameter guidance in `src/main/resources/tools/dialog-tools.yaml`, plus fire-and-forget, ordered batching, and `aborted_draft_recovery` behavior in Rule 2).
@@ -83,4 +83,4 @@ Live production diagnostics on two Telegram DM cases (`266432237` and `188150482
 ## Consequences
 
 - Direct OpenRouter turns preserve thinking text and signed `reasoning_details` across multi-round tool calls, operators can select `xhigh`/`max` effort tiers where needed, and all one-shot utility calls opt out of cache writes cleanly in advance of Gemini 4's `2027-01-12` write surcharge.
-- Block 1 enforces strict owner-authority, consequential real-world truth, and force-majeure early exit without turning casual chats timid, while the queued follow-up wave eliminates prompt duplication, warm-session `v4` patchiness, dangling aborted sessions, and `[ONE-SHOT]` confirmation races.
+- Block 1 enforces strict owner-authority, consequential real-world truth, and force-majeure early exit without turning casual chats timid, while the follow-up wave eliminates prompt duplication, warm-session `v4` patchiness, dangling aborted sessions, and `[ONE-SHOT]` confirmation races.
