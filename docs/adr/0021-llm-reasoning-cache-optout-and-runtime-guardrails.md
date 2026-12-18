@@ -58,9 +58,8 @@ Live production diagnostics on two Telegram DM cases (`266432237` and `188150482
    - Defer `CacheSession` persistence (and avoid leaking eager `reconcileWarmSession` mutations on cancelled wakes) until a turn actually commits so aborted wakes never leave dangling `turnCount == 0` sessions or consecutive `user` turns.
 3. **Explicit `[ONE-SHOT]` directive confirmation:**
    - Remove blind `resolveActiveOneShotDirectives` auto-confirm on `send_message`.
-   - Allow `record_directive_outcome(status="confirmed")` without `evidence_msg_id` strictly when `directive.oneShot() == true`, requiring a same-turn outbound write and committing the `confirmed` outcome only after that write succeeds (so aborted or takeover turns never falsely confirm it), syncing `src/main/resources/tools/dialog-tools.yaml`, `src/main/resources/prompts/dm-runtime-rules.md`, [`docs/owner-control-protocol.md`](../owner-control-protocol.md), and [`skills/envoy/SKILL.md`](../../skills/envoy/SKILL.md).
-   - *Open implementation detail:*
-     verify exact `DraftResolutionService.approveDraft` behavior when a `[ONE-SHOT]` directive is fulfilled via `save_shadow_draft` in `shadow_draft` mode (whether confirmation defers until owner approval sends the draft).
+   - Allow `record_directive_outcome(status="confirmed")` without `evidence_msg_id` strictly when `directive.oneShot() == true`, requiring a same-turn outbound write or `save_shadow_draft` and committing the `confirmed` outcome only after that action succeeds (so aborted, `noop`, `escalate_to_owner`, or takeover turns never falsely confirm it), syncing `src/main/resources/tools/dialog-tools.yaml`, `src/main/resources/prompts/dm-runtime-rules.md`, [`docs/owner-control-protocol.md`](../owner-control-protocol.md), and [`skills/envoy/SKILL.md`](../../skills/envoy/SKILL.md).
+   - In `shadow_draft` mode, `save_shadow_draft` commits the staged `[ONE-SHOT]` confirmation immediately at draft-submission time (appending `(shadow_draft=<draft_id>, pending owner approval)` to `outcome_summary`), retiring `DraftResolutionService.resolveActiveOneShotDirectives` with zero Flyway schema churn and avoiding awkward standing re-drafts after owner draft dismissal.
 
 ## Rejected Alternatives
 

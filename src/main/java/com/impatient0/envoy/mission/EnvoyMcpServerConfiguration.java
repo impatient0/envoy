@@ -109,8 +109,6 @@ public class EnvoyMcpServerConfiguration {
             DialogMcpClientFactory dialogClientFactory,
             TgCadenceMcpProperties mcpProperties,
             @Value("${envoy.scheduler.token-ttl-sec:900}") int tokenTtlSec,
-            DirectiveRepository directiveRepository,
-            MissionService missionService,
             LiveMonitorEventBus liveMonitorEventBus,
             JsonMapper jsonMapper,
             Clock clock) {
@@ -120,8 +118,6 @@ public class EnvoyMcpServerConfiguration {
                 dialogClientFactory::open,
                 Objects.requireNonNull(mcpProperties, "mcpProperties must not be null").baseUrl(),
                 tokenTtlSec,
-                directiveRepository,
-                missionService,
                 liveMonitorEventBus,
                 jsonMapper,
                 clock);
@@ -354,7 +350,7 @@ public class EnvoyMcpServerConfiguration {
                                                 "description", "Target chat_ids or {chat_id, objective?, definition_of_done?, one_shot?} override objects."),
                                         "objective", Map.of("type", "string", "description", "Shared mission objective."),
                                         "definition_of_done", Map.of("type", "string", "description", "Required non-blank condition before Envoy may resolve a target directive (still overridable per target with a non-blank value)."),
-                                        "one_shot", Map.of("type", List.of("boolean", "null"), "description", "Set true for fire-and-forget announcements or verbatim sends requiring no peer confirmation (auto-resolves as confirmed on send_message or approved shadow_draft); leave false (default) for reply-awaiting outreach requiring post-directive peer evidence."),
+                                        "one_shot", Map.of("type", List.of("boolean", "null"), "description", "Set true for fire-and-forget announcements or verbatim sends requiring no peer confirmation (Envoy confirms only when the turn explicitly records outcome='confirmed' alongside a committed outbound write or save_shadow_draft); leave false (default) for reply-awaiting outreach requiring post-directive peer evidence."),
                                         "completion_mode", Map.of("type", List.of("string", "null"), "description", "collect_all | require_all_confirmed | quorum_confirmed | first_confirmed."),
                                         "quorum_count", Map.of("type", List.of("integer", "null"), "description", "Required confirmations when completion_mode is quorum_confirmed."),
                                         "urgency", Map.of("type", List.of("string", "null"), "description", "normal (default, clamps to availability_windows/quiet hours) | urgent (short delay, clamps to availability_windows/quiet hours) | immediate (bypasses quiet hours; use only when owner explicitly wants to message right now during quiet hours)."),
@@ -408,13 +404,13 @@ public class EnvoyMcpServerConfiguration {
                         jsonMapper),
                 buildTool(
                         "set_chat_directive",
-                        "Attach a standalone standing directive to a single chat with required definition_of_done and optional one_shot fire-and-forget auto-completion, optionally scheduling a proactive wake.",
+                        "Attach a standalone standing directive to a single chat with required definition_of_done and optional one_shot fire-and-forget mode, optionally scheduling a proactive wake.",
                         schema(
                                 orderedMap(
                                         "chat_id", Map.of("type", "integer"),
                                         "instruction", Map.of("type", "string"),
                                         "definition_of_done", Map.of("type", "string", "description", "Required non-blank condition before Envoy may resolve the directive."),
-                                        "one_shot", Map.of("type", List.of("boolean", "null"), "description", "Set true for fire-and-forget announcements or verbatim sends requiring no peer reply (auto-resolves on send_message or approved shadow_draft); leave false (default) when awaiting a peer reply."),
+                                        "one_shot", Map.of("type", List.of("boolean", "null"), "description", "Set true for fire-and-forget announcements or verbatim sends requiring no peer reply (Envoy confirms only when the turn explicitly records outcome='confirmed' alongside a committed outbound write or save_shadow_draft); leave false (default) when awaiting a peer reply."),
                                         "deadline_at", Map.of("type", List.of("string", "null")),
                                         "trigger_proactive_wake", Map.of("type", List.of("boolean", "null"), "description", "Set true to schedule a proactive wake for this directive (subject to urgency and availability_windows); leave false to wait for the next incoming message."),
                                         "urgency", Map.of("type", List.of("string", "null"), "description", "normal (default, clamps to availability_windows/quiet hours) | urgent (short delay, clamps to availability_windows/quiet hours) | immediate (bypasses quiet hours; use only when owner explicitly wants to message right now during quiet hours).")),

@@ -215,20 +215,19 @@ class PromptAssemblerTest {
                 .contains("omit `soft_stall_bubbles`")
                 .contains("[ONE-SHOT]")
                 .contains("reply_to_msg_id")
-                .contains("Use `reply_to_msg_id` naturally")
                 .contains("aborted_draft_recovery")
                 .contains("sent_bubbles")
-                .contains("Only leave `reply_to_msg_id` unset")
-                .doesNotContain("Omit `reply_to_msg_id`")
-                .contains("very last message")
-                .contains("single unambiguous unit")
                 .doesNotContain("quote-replying is fine")
-                .contains("active_outbound_job")
                 .contains("## Owner's Writing Style in This Chat (Imitate This Voice)")
                 .contains("## Owner's Writing Style (Reference Template: ...)")
-                .contains("<conversation_history>")
+                .contains("\"origin\":\"envoy (proxy)\"")
+                .contains("\"origin\":\"owner (human)\"")
                 .contains("envoy (proxy)")
-                .contains("reciprocate banter")
+                .contains("engage naturally with the peer's questions")
+                .doesNotContain("banter, teasing")
+                .doesNotContain("repetitive 1-word backchannels")
+                .contains("repeating the directive wording verbatim")
+                .contains("re-ask an unanswered question")
                 .contains("not sure yet...")
                 .contains("driving agent")
                 .contains("third person")
@@ -383,9 +382,10 @@ class PromptAssemblerTest {
 
         assertThat(deltaChunk)
                 .contains("<new_messages>")
-                .contains("[owner phone reply] owner (human): actually 8pm")
+                .contains("owner (human): actually 8pm")
                 .contains("peer: sounds good")
                 .contains("[delivered #6]")
+                .doesNotContain("[owner phone reply]")
                 .doesNotContain("envoy (proxy): bet")
                 .doesNotContain("[manual owner phone reply]")
                 .doesNotContain("envoy (you):");
@@ -1018,6 +1018,8 @@ class PromptAssemblerTest {
         assertThat(reactCall.input()).containsEntry("msg_id", 4L).containsEntry("emoji", "🔥");
 
         assertThat(bounded.get(2).role()).isEqualTo(LlmMessage.Role.TOOL_RESULT);
+        assertThat(((LlmContentPart.ToolResultPart) bounded.get(2).parts().getFirst()).content())
+                .isEqualTo("{\"status\":\"sent\",\"origin\":\"owner (human)\"}");
 
         // Mixed reaction+reply #5 strips owner-chosen reaction from peer line and batches [send_reaction, send_message]
         assertThat(bounded.get(3).role()).isEqualTo(LlmMessage.Role.USER);
@@ -1041,10 +1043,12 @@ class PromptAssemblerTest {
 
         assertThat(bounded.get(5).role()).isEqualTo(LlmMessage.Role.TOOL_RESULT);
         assertThat(bounded.get(5).parts()).hasSize(2);
-        assertThat(((LlmContentPart.ToolResultPart) bounded.get(5).parts().get(0)).toolUseId())
-                .isEqualTo(mixedReactCall.id());
-        assertThat(((LlmContentPart.ToolResultPart) bounded.get(5).parts().get(1)).toolUseId())
-                .isEqualTo(sendCall.id());
+        LlmContentPart.ToolResultPart mixedReactResult = (LlmContentPart.ToolResultPart) bounded.get(5).parts().get(0);
+        LlmContentPart.ToolResultPart mixedSendResult = (LlmContentPart.ToolResultPart) bounded.get(5).parts().get(1);
+        assertThat(mixedReactResult.toolUseId()).isEqualTo(mixedReactCall.id());
+        assertThat(mixedReactResult.content()).isEqualTo("{\"status\":\"sent\",\"origin\":\"owner (human)\"}");
+        assertThat(mixedSendResult.toolUseId()).isEqualTo(sendCall.id());
+        assertThat(mixedSendResult.content()).isEqualTo("{\"status\":\"sent\",\"origin\":\"owner (human)\",\"msg_ids\":[6]}");
 
         assertThat(bounded.get(6).role()).isEqualTo(LlmMessage.Role.USER);
         String trailingPeer = ((LlmContentPart.TextPart) bounded.get(6).parts().getFirst()).text();
@@ -1162,6 +1166,8 @@ class PromptAssemblerTest {
 
         assertThat(rendered.get(5).role()).isEqualTo(LlmMessage.Role.TOOL_RESULT);
         assertThat(rendered.get(5).parts()).hasSize(5);
+        assertThat(((LlmContentPart.ToolResultPart) rendered.get(5).parts().get(3)).content())
+                .isEqualTo("{\"status\":\"sent\",\"origin\":\"owner (human)\",\"msg_ids\":[9]}");
 
         String trailingMedia = ((LlmContentPart.TextPart) rendered.get(6).parts().getFirst()).text();
         assertThat(trailingMedia).contains("owner (human): [media: photo]");
@@ -1419,5 +1425,118 @@ class PromptAssemblerTest {
         assertThat(emptyOwner.sources())
                 .extracting(LastPromptSnapshotStore.OriginSource::sourceId)
                 .containsExactly("static:runtime_rules");
+    }
+
+    @Test
+    void renderWarmHistoryUnifiesV4TurnsCompactsDaemonAndNeverEmitsPhonePrefix() {
+        long t0 = 1_764_320_000L;
+        Map<Long, CacheSession.MessageSnapshot> snapshots = new LinkedHashMap<>();
+        MessageRecord priorPeer = msg(1L, false, "peer", "old msg", t0);
+        snapshots.put(1L, CacheSession.MessageSnapshot.from(priorPeer));
+
+        List<MessageRecord> delta = List.of(
+                // Edited already-seen peer message
+                new MessageRecord(
+                        101L, 1L, 2L, false, "peer", "old msg edited", null, null, null, t0,
+                        t0 + 5L, null, List.of(), t0),
+                // Delivered daemon bubbles (must compact to [delivered #2, #3])
+                msg(2L, true, "daemon", "sure", t0 + 10L),
+                msg(3L, true, "daemon", "omw", t0 + 11L),
+                // Preceding peer message with chosen reaction + manual human multi-bubble + grounded sticker + non-grounded photo
+                new MessageRecord(
+                        101L, 4L, 2L, false, "peer", "grab coffee?", null, null, null, t0 + 20L,
+                        null, null, List.of(new MessageReaction("👍", 1, true)), t0 + 20L),
+                msg(5L, true, "human", "yeah!", t0 + 30L),
+                stickerMsg(6L, "human", "stk_hi", t0 + 31L, null),
+                new MessageRecord(
+                        101L, 7L, 1L, true, "human", null, "photo",
+                        new MediaMetadata(null, null, "image/jpeg", null, 1024L, null, null, false),
+                        null, t0 + 32L, null, null, List.of(), t0 + 32L),
+                // Gap >= 300s splits next owner burst + trailing pure-reaction peer message
+                msg(8L, true, "human", "actually 15m late", t0 + 400L),
+                new MessageRecord(
+                        101L, 9L, 2L, false, "peer", "np at all", null, null, null, t0 + 410L,
+                        null, null, List.of(new MessageReaction("❤️", 1, true)), t0 + 410L));
+
+        List<LlmMessage> warm = assembler.renderWarmHistory(
+                delta,
+                snapshots,
+                t0,
+                ZoneOffset.UTC,
+                Map.of(),
+                Set.of(),
+                Map.of(),
+                List.of("send_message", "send_reaction", "send_sticker"),
+                Set.of("stk_hi"),
+                Integer.MAX_VALUE,
+                3);
+
+        // Expected:
+        // 0: USER (<new_messages>: delta #1, [delivered #2, #3], peer #4 without 👍)
+        // 1: ASSISTANT (send_reaction #4, send_message "yeah!", send_sticker "stk_hi")
+        // 2: TOOL_RESULT (all origin="owner (human)", status="sent")
+        // 3: USER (<new_messages>: owner (human) [media: photo] #7, [time gap: 6m])
+        // 4: ASSISTANT (send_message "actually 15m late")
+        // 5: TOOL_RESULT
+        // 6: USER (<new_messages>: peer #9 without ❤️)
+        // 7: ASSISTANT (send_reaction #9)
+        // 8: TOOL_RESULT
+        assertThat(warm).hasSize(9);
+
+        String user0 = ((LlmContentPart.TextPart) warm.get(0).parts().getFirst()).text();
+        assertThat(user0)
+                .startsWith("<new_messages>")
+                .contains("[message delta #1] edited_text=\"old msg edited\"")
+                .contains("[delivered #2, #3]")
+                .contains("peer: grab coffee?")
+                .doesNotContain("[owner phone reply]")
+                .doesNotContain("👍");
+
+        LlmContentPart.ToolUsePart firstWarmCall = (LlmContentPart.ToolUsePart) warm.get(1).parts().getFirst();
+        assertThat(firstWarmCall.id()).startsWith("hist_warm_3_0_");
+        assertThat(warm.get(1).parts())
+                .map(LlmContentPart.ToolUsePart.class::cast)
+                .extracting(LlmContentPart.ToolUsePart::name)
+                .containsExactly("send_reaction", "send_message", "send_sticker");
+        assertThat(warm.get(2).parts())
+                .map(LlmContentPart.ToolResultPart.class::cast)
+                .extracting(LlmContentPart.ToolResultPart::content)
+                .containsExactly(
+                        "{\"status\":\"sent\",\"origin\":\"owner (human)\"}",
+                        "{\"status\":\"sent\",\"origin\":\"owner (human)\",\"msg_ids\":[5]}",
+                        "{\"status\":\"sent\",\"origin\":\"owner (human)\",\"msg_ids\":[6]}");
+
+        String user3 = ((LlmContentPart.TextPart) warm.get(3).parts().getFirst()).text();
+        assertThat(user3)
+                .startsWith("<new_messages>")
+                .contains("owner (human): [media: photo]")
+                .contains("[time gap: 6m]")
+                .doesNotContain("[owner phone reply]");
+
+        LlmContentPart.ToolUsePart secondWarmCall = (LlmContentPart.ToolUsePart) warm.get(4).parts().getFirst();
+        assertThat(secondWarmCall.id()).startsWith("hist_warm_3_1_");
+        assertThat(((LlmContentPart.ToolResultPart) warm.get(5).parts().getFirst()).content())
+                .isEqualTo("{\"status\":\"sent\",\"origin\":\"owner (human)\",\"msg_ids\":[8]}");
+
+        assertThat(((LlmContentPart.ToolUsePart) warm.get(7).parts().getFirst()).name()).isEqualTo("send_reaction");
+        assertThat(((LlmContentPart.ToolResultPart) warm.get(8).parts().getFirst()).content())
+                .isEqualTo("{\"status\":\"sent\",\"origin\":\"owner (human)\"}");
+
+        // Warm burst starting directly with manual owner reply must NOT inject [session start].
+        List<LlmMessage> directOwnerWarm = assembler.renderWarmHistory(
+                List.of(msg(20L, true, "human", "btw running 5m late", t0 + 500L)),
+                new LinkedHashMap<>(),
+                t0 + 490L,
+                ZoneOffset.UTC,
+                Map.of(),
+                Set.of(),
+                Map.of(),
+                List.of("send_message"),
+                Set.of(),
+                Integer.MAX_VALUE,
+                4);
+        assertThat(directOwnerWarm).hasSize(2);
+        assertThat(directOwnerWarm.get(0).role()).isEqualTo(LlmMessage.Role.ASSISTANT);
+        assertThat(directOwnerWarm.get(1).role()).isEqualTo(LlmMessage.Role.TOOL_RESULT);
     }
 }

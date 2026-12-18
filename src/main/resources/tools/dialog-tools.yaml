@@ -118,7 +118,7 @@ tools:
         - question
 
   record_directive_outcome:
-    description: "Non-terminal action: record the resolved outcome of a reply-awaiting standing directive promptly in the same turn once its definition of done is satisfied by a post-directive peer reply (do not call for [ONE-SHOT] directives unless flagging needs_owner_input, as [ONE-SHOT] auto-completes on send_message). You MUST still finish the turn with outbound write tool(s) or a control terminal (such as send_message, send_reaction, send_sticker, save_shadow_draft, or noop)."
+    description: "Non-terminal action: record the outcome of a standing directive in the same turn. For reply-awaiting directives, call once definition_of_done is satisfied by a post-directive peer reply (citing evidence_msg_id). For [ONE-SHOT] directives, call with status='confirmed' (omitting evidence_msg_id) in the same turn you fulfill it with an outbound write tool or save_shadow_draft; Envoy commits the confirmation only after that action succeeds. You MUST still finish the turn with outbound write tool(s) or a control terminal (such as send_message, send_reaction, send_sticker, save_shadow_draft, or noop)."
     input_schema:
       type: object
       properties:
@@ -138,7 +138,7 @@ tools:
           description: "Directive ID from Active Standing Directives (optional when only one active directive exists in this chat)."
         evidence_msg_id:
           type: integer
-          description: "Telegram msg_id of a peer message received after the directive was created proving the outcome (required for confirmed, declined, and tentative)."
+          description: "Telegram msg_id of a peer message received after the directive was created proving the outcome (required for confirmed, declined, and tentative on reply-awaiting directives; omit for [ONE-SHOT] confirmed outcomes and needs_owner_input)."
         evidence_quote:
           type: string
           description: "Optional short verbatim quote from the peer's evidence message."

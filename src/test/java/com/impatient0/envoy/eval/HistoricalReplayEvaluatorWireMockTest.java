@@ -379,7 +379,8 @@ class HistoricalReplayEvaluatorWireMockTest {
 
         JsonNode teacherToolResult = req2Msgs.get(6);
         assertThat(teacherToolResult.path("role").asString()).isEqualTo("tool");
-        assertThat(teacherToolResult.path("content").asString()).isEqualTo("{\"status\":\"queued\"}");
+        assertThat(teacherToolResult.path("content").asString())
+                .isEqualTo("{\"status\":\"sent\",\"origin\":\"owner (human)\",\"msg_ids\":[4,5]}");
 
         JsonNode nextPeerChunk = req2Msgs.get(7);
         assertThat(nextPeerChunk.path("role").asString()).isEqualTo("user");
@@ -1131,9 +1132,13 @@ class HistoricalReplayEvaluatorWireMockTest {
         assertThat(teacherCalls.get(1).path("function").path("name").asString()).isEqualTo("send_message");
         assertThat(teacherCalls.get(2).path("function").path("name").asString()).isEqualTo("send_sticker");
 
-        // Verify teacher-forced <new_messages> delivered #2 & #3
+        // Verify teacher-forced <new_messages> delivered #2 & #3 and tagged tool results with explicit origins
         assertThat(req2Msgs.get(req2Msgs.size() - 2).path("content").get(0).path("text").asString())
                 .contains("[delivered #2, #3]");
+        assertThat(req1Msgs.get(req1Msgs.size() - 4).path("content").asString())
+                .contains("\"origin\":\"envoy (proxy)\"");
+        assertThat(req2Msgs.get(3).path("content").asString())
+                .contains("\"origin\":\"owner (human)\"");
     }
 
     @Test

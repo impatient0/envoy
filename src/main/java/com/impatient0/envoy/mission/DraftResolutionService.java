@@ -9,9 +9,6 @@ import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.runner.DialogClientOpener;
 import com.impatient0.envoy.runner.DialogTurnRunner;
-import com.impatient0.envoy.runner.DirectiveOutcomeRecorder;
-import com.impatient0.envoy.state.Directive;
-import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.state.ShadowDraft;
 import com.impatient0.envoy.state.ShadowDraftRepository;
@@ -34,8 +31,6 @@ public class DraftResolutionService {
     private final DialogClientOpener dialogClientOpener;
     private final String defaultBaseUrl;
     private final int tokenTtlSec;
-    private final DirectiveRepository directiveRepository;
-    private final DirectiveOutcomeRecorder directiveOutcomeRecorder;
     private final LiveMonitorEventBus liveMonitorEventBus;
     private final JsonMapper jsonMapper;
     private final Clock clock;
@@ -46,8 +41,6 @@ public class DraftResolutionService {
             DialogClientOpener dialogClientOpener,
             String defaultBaseUrl,
             int tokenTtlSec,
-            DirectiveRepository directiveRepository,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
             LiveMonitorEventBus liveMonitorEventBus,
             JsonMapper jsonMapper,
             Clock clock) {
@@ -58,9 +51,6 @@ public class DraftResolutionService {
                 ? "http://127.0.0.1:8765"
                 : defaultBaseUrl.strip();
         this.tokenTtlSec = tokenTtlSec > 0 ? tokenTtlSec : 900;
-        this.directiveRepository = Objects.requireNonNull(directiveRepository, "directiveRepository must not be null");
-        this.directiveOutcomeRecorder = Objects.requireNonNull(
-                directiveOutcomeRecorder, "directiveOutcomeRecorder must not be null");
         this.liveMonitorEventBus = Objects.requireNonNull(liveMonitorEventBus, "liveMonitorEventBus must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
@@ -106,7 +96,6 @@ public class DraftResolutionService {
         if (updated == 0) {
             throw new DraftAlreadyResolvedException("Shadow draft " + cleanId + " was resolved concurrently");
         }
-        resolveActiveOneShotDirectives(draft.chatId(), queued);
         liveMonitorEventBus.publishSnapshotChanged(draft.chatId());
         return new ApproveDraftResult(
                 cleanId,
@@ -117,18 +106,6 @@ public class DraftResolutionService {
                 queued.queuePosition(),
                 effectiveBubbles.size(),
                 effectiveBubbles);
-    }
-
-    private void resolveActiveOneShotDirectives(long chatId, OutboundJobQueuedResponse queued) {
-        // ADR 0004 §5: resolve fire-and-forget one_shot directives only after shadow-draft sendMessage succeeds.
-        List<Directive> activeDirectives = directiveRepository.findActiveByChatId(chatId);
-        String summary = "One-shot message queued (job_id=" + queued.jobId() + ")";
-        for (Directive directive : activeDirectives) {
-            if (directive.oneShot()) {
-                directiveOutcomeRecorder.recordOutcome(
-                        directive.directiveId(), "confirmed", summary, null, null);
-            }
-        }
     }
 
     public DiscardDraftResult discardDraft(String draftId) {

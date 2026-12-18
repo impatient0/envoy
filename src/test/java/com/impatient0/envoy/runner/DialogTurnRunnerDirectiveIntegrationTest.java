@@ -178,6 +178,8 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         contactSettingsService.updateSettings(6003L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(6004L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(6005L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(6006L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(6007L, List.of("friend", "shadow"), null, true, null, true);
         SchedulerProperties schedProps = new SchedulerProperties();
         ScheduledWakeService wakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
                         schedProps,
@@ -452,7 +454,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
     }
 
     @Test
-    void oneShotDirectiveAutoResolvesOnSendMessageAndIsOmittedOnSubsequentTurns() throws Exception {
+    void oneShotDirectiveRequiresExplicitConfirmationAndCommitsOnlyOnWriteOrShadowDraft() throws Exception {
         long chatId = 6003L;
         Instant t0 = clock.instant();
         missionRepo.insert(new Mission(
@@ -470,21 +472,39 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 List.of(msg(chatId, 300L, "peer", "hey", t0.getEpochSecond() - 30)),
                 false, null, null);
 
+        // 0. Plain send_message WITHOUT record_directive_outcome must NOT blindly auto-confirm [ONE-SHOT]
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .inScenario("one-shot")
                 .whenScenarioStateIs(Scenario.STARTED)
+                .willSetStateTo("turn-1b-explicit")
+                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"hey!\"}]}")));
+
+        var unrelatedWake = RunnerFixtures.proactiveWakeTrigger(
+                10L, chatId, "mission:mission-os1", "{\"mission_id\":\"mission-os1\",\"one_shot\":true}",
+                "http://127.0.0.1:8765/mcp/dialog", "tok-proactive-os1", t0.plusSeconds(900));
+        runner.handle(RunnerFixtures.dialogTurnContext(unrelatedWake, List.of(), () -> false));
+        assertThat(directiveRepo.findById("dir-os1").orElseThrow().status()).isEqualTo("active");
+        assertThat(missionRepo.findById("mission-os1").orElseThrow().status()).isEqualTo("active");
+
+        // 1. Explicit evidence-free record_directive_outcome(status="confirmed") + send_message confirms [ONE-SHOT]
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .inScenario("one-shot")
+                .whenScenarioStateIs("turn-1b-explicit")
                 .willSetStateTo("turn-2")
-                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"hey, dinner moved to 20:00 tonight!\"}]}")));
+                .willReturn(twoToolCallResponse(
+                        "record_directive_outcome",
+                        "{\"status\":\"confirmed\",\"summary\":\"Told Alice dinner moved to 20:00\"}",
+                        "send_message",
+                        "{\"bubbles\":[{\"text\":\"hey, dinner moved to 20:00 tonight!\"}]}")));
 
         var proactiveTrigger = RunnerFixtures.proactiveWakeTrigger(
                 1L, chatId, "mission:mission-os1", "{\"mission_id\":\"mission-os1\",\"one_shot\":true}",
                 "http://127.0.0.1:8765/mcp/dialog", "tok-proactive-os1", t0.plusSeconds(900));
         runner.handle(RunnerFixtures.dialogTurnContext(proactiveTrigger, List.of(), () -> false));
 
-        // 1. Resolved deterministically without requiring record_directive_outcome or peer reply
         Directive resolved = directiveRepo.findById("dir-os1").orElseThrow();
         assertThat(resolved.status()).isEqualTo("confirmed");
-        assertThat(resolved.outcomeSummary()).isEqualTo("One-shot message queued (job_id=job-1)");
+        assertThat(resolved.outcomeSummary()).isEqualTo("Told Alice dinner moved to 20:00");
         assertThat(resolved.evidenceMsgId()).isNull();
         assertThat(missionRepo.findById("mission-os1").orElseThrow().status()).isEqualTo("completed");
 
@@ -521,18 +541,19 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         var llmEvents = wireMock.getAllServeEvents().stream()
                 .filter(e -> "/v1/chat/completions".equals(e.getRequest().getUrl()))
                 .toList();
-        assertThat(llmEvents).hasSize(2);
+        assertThat(llmEvents).hasSize(3);
         // WireMock getAllServeEvents returns newest first
-        String turn1Block2 = JSON_MAPPER.readTree(llmEvents.getLast().getRequest().getBodyAsString())
+        String turn1bBlock2 = JSON_MAPPER.readTree(llmEvents.get(1).getRequest().getBodyAsString())
                 .get("messages").get(0).get("content").get(1).get("text").asString();
         String turn2Block2 = JSON_MAPPER.readTree(llmEvents.getFirst().getRequest().getBodyAsString())
                 .get("messages").get(0).get("content").get(1).get("text").asString();
-        assertThat(turn1Block2).contains("[dir-os1] [ONE-SHOT]");
+        assertThat(turn1bBlock2).contains("[dir-os1] [ONE-SHOT]");
         assertThat(turn2Block2).doesNotContain("dir-os1").doesNotContain("Active Standing Directives");
     }
 
     @Test
-    void oneShotDirectiveDoesNotAutoResolveOnTakeoverAbortNoopEscalateShadowDraftOrWhenOneShotFalse() throws Exception {
+    void oneShotDirectiveDoesNotCommitOnNoopEscalateOrTakeoverAndCommitsOnReactionOrShadowDraft()
+            throws Exception {
         long chatId = 6004L;
         Instant t0 = clock.instant();
         directiveRepo.insert(new Directive(
@@ -544,52 +565,99 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 chatId, "Bob", "bob", "offline", null, false, 1, false, null, null,
                 List.of(msg(chatId, 400L, "peer", "hey", t0.getEpochSecond() + 1)),
                 false, null, null);
-
-        // 1. noop must not resolve
-        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("noop", "{\"reason\":\"wait\"}")));
         IncomingBurstWebhookPayload burst = StateWebhookFixtures.incomingBurst(
                 "incoming_burst", chatId, "Bob", "bob", 1,
                 List.of(new WebhookBurstMessage(
                         400L, "hey", null, null, null, "2026-11-28T10:00:01Z", false, null)),
                 null);
+
+        // 1. Staged [ONE-SHOT] + noop must NOT confirm
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(twoToolCallResponse(
+                        "record_directive_outcome",
+                        "{\"status\":\"confirmed\",\"summary\":\"Done\"}",
+                        "noop",
+                        "{\"reason\":\"wait\"}")));
         runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
         assertThat(directiveRepo.findById("dir-os-guard").orElseThrow().status()).isEqualTo("active");
 
-        // 2. escalate_to_owner must not resolve
+        // 2. Staged [ONE-SHOT] + escalate_to_owner must NOT confirm
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("escalate_to_owner", "{\"reason\":\"conflict\",\"summary\":\"Bob upset\"}")));
+                .willReturn(twoToolCallResponse(
+                        "record_directive_outcome",
+                        "{\"status\":\"confirmed\",\"summary\":\"Done\"}",
+                        "escalate_to_owner",
+                        "{\"reason\":\"conflict\",\"summary\":\"Bob upset\"}")));
         runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
         assertThat(directiveRepo.findById("dir-os-guard").orElseThrow().status()).isEqualTo("active");
 
-        // 3. [human_takeover_active] during send_message must not resolve
+        // 3. Staged [ONE-SHOT] + [human_takeover_active] during send_message must NOT confirm
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"schedule updated!\"}]}")));
+                .willReturn(twoToolCallResponse(
+                        "record_directive_outcome",
+                        "{\"status\":\"confirmed\",\"summary\":\"Done\"}",
+                        "send_message",
+                        "{\"bubbles\":[{\"text\":\"schedule updated!\"}]}")));
         fakeDialog.nextSendError = TgCadenceToolException.fromToolErrorText(
                 "send_message", "[human_takeover_active] owner replied");
         runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
         assertThat(directiveRepo.findById("dir-os-guard").orElseThrow().status()).isEqualTo("active");
 
-        // 4. [read_only_mode] during send_message must not resolve
+        // 4. Staged [ONE-SHOT] + [read_only_mode] during send_message must NOT confirm
         fakeDialog.nextSendError = TgCadenceToolException.fromToolErrorText(
                 "send_message", "[read_only_mode] connector READ_ONLY_MODE active");
         runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
         assertThat(directiveRepo.findById("dir-os-guard").orElseThrow().status()).isEqualTo("active");
-
-        // 5. save_shadow_draft (shadow mode) must not resolve
         fakeDialog.nextSendError = null;
-        contactSettingsService.updateSettings(chatId, List.of("friend", "shadow"), null, true, null, true);
-        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("save_shadow_draft", "{\"bubbles\":[\"schedule updated!\"]}")));
-        IncomingBurstWebhookPayload readOnlyBurst = StateWebhookFixtures.incomingBurst(
-                "incoming_burst", chatId, "Bob", "bob", 1,
-                List.of(new WebhookBurstMessage(
-                        400L, "hey", null, null, null, "2026-11-28T10:00:01Z", false, null)),
-                null);
-        runner.handle(RunnerFixtures.dialogTurnContext(chatId, readOnlyBurst, List.of(readOnlyBurst), () -> false));
-        assertThat(directiveRepo.findById("dir-os-guard").orElseThrow().status()).isEqualTo("active");
 
-        // 6. Standard one_shot=false directive remains active after send_message succeeds (peer evidence still required)
+        // 5. Staged [ONE-SHOT] + send_reaction (non-send_message outbound write) commits cleanly
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(twoToolCallResponse(
+                        "record_directive_outcome",
+                        "{\"status\":\"confirmed\",\"summary\":\"Acknowledged Bob with thumbs up\"}",
+                        "send_reaction",
+                        "{\"msg_id\":400,\"emoji\":\"👍\"}")));
+        runner.handle(RunnerFixtures.dialogTurnContext(chatId, burst, List.of(burst), () -> false));
+        Directive reactResolved = directiveRepo.findById("dir-os-guard").orElseThrow();
+        assertThat(reactResolved.status()).isEqualTo("confirmed");
+        assertThat(reactResolved.outcomeSummary()).isEqualTo("Acknowledged Bob with thumbs up");
+
+        // 6. Shadow draft mode: plain save_shadow_draft without record_directive_outcome stays active;
+        // explicit record_directive_outcome(confirmed) + save_shadow_draft commits immediately with pending-approval note.
+        long shadowChatId = 6007L;
+        directiveRepo.insert(new Directive(
+                "dir-os-shadow", null, shadowChatId, "Eve",
+                "Draft schedule update for Eve", "Draft submitted", true,
+                "active", null, null, null, false, null, t0, t0, null));
+        fakeDialog.nextReadChat = McpFixtures.readChatResponse(
+                shadowChatId, "Eve", "eve", "offline", null, false, 1, false, null, null,
+                List.of(msg(shadowChatId, 450L, "peer", "hey", t0.getEpochSecond() + 1)),
+                false, null, null);
+        IncomingBurstWebhookPayload shadowBurst = StateWebhookFixtures.incomingBurst(
+                "incoming_burst", shadowChatId, "Eve", "eve", 1,
+                List.of(new WebhookBurstMessage(
+                        450L, "hey", null, null, null, "2026-11-28T10:00:01Z", false, null)),
+                null);
+
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(toolCallResponse("save_shadow_draft", "{\"bubbles\":[\"unrelated reply\"]}")));
+        runner.handle(RunnerFixtures.dialogTurnContext(shadowChatId, shadowBurst, List.of(shadowBurst), () -> false));
+        assertThat(directiveRepo.findById("dir-os-shadow").orElseThrow().status()).isEqualTo("active");
+
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .willReturn(twoToolCallResponse(
+                        "record_directive_outcome",
+                        "{\"status\":\"confirmed\",\"summary\":\"Drafted schedule update for Eve\"}",
+                        "save_shadow_draft",
+                        "{\"bubbles\":[\"schedule updated!\"]}")));
+        runner.handle(RunnerFixtures.dialogTurnContext(shadowChatId, shadowBurst, List.of(shadowBurst), () -> false));
+        Directive shadowResolved = directiveRepo.findById("dir-os-shadow").orElseThrow();
+        assertThat(shadowResolved.status()).isEqualTo("confirmed");
+        assertThat(shadowResolved.outcomeSummary())
+                .startsWith("Drafted schedule update for Eve (shadow_draft=")
+                .endsWith(", pending owner approval)");
+
+        // 7. Standard one_shot=false directive still rejects evidence-free confirmed even when paired with send_message
         long normalChatId = 6005L;
         directiveRepo.insert(new Directive(
                 "dir-normal", null, normalChatId, "Carol",
@@ -600,12 +668,20 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 List.of(msg(normalChatId, 500L, "peer", "hi", t0.getEpochSecond() - 10)),
                 false, null, null);
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
-                .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"hey, does Friday work?\"}]}")));
+                .willReturn(twoToolCallResponse(
+                        "record_directive_outcome",
+                        "{\"status\":\"confirmed\",\"summary\":\"Prematurely confirming\"}",
+                        "send_message",
+                        "{\"bubbles\":[{\"text\":\"hey, does Friday work?\"}]}")));
         var normalWake = RunnerFixtures.proactiveWakeTrigger(
                 2L, normalChatId, "directive:dir-normal", "{\"directive_id\":\"dir-normal\"}",
                 "http://127.0.0.1:8765/mcp/dialog", "tok-proactive-normal", t0.plusSeconds(900));
         runner.handle(RunnerFixtures.dialogTurnContext(normalWake, List.of(), () -> false));
         assertThat(directiveRepo.findById("dir-normal").orElseThrow().status()).isEqualTo("active");
+        var normalReq = wireMock.getAllServeEvents().getFirst();
+        // Verify record_directive_outcome returned an evidence_msg_id error rather than staging/confirming
+        assertThat(directiveRepo.findById("dir-normal").orElseThrow().outcomeSummary()).isNull();
+        assertThat(normalReq).isNotNull();
     }
 
     @Test
@@ -667,6 +743,40 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         return new MessageRecord(
                 chatId, msgId, "peer".equals(origin) ? chatId : 1L,
                 !"peer".equals(origin), origin, text, null, null, null, ts, null, null, List.of(), ts);
+    }
+
+    private static com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder twoToolCallResponse(
+            String tool1, String args1, String tool2, String args2) {
+        String escaped1 = args1.replace("\\", "\\\\").replace("\"", "\\\"");
+        String escaped2 = args2.replace("\\", "\\\\").replace("\"", "\\\"");
+        return aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                        {
+                          "id": "resp-1",
+                          "model": "test-model",
+                          "choices": [{
+                            "message": {
+                              "role": "assistant",
+                              "tool_calls": [
+                                {
+                                  "id": "call_1",
+                                  "type": "function",
+                                  "function": { "name": "%s", "arguments": "%s" }
+                                },
+                                {
+                                  "id": "call_2",
+                                  "type": "function",
+                                  "function": { "name": "%s", "arguments": "%s" }
+                                }
+                              ]
+                            },
+                            "finish_reason": "tool_calls"
+                          }],
+                          "usage": { "prompt_tokens": 500, "completion_tokens": 20 }
+                        }
+                        """.formatted(tool1, escaped1, tool2, escaped2));
     }
 
     private static com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder toolCallResponse(

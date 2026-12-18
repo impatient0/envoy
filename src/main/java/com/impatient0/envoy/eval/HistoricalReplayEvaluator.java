@@ -38,6 +38,7 @@ import com.impatient0.envoy.runner.DialogToolCatalog;
 import com.impatient0.envoy.runner.DialogTurnRunner;
 import com.impatient0.envoy.runner.DialogTurnRunner.ValidatedWriteSpec;
 import com.impatient0.envoy.runner.DialogTurnRunner.WriteValidationResult;
+import com.impatient0.envoy.runner.HistoryTranscriptRenderer;
 import com.impatient0.envoy.runner.PromptAssembler;
 import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.runner.ResolvedPragmaticsProfile;
@@ -509,7 +510,8 @@ public final class HistoricalReplayEvaluator {
                         turnIdx,
                         zoneId,
                         effectiveStickerVisuals,
-                        shapedToolNames);
+                        shapedToolNames,
+                        effectiveColdStartTurns);
             }
         }
 
@@ -751,6 +753,7 @@ public final class HistoricalReplayEvaluator {
                                     dupCall.name(),
                                     toJson(DialogTurnRunner.orderedMap(
                                             "status", "already_queued",
+                                            "origin", "envoy (proxy)",
                                             "deduplicated", true,
                                             "job_id", prior.jobId())),
                                     false);
@@ -821,7 +824,10 @@ public final class HistoricalReplayEvaluator {
                                     resultSlots[netStartIdx + j] = new LlmContentPart.ToolResultPart(
                                             writeCall.id(),
                                             writeCall.name(),
-                                            toJson(DialogTurnRunner.orderedMap("status", "queued", "job_id", jobId)),
+                                            toJson(DialogTurnRunner.orderedMap(
+                                                    "status", "queued",
+                                                    "origin", "envoy (proxy)",
+                                                    "job_id", jobId)),
                                             false);
 
                                     switch (spec) {
@@ -962,7 +968,8 @@ public final class HistoricalReplayEvaluator {
             int turnIndex,
             ZoneId zoneId,
             Map<String, String> stickerVisualSummaries,
-            List<String> shapedToolNames) {
+            List<String> shapedToolNames,
+            int effectiveColdStartTurns) {
         Set<Long> daemonSentIds = new LinkedHashSet<>();
         boolean hasReactionTool = shapedToolNames != null && shapedToolNames.contains("send_reaction");
         Set<String> groundedStickers = session.groundedStickerIds();
@@ -982,7 +989,10 @@ public final class HistoricalReplayEvaluator {
                         assistantParts.add(
                                 new LlmContentPart.ToolUsePart(callId, "send_reaction", reactArgs, null, true));
                         toolResultParts.add(new LlmContentPart.ToolResultPart(
-                                callId, "send_reaction", "{\"status\":\"queued\"}", false));
+                                callId,
+                                "send_reaction",
+                                HistoryTranscriptRenderer.SYNTHETIC_OWNER_REACTION_RESULT_JSON,
+                                false));
                     }
                 }
             }
@@ -1010,7 +1020,10 @@ public final class HistoricalReplayEvaluator {
                 assistantParts.add(
                         new LlmContentPart.ToolUsePart(callId, "send_sticker", stickerArgs, null, true));
                 toolResultParts.add(new LlmContentPart.ToolResultPart(
-                        callId, "send_sticker", "{\"status\":\"queued\"}", false));
+                        callId,
+                        "send_sticker",
+                        HistoryTranscriptRenderer.formatSentMsgIdsJson(List.of(ownerMsg.msgId())),
+                        false));
             }
         }
         if (!pendingTextRun.isEmpty()) {
@@ -1053,17 +1066,20 @@ public final class HistoricalReplayEvaluator {
                     .toList();
         }
 
-        String nextChunk = promptAssembler.renderHistoryChunk(
+        List<LlmMessage> nextHistory = promptAssembler.renderWarmHistory(
                 nextMessages,
                 session.seenSnapshots(),
                 session.lastTimestampSec(),
                 zoneId,
-                false,
                 contact.mediaArtifacts(),
                 Set.of(),
-                stickerVisualSummaries);
-        if (!nextChunk.isEmpty()) {
-            session.appendHistoryMessage(LlmMessage.userText(nextChunk));
+                stickerVisualSummaries,
+                shapedToolNames,
+                session.groundedStickerIds(),
+                effectiveColdStartTurns > 0 ? Integer.MAX_VALUE : 0,
+                turnIndex + 1);
+        for (LlmMessage msg : nextHistory) {
+            session.appendHistoryMessage(msg);
         }
         for (MessageRecord m : nextMessages) {
             session.advanceWatermark(m.msgId(), m.timestamp());
@@ -1141,7 +1157,8 @@ public final class HistoricalReplayEvaluator {
                         replyTo,
                         null,
                         null,
-                        toJson(Map.of("status", "queued", "job_id", "eval-send")));
+                        toJson(DialogTurnRunner.orderedMap(
+                                "status", "queued", "origin", "envoy (proxy)", "job_id", "eval-send")));
             }
             case "send_reaction" -> {
                 Long msgId = asLong(args.get("msg_id"));
@@ -1156,7 +1173,8 @@ public final class HistoricalReplayEvaluator {
                         null,
                         emoji,
                         null,
-                        toJson(Map.of("status", "queued", "job_id", "eval-react")));
+                        toJson(DialogTurnRunner.orderedMap(
+                                "status", "queued", "origin", "envoy (proxy)", "job_id", "eval-react")));
             }
             case "send_sticker" -> {
                 String rawStickerId = asString(args.get("sticker_id"));
@@ -1186,7 +1204,8 @@ public final class HistoricalReplayEvaluator {
                         replyToMsgId,
                         null,
                         stickerId,
-                        toJson(Map.of("status", "queued", "job_id", "eval-sticker")));
+                        toJson(DialogTurnRunner.orderedMap(
+                                "status", "queued", "origin", "envoy (proxy)", "job_id", "eval-sticker")));
             }
             case "edit_message" -> {
                 Long msgId = asLong(args.get("msg_id"));
@@ -1201,7 +1220,8 @@ public final class HistoricalReplayEvaluator {
                         null,
                         null,
                         null,
-                        toJson(Map.of("status", "queued", "job_id", "eval-edit")));
+                        toJson(DialogTurnRunner.orderedMap(
+                                "status", "queued", "origin", "envoy (proxy)", "job_id", "eval-edit")));
             }
             case "delete_message" -> {
                 Long msgId = asLong(args.get("msg_id"));
@@ -1215,7 +1235,8 @@ public final class HistoricalReplayEvaluator {
                         null,
                         null,
                         null,
-                        toJson(Map.of("status", "queued", "job_id", "eval-delete")));
+                        toJson(DialogTurnRunner.orderedMap(
+                                "status", "queued", "origin", "envoy (proxy)", "job_id", "eval-delete")));
             }
             case "mark_as_read" -> {
                 Long upTo = asLong(args.get("up_to_msg_id"));
@@ -1229,7 +1250,8 @@ public final class HistoricalReplayEvaluator {
                         null,
                         null,
                         null,
-                        toJson(Map.of("status", "queued", "job_id", "eval-read")));
+                        toJson(DialogTurnRunner.orderedMap(
+                                "status", "queued", "origin", "envoy (proxy)", "job_id", "eval-read")));
             }
             case "save_shadow_draft" -> {
                 List<String> bubbles = extractBubbles(args.get("bubbles"));
@@ -1636,6 +1658,7 @@ public final class HistoricalReplayEvaluator {
             List<LlmContentPart> assistantParts,
             List<LlmContentPart> toolResultParts) {
         List<Map<String, Object>> structuredBubbles = new ArrayList<>(textRun.size());
+        List<Long> sentMsgIds = new ArrayList<>(textRun.size());
         for (MessageRecord ownerMsg : textRun) {
             Map<String, Object> bubble = new LinkedHashMap<>();
             bubble.put("text", ownerMsg.text());
@@ -1643,13 +1666,14 @@ public final class HistoricalReplayEvaluator {
                 bubble.put("reply_to_msg_id", ownerMsg.replyToMsgId());
             }
             structuredBubbles.add(bubble);
+            sentMsgIds.add(ownerMsg.msgId());
         }
         String callId = "hist_turn_" + turnIndex + "_" + callIdx + "_" + textRun.getFirst().msgId();
         Map<String, Object> sendArgs = new LinkedHashMap<>();
         sendArgs.put("bubbles", structuredBubbles);
         assistantParts.add(new LlmContentPart.ToolUsePart(callId, "send_message", sendArgs, null, true));
         toolResultParts.add(new LlmContentPart.ToolResultPart(
-                callId, "send_message", "{\"status\":\"queued\"}", false));
+                callId, "send_message", HistoryTranscriptRenderer.formatSentMsgIdsJson(sentMsgIds), false));
     }
 
     private static boolean isGroundedSticker(MessageRecord msg, Set<String> groundedStickerIds) {

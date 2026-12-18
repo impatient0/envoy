@@ -751,15 +751,24 @@ class DialogTurnWakeIntegrationTest {
                                 false, null, List.of())),
                 NOW.minusSeconds(400));
         assertThat(DialogTurnRunner.resolveBlock4TimeSinceLastMessageSec(
-                syntheticTailSession, NOW, List.of(), List.of())).isEqualTo(400L);
+                syntheticTailSession.lastTimestampSec(),
+                syntheticTailSession.appendOnlyHistory(),
+                NOW,
+                List.of(),
+                List.of())).isEqualTo(400L);
         assertThat(DialogTurnRunner.resolveBlock4TimeSinceLastMessageSec(
-                syntheticTailSession, NOW.minusSeconds(200), List.of(), List.of())).isNull();
+                syntheticTailSession.lastTimestampSec(),
+                syntheticTailSession.appendOnlyHistory(),
+                NOW.minusSeconds(200),
+                List.of(),
+                List.of())).isNull();
 
         CacheSession userTailSession = RunnerFixtures.cacheSession(
                 99L, "s-usr", "s-usr", fp, null, "b1", "b2", 1L, 1L, NOW.minusSeconds(400).getEpochSecond(),
                 Map.of(), List.of(LlmMessage.userText("hi")), NOW.minusSeconds(400));
         assertThat(DialogTurnRunner.resolveBlock4TimeSinceLastMessageSec(
-                userTailSession,
+                userTailSession.lastTimestampSec(),
+                userTailSession.appendOnlyHistory(),
                 NOW,
                 List.of(new WebhookBurstMessage(1L, "hi", null, null, null, null, false, null)),
                 List.of(msg(99L, 1L, false, "peer", "hi", NOW.minusSeconds(400).getEpochSecond())))).isNull();

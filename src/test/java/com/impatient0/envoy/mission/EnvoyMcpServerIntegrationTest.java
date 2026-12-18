@@ -450,7 +450,7 @@ class EnvoyMcpServerIntegrationTest {
             assertThat(cancelledMissionsJson.get("missions")).hasSize(1);
             assertThat(cancelledMissionsJson.get("missions").get(0).get("mission_id").asString()).isEqualTo(missionId);
 
-            // 6. resolve_draft(approve | discard) via stubbed /mcp/dialog WireMock also resolves active one_shot directive on chat 202
+            // 6. resolve_draft(approve | discard) via stubbed /mcp/dialog WireMock does not blindly mutate active one_shot directives
             stubDialogMcpSendMessage("job-approved-1");
             shadowDraftRepository.insert(new ShadowDraft(
                     "draft-mcp-1", 202L, "[\"hey Bob, deck is ready!\"]", "note", "pending", 50L, Instant.now(), null));
@@ -483,9 +483,8 @@ class EnvoyMcpServerIntegrationTest {
             assertThat(((McpSchema.TextContent) approveRes.content().getFirst()).text())
                     .contains("\"status\":\"approved\"")
                     .contains("\"job_id\":\"job-approved-1\"");
-            Directive resolvedOneShot = directiveRepository.findById(oneShotDirId).orElseThrow();
-            assertThat(resolvedOneShot.status()).isEqualTo("confirmed");
-            assertThat(resolvedOneShot.outcomeSummary()).isEqualTo("One-shot message queued (job_id=job-approved-1)");
+            Directive stillActiveOneShot = directiveRepository.findById(oneShotDirId).orElseThrow();
+            assertThat(stillActiveOneShot.status()).isEqualTo("active");
 
             // 7. get_envoy_status
             McpSchema.CallToolResult envoyStatus = client.callTool(

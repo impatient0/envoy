@@ -96,14 +96,6 @@ class DraftResolutionAndStatusTest {
         nextSendFailure = null;
 
         Clock fixedClock = Clock.fixed(NOW, ZoneOffset.UTC);
-        DirectiveOutcomeRecorder recorder = (directiveId, status, summary, evidenceMsgId, evidenceQuote) -> {
-            directiveRepo.resolveWithEvidence(directiveId, status, summary, evidenceMsgId, evidenceQuote, NOW, NOW);
-            String missionId = directiveRepo.findById(directiveId).map(Directive::missionId).orElse(null);
-            DirectiveOutcomeRecorder.Result res = new DirectiveOutcomeRecorder.Result(
-                    directiveId, missionId, status, null, false);
-            recordedOutcomes.add(res);
-            return res;
-        };
         draftService = new DraftResolutionService(
                 draftRepo,
                 (chatId, mode, ttl) -> {
@@ -118,8 +110,6 @@ class DraftResolutionAndStatusTest {
                 },
                 "http://tg-cadence:8765",
                 900,
-                directiveRepo,
-                recorder,
                 new LiveMonitorEventBus(),
                 JSON_MAPPER,
                 fixedClock);
@@ -240,7 +230,7 @@ class DraftResolutionAndStatusTest {
     }
 
     @Test
-    void approveDraftResolvesActiveOneShotDirectivesOnlyAfterSendSucceeds() {
+    void approveDraftAndDiscardDraftDoNotMutateActiveDirectives() {
         directiveRepo.insert(new Directive(
                 "dir-one-shot", null, 444L, "Dan", "Send link", "Link sent", true,
                 "active", null, null, null, false, null, NOW, NOW, null));
@@ -250,28 +240,28 @@ class DraftResolutionAndStatusTest {
         draftRepo.insert(new ShadowDraft(
                 "draft-fail", 444L, "[\"here is the link\"]", "note", "pending", 20L, NOW, null));
 
-        // 1. Failure during sendMessage must NOT resolve one_shot directives
+        // 1. Failure during sendMessage must NOT resolve any directives
         nextSendFailure = new IllegalStateException("human_takeover_active");
         assertThatThrownBy(() -> draftService.approveDraft("draft-fail", null))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(directiveRepo.findById("dir-one-shot").orElseThrow().status()).isEqualTo("active");
+        assertThat(directiveRepo.findById("dir-reply-needed").orElseThrow().status()).isEqualTo("active");
         assertThat(recordedOutcomes).isEmpty();
 
-        // 2. discardDraft must NOT resolve one_shot directives
+        // 2. discardDraft must NOT resolve any directives
         draftRepo.insert(new ShadowDraft(
                 "draft-drop", 444L, "[\"drop\"]", "note", "pending", 21L, NOW, null));
         draftService.discardDraft("draft-drop");
         assertThat(directiveRepo.findById("dir-one-shot").orElseThrow().status()).isEqualTo("active");
+        assertThat(directiveRepo.findById("dir-reply-needed").orElseThrow().status()).isEqualTo("active");
 
-        // 3. Successful approveDraft resolves one_shot=true directive while keeping one_shot=false active
+        // 3. Successful approveDraft sends the draft without blindly mutating active directives
         nextSendFailure = null;
         DraftResolutionService.ApproveDraftResult res = draftService.approveDraft("draft-fail", null);
         assertThat(res.status()).isEqualTo("approved");
-        Directive resolved = directiveRepo.findById("dir-one-shot").orElseThrow();
-        assertThat(resolved.status()).isEqualTo("confirmed");
-        assertThat(resolved.outcomeSummary()).isEqualTo("One-shot message queued (job_id=" + res.jobId() + ")");
+        assertThat(directiveRepo.findById("dir-one-shot").orElseThrow().status()).isEqualTo("active");
         assertThat(directiveRepo.findById("dir-reply-needed").orElseThrow().status()).isEqualTo("active");
-        assertThat(recordedOutcomes).hasSize(1);
+        assertThat(recordedOutcomes).isEmpty();
     }
 
     private static final class FakeDialogClient implements DialogClient {
