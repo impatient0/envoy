@@ -49,13 +49,29 @@ function walk(target, out = []) {
   return out;
 }
 
+function updateFenceState(fence, line) {
+  const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r$/, ''));
+  if (!m) return fence;
+  const char = m[1][0];
+  const length = m[1].length;
+  const rest = m[2];
+  if (!fence) {
+    if (char === '`' && rest.includes('`')) return null;
+    return { char, length };
+  }
+  if (char === fence.char && length >= fence.length && /^\s*$/.test(rest)) {
+    return null;
+  }
+  return fence;
+}
+
 function isStructural(line) {
   return (
     line.trim() === '' ||
     /^\s*#{1,6}\s/.test(line) ||
     /^\s*\|/.test(line) ||
     /^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line) ||
-    /^\s*```/.test(line) ||
+    /^\s*(?:`{3,}|~{3,})/.test(line) ||
     /^\s*<!--/.test(line)
   );
 }
@@ -72,7 +88,7 @@ function insideEmphasis(text) {
   return bold % 2 !== 0 || under % 2 !== 0;
 }
 
-export function splitSentences(text) {
+function splitSentences(text) {
   const out = [];
   let start = 0;
   let depth = 0;
@@ -125,7 +141,7 @@ export function splitSentences(text) {
   return out;
 }
 
-export function reflowBlock(lines) {
+function reflowBlock(lines) {
   const first = lines[0];
   const lm = listMarker(first);
   const bq = /^(\s*>\s?)/.exec(first);
@@ -154,11 +170,20 @@ export function reflowBlock(lines) {
   return sentences.map((s, idx) => (idx === 0 ? prefix1 : prefixN) + s);
 }
 
+function findFrontmatterEndLine(lines) {
+  if (lines.length < 2) return -1;
+  if (lines[0].replace(/^\uFEFF/, '').replace(/\r$/, '') !== '---') return -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].replace(/\r$/, '') === '---') return i;
+  }
+  return -1;
+}
+
 export function reflowMarkdown(src) {
   const lines = src.split('\n');
   const out = [];
-  let inFence = false;
-  let inFrontmatter = false;
+  const frontmatterEnd = findFrontmatterEndLine(lines);
+  let fence = null;
   let inDocsBlock = false;
   let buf = [];
   let bufKind = null;
@@ -173,7 +198,27 @@ export function reflowMarkdown(src) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
-    if (line.includes('<!-- AGENT-RIG:DOCS:START -->')) {
+    if (i <= frontmatterEnd) {
+      out.push(line);
+      continue;
+    }
+
+    if (!inDocsBlock) {
+      const nextFence = updateFenceState(fence, line);
+      if (nextFence !== fence) {
+        flush();
+        fence = nextFence;
+        out.push(line);
+        continue;
+      }
+      if (fence) {
+        out.push(line);
+        continue;
+      }
+    }
+
+    const trimmed = line.trim();
+    if (trimmed === '<!-- AGENT-RIG:DOCS:START -->') {
       inDocsBlock = true;
       flush();
       out.push(line);
@@ -181,31 +226,9 @@ export function reflowMarkdown(src) {
     }
     if (inDocsBlock) {
       out.push(line);
-      if (line.includes('<!-- AGENT-RIG:DOCS:END -->')) {
+      if (trimmed === '<!-- AGENT-RIG:DOCS:END -->') {
         inDocsBlock = false;
       }
-      continue;
-    }
-
-    if (i === 0 && line.trim() === '---') {
-      inFrontmatter = true;
-      out.push(line);
-      continue;
-    }
-    if (inFrontmatter) {
-      out.push(line);
-      if (line.trim() === '---') inFrontmatter = false;
-      continue;
-    }
-
-    if (/^\s*```/.test(line)) {
-      flush();
-      inFence = !inFence;
-      out.push(line);
-      continue;
-    }
-    if (inFence) {
-      out.push(line);
       continue;
     }
 

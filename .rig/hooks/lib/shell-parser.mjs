@@ -1,7 +1,8 @@
+import { homedir } from 'node:os';
 import path from 'node:path';
 
-export const WRAPPERS = new Set(['sudo', 'env', 'nohup', 'time', 'command', 'exec']);
-export const ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const WRAPPERS = new Set(['sudo', 'env', 'nohup', 'time', 'command', 'exec']);
+const ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 function findUnquotedHeredocDelimiter(line) {
   let inSingle = false;
@@ -40,11 +41,6 @@ export function stripHeredocs(cmd) {
     out.push(line);
   }
   return out.join('\n');
-}
-
-/** Replaces single- and double-quoted literals with `""` so regex scans ignore quoted text. */
-export function maskQuotes(s) {
-  return typeof s === 'string' ? s.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""') : '';
 }
 
 function scanCommandSubstitutionEnd(str, idx) {
@@ -220,9 +216,8 @@ export function stripWrappers(tokens) {
   };
 }
 
-/** Returns the target directory if a segment or token list invokes `cd`, otherwise null. */
-export function parseCdSegment(segOrTokens) {
-  const tokens = Array.isArray(segOrTokens) ? segOrTokens : tokenize(segOrTokens);
+/** Returns the target directory if a token list invokes `cd`, otherwise null. */
+export function parseCdSegment(tokens) {
   const { bin, rest } = stripWrappers(tokens);
   if (bin !== 'cd') return null;
   for (let i = 0; i < rest.length; i++) {
@@ -234,8 +229,7 @@ export function parseCdSegment(segOrTokens) {
 }
 
 /** Extracts nested command strings from `bash|sh|zsh|dash -c <cmd>` and `eval <cmd...>`. */
-export function parseNestedCommand(segOrTokens) {
-  const tokens = Array.isArray(segOrTokens) ? segOrTokens : tokenize(segOrTokens);
+export function parseNestedCommand(tokens) {
   const { bin, rest } = stripWrappers(tokens);
   if (!bin) return null;
   if (bin === 'bash' || bin === 'sh' || bin === 'zsh' || bin === 'dash') {
@@ -285,9 +279,11 @@ function splitTopLevel(str, mode) {
   let start = 0;
   let i = 0;
   let atWordBoundary = true;
+  const scoped = mode === 'scoped-lists';
+  const enterStack = [];
   const cut = (endIdx, step) => {
     const raw = str.slice(start, endIdx).trim();
-    if (raw) parts.push(raw);
+    if (raw) parts.push(scoped ? { type: 'list', raw } : raw);
     i = endIdx + step;
     start = i;
     atWordBoundary = true;
@@ -309,13 +305,13 @@ function splitTopLevel(str, mode) {
       continue;
     }
     if (ch === '\\') { i += 2; atWordBoundary = false; continue; }
-    if (ch === '$' && str[i + 1] === '(') { i = scanCommandSubstitutionEnd(str, i); atWordBoundary = false; continue; }
+    if ((ch === '$' || ch === '<' || ch === '>') && str[i + 1] === '(') { i = scanCommandSubstitutionEnd(str, i); atWordBoundary = false; continue; }
     if (ch === '`') { i = scanBacktickEnd(str, i); atWordBoundary = false; continue; }
     if (ch === '#' && atWordBoundary) {
       const nl = str.indexOf('\n', i);
-      if (mode === 'lists') {
+      if (scoped) {
         const raw = str.slice(start, i).trim();
-        if (raw) parts.push(raw);
+        if (raw) parts.push({ type: 'list', raw });
         if (nl === -1) { start = str.length; break; }
         start = i = nl + 1;
       } else {
@@ -324,7 +320,7 @@ function splitTopLevel(str, mode) {
       atWordBoundary = true;
       continue;
     }
-    if (mode === 'lists') {
+    if (scoped) {
       if (ch === ';' || ch === '\n') { cut(i, 1); continue; }
       if ((ch === '&' && str[i + 1] === '&') || (ch === '|' && str[i + 1] === '|')) { cut(i, 2); continue; }
       if (ch === '&') {
@@ -332,8 +328,23 @@ function splitTopLevel(str, mode) {
         const next = str[i + 1] ?? '';
         if (next !== '>' && prev !== '>' && prev !== '<' && prev !== '|') { cut(i, 1); continue; }
       }
-      if ((ch === '(' || ch === ')') && !(ch === '(' && (str[i - 1] === '$' || str[i - 1] === '<' || str[i - 1] === '>'))) {
+      if (ch === '(') {
         cut(i, 1);
+        enterStack.push(parts.length);
+        parts.push({ type: 'enter' });
+        continue;
+      }
+      if (ch === ')') {
+        cut(i, 1);
+        if (enterStack.length > 0) {
+          const enterIdx = enterStack.pop();
+          if (/^[ \t]*\|(?!\|)&?\s*[^\s;|&#)]/.test(str.slice(i))) {
+            for (let k = enterIdx + 1; k < parts.length; k++) {
+              if (parts[k].type === 'list') parts[k].piped = true;
+            }
+          }
+        }
+        parts.push({ type: 'exit' });
         continue;
       }
     } else if (mode === 'pipeline') {
@@ -345,22 +356,90 @@ function splitTopLevel(str, mode) {
     i++;
   }
   const tail = str.slice(start).trim();
-  if (tail) parts.push(tail);
+  if (tail) parts.push(scoped ? { type: 'list', raw: tail } : tail);
   return parts;
 }
 
-/** Splits a shell command into command lists (`;`, `&&`, `||`, `&`, `\n`, `(...)`), each containing pipeline stage strings. */
-export function splitCommandLists(cmd) {
-  if (typeof cmd !== 'string' || !cmd.trim()) return [];
-  return splitTopLevel(cmd, 'lists').map((raw) => ({
-    raw,
-    stages: splitTopLevel(raw, 'pipeline'),
-  }));
+/**
+ * Expands `~` and `~/` against `homeDir` and resolves relative paths against `cwd`
+ * (governed by docs/adr/0004-strict-unrigged-repository-isolation.md Decision 3).
+ */
+export function resolveShellPath(targetPath, cwd, homeDir = homedir()) {
+  if (typeof targetPath !== 'string' || !targetPath.trim()) return null;
+  const trimmed = targetPath.trim();
+  if (trimmed === '~') return path.resolve(homeDir);
+  if (trimmed.startsWith('~/')) return path.resolve(homeDir, trimmed.slice(2));
+  return path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(cwd, trimmed);
 }
 
-/** Splits a shell command into flat trimmed stage strings across command-list and pipeline boundaries. */
-export function splitSegments(cmd) {
-  return splitCommandLists(cmd).flatMap((list) => list.stages);
+/**
+ * Traverses shell command stages in execution order with `~`-aware `cd` tracking,
+ * lexically scoped unquoted `(...)` subshells, piped-subshell `isPiped` propagation,
+ * command substitutions (`$(...)`, backticks), and nested shell invocations (`bash -c`, `eval`)
+ * (governed by docs/adr/0004-strict-unrigged-repository-isolation.md Decision 3 and
+ * docs/adr/0007-thin-ergonomic-bump-stops-over-userland-dlp.md Decision 2).
+ *
+ * Returning `false` from `visitor` stops traversal early.
+ * `onSkip(reason)` is called with `'empty'` or `'max-depth'` when a nested shell or
+ * command substitution is skipped without inspection.
+ */
+export function traverseShellCommand(command, cwd, visitor, { homeDir = homedir(), maxDepth = 10, onSkip } = {}) {
+  const walk = (cmd, baseCwd, depth) => {
+    if (typeof cmd !== 'string' || !cmd.trim() || depth > maxDepth) {
+      if (depth > 0) {
+        // Callers granting explicitAllow opt in via onSkip; other guards only scan reachable stages.
+        onSkip?.(depth > maxDepth ? 'max-depth' : 'empty');
+      }
+      return true;
+    }
+    let activeCwd = baseCwd;
+    const cwdStack = [];
+
+    for (const item of splitTopLevel(stripHeredocs(cmd), 'scoped-lists')) {
+      if (item.type === 'enter') {
+        cwdStack.push(activeCwd);
+        continue;
+      }
+      if (item.type === 'exit') {
+        if (cwdStack.length > 0) activeCwd = cwdStack.pop();
+        continue;
+      }
+      const stages = splitTopLevel(item.raw, 'pipeline');
+      if (stages.length === 1) {
+        const cdTarget = parseCdSegment(tokenize(stages[0]));
+        if (cdTarget) {
+          activeCwd = resolveShellPath(cdTarget, activeCwd, homeDir) || activeCwd;
+          continue;
+        }
+      }
+      for (let idx = 0; idx < stages.length; idx++) {
+        const raw = stages[idx];
+        for (const sub of extractSubshells(raw)) {
+          if (walk(sub, activeCwd, depth + 1) === false) return false;
+        }
+        const tokens = tokenize(raw);
+        const parsed = stripWrappers(tokens);
+        const nested = parseNestedCommand(tokens);
+        if (nested !== null) {
+          if (walk(nested, activeCwd, depth + 1) === false) return false;
+          continue;
+        }
+        const cont = visitor({
+          raw,
+          tokens,
+          bin: parsed.bin,
+          rest: parsed.rest,
+          wrappers: parsed.wrappers,
+          envAssignments: parsed.envAssignments,
+          cwd: activeCwd,
+          isPiped: Boolean(item.piped) || idx < stages.length - 1,
+        });
+        if (cont === false) return false;
+      }
+    }
+    return true;
+  };
+  return walk(command, cwd, 0);
 }
 
 /** Returns true if a single stage string contains an unquoted stdout redirection (`>`, `>>`, `>|`, `&>`, `&>>`, `1>`). */

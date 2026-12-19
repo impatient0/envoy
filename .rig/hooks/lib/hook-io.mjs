@@ -5,7 +5,7 @@ import path from 'node:path';
 /**
  * Finds the nearest existing directory ancestor for a target file or directory path.
  */
-export function existingAncestor(targetPath, cwd = process.cwd()) {
+export function existingAncestor(targetPath, cwd) {
   if (typeof targetPath !== 'string' || !targetPath.trim()) return null;
   const abs = path.isAbsolute(targetPath) ? targetPath : path.resolve(cwd, targetPath);
   let dir = abs;
@@ -135,10 +135,10 @@ export function isDirectoryInRiggedRepo(targetPath, cwd = process.cwd()) {
 }
 
 /**
- * Resolves the declared harness identity from explicit CLI flags (--harness=...)
- * or documented environment variables, defaulting to 'generic'.
+ * Resolves the declared harness identity from explicit CLI flags (`--harness=...`),
+ * defaulting to `'generic'` (governed by docs/adr/0001-record-architecture-decisions.md Decision 2).
  */
-export function resolveHarness(argv = process.argv.slice(2), env = process.env) {
+export function resolveHarness(argv = process.argv.slice(2)) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg.startsWith('--harness=')) {
@@ -147,9 +147,6 @@ export function resolveHarness(argv = process.argv.slice(2), env = process.env) 
     if (arg === '--harness' && typeof argv[i + 1] === 'string') {
       return argv[i + 1].trim().toLowerCase() || 'generic';
     }
-  }
-  if (env.CLAUDE_PROJECT_DIR || env.CLAUDE_PLUGIN_ROOT) {
-    return 'claude';
   }
   return 'generic';
 }
@@ -161,7 +158,7 @@ function firstNonEmptyString(...values) {
   return '';
 }
 
-function normalizeGlobList(toolName, args) {
+function normalizeGlobList(args) {
   if (!args || typeof args !== 'object') return [];
   const globs = [];
   const pushGlobs = (val) => {
@@ -177,11 +174,6 @@ function normalizeGlobList(toolName, args) {
   pushGlobs(args.includes);
   pushGlobs(args.glob);
   pushGlobs(args.searchGlobs);
-  const lowerTool = (toolName || '').toLowerCase();
-  if (lowerTool === 'glob' || lowerTool === 'find_by_name') {
-    pushGlobs(args.pattern);
-    pushGlobs(args.Pattern);
-  }
   return globs;
 }
 
@@ -191,8 +183,8 @@ function normalizeGlobList(toolName, args) {
  * - Claude Code: { hook_event_name, tool_name, tool_input: { command, file_path, path, glob, ... }, cwd }
  * - Generic fallback: { command, filePath, searchPath, searchGlobs, cwd }
  */
-export function parseHookInput(rawText, { argv = process.argv.slice(2), env = process.env, defaultCwd = process.cwd() } = {}) {
-  const harness = resolveHarness(argv, env);
+export function parseHookInput(rawText, { argv = process.argv.slice(2), defaultCwd = process.cwd() } = {}) {
+  const harness = resolveHarness(argv);
   const raw = JSON.parse(rawText);
 
   if (raw && typeof raw.toolCall === 'object' && raw.toolCall !== null) {
@@ -222,13 +214,14 @@ export function parseHookInput(rawText, { argv = process.argv.slice(2), env = pr
       args.path,
     );
     return {
-      harness: harness === 'generic' ? 'antigravity' : harness,
+      // Strictly separate payload schema from harness identity (docs/adr/0001-record-architecture-decisions.md Decision 2).
+      harness,
       schema: 'antigravity',
       toolName,
       command: firstNonEmptyString(args.CommandLine, args.command),
       filePath,
       searchPath,
-      searchGlobs: normalizeGlobList(toolName, args),
+      searchGlobs: normalizeGlobList(args),
       cwd: ws,
       toolArgs: args,
       raw,
@@ -247,7 +240,7 @@ export function parseHookInput(rawText, { argv = process.argv.slice(2), env = pr
       command: firstNonEmptyString(ti.command),
       filePath,
       searchPath,
-      searchGlobs: normalizeGlobList(toolName, ti),
+      searchGlobs: normalizeGlobList(ti),
       cwd: typeof raw.cwd === 'string' && raw.cwd ? raw.cwd : defaultCwd,
       toolArgs: ti,
       raw,
@@ -296,7 +289,7 @@ export function parseHookInput(rawText, { argv = process.argv.slice(2), env = pr
     command: firstNonEmptyString(raw?.command, raw?.CommandLine),
     filePath,
     searchPath,
-    searchGlobs: normalizeGlobList(toolName, { ...toolArgs, ...raw }),
+    searchGlobs: normalizeGlobList({ ...toolArgs, ...raw }),
     cwd: typeof raw?.cwd === 'string' && raw.cwd ? raw.cwd : defaultCwd,
     toolArgs,
     raw,

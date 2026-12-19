@@ -305,7 +305,6 @@ export function loadDenyPolicy({
     realRepo,
     defaultsPath,
     files,
-    rules,
     pathRules: rules,
   };
 }
@@ -406,13 +405,6 @@ export function evaluatePath(policy, targetPath, { cwd, isDirectory } = {}) {
   return logicalRes;
 }
 
-/**
- * Returns true if `targetPath` is denied by `policy`.
- */
-export function isPathDenied(policy, targetPath, options = {}) {
-  return evaluatePath(policy, targetPath, options).denied;
-}
-
 function expandSimpleBraces(glob) {
   const m = /\{([^{}]+)\}/.exec(glob);
   if (!m) return [glob];
@@ -466,7 +458,7 @@ export function isSearchGlobDenied(policy, globPattern) {
 /**
  * Returns true if `targetPath` resolves to `.rig/deny` or `.rig/deny.local`.
  */
-export function isDenyPolicyFile(targetPath, { cwd = process.cwd() } = {}) {
+export function isDenyPolicyFile(targetPath, { cwd }) {
   if (typeof targetPath !== 'string' || !targetPath.trim()) return false;
   const abs = path.isAbsolute(targetPath) ? path.resolve(targetPath) : path.resolve(cwd, targetPath);
   const candidates = [abs];

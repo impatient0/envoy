@@ -10,8 +10,9 @@ import { pathToFileURL } from 'node:url';
 import { readHookInput, emitDecision, existingAncestor, isDirectoryInRiggedRepo } from './lib/hook-io.mjs';
 import { loadDenyPolicy, evaluatePath, isSearchGlobDenied } from './lib/deny-policy.mjs';
 import {
-  stripHeredocs, tokenize, stripWrappers, parseCdSegment,
-  parseNestedCommand, extractSubshells, splitCommandLists, hasStdoutRedirect,
+  resolveShellPath,
+  traverseShellCommand,
+  hasStdoutRedirect,
 } from './lib/shell-parser.mjs';
 
 const SEARCH_TOOLS = new Set(['grep_search', 'Grep']);
@@ -26,16 +27,8 @@ const FILE_PRINT_VALUE_FLAGS = {
   bat: new Set(['--theme', '--language', '--style', '--line-range']),
 };
 
-function resolvePathInput(targetPath, cwd, homeDir) {
-  if (typeof targetPath !== 'string' || !targetPath.trim()) return null;
-  const trimmed = targetPath.trim();
-  if (trimmed === '~') return path.resolve(homeDir);
-  if (trimmed.startsWith('~/')) return path.resolve(homeDir, trimmed.slice(2));
-  return path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(cwd, trimmed);
-}
-
 function isTargetInRiggedRepo(targetPath, cwd, homeDir) {
-  const abs = resolvePathInput(targetPath, cwd, homeDir);
+  const abs = resolveShellPath(targetPath, cwd, homeDir);
   return abs ? isDirectoryInRiggedRepo(abs, cwd) : false;
 }
 
@@ -147,56 +140,43 @@ function resolveStagePolicy(activeCwd, initialCwd, bin, rest, { homeDir, rigRoot
   for (const tok of [...rest, bin].filter((t) => t && !t.startsWith('-'))) {
     const candidate = tok.startsWith('<') && tok.length > 1 ? tok.slice(1) : tok;
     if (isTargetInRiggedRepo(candidate, activeCwd, homeDir)) {
-      const anc = existingAncestor(resolvePathInput(candidate, activeCwd, homeDir), activeCwd);
+      const anc = existingAncestor(resolveShellPath(candidate, activeCwd, homeDir), activeCwd);
       if (anc) return getPolicy(anc);
     }
   }
   return null;
 }
 
-export function evaluateCommand(command, cwd = process.cwd(), options = {}, _depth = 0, _state = null) {
-  if (typeof command !== 'string' || !command.trim() || _depth > 10) {
+export function evaluateCommand(command, cwd = process.cwd(), options = {}) {
+  if (typeof command !== 'string' || !command.trim()) {
     return { decision: 'allow', reason: null };
   }
   const homeDir = options.homeDir ?? homedir();
   const rigRoot = options.rigRoot;
-  const initialCwd = _state?.initialCwd ?? cwd;
-  const policyCache = _state?.policyCache ?? new Map();
-  let activeCwd = cwd;
+  const initialCwd = cwd;
+  const policyCache = new Map();
+  let denied = null;
 
-  for (const list of splitCommandLists(stripHeredocs(command))) {
-    if (list.stages.length === 1) {
-      const cdTarget = parseCdSegment(list.stages[0]);
-      if (cdTarget) {
-        activeCwd = resolvePathInput(cdTarget, activeCwd, homeDir) || activeCwd;
-        continue;
-      }
-    }
-    for (let idx = 0; idx < list.stages.length; idx++) {
-      const stageRaw = list.stages[idx];
-      for (const sub of extractSubshells(stageRaw)) {
-        const subRes = evaluateCommand(sub, activeCwd, options, _depth + 1, { initialCwd, policyCache });
-        if (subRes.decision === 'deny') return subRes;
-      }
-      const tokens = tokenize(stageRaw);
-      const { bin, rest, wrappers } = stripWrappers(tokens);
+  traverseShellCommand(
+    command,
+    cwd,
+    ({ raw: stageRaw, tokens, bin, rest, wrappers, cwd: activeCwd, isPiped }) => {
       const isBareEnvDump = !bin && wrappers.at(-1) === 'env' && !tokens.includes('--help') && !tokens.includes('--version');
-      const nested = parseNestedCommand(bin ? [bin, ...rest] : tokens);
-      if (nested) {
-        const nestedRes = evaluateCommand(nested, activeCwd, options, _depth + 1, { initialCwd, policyCache });
-        if (nestedRes.decision === 'deny') return nestedRes;
-        continue;
-      }
       const policy = resolveStagePolicy(activeCwd, initialCwd, bin, rest, { homeDir, rigRoot, policyCache });
-      if (!policy) continue;
+      if (!policy) return true;
       const hit =
         checkShellFileRead(bin, rest, policy, activeCwd) ||
-        checkBareSopsDecrypt(stageRaw, idx < list.stages.length - 1, bin, rest) ||
+        checkBareSopsDecrypt(stageRaw, isPiped, bin, rest) ||
         checkBareEnvDump(bin, rest, isBareEnvDump);
-      if (hit) return hit;
-    }
-  }
-  return { decision: 'allow', reason: null };
+      if (hit) {
+        denied = hit;
+        return false;
+      }
+      return true;
+    },
+    { homeDir },
+  );
+  return denied ?? { decision: 'allow', reason: null };
 }
 
 export function evaluateToolCall(parsed, options = {}) {
@@ -214,7 +194,7 @@ export function evaluateToolCall(parsed, options = {}) {
   const targetRigged = targetPath ? isTargetInRiggedRepo(targetPath, cwd, homeDir) : false;
   if (!cwdRigged && !targetRigged) return { decision: 'allow', reason: null };
 
-  const policyCwd = cwdRigged ? cwd : (existingAncestor(resolvePathInput(targetPath, cwd, homeDir), cwd) || cwd);
+  const policyCwd = cwdRigged ? cwd : (existingAncestor(resolveShellPath(targetPath, cwd, homeDir), cwd) || cwd);
   const policy = loadDenyPolicy({ cwd: policyCwd, homeDir, rigRoot });
   if (isSearch) return evaluateSearchTool(policy, targetPath, parsed.searchGlobs, { cwd });
   if (targetPath) return checkPathReadTarget(policy, targetPath, { cwd }) ?? { decision: 'allow', reason: null };

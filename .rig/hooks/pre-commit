@@ -13,13 +13,37 @@ if [ "$b" = main ] || [ "$b" = master ]; then
   if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
     gdir="$(git rev-parse --git-dir 2>/dev/null)"
     cdir="$(git rev-parse --git-common-dir 2>/dev/null)"
+    canon_cdir=""
+    if [ -n "$cdir" ]; then
+      canon_cdir="$(cd "$cdir" 2>/dev/null && pwd -P)"
+    fi
+    cache_root="${XDG_CACHE_HOME:-}"
+    if [ -z "$cache_root" ] && [ -n "${HOME:-}" ]; then
+      cache_root="$HOME/.cache"
+    fi
+    repo_hash=""
+    if [ -n "$canon_cdir" ]; then
+      if command -v sha256sum >/dev/null 2>&1; then
+        repo_hash="$(printf '%s' "$canon_cdir" | sha256sum | cut -c1-16)"
+      elif command -v shasum >/dev/null 2>&1; then
+        repo_hash="$(printf '%s' "$canon_cdir" | shasum -a 256 | cut -c1-16)"
+      elif command -v openssl >/dev/null 2>&1; then
+        repo_hash="$(printf '%s' "$canon_cdir" | openssl dgst -sha256 | sed 's/^.* //' | cut -c1-16)"
+      fi
+    fi
     if [ -f "$gdir/MERGE_HEAD" ]; then
       found=0
       while IFS= read -r sha || [ -n "$sha" ]; do
         sha="$(printf '%s' "$sha" | tr -d '[:space:]')"
         [ -z "$sha" ] && continue
         found=1
-        if [ ! -f "$cdir/rig/verified/$sha.json" ]; then
+        has_stamp=0
+        if [ -f "$cdir/rig/verified/$sha.json" ]; then
+          has_stamp=1
+        elif [ -n "$cache_root" ] && [ -n "$repo_hash" ] && [ -f "$cache_root/agent-rig/verified/$repo_hash/$sha.json" ]; then
+          has_stamp=1
+        fi
+        if [ "$has_stamp" -eq 0 ]; then
           echo "pre-commit: refusing merge onto $b; incoming commit $sha has no Cold Verifier stamp (run 'rig verify-stamp' in the worktree)." >&2
           exit 1
         fi

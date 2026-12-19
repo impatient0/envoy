@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { existingAncestor, resolveGitRoots } from './hook-io.mjs';
 
-export const ALLOWED_REMOTES_FILENAME = 'allowed-remotes.json';
+const ALLOWED_REMOTES_FILENAME = 'allowed-remotes.json';
 export const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
 
 const DURATION_RE = /^(\d+(?:\.\d+)?)(s|m|h|d)$/i;
@@ -99,7 +99,7 @@ export function normalizeHost(raw) {
  * Resolves `<git-common-dir>/rig/allowed-remotes.json` for a directory inside a git repo,
  * or null if the directory is not inside a git repository.
  */
-export function getAllowedRemotesPath(dir = process.cwd()) {
+function getAllowedRemotesPath(dir = process.cwd()) {
   const ancestor = existingAncestor(dir, process.cwd());
   if (!ancestor) return null;
   const roots = resolveGitRoots(ancestor);
@@ -125,7 +125,7 @@ function readRawAllowlistFile(filePath) {
 /**
  * Reads active (non-expired) repo-scoped allowed remote hosts from `<git-common-dir>/rig/allowed-remotes.json`.
  */
-export function readRepoAllowlist(dir = process.cwd(), { now = Date.now() } = {}) {
+function readRepoAllowlist(dir = process.cwd(), { now = Date.now() } = {}) {
   const filePath = getAllowedRemotesPath(dir);
   const active = new Map();
   const expired = new Map();

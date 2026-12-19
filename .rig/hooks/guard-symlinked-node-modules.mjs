@@ -5,20 +5,12 @@
 // segments in the same command chain so stateless `run_command` calls that
 // `cd .worktrees/<slug> && npm i` from the repo root are still caught.
 
-import { lstatSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
-import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { readHookInput, emitDecision, isDirectoryInRiggedRepo } from './lib/hook-io.mjs';
-import {
-  stripHeredocs,
-  tokenize,
-  stripWrappers,
-  parseCdSegment,
-  parseNestedCommand,
-  extractSubshells,
-  splitCommandLists,
-} from './lib/shell-parser.mjs';
+import { resolveShellPath, traverseShellCommand } from './lib/shell-parser.mjs';
 
 const NPM_VERBS = new Set([
   'ci',
@@ -119,12 +111,8 @@ const FLAGS_WITH_VALUE = new Set([
   '-w',
 ]);
 
-function parsePmTokens(tokens) {
-  const { bin, rest } = stripWrappers(tokens);
+function parsePmTokens(bin, rest) {
   if (!bin) return null;
-
-  const nested = parseNestedCommand(tokens);
-  if (nested) return { nested };
 
   let verbSet = null;
   if (bin === 'npm') verbSet = NPM_VERBS;
@@ -178,34 +166,6 @@ function parsePmTokens(tokens) {
   return { pm: bin, verb, prefix };
 }
 
-function findPmCalls(cmd, baseCwd, _depth = 0) {
-  if (_depth > 10) return [];
-  const hits = [];
-  let activeCwd = baseCwd;
-  for (const list of splitCommandLists(cmd)) {
-    if (list.stages.length === 1) {
-      const cdTarget = parseCdSegment(list.stages[0]);
-      if (cdTarget) {
-        activeCwd = path.resolve(activeCwd, cdTarget);
-        continue;
-      }
-    }
-    for (const stage of list.stages) {
-      for (const sub of extractSubshells(stage)) {
-        hits.push(...findPmCalls(sub, activeCwd, _depth + 1));
-      }
-      const parsed = parsePmTokens(tokenize(stage));
-      if (!parsed) continue;
-      if (parsed.nested) {
-        hits.push(...findPmCalls(parsed.nested, activeCwd, _depth + 1));
-      } else {
-        hits.push({ ...parsed, effectiveCwd: activeCwd });
-      }
-    }
-  }
-  return hits;
-}
-
 function isSymlink(p) {
   try {
     return lstatSync(p).isSymbolicLink();
@@ -214,25 +174,34 @@ function isSymlink(p) {
   }
 }
 
-export function checkCommand(command, cwd = process.cwd()) {
+export function checkCommand(command, cwd = process.cwd(), { homeDir = homedir() } = {}) {
   if (typeof command !== 'string' || !command.trim()) return null;
-  const calls = findPmCalls(stripHeredocs(command), cwd);
-  for (const { pm, verb, prefix, effectiveCwd } of calls) {
-    const dir = prefix ? path.resolve(effectiveCwd, prefix) : effectiveCwd;
-    // Enforce symlinked node_modules guard only inside rigged repositories
-    // (governed by docs/adr/0004-strict-unrigged-repository-isolation.md).
-    if (!isDirectoryInRiggedRepo(dir)) continue;
-    const nm = path.join(dir, 'node_modules');
-    if (isSymlink(nm)) {
-      return (
-        `Refusing \`${pm} ${verb}\`: \`${nm}\` is a symlink (shared across worktrees). ` +
-        `Installing through a symlink mutates or deletes the shared \`node_modules\` tree. ` +
-        `If this worktree stays on the same lockfile, keep the symlink and skip \`${pm} ${verb}\`; ` +
-        `if this branch changes dependencies, run \`rm "${nm}"\` first so \`${pm} ${verb}\` creates a worktree-local directory.`
-      );
-    }
-  }
-  return null;
+  let reason = null;
+  traverseShellCommand(
+    command,
+    cwd,
+    ({ bin, rest, cwd: effectiveCwd }) => {
+      const parsed = parsePmTokens(bin, rest);
+      if (!parsed) return true;
+      const { pm, verb, prefix } = parsed;
+      const dir = prefix ? (resolveShellPath(prefix, effectiveCwd, homeDir) || effectiveCwd) : effectiveCwd;
+      // Enforce symlinked node_modules guard only inside rigged repositories
+      // (governed by docs/adr/0004-strict-unrigged-repository-isolation.md).
+      if (!isDirectoryInRiggedRepo(dir)) return true;
+      const nm = path.join(dir, 'node_modules');
+      if (isSymlink(nm)) {
+        reason =
+          `Refusing \`${pm} ${verb}\`: \`${nm}\` is a symlink (shared across worktrees). ` +
+          `Installing through a symlink mutates or deletes the shared \`node_modules\` tree. ` +
+          `If this worktree stays on the same lockfile, keep the symlink and skip \`${pm} ${verb}\`; ` +
+          `if this branch changes dependencies, run \`rm "${nm}"\` first so \`${pm} ${verb}\` creates a worktree-local directory.`;
+        return false;
+      }
+      return true;
+    },
+    { homeDir },
+  );
+  return reason;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

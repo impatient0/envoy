@@ -8,23 +8,17 @@
 
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readHookInput, emitDecision, isDirectoryInRiggedRepo } from './lib/hook-io.mjs';
 import { getAllowedHosts, normalizeHost } from './lib/remote-allowlist.mjs';
 import {
-  stripHeredocs,
   tokenize,
   stripWrappers,
-  parseCdSegment,
-  parseNestedCommand,
-  extractSubshells,
-  splitCommandLists,
+  resolveShellPath,
+  traverseShellCommand,
 } from './lib/shell-parser.mjs';
-
-function toTokens(segOrTokens) {
-  return Array.isArray(segOrTokens) ? segOrTokens : tokenize(segOrTokens);
-}
 
 function getCurrentBranch(cwd) {
   try {
@@ -50,8 +44,7 @@ const PUSH_FLAGS_WITH_ARG = new Set([
   '--exec',
 ]);
 
-function checkGitPush(segOrTokens, cwd) {
-  const tokens = toTokens(segOrTokens);
+function checkGitPush(tokens, cwd, homeDir) {
   const { bin, rest } = stripWrappers(tokens);
   if (bin !== 'git') return null;
 
@@ -60,12 +53,12 @@ function checkGitPush(segOrTokens, cwd) {
   for (let i = 0; i < rest.length; i++) {
     const tok = rest[i];
     if (tok === '-C' && i + 1 < rest.length) {
-      activeCwd = path.resolve(activeCwd, rest[i + 1]);
+      activeCwd = resolveShellPath(rest[i + 1], activeCwd, homeDir) || activeCwd;
       i++;
       continue;
     }
     if (tok.startsWith('-C') && tok.length > 2) {
-      activeCwd = path.resolve(activeCwd, tok.slice(2));
+      activeCwd = resolveShellPath(tok.slice(2), activeCwd, homeDir) || activeCwd;
       continue;
     }
     if (tok === 'push') {
@@ -151,10 +144,10 @@ function checkGitPush(segOrTokens, cwd) {
 
 /**
  * Prevents agents from silently mutating the agent-rig remote host allowlist itself.
- * Read-only `--list` / `list` / `--help` invocations pass unprompted.
+ * Only canonical read-only `--list` and standalone `--help` / `-h` invocations pass unprompted.
  */
-function checkRigAllowMutation(segOrTokens) {
-  const { bin, rest } = stripWrappers(toTokens(segOrTokens));
+function checkRigAllowMutation(tokens) {
+  const { bin, rest } = stripWrappers(tokens);
   if (!bin) return null;
 
   let subIdx = -1;
@@ -169,7 +162,56 @@ function checkRigAllowMutation(segOrTokens) {
   if (subIdx === -1 || rest[subIdx] !== 'allow') return null;
 
   const allowArgs = rest.slice(subIdx + 1);
-  const isReadOnly = allowArgs.some((a) => a === '--list' || a === '-l' || a === 'list' || a === '--help' || a === '-h');
+  const afterTopic = allowArgs[0] === 'remote' ? allowArgs.slice(1) : allowArgs;
+  const positional = [];
+  let hasListFlag = false;
+  let hasHelpFlag = false;
+  let hasMutatingOrUnknownFlag = false;
+  for (let i = 0; i < afterTopic.length; i++) {
+    const a = afterTopic[i];
+    if (a === '--') {
+      positional.push(...afterTopic.slice(i + 1));
+      break;
+    }
+    if (a === '--help' || a === '-h') {
+      hasHelpFlag = true;
+      continue;
+    }
+    if (a === '--list') {
+      hasListFlag = true;
+      continue;
+    }
+    if (a === '--json') {
+      continue;
+    }
+    if (a === '--home' || a.startsWith('--home=')) {
+      if (a === '--home') {
+        if (i + 1 < afterTopic.length) i++;
+        else hasMutatingOrUnknownFlag = true;
+      } else if (a.length === '--home='.length) {
+        hasMutatingOrUnknownFlag = true;
+      }
+      continue;
+    }
+    if (a === '--clear' || a === '--permanent' || a === '--revoke' || a.startsWith('--revoke=')) {
+      hasMutatingOrUnknownFlag = true;
+      if (a === '--revoke') i++;
+      continue;
+    }
+    if (a === '--ttl' || a.startsWith('--ttl=')) {
+      hasMutatingOrUnknownFlag = true;
+      if (a === '--ttl') i++;
+      continue;
+    }
+    if (a.startsWith('-')) {
+      hasMutatingOrUnknownFlag = true;
+      continue;
+    }
+    positional.push(a);
+  }
+  const isReadOnly =
+    !hasMutatingOrUnknownFlag &&
+    ((hasListFlag && positional.length <= 1) || (hasHelpFlag && positional.length === 0));
   if (isReadOnly) return null;
 
   return 'modifies the agent-rig remote host allowlist (`rig allow`)';
@@ -344,8 +386,8 @@ function extractRemoteSpecHost(arg, { allowDoubleColon = false } = {}) {
   return { isRemote: false, host: null };
 }
 
-function checkSshTransport(segOrTokens, allowedHosts) {
-  const { bin, rest } = stripWrappers(toTokens(segOrTokens));
+function checkSshTransport(tokens, allowedHosts) {
+  const { bin, rest } = stripWrappers(tokens);
   if (bin !== 'ssh' && bin !== 'scp' && bin !== 'sftp' && bin !== 'rsync') {
     return null;
   }
@@ -488,8 +530,7 @@ function checkSshTransport(segOrTokens, allowedHosts) {
 const DOCKER_HOST_ENV_REASON = 'sets `DOCKER_HOST` to target a non-default Docker daemon';
 const DOCKER_FLAG_REASON = 'targets a remote Docker daemon (`-H` / `--host` / `--context`)';
 
-function checkDockerRemote(segOrTokens, allowedHosts) {
-  const tokens = toTokens(segOrTokens);
+function checkDockerRemote(tokens, allowedHosts) {
   const { bin, rest, envAssignments } = stripWrappers(tokens);
 
   let foundEnv = false;
@@ -613,7 +654,7 @@ function isRcloneRemoteSpec(arg) {
  * Compact IaC offline-flag bump-stop for ansible, terraform/tofu/terragrunt, kubectl, helm, and rclone
  * (governed by docs/adr/0007-thin-ergonomic-bump-stops-over-userland-dlp.md Decision 4).
  */
-function checkIacRemote(tokens, activeCwd) {
+function checkIacRemote(tokens, activeCwd, homeDir) {
   const { bin, rest } = stripWrappers(tokens);
   const family =
     bin === 'ansible' || bin === 'ansible-playbook' ? 'ansible'
@@ -642,7 +683,7 @@ function checkIacRemote(tokens, activeCwd) {
   if (family === 'terraform') {
     for (const { flag, val } of flags) {
       if ((flag === '-chdir' || flag === '--terragrunt-working-dir' || flag === '--working-dir') && val) {
-        effectiveCwd = path.resolve(activeCwd, val);
+        effectiveCwd = resolveShellPath(val, activeCwd, homeDir) || activeCwd;
       }
     }
   }
@@ -755,76 +796,48 @@ function checkCrontabOrGh(tokens) {
   return null;
 }
 
-export function evaluateCommand(command, cwd = process.cwd(), options = {}, _depth = 0, _state = null) {
-  if (typeof command !== 'string' || !command.trim() || _depth > 10) {
+export function evaluateCommand(command, cwd = process.cwd(), options = {}) {
+  if (typeof command !== 'string' || !command.trim()) {
     return { decision: 'allow', explicitAllow: false, reason: null };
   }
 
-  const stripped = stripHeredocs(command);
-
-  let activeCwd = cwd;
+  const homeDir = options.homeDir ?? homedir();
+  let askResult = null;
   let matchedAllowlistedRemote = false;
   let allSegmentsAllowlistedOrCd = true;
-  const state = _state ?? { allowlistCache: new Map() };
+  const allowlistCache = new Map();
 
   const getCachedAllowedHosts = (dir) => {
-    if (!state.allowlistCache.has(dir)) {
-      state.allowlistCache.set(dir, getAllowedHosts(dir, options));
+    if (!allowlistCache.has(dir)) {
+      allowlistCache.set(dir, getAllowedHosts(dir, options));
     }
-    return state.allowlistCache.get(dir);
+    return allowlistCache.get(dir);
   };
 
-  for (const list of splitCommandLists(stripped)) {
-    if (list.stages.length === 1) {
-      const cdTarget = parseCdSegment(list.stages[0]);
-      if (cdTarget) {
-        activeCwd = path.resolve(activeCwd, cdTarget);
-        continue;
-      }
-    }
-
-    for (const seg of list.stages) {
-      const tokens = tokenize(seg);
-
-      // 1. Check extracted subshells ($( ... ) and ` ... `) in this stage recursively
-      for (const sub of extractSubshells(seg)) {
-        const subEval = evaluateCommand(sub, activeCwd, options, _depth + 1, state);
-        if (subEval.decision === 'ask') return subEval;
-        if (!subEval.explicitAllow) {
-          allSegmentsAllowlistedOrCd = false;
-        }
-      }
-
-      // 2. Check git push and IaC tools (both resolve target dirs relative to activeCwd)
-      const pushReason = checkGitPush(tokens, activeCwd);
+  traverseShellCommand(
+    command,
+    cwd,
+    ({ tokens, cwd: activeCwd }) => {
+      // 1. Check git push and IaC tools (both resolve target dirs relative to activeCwd)
+      const pushReason = checkGitPush(tokens, activeCwd, homeDir);
       if (pushReason) {
-        return { decision: 'ask', explicitAllow: false, reason: pushReason };
+        askResult = { decision: 'ask', explicitAllow: false, reason: pushReason };
+        return false;
       }
 
-      const iacReason = checkIacRemote(tokens, activeCwd);
+      const iacReason = checkIacRemote(tokens, activeCwd, homeDir);
       if (iacReason) {
-        return { decision: 'ask', explicitAllow: false, reason: iacReason };
+        askResult = { decision: 'ask', explicitAllow: false, reason: iacReason };
+        return false;
       }
 
-      // 3. Check nested commands (bash -c, eval)
-      const nested = parseNestedCommand(tokens);
-      if (nested) {
-        const nestedEval = evaluateCommand(nested, activeCwd, options, _depth + 1, state);
-        if (nestedEval.decision === 'ask') return nestedEval;
-        if (nestedEval.explicitAllow) {
-          matchedAllowlistedRemote = true;
-        } else {
-          allSegmentsAllowlistedOrCd = false;
-        }
-        continue;
-      }
-
-      // 4. Enforce general remote/shared-state rules only when activeCwd is in a rigged repository
+      // 2. Enforce general remote/shared-state rules only when activeCwd is in a rigged repository
       // (governed by docs/adr/0004-strict-unrigged-repository-isolation.md).
       if (isDirectoryInRiggedRepo(activeCwd)) {
         const rigAllowReason = checkRigAllowMutation(tokens);
         if (rigAllowReason) {
-          return { decision: 'ask', explicitAllow: false, reason: rigAllowReason };
+          askResult = { decision: 'ask', explicitAllow: false, reason: rigAllowReason };
+          return false;
         }
 
         const allowedHosts = getCachedAllowedHosts(activeCwd);
@@ -833,7 +846,8 @@ export function evaluateCommand(command, cwd = process.cwd(), options = {}, _dep
         const sshRes = checkSshTransport(tokens, allowedHosts);
         if (sshRes) {
           if (sshRes.status === 'ask') {
-            return { decision: 'ask', explicitAllow: false, reason: sshRes.reason };
+            askResult = { decision: 'ask', explicitAllow: false, reason: sshRes.reason };
+            return false;
           }
           segAllowlisted = true;
           matchedAllowlistedRemote = true;
@@ -842,7 +856,8 @@ export function evaluateCommand(command, cwd = process.cwd(), options = {}, _dep
         const dockerRes = checkDockerRemote(tokens, allowedHosts);
         if (dockerRes) {
           if (dockerRes.status === 'ask') {
-            return { decision: 'ask', explicitAllow: false, reason: dockerRes.reason };
+            askResult = { decision: 'ask', explicitAllow: false, reason: dockerRes.reason };
+            return false;
           }
           segAllowlisted = true;
           matchedAllowlistedRemote = true;
@@ -850,7 +865,8 @@ export function evaluateCommand(command, cwd = process.cwd(), options = {}, _dep
 
         const ruleReason = checkCrontabOrGh(tokens);
         if (ruleReason) {
-          return { decision: 'ask', explicitAllow: false, reason: ruleReason };
+          askResult = { decision: 'ask', explicitAllow: false, reason: ruleReason };
+          return false;
         }
 
         if (!segAllowlisted) {
@@ -859,8 +875,18 @@ export function evaluateCommand(command, cwd = process.cwd(), options = {}, _dep
       } else {
         allSegmentsAllowlistedOrCd = false;
       }
-    }
-  }
+      return true;
+    },
+    {
+      homeDir,
+      // Empty or depth-exceeded nested shells are uninspected; never grant explicitAllow.
+      onSkip: () => {
+        allSegmentsAllowlistedOrCd = false;
+      },
+    },
+  );
+
+  if (askResult) return askResult;
 
   if (matchedAllowlistedRemote && allSegmentsAllowlistedOrCd) {
     return {
@@ -871,13 +897,6 @@ export function evaluateCommand(command, cwd = process.cwd(), options = {}, _dep
   }
 
   return { decision: 'allow', explicitAllow: false, reason: null };
-}
-
-export function checkCommand(command, cwd = process.cwd(), optionsOrDepth = 0) {
-  const options = typeof optionsOrDepth === 'object' && optionsOrDepth !== null ? optionsOrDepth : {};
-  const depth = typeof optionsOrDepth === 'number' ? optionsOrDepth : 0;
-  const res = evaluateCommand(command, cwd, options, depth);
-  return res.decision === 'ask' ? res.reason : null;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
