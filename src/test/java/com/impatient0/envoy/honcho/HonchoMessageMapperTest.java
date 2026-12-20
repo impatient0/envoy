@@ -1,6 +1,7 @@
 package com.impatient0.envoy.honcho;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageRecord;
@@ -27,14 +28,19 @@ class HonchoMessageMapperTest {
     }
 
     @Test
-    void mapsThreePeerTopologyWithObserveMeFalseOnEnvoyProxy() {
+    void mapsDeduplicatedThreePeerTopologyForActiveAndObserveOnlyModes() {
         HonchoProperties props = new HonchoProperties();
         HonchoMessageMapper mapper = new HonchoMessageMapper(props, peerIdResolver);
 
-        Map<String, HonchoApiModels.PeerConfig> config = mapper.threePeerSessionConfig("alice_ext");
-        assertThat(config.get("alice_ext")).isEqualTo(new HonchoApiModels.PeerConfig(true, false));
-        assertThat(config.get("owner")).isEqualTo(new HonchoApiModels.PeerConfig(true, true));
-        assertThat(config.get("envoy_proxy")).isEqualTo(new HonchoApiModels.PeerConfig(false, true));
+        Map<String, HonchoApiModels.PeerConfig> activeConfig = mapper.threePeerSessionConfig("alice_ext", true);
+        assertThat(activeConfig.get("alice_ext")).isEqualTo(new HonchoApiModels.PeerConfig(true, true));
+        assertThat(activeConfig.get("owner")).isEqualTo(new HonchoApiModels.PeerConfig(true, false));
+        assertThat(activeConfig.get("envoy_proxy")).isEqualTo(new HonchoApiModels.PeerConfig(false, false));
+
+        Map<String, HonchoApiModels.PeerConfig> observeOnlyConfig = mapper.threePeerSessionConfig("alice_ext", false);
+        assertThat(observeOnlyConfig.get("alice_ext")).isEqualTo(new HonchoApiModels.PeerConfig(true, false));
+        assertThat(observeOnlyConfig.get("owner")).isEqualTo(new HonchoApiModels.PeerConfig(true, false));
+        assertThat(observeOnlyConfig.get("envoy_proxy")).isEqualTo(new HonchoApiModels.PeerConfig(false, false));
 
         MessageRecord peerMsg = msg(1L, false, "peer", "hey!", null, null, null);
         MessageRecord humanMsg = msg(2L, true, "human", "yo manual", null, null, null);
@@ -57,6 +63,35 @@ class HonchoMessageMapperTest {
                 .containsEntry("msg_id", 3L);
 
         assertThat(mapper.map(101L, "alice_ext", deletedMsg, null)).isEmpty();
+    }
+
+    @Test
+    void rejectsPeerCollisionsFailClosed() {
+        HonchoProperties props = new HonchoProperties();
+        HonchoMessageMapper mapper = new HonchoMessageMapper(props, peerIdResolver);
+        MessageRecord peerMsg = msg(1L, false, "peer", "hey!", null, null, null);
+
+        assertThatThrownBy(() -> mapper.threePeerSessionConfig("owner", true))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("contactPeerId")
+                .hasMessageContaining("ownerPeerId");
+        assertThatThrownBy(() -> mapper.map(101L, "owner", peerMsg, null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("contactPeerId")
+                .hasMessageContaining("ownerPeerId");
+        assertThatThrownBy(() -> mapper.threePeerSessionConfig("envoy_proxy", false))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("envoyPeerId");
+        assertThatThrownBy(() -> mapper.map(101L, "envoy_proxy", peerMsg, null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("envoyPeerId");
+
+        HonchoProperties collidingProps = new HonchoProperties();
+        collidingProps.setEnvoyPeerId("owner");
+        HonchoMessageMapper collidingMapper = new HonchoMessageMapper(collidingProps, peerIdResolver);
+        assertThatThrownBy(() -> collidingMapper.threePeerSessionConfig("alice_ext", true))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("envoyPeerId");
     }
 
     @Test

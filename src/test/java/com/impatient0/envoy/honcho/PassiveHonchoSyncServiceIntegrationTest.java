@@ -209,16 +209,25 @@ class PassiveHonchoSyncServiceIntegrationTest {
         assertThat(watermark.honchoPeerId()).isEqualTo("alice_ext");
         assertThat(watermark.honchoSessionId()).isEqualTo("tg_dm_101");
         assertThat(watermark.lastSyncedMsgId()).isEqualTo(211L);
+        assertThat(watermark.peerConfigFingerprint())
+                .isEqualTo("v2|envoy|tg_dm_101|alice_ext|true|owner|envoy_proxy");
         assertThat(contactSettingsService.getOrDefault(101L).autonomyPaused()).isFalse();
 
-        // Verify 3-peer topology, per-chat scope enrollment (never shared scopes), and batching (150-page -> 100+49, then 60).
-        wireMock.verify(postRequestedFor(urlEqualTo("/v3/workspaces/envoy/scopes"))
-                .withRequestBody(matchingJsonPath("$.id", equalTo("tg_dm_101"))));
-        wireMock.verify(postRequestedFor(urlEqualTo("/v3/workspaces/envoy/scopes/tg_dm_101/sessions"))
-                .withRequestBody(matchingJsonPath("$.session_ids[0]", equalTo("tg_dm_101"))));
+        // Verify deduplicated 3-peer topology, zero per-chat scope calls, absent scopes field, and batching (150-page -> 100+49, then 60).
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/scopes")));
+        wireMock.verify(0, postRequestedFor(urlMatching("/v3/workspaces/envoy/scopes/.+/sessions")));
+        wireMock.verify(postRequestedFor(urlEqualTo("/v3/workspaces/envoy/sessions"))
+                .withRequestBody(matchingJsonPath("$.id", equalTo("tg_dm_101")))
+                .withRequestBody(matchingJsonPath("$[?(!@.scopes)]")));
+        wireMock.verify(putRequestedFor(urlEqualTo("/v3/workspaces/envoy/sessions/tg_dm_101/peers/alice_ext/config"))
+                .withRequestBody(matchingJsonPath("$.observe_me", equalTo("true")))
+                .withRequestBody(matchingJsonPath("$.observe_others", equalTo("true"))));
+        wireMock.verify(putRequestedFor(urlEqualTo("/v3/workspaces/envoy/sessions/tg_dm_101/peers/owner/config"))
+                .withRequestBody(matchingJsonPath("$.observe_me", equalTo("true")))
+                .withRequestBody(matchingJsonPath("$.observe_others", equalTo("false"))));
         wireMock.verify(putRequestedFor(urlEqualTo("/v3/workspaces/envoy/sessions/tg_dm_101/peers/envoy_proxy/config"))
                 .withRequestBody(matchingJsonPath("$.observe_me", equalTo("false")))
-                .withRequestBody(matchingJsonPath("$.observe_others", equalTo("true"))));
+                .withRequestBody(matchingJsonPath("$.observe_others", equalTo("false"))));
         wireMock.verify(postRequestedFor(urlEqualTo("/v3/workspaces/envoy/sessions/tg_dm_101/messages"))
                 .withRequestBody(matchingJsonPath("$.messages[?(@.peer_id == 'envoy_proxy' && @.metadata.acting_for == 'owner')]")));
         wireMock.verify(postRequestedFor(urlEqualTo("/v3/workspaces/envoy/sessions/tg_dm_101/messages"))
@@ -287,6 +296,187 @@ class PassiveHonchoSyncServiceIntegrationTest {
         assertThat(retry.messagesUploaded()).isEqualTo(20);
         assertThat(fakeTgCadence.recordedQueries.getLast().since()).isNull();
         assertThat(watermarkRepository.findByChatId(505L).orElseThrow().lastSyncedMsgId()).isEqualTo(120L);
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/sessions"))
+                .withRequestBody(matchingJsonPath("$.id", equalTo("tg_dm_505")))
+                .withRequestBody(matchingJsonPath("$[?(!@.scopes)]")));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/scopes")));
+        wireMock.verify(0, postRequestedFor(urlMatching("/v3/workspaces/envoy/scopes/.+/sessions")));
+    }
+
+    @Test
+    void convergesLegacyNullFingerprintAndModeFlipsWithoutNewMessagesAndSkipsBootstrapAcrossRestarts() {
+        long chatId = 201L;
+        Instant t0 = clock.instant();
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        watermarkRepository.upsert(new HonchoWatermark(chatId, "tg_201", "tg_dm_201", 10L, t0, t0, null));
+
+        // 1. Quiet chat with legacy NULL fingerprint converges via startup sweep with 0 new messages.
+        PassiveHonchoSyncService.SyncResult sweep = syncService.syncOnce();
+        assertThat(sweep.failedDialogs()).isZero();
+        assertThat(sweep.messagesUploaded()).isZero();
+        assertThat(sweep.dialogsSynced()).isEqualTo(1);
+        assertThat(watermarkRepository.findByChatId(chatId).orElseThrow().peerConfigFingerprint())
+                .isEqualTo("v2|envoy|tg_dm_201|tg_201|true|owner|envoy_proxy");
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/scopes")));
+        wireMock.verify(0, postRequestedFor(urlMatching("/v3/workspaces/envoy/scopes/.+/sessions")));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/sessions"))
+                .withRequestBody(matchingJsonPath("$.id", equalTo("tg_dm_201")))
+                .withRequestBody(matchingJsonPath("$[?(!@.scopes)]")));
+        verifyAllThreePeerConfigs("tg_dm_201", "tg_201", true);
+
+        // 2. Simulated restart (fresh PassiveHonchoSyncService over the same SQLite DB): zero bootstrap calls.
+        wireMock.resetRequests();
+        PassiveHonchoSyncService restartedService = newSyncService();
+        fakeTgCadence.inboxPages.clear();
+        fakeTgCadence.inboxPages.add(new InboxStatusResponse(
+                "offline", false, null, List.of(dialog(chatId, null)), null));
+        fakeTgCadence.chatMessages.put(chatId, List.of(msg(chatId, 11L, false, "peer", "after restart")));
+
+        PassiveHonchoSyncService.SyncResult afterRestart = restartedService.syncOnce();
+        assertThat(afterRestart.failedDialogs()).isZero();
+        assertThat(afterRestart.messagesUploaded()).isEqualTo(1);
+        assertThat(watermarkRepository.findByChatId(chatId).orElseThrow().lastSyncedMsgId()).isEqualTo(11L);
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/v3/workspaces")));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/peers")));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/sessions")));
+        wireMock.verify(0, postRequestedFor(urlMatching("/v3/workspaces/envoy/sessions/.+/peers")));
+        wireMock.verify(0, putRequestedFor(urlMatching("/v3/workspaces/envoy/sessions/.+/peers/.+/config")));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/scopes")));
+        wireMock.verify(0, postRequestedFor(urlMatching("/v3/workspaces/envoy/scopes/.+/sessions")));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/sessions/tg_dm_201/messages")));
+
+        // 3. Mode flip AUTONOMOUS -> OBSERVE_ONLY with 0 new messages re-converges all 3 peers.
+        wireMock.resetRequests();
+        fakeTgCadence.inboxPages.clear();
+        contactSettingsService.updateSettings(chatId, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, true);
+
+        PassiveHonchoSyncService.SyncResult toObserve = restartedService.syncOnce();
+        assertThat(toObserve.failedDialogs()).isZero();
+        assertThat(toObserve.messagesUploaded()).isZero();
+        assertThat(toObserve.dialogsSynced()).isEqualTo(1);
+        assertThat(watermarkRepository.findByChatId(chatId).orElseThrow().peerConfigFingerprint())
+                .isEqualTo("v2|envoy|tg_dm_201|tg_201|false|owner|envoy_proxy");
+        verifyAllThreePeerConfigs("tg_dm_201", "tg_201", false);
+
+        // 4. Mode flip OBSERVE_ONLY -> SHADOW_DRAFT with 0 new messages re-enables contact.observe_others.
+        wireMock.resetRequests();
+        contactSettingsService.updateSettings(chatId, List.of("friend"), PolicyMode.SHADOW_DRAFT, false, null, true);
+
+        PassiveHonchoSyncService.SyncResult toShadow = restartedService.syncOnce();
+        assertThat(toShadow.failedDialogs()).isZero();
+        assertThat(toShadow.messagesUploaded()).isZero();
+        assertThat(toShadow.dialogsSynced()).isEqualTo(1);
+        assertThat(watermarkRepository.findByChatId(chatId).orElseThrow().peerConfigFingerprint())
+                .isEqualTo("v2|envoy|tg_dm_201|tg_201|true|owner|envoy_proxy");
+        verifyAllThreePeerConfigs("tg_dm_201", "tg_201", true);
+    }
+
+    @Test
+    void selfHealsOnceOn404DuringAddMessagesWithoutScopes() {
+        long chatId = 301L;
+        Instant t0 = clock.instant();
+        String fingerprint = "v2|envoy|tg_dm_301|tg_301|true|owner|envoy_proxy";
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        watermarkRepository.upsert(new HonchoWatermark(chatId, "tg_301", "tg_dm_301", 5L, t0, t0, fingerprint));
+
+        fakeTgCadence.inboxPages.add(new InboxStatusResponse(
+                "offline", false, null, List.of(dialog(chatId, null)), null));
+        fakeTgCadence.chatMessages.put(chatId, List.of(msg(chatId, 6L, false, "peer", "after honcho reset")));
+
+        wireMock.stubFor(post(urlEqualTo("/v3/workspaces/envoy/sessions/tg_dm_301/messages"))
+                .inScenario("honcho-404-heal")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willReturn(aResponse().withStatus(404).withBody("{\"detail\":\"Session not found\"}"))
+                .willSetStateTo("HEALED"));
+        wireMock.stubFor(post(urlEqualTo("/v3/workspaces/envoy/sessions/tg_dm_301/messages"))
+                .inScenario("honcho-404-heal")
+                .whenScenarioStateIs("HEALED")
+                .willReturn(aResponse().withStatus(201).withBody("[]")));
+
+        PassiveHonchoSyncService.SyncResult result = syncService.syncOnce();
+        assertThat(result.failedDialogs()).isZero();
+        assertThat(result.messagesUploaded()).isEqualTo(1);
+        HonchoWatermark updated = watermarkRepository.findByChatId(chatId).orElseThrow();
+        assertThat(updated.lastSyncedMsgId()).isEqualTo(6L);
+        assertThat(updated.peerConfigFingerprint()).isEqualTo(fingerprint);
+
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/v3/workspaces")));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/peers"))
+                .withRequestBody(matchingJsonPath("$.id", equalTo("owner"))));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/peers"))
+                .withRequestBody(matchingJsonPath("$.id", equalTo("envoy_proxy"))));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/peers"))
+                .withRequestBody(matchingJsonPath("$.id", equalTo("tg_301"))));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/sessions"))
+                .withRequestBody(matchingJsonPath("$.id", equalTo("tg_dm_301")))
+                .withRequestBody(matchingJsonPath("$[?(!@.scopes)]")));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/sessions/tg_dm_301/peers")));
+        verifyAllThreePeerConfigs("tg_dm_301", "tg_301", true);
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/scopes")));
+        wireMock.verify(0, postRequestedFor(urlMatching("/v3/workspaces/envoy/scopes/.+/sessions")));
+        wireMock.verify(2, postRequestedFor(urlEqualTo("/v3/workspaces/envoy/sessions/tg_dm_301/messages")));
+    }
+
+    @Test
+    void holdsLastInboxPollTsAndFailsClosedWhenSweepEncountersPeerCollision() {
+        long chatId = 401L;
+        Instant t0 = clock.instant();
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, "owner", false);
+        watermarkRepository.upsert(new HonchoWatermark(chatId, "owner", "tg_dm_401", 3L, t0, t0, null));
+        try {
+            PassiveHonchoSyncService.SyncResult first = syncService.syncOnce();
+            assertThat(first.failedDialogs()).isEqualTo(1);
+            assertThat(wireMock.getAllServeEvents()).isEmpty();
+
+            clock.advanceSeconds(30);
+            syncService.syncOnce();
+            assertThat(fakeTgCadence.recordedQueries.getLast().since()).isNull();
+        } finally {
+            jdbi.useHandle(handle -> handle.execute("DELETE FROM honcho_watermarks WHERE chat_id = ?", chatId));
+        }
+    }
+
+    private PassiveHonchoSyncService newSyncService() {
+        HonchoProperties props = new HonchoProperties();
+        props.setEnabled(true);
+        props.setBaseUrl(wireMock.baseUrl());
+        props.setWorkspaceId("envoy");
+        props.setOwnerPeerId("owner");
+        props.setEnvoyPeerId("envoy_proxy");
+        props.setInboxPageLimit(2);
+        props.setReadChatPageLimit(150);
+
+        HonchoPeerIdResolver idResolver = new HonchoPeerIdResolver();
+        HonchoMessageMapper mapper = new HonchoMessageMapper(props, idResolver);
+        HttpHonchoClient honchoClient = HonchoFixtures.httpHonchoClient(
+                HttpClient.newHttpClient(), jsonMapper, wireMock.baseUrl(), null, Duration.ofSeconds(5));
+        return new PassiveHonchoSyncService(
+                fakeTgCadence,
+                policyResolver,
+                watermarkRepository,
+                mediaArtifactRepository,
+                honchoClient,
+                idResolver,
+                mapper,
+                props,
+                contactSettingsService,
+                clock);
+    }
+
+    private static void verifyAllThreePeerConfigs(
+            String sessionId, String contactPeerId, boolean contactObserveOthers) {
+        wireMock.verify(1, putRequestedFor(urlEqualTo(
+                        "/v3/workspaces/envoy/sessions/" + sessionId + "/peers/" + contactPeerId + "/config"))
+                .withRequestBody(matchingJsonPath("$.observe_me", equalTo("true")))
+                .withRequestBody(matchingJsonPath("$.observe_others", equalTo(Boolean.toString(contactObserveOthers)))));
+        wireMock.verify(1, putRequestedFor(urlEqualTo(
+                        "/v3/workspaces/envoy/sessions/" + sessionId + "/peers/owner/config"))
+                .withRequestBody(matchingJsonPath("$.observe_me", equalTo("true")))
+                .withRequestBody(matchingJsonPath("$.observe_others", equalTo("false"))));
+        wireMock.verify(1, putRequestedFor(urlEqualTo(
+                        "/v3/workspaces/envoy/sessions/" + sessionId + "/peers/envoy_proxy/config"))
+                .withRequestBody(matchingJsonPath("$.observe_me", equalTo("false")))
+                .withRequestBody(matchingJsonPath("$.observe_others", equalTo("false"))));
     }
 
     private static void stubBaselineHonchoEndpoints() {

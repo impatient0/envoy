@@ -31,8 +31,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 
 /**
- * Idempotent passive Honcho synchronization loop polling {@code tg-cadence} {@code /mcp/ro}
- * and advancing {@code honcho_watermarks} in SQLite WAL per uploaded batch (ADR 0003 §4–5).
+ * Idempotent passive Honcho synchronization loop polling {@code tg-cadence} {@code /mcp/ro},
+ * converging deduplicated 3-peer session observation flags durably via {@code honcho_watermarks.peer_config_fingerprint},
+ * and advancing watermarks in SQLite WAL per uploaded batch (ADR 0003 §4–5, ADR 0022 §1–3).
  */
 public class PassiveHonchoSyncService {
 
@@ -52,7 +53,6 @@ public class PassiveHonchoSyncService {
     private final Object syncLock = new Object();
     private final Set<String> ensuredWorkspaces = ConcurrentHashMap.newKeySet();
     private final Set<String> ensuredGlobalPeers = ConcurrentHashMap.newKeySet();
-    private final Set<String> ensuredChatSessions = ConcurrentHashMap.newKeySet();
     private volatile Long lastInboxPollTs;
 
     public PassiveHonchoSyncService(
@@ -107,6 +107,7 @@ public class PassiveHonchoSyncService {
             AtomicInteger messagesUploaded = new AtomicInteger();
             int failedDialogs = 0;
 
+            Set<Long> handledChatIds = new HashSet<>();
             for (InboxDialogSummary dialog : dialogs) {
                 if (Thread.currentThread().isInterrupted()) {
                     break;
@@ -125,12 +126,39 @@ public class PassiveHonchoSyncService {
                 if (!policy.honchoSync() || policy.mode() == PolicyMode.IGNORE) {
                     continue;
                 }
+                handledChatIds.add(dialog.chatId());
                 try {
-                    syncDialog(dialog, settings, messagesUploaded);
+                    syncDialog(dialog, settings, policy, messagesUploaded);
                     dialogsSynced++;
                 } catch (RuntimeException ex) {
                     failedDialogs++;
                     log.warn("Passive Honcho sync failed for chat_id={}: {}", dialog.chatId(), ex.getMessage());
+                }
+            }
+
+            // ADR 0022 §3: Sweep existing watermarks so quiet sessions converge on startup and mode flips without new messages.
+            for (HonchoWatermark watermark : watermarkRepository.findAll()) {
+                if (Thread.currentThread().isInterrupted()) {
+                    break;
+                }
+                if (watermark == null || handledChatIds.contains(watermark.chatId())) {
+                    continue;
+                }
+                ContactSettings settings = contactSettingsService.getOrDefault(watermark.chatId());
+                ResolvedPolicy policy = policyResolver.resolve(watermark.chatId(), settings.tags());
+                if (!policy.honchoSync() || policy.mode() == PolicyMode.IGNORE) {
+                    continue;
+                }
+                try {
+                    if (convergeExistingWatermarkIfNeeded(watermark, settings, policy)) {
+                        dialogsSynced++;
+                    }
+                } catch (RuntimeException ex) {
+                    failedDialogs++;
+                    log.warn(
+                            "Passive Honcho peer-config convergence failed for chat_id={}: {}",
+                            watermark.chatId(),
+                            ex.getMessage());
                 }
             }
 
@@ -171,14 +199,36 @@ public class PassiveHonchoSyncService {
     }
 
     private void syncDialog(
-            InboxDialogSummary dialog, ContactSettings settings, AtomicInteger uploadedCounter) {
+            InboxDialogSummary dialog,
+            ContactSettings settings,
+            ResolvedPolicy policy,
+            AtomicInteger uploadedCounter) {
         long chatId = dialog.chatId();
         String workspaceId = peerIdResolver.validateId(properties.getWorkspaceId(), "workspaceId");
         String sessionId = peerIdResolver.sessionId(chatId);
-        HonchoWatermark existingWatermark = watermarkRepository.findByChatId(chatId).orElse(null);
+        String ownerPeerId = peerIdResolver.validateId(properties.getOwnerPeerId(), "ownerPeerId");
+        String envoyPeerId = peerIdResolver.validateId(properties.getEnvoyPeerId(), "envoyPeerId");
+        String contactPeerId = peerIdResolver.resolveContactPeerId(chatId, settings.externalPeerId());
+        boolean contactObserveOthers = shouldContactObserveOthers(policy);
+        String desiredFingerprint = computePeerConfigFingerprint(
+                workspaceId, sessionId, contactPeerId, contactObserveOthers, ownerPeerId, envoyPeerId);
 
-        long currentWatermarkMsgId = existingWatermark != null ? existingWatermark.lastSyncedMsgId() : 0L;
-        Instant currentWatermarkAt = existingWatermark != null ? existingWatermark.lastSyncedAt() : clock.instant();
+        HonchoWatermark existingWatermark = watermarkRepository.findByChatId(chatId).orElse(null);
+        boolean hasWatermark = existingWatermark != null;
+        String persistedFingerprint = hasWatermark ? existingWatermark.peerConfigFingerprint() : null;
+        boolean sessionReady = desiredFingerprint.equals(persistedFingerprint);
+
+        // ADR 0022 §3: Converge existing quiet chats whose stored fingerprint is NULL or stale before polling messages.
+        if (hasWatermark && !sessionReady) {
+            bootstrapSession(
+                    workspaceId, chatId, sessionId, contactPeerId, contactObserveOthers, ownerPeerId, envoyPeerId);
+            watermarkRepository.updatePeerConfigFingerprint(chatId, desiredFingerprint, clock.instant());
+            persistedFingerprint = desiredFingerprint;
+            sessionReady = true;
+        }
+
+        long currentWatermarkMsgId = hasWatermark ? existingWatermark.lastSyncedMsgId() : 0L;
+        Instant currentWatermarkAt = hasWatermark ? existingWatermark.lastSyncedAt() : clock.instant();
         long afterMsgId = currentWatermarkMsgId;
 
         while (true) {
@@ -195,7 +245,6 @@ public class PassiveHonchoSyncService {
                 contactSettingsService.reconcileHumanMessage(
                         chatId, Instant.ofEpochSecond(page.lastHumanMessageAt()));
             }
-            String contactPeerId = peerIdResolver.resolveContactPeerId(chatId, settings.externalPeerId());
 
             long filterFloor = afterMsgId;
             List<MessageRecord> incremental = page.messages().stream()
@@ -229,7 +278,21 @@ public class PassiveHonchoSyncService {
             }
 
             if (!mapped.isEmpty()) {
-                ensureChatSessionIdempotently(workspaceId, chatId, sessionId, contactPeerId);
+                if (!sessionReady) {
+                    bootstrapSession(
+                            workspaceId,
+                            chatId,
+                            sessionId,
+                            contactPeerId,
+                            contactObserveOthers,
+                            ownerPeerId,
+                            envoyPeerId);
+                    if (hasWatermark) {
+                        watermarkRepository.updatePeerConfigFingerprint(chatId, desiredFingerprint, clock.instant());
+                        persistedFingerprint = desiredFingerprint;
+                    }
+                    sessionReady = true;
+                }
 
                 int batchSize = HttpHonchoClient.MAX_MESSAGES_PER_BATCH;
                 for (int start = 0; start < mapped.size(); start += batchSize) {
@@ -239,7 +302,39 @@ public class PassiveHonchoSyncService {
                             .map(HonchoMessageMapper.MappedHonchoMessage::input)
                             .toList();
 
-                    honchoClient.addMessages(workspaceId, sessionId, inputs);
+                    try {
+                        honchoClient.addMessages(workspaceId, sessionId, inputs);
+                    } catch (HonchoException ex) {
+                        if (!ex.isNotFound()) {
+                            throw ex;
+                        }
+                        // ADR 0022 §3: Self-heal once on 404 (e.g., Honcho storage recreated independently of envoy.db).
+                        log.warn(
+                                "Honcho returned 404 on addMessages for chat_id={} session_id={}; re-bootstrapping once",
+                                chatId,
+                                sessionId);
+                        ensuredWorkspaces.remove(workspaceId);
+                        ensuredGlobalPeers.remove(workspaceId + "|" + ownerPeerId);
+                        ensuredGlobalPeers.remove(workspaceId + "|" + envoyPeerId);
+                        if (hasWatermark) {
+                            watermarkRepository.updatePeerConfigFingerprint(chatId, null, clock.instant());
+                            persistedFingerprint = null;
+                        }
+                        bootstrapSession(
+                                workspaceId,
+                                chatId,
+                                sessionId,
+                                contactPeerId,
+                                contactObserveOthers,
+                                ownerPeerId,
+                                envoyPeerId);
+                        if (hasWatermark) {
+                            watermarkRepository.updatePeerConfigFingerprint(chatId, desiredFingerprint, clock.instant());
+                            persistedFingerprint = desiredFingerprint;
+                        }
+                        sessionReady = true;
+                        honchoClient.addMessages(workspaceId, sessionId, inputs);
+                    }
                     uploadedCounter.addAndGet(inputs.size());
 
                     HonchoMessageMapper.MappedHonchoMessage lastInChunk = chunk.getLast();
@@ -247,7 +342,15 @@ public class PassiveHonchoSyncService {
                     currentWatermarkAt = lastInChunk.messageInstant() != null
                             ? lastInChunk.messageInstant()
                             : clock.instant();
-                    upsertWatermark(chatId, contactPeerId, sessionId, currentWatermarkMsgId, currentWatermarkAt);
+                    upsertWatermark(
+                            chatId,
+                            contactPeerId,
+                            sessionId,
+                            currentWatermarkMsgId,
+                            currentWatermarkAt,
+                            desiredFingerprint);
+                    hasWatermark = true;
+                    persistedFingerprint = desiredFingerprint;
                 }
             }
 
@@ -255,7 +358,14 @@ public class PassiveHonchoSyncService {
             if (maxSeenMsgId > currentWatermarkMsgId) {
                 currentWatermarkMsgId = maxSeenMsgId;
                 currentWatermarkAt = maxSeenAt != null ? maxSeenAt : clock.instant();
-                upsertWatermark(chatId, contactPeerId, sessionId, currentWatermarkMsgId, currentWatermarkAt);
+                upsertWatermark(
+                        chatId,
+                        contactPeerId,
+                        sessionId,
+                        currentWatermarkMsgId,
+                        currentWatermarkAt,
+                        persistedFingerprint);
+                hasWatermark = true;
             }
 
             if (!page.hasMore()) {
@@ -269,8 +379,37 @@ public class PassiveHonchoSyncService {
         }
     }
 
-    private void ensureChatSessionIdempotently(
-            String workspaceId, long chatId, String sessionId, String contactPeerId) {
+    private boolean convergeExistingWatermarkIfNeeded(
+            HonchoWatermark watermark, ContactSettings settings, ResolvedPolicy policy) {
+        long chatId = watermark.chatId();
+        String workspaceId = peerIdResolver.validateId(properties.getWorkspaceId(), "workspaceId");
+        String sessionId = peerIdResolver.sessionId(chatId);
+        String ownerPeerId = peerIdResolver.validateId(properties.getOwnerPeerId(), "ownerPeerId");
+        String envoyPeerId = peerIdResolver.validateId(properties.getEnvoyPeerId(), "envoyPeerId");
+        String contactPeerId = peerIdResolver.resolveContactPeerId(chatId, settings.externalPeerId());
+        boolean contactObserveOthers = shouldContactObserveOthers(policy);
+        String desiredFingerprint = computePeerConfigFingerprint(
+                workspaceId, sessionId, contactPeerId, contactObserveOthers, ownerPeerId, envoyPeerId);
+        if (desiredFingerprint.equals(watermark.peerConfigFingerprint())) {
+            return false;
+        }
+        bootstrapSession(workspaceId, chatId, sessionId, contactPeerId, contactObserveOthers, ownerPeerId, envoyPeerId);
+        watermarkRepository.updatePeerConfigFingerprint(chatId, desiredFingerprint, clock.instant());
+        return true;
+    }
+
+    private void bootstrapSession(
+            String workspaceId,
+            long chatId,
+            String sessionId,
+            String contactPeerId,
+            boolean contactObserveOthers,
+            String ownerPeerId,
+            String envoyPeerId) {
+        // Validate 3-way peer distinctness before issuing any Honcho HTTP calls (ADR 0022 §2).
+        Map<String, HonchoApiModels.PeerConfig> threePeers =
+                messageMapper.threePeerSessionConfig(contactPeerId, contactObserveOthers);
+
         if (ensuredWorkspaces.add(workspaceId)) {
             try {
                 honchoClient.getOrCreateWorkspace(workspaceId, Map.of());
@@ -280,27 +419,42 @@ public class PassiveHonchoSyncService {
             }
         }
 
-        String ownerPeerId = peerIdResolver.validateId(properties.getOwnerPeerId(), "ownerPeerId");
-        String envoyPeerId = peerIdResolver.validateId(properties.getEnvoyPeerId(), "envoyPeerId");
         ensureGlobalPeer(workspaceId, ownerPeerId, Map.of());
         ensureGlobalPeer(workspaceId, envoyPeerId, Map.of("role", "daemon_proxy"));
-
-        String sessionKey = workspaceId + "|" + sessionId + "|" + contactPeerId;
-        if (ensuredChatSessions.contains(sessionKey)) {
-            return;
-        }
-
         honchoClient.getOrCreatePeer(workspaceId, contactPeerId, Map.of("chat_id", chatId));
-        // ADR 0003 §4: enroll DM session strictly into its own per-chat scope (never shared work/personal scopes).
-        honchoClient.getOrCreateScope(workspaceId, sessionId);
 
-        Map<String, HonchoApiModels.PeerConfig> threePeers = messageMapper.threePeerSessionConfig(contactPeerId);
-        honchoClient.getOrCreateSession(workspaceId, sessionId, threePeers, List.of(sessionId));
+        // ADR 0022 §1: Retire per-chat scope.tg_dm_<chat_id> (pass scopes = null and never invoke scope endpoints).
+        honchoClient.getOrCreateSession(workspaceId, sessionId, threePeers, null);
         honchoClient.addSessionPeers(workspaceId, sessionId, threePeers);
-        honchoClient.updateSessionPeerConfig(workspaceId, sessionId, envoyPeerId, threePeers.get(envoyPeerId));
-        honchoClient.addScopeSessions(workspaceId, sessionId, List.of(sessionId));
+        for (Map.Entry<String, HonchoApiModels.PeerConfig> entry : threePeers.entrySet()) {
+            honchoClient.updateSessionPeerConfig(workspaceId, sessionId, entry.getKey(), entry.getValue());
+        }
+    }
 
-        ensuredChatSessions.add(sessionKey);
+    private static boolean shouldContactObserveOthers(ResolvedPolicy policy) {
+        // ADR 0022 §1: Derive contact.observe_others from active mode rather than duplicating YAML policy config.
+        return policy.mode() == PolicyMode.AUTONOMOUS || policy.mode() == PolicyMode.SHADOW_DRAFT;
+    }
+
+    static String computePeerConfigFingerprint(
+            String workspaceId,
+            String sessionId,
+            String contactPeerId,
+            boolean contactObserveOthers,
+            String ownerPeerId,
+            String envoyPeerId) {
+        return "v2|"
+                + workspaceId
+                + "|"
+                + sessionId
+                + "|"
+                + contactPeerId
+                + "|"
+                + contactObserveOthers
+                + "|"
+                + ownerPeerId
+                + "|"
+                + envoyPeerId;
     }
 
     private void ensureGlobalPeer(String workspaceId, String peerId, Map<String, Object> metadata) {
@@ -316,7 +470,12 @@ public class PassiveHonchoSyncService {
     }
 
     private void upsertWatermark(
-            long chatId, String contactPeerId, String sessionId, long lastSyncedMsgId, Instant lastSyncedAt) {
+            long chatId,
+            String contactPeerId,
+            String sessionId,
+            long lastSyncedMsgId,
+            Instant lastSyncedAt,
+            String peerConfigFingerprint) {
         Instant now = clock.instant();
         watermarkRepository.upsert(new HonchoWatermark(
                 chatId,
@@ -324,7 +483,8 @@ public class PassiveHonchoSyncService {
                 sessionId,
                 lastSyncedMsgId,
                 lastSyncedAt,
-                now));
+                now,
+                peerConfigFingerprint));
     }
 
     public record SyncResult(

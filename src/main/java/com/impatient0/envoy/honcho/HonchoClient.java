@@ -34,7 +34,7 @@ public interface HonchoClient {
     List<HonchoApiModels.Message> addMessages(
             String workspaceId, String sessionId, List<HonchoApiModels.MessageInput> messages);
 
-    HonchoApiModels.PeerCardResponse getPeerCard(String workspaceId, String peerId);
+    HonchoApiModels.PeerCardResponse getPeerCard(String workspaceId, String peerId, String targetPeerId);
 
     HonchoApiModels.PeerContextResponse getPeerContext(String workspaceId, String peerId);
 

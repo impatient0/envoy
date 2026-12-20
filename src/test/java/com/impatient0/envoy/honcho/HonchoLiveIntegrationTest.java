@@ -65,7 +65,7 @@ class HonchoLiveIntegrationTest {
                             new HonchoApiModels.MessageInput("Yes, 17:00 works great.", envoyPeer, Map.of("acting_for", ownerPeer, "origin", "daemon", "chat_id", 901L, "msg_id", 2L), null)));
             assertThat(created).hasSize(2);
 
-            assertThat(client.getPeerCard(workspaceId, contactPeer)).isNotNull();
+            assertThat(client.getPeerCard(workspaceId, contactPeer, null)).isNotNull();
             assertThat(client.getPeerContext(workspaceId, contactPeer)).isNotNull();
             assertThat(client.getPeerRepresentation(
                     workspaceId,
