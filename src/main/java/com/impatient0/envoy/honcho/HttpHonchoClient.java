@@ -178,14 +178,15 @@ public final class HttpHonchoClient implements HonchoClient {
     }
 
     @Override
-    public HonchoApiModels.PeerCardResponse getPeerCard(String workspaceId, String peerId) {
+    public HonchoApiModels.PeerCardResponse getPeerCard(String workspaceId, String peerId, String targetPeerId) {
         requireNonBlank(workspaceId, "workspaceId");
         requireNonBlank(peerId, "peerId");
-        return sendJson(
-                "GET",
-                workspacePath(workspaceId) + "/peers/" + encodeSegment(peerId) + "/card",
-                null,
-                HonchoApiModels.PeerCardResponse.class);
+        String path = workspacePath(workspaceId) + "/peers/" + encodeSegment(peerId) + "/card";
+        if (targetPeerId != null && !targetPeerId.isBlank()) {
+            // ADR 0022 §4: Support directional owner-in-chat card reads via optional ?target= query param.
+            path += "?target=" + encodeSegment(targetPeerId.strip());
+        }
+        return sendJson("GET", path, null, HonchoApiModels.PeerCardResponse.class);
     }
 
     @Override

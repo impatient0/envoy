@@ -14,10 +14,10 @@ import java.util.Optional;
 
 /**
  * Maps mirrored {@link MessageRecord} rows into Honcho {@link HonchoApiModels.MessageInput} entries under
- * the 3-peer anti-poisoning topology (ADR 0003 §4):
+ * the deduplicated 3-peer anti-poisoning topology (ADR 0003 §4, ADR 0022 §1–2):
  * {@code origin == "peer"} -> {@code contactPeerId},
  * {@code origin == "human"} -> {@code ownerPeerId},
- * {@code origin == "daemon"} -> {@code envoyPeerId} ({@code observe_me = false}).
+ * {@code origin == "daemon"} -> {@code envoyPeerId} ({@code observe_me = false, observe_others = false}).
  */
 public final class HonchoMessageMapper {
 
@@ -32,17 +32,19 @@ public final class HonchoMessageMapper {
         this.peerIdResolver = Objects.requireNonNull(peerIdResolver, "peerIdResolver must not be null");
     }
 
-    public Map<String, HonchoApiModels.PeerConfig> threePeerSessionConfig(String contactPeerId) {
+    public Map<String, HonchoApiModels.PeerConfig> threePeerSessionConfig(
+            String contactPeerId, boolean contactObserveOthers) {
         String ownerPeerId = peerIdResolver.validateId(properties.getOwnerPeerId(), "ownerPeerId");
         String envoyPeerId = peerIdResolver.validateId(properties.getEnvoyPeerId(), "envoyPeerId");
         String validatedContact = peerIdResolver.validateId(contactPeerId, "contactPeerId");
-        assertDistinctEnvoyPeer(ownerPeerId, envoyPeerId, validatedContact);
+        assertDistinctPeers(ownerPeerId, envoyPeerId, validatedContact);
 
-        // ADR 0003 §4: envoyPeerId MUST keep observe_me = false so daemon output never poisons owner's peer_card.
+        // ADR 0022 §1–2: Deduplicate observers (zero per-chat scopes); observe owner in-chat only for active modes,
+        // keep owner(true, false) and envoyPeerId(false, false) to eliminate unread Dream vaults and proxy poisoning.
         Map<String, HonchoApiModels.PeerConfig> peers = new LinkedHashMap<>();
-        peers.put(validatedContact, new HonchoApiModels.PeerConfig(true, false));
-        peers.put(ownerPeerId, new HonchoApiModels.PeerConfig(true, true));
-        peers.put(envoyPeerId, new HonchoApiModels.PeerConfig(false, true));
+        peers.put(validatedContact, new HonchoApiModels.PeerConfig(true, contactObserveOthers));
+        peers.put(ownerPeerId, new HonchoApiModels.PeerConfig(true, false));
+        peers.put(envoyPeerId, new HonchoApiModels.PeerConfig(false, false));
         return Map.copyOf(peers);
     }
 
@@ -55,7 +57,7 @@ public final class HonchoMessageMapper {
         String ownerPeerId = peerIdResolver.validateId(properties.getOwnerPeerId(), "ownerPeerId");
         String envoyPeerId = peerIdResolver.validateId(properties.getEnvoyPeerId(), "envoyPeerId");
         String validatedContact = peerIdResolver.validateId(contactPeerId, "contactPeerId");
-        assertDistinctEnvoyPeer(ownerPeerId, envoyPeerId, validatedContact);
+        assertDistinctPeers(ownerPeerId, envoyPeerId, validatedContact);
 
         String origin = resolveOrigin(msg);
         String authorPeerId = switch (origin) {
@@ -89,7 +91,12 @@ public final class HonchoMessageMapper {
         return Optional.of(new MappedHonchoMessage(msg.msgId(), messageInstant, input));
     }
 
-    private static void assertDistinctEnvoyPeer(String ownerPeerId, String envoyPeerId, String contactPeerId) {
+    private static void assertDistinctPeers(String ownerPeerId, String envoyPeerId, String contactPeerId) {
+        // ADR 0022 §2: Fail closed on any peer collision so contact_peer can never alias owner_peer.
+        if (contactPeerId.equals(ownerPeerId)) {
+            throw new IllegalStateException(
+                    "contactPeerId (" + contactPeerId + ") must be distinct from ownerPeerId (" + ownerPeerId + ")");
+        }
         if (envoyPeerId.equals(ownerPeerId) || envoyPeerId.equals(contactPeerId)) {
             throw new IllegalStateException(
                     "envoyPeerId (" + envoyPeerId + ") must be distinct from ownerPeerId and contactPeerId");

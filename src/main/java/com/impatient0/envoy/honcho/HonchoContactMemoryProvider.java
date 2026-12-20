@@ -101,7 +101,7 @@ public final class HonchoContactMemoryProvider implements ContactMemoryProvider 
 
     private String fetchPeerCard(String workspaceId, String contactPeerId, long chatId) {
         try {
-            HonchoApiModels.PeerCardResponse response = honchoClient.getPeerCard(workspaceId, contactPeerId);
+            HonchoApiModels.PeerCardResponse response = honchoClient.getPeerCard(workspaceId, contactPeerId, null);
             if (response == null || response.peerCard().isEmpty()) {
                 return null;
             }

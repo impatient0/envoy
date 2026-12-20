@@ -122,13 +122,25 @@ class StateRepositoriesIntegrationTest {
     void honchoWatermarkUpsertAndRead() {
         Instant t1 = Instant.parse("2026-11-25T10:00:00Z");
         Instant t2 = Instant.parse("2026-11-25T10:05:00Z");
+        Instant t3 = Instant.parse("2026-11-25T10:10:00Z");
 
-        honchoWatermarks.upsert(new HonchoWatermark(101L, "tg_101", "tg_dm_101", 42L, t1, t1));
-        honchoWatermarks.upsert(new HonchoWatermark(101L, "alice_ext", "tg_dm_101", 55L, t2, t2));
+        String fpActive = "v2|envoy|tg_dm_101|alice_ext|true|owner|envoy_proxy";
+        String fpObserve = "v2|envoy|tg_dm_101|alice_ext|false|owner|envoy_proxy";
 
+        honchoWatermarks.upsert(new HonchoWatermark(101L, "tg_101", "tg_dm_101", 42L, t1, t1, null));
         assertThat(honchoWatermarks.findByChatId(101L))
-                .contains(new HonchoWatermark(101L, "alice_ext", "tg_dm_101", 55L, t2, t2));
-        assertThat(honchoWatermarks.findAll()).hasSize(1);
+                .contains(new HonchoWatermark(101L, "tg_101", "tg_dm_101", 42L, t1, t1, null));
+
+        honchoWatermarks.upsert(new HonchoWatermark(101L, "alice_ext", "tg_dm_101", 55L, t2, t2, fpActive));
+        assertThat(honchoWatermarks.findByChatId(101L))
+                .contains(new HonchoWatermark(101L, "alice_ext", "tg_dm_101", 55L, t2, t2, fpActive));
+
+        assertThat(honchoWatermarks.updatePeerConfigFingerprint(101L, fpObserve, t3)).isEqualTo(1);
+        assertThat(honchoWatermarks.updatePeerConfigFingerprint(999_999L, fpObserve, t3)).isZero();
+        assertThat(honchoWatermarks.findByChatId(101L))
+                .contains(new HonchoWatermark(101L, "alice_ext", "tg_dm_101", 55L, t2, t3, fpObserve));
+        assertThat(honchoWatermarks.findAll()).containsExactly(
+                new HonchoWatermark(101L, "alice_ext", "tg_dm_101", 55L, t2, t3, fpObserve));
     }
 
     @Test

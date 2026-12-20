@@ -8,4 +8,5 @@ public record HonchoWatermark(
         String honchoSessionId,
         long lastSyncedMsgId,
         Instant lastSyncedAt,
-        Instant updatedAt) {}
+        Instant updatedAt,
+        String peerConfigFingerprint) {}

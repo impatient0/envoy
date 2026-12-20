@@ -6,6 +6,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.delete;
 import static com.github.tomakehurst.wiremock.client.WireMock.deleteRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
@@ -149,7 +150,7 @@ class HttpHonchoClientWireMockTest {
         assertThat(created).hasSize(1);
         assertThat(created.getFirst().id()).isEqualTo("msg-1");
 
-        HonchoApiModels.PeerCardResponse card = client.getPeerCard("envoy", "tg_101");
+        HonchoApiModels.PeerCardResponse card = client.getPeerCard("envoy", "tg_101", null);
         assertThat(card.peerCard()).containsExactly("Lives in Berlin", "Prefers concise texts");
 
         HonchoApiModels.PeerContextResponse ctx = client.getPeerContext("envoy", "tg_101");
@@ -184,7 +185,7 @@ class HttpHonchoClientWireMockTest {
                 .withHeader("Authorization", absent())
                 .willReturn(aResponse().withStatus(404).withBody("{\"detail\":\"Peer not found\"}")));
 
-        assertThatThrownBy(() -> client.getPeerCard("envoy", "tg_101"))
+        assertThatThrownBy(() -> client.getPeerCard("envoy", "tg_101", null))
                 .isInstanceOf(HonchoException.class)
                 .satisfies(ex -> {
                     HonchoException h = (HonchoException) ex;
@@ -236,5 +237,28 @@ class HttpHonchoClientWireMockTest {
         assertThatThrownBy(() -> client.addMessages(
                 "envoy", "tg_dm_1", List.of(new HonchoApiModels.MessageInput(tooLong, "tg_1", null, null))))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void appendsUrlEncodedTargetQueryParamOnlyWhenTargetPeerIdIsNonBlank() {
+        HttpHonchoClient client = HonchoFixtures.httpHonchoClient(
+                HttpClient.newHttpClient(), JSON_MAPPER, wireMock.baseUrl(), null, Duration.ofSeconds(5));
+
+        wireMock.stubFor(get(urlEqualTo("/v3/workspaces/envoy/peers/tg_101/card"))
+                .willReturn(aResponse().withStatus(200).withBody("""
+                        {"peer_card":["Self fact"]}
+                        """)));
+        wireMock.stubFor(get(urlEqualTo("/v3/workspaces/envoy/peers/tg_101/card?target=owner%20peer"))
+                .willReturn(aResponse().withStatus(200).withBody("""
+                        {"peer_card":["Owner fact shared in chat"]}
+                        """)));
+
+        assertThat(client.getPeerCard("envoy", "tg_101", null).peerCard()).containsExactly("Self fact");
+        assertThat(client.getPeerCard("envoy", "tg_101", "   ").peerCard()).containsExactly("Self fact");
+        assertThat(client.getPeerCard("envoy", "tg_101", " owner peer ").peerCard())
+                .containsExactly("Owner fact shared in chat");
+
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/v3/workspaces/envoy/peers/tg_101/card")));
+        wireMock.verify(1, getRequestedFor(urlEqualTo("/v3/workspaces/envoy/peers/tg_101/card?target=owner%20peer")));
     }
 }
