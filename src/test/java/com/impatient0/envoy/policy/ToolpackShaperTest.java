@@ -321,7 +321,12 @@ class ToolpackShaperTest {
             }
 
             @Override
-            public String recallMemory(long chatId, String externalPeerId, ResolvedPolicy policy, String question) {
+            public String recallMemory(
+                    long chatId,
+                    String externalPeerId,
+                    ResolvedPolicy policy,
+                    String question,
+                    com.impatient0.envoy.runner.MemoryRecallSubject subject) {
                 return "";
             }
         };

@@ -107,13 +107,20 @@ tools:
         - path
 
   recall_memory:
-    description: "Non-terminal action: on-demand Tier 3 memory lookup to query Honcho long-term memory strictly scoped to this contact and allowed scopes."
+    description: "Non-terminal action: on-demand Tier 3 memory lookup to query Honcho long-term memory strictly scoped to this contact's chat history or policy-permitted shared owner context."
     input_schema:
       type: object
       properties:
         question:
           type: string
-          description: "Specific factual question to recall about this contact or permitted shared context."
+          description: "Specific factual question to recall from long-term memory."
+        subject:
+          type: string
+          enum:
+            - contact
+            - owner
+            - shared
+          description: "Optional recall target: 'contact' (default: facts and history about this contact in this chat), 'owner' (what the owner previously told or promised this contact in this chat), or 'shared' (owner-approved shared context for this relationship tier when permitted by policy)."
       required:
         - question
 

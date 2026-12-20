@@ -442,7 +442,8 @@ public final class PromptAssembler {
         }
 
         if (memorySnapshot != null && !memorySnapshot.isEmpty()) {
-            // ADR 0012 §1: explicitly name the peer subject in Tier 2 memory so it never blurs with owner voice rules.
+            // ADR 0012 §1, ADR 0022 §4: explicitly name the peer subject in Tier 2 memory so it never blurs with owner
+            // voice rules, and keep owner-in-chat and shared owner subsections distinct.
             String contactSubject = (displayName != null && !displayName.isBlank())
                     ? displayName.trim()
                     : "This Contact";
@@ -453,6 +454,19 @@ public final class PromptAssembler {
             }
             if (memorySnapshot.representation() != null && !memorySnapshot.representation().isBlank()) {
                 memSb.append("### Working Representation\n").append(memorySnapshot.representation().trim()).append('\n');
+            }
+            if (memorySnapshot.ownerCardInChat() != null && !memorySnapshot.ownerCardInChat().isBlank()) {
+                memSb.append("### What ")
+                        .append(contactSubject)
+                        .append(" Knows About the Owner (From This Chat)\n")
+                        .append(memorySnapshot.ownerCardInChat().trim())
+                        .append('\n');
+            }
+            if (memorySnapshot.sharedOwnerRepresentation() != null
+                    && !memorySnapshot.sharedOwnerRepresentation().isBlank()) {
+                memSb.append("### Shared Owner Context\n")
+                        .append(memorySnapshot.sharedOwnerRepresentation().trim())
+                        .append('\n');
             }
             sb.append('\n').append(memSb);
             sources.put(SRC_HONCHO_MEMORY.sourceId(), SRC_HONCHO_MEMORY);

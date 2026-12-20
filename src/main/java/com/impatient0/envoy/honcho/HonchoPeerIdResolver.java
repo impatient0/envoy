@@ -34,10 +34,6 @@ public final class HonchoPeerIdResolver {
         return "tg_dm_" + chatId;
     }
 
-    public String chatScopeId(long chatId) {
-        return sessionId(chatId);
-    }
-
     public String validateId(String candidate, String label) {
         if (candidate == null || candidate.isBlank()) {
             throw new IllegalArgumentException(label + " must not be blank");

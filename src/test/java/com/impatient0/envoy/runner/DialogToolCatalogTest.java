@@ -119,6 +119,17 @@ class DialogToolCatalogTest {
         assertThat(statusProp.enumValues())
                 .containsExactly("confirmed", "declined", "tentative", "needs_owner_input");
 
+        LlmToolDefinition recallMemory = catalog.resolve(List.of("recall_memory")).getFirst();
+        assertThat(recallMemory.parameters().required()).containsExactly("question");
+        assertThat(recallMemory.parameters().properties().keySet()).containsExactly("question", "subject");
+        LlmParameterSchema.StringSchema subjectProp =
+                (LlmParameterSchema.StringSchema) recallMemory.parameters().properties().get("subject");
+        assertThat(subjectProp.enumValues()).containsExactly("contact", "owner", "shared");
+        assertThat(subjectProp.description())
+                .contains("'contact'")
+                .contains("'owner'")
+                .contains("'shared'");
+
         LlmToolDefinition listDocs = catalog.resolve(List.of("list_jailed_docs")).getFirst();
         assertThat(listDocs.parameters().properties()).isEmpty();
         assertThat(listDocs.parameters().required()).isEmpty();
@@ -175,6 +186,13 @@ class DialogToolCatalogTest {
                 .isLessThan(stickerJson.indexOf("\"reply_to_msg_id\""));
         assertThat(stickerJson.indexOf("\"reply_to_msg_id\""))
                 .isLessThan(stickerJson.indexOf("\"mark_read\""));
+
+        // ADR 0003 §1, ADR 0022 §4: recall_memory keeps required question strictly before optional subject.
+        String recallJson = insertionOrderMapper.writeValueAsString(
+                LlmSchemaWireFormats.toJsonSchema(first.resolve(List.of("recall_memory")).getFirst().parameters()));
+        assertThat(recallJson.indexOf("\"question\""))
+                .isGreaterThan(-1)
+                .isLessThan(recallJson.indexOf("\"subject\""));
     }
 
     @Test

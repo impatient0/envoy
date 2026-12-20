@@ -299,7 +299,8 @@ class PromptAssemblerTest {
                                 List.of(
                                         McpFixtures.styleCandidateMessage(301L, "peer", 1_764_322_000L, "still good for friday?", null, null, null, List.of()),
                                         McpFixtures.styleCandidateMessage(303L, "owner", 1_764_322_015L, "100%", 301L, null, null, List.of())))));
-        ContactMemorySnapshot memory = new ContactMemorySnapshot("Lives in Berlin.", "Close college friend.");
+        ContactMemorySnapshot memory =
+                new ContactMemorySnapshot("Lives in Berlin.", "Close college friend.", null, null);
 
         String withoutStickerTool = assembler.buildBlock2(
                 101L,
@@ -316,6 +317,8 @@ class PromptAssemblerTest {
                 .doesNotContain("## Frozen Style Profile")
                 .contains("## About Alice (Contact Memory Snapshot)")
                 .doesNotContain("## Contact Memory Snapshot (Tier 2)")
+                .doesNotContain("Knows About the Owner")
+                .doesNotContain("### Shared Owner Context")
                 .contains("Observed baseline (18 authentic owner turns): 2.15 bubbles/turn, median 19 chars/bubble, 85% lowercase, 5% trailing periods, 10% emoji rate, 20% reaction rate.")
                 .doesNotContain("stickers")
                 .contains("[multi_bubble_reply]")
@@ -351,6 +354,57 @@ class PromptAssemblerTest {
         assertThat(nullDisplayName)
                 .contains("## About This Contact (Contact Memory Snapshot)")
                 .doesNotContain("stickers");
+    }
+
+    @Test
+    void buildBlock2RendersOwnerInChatAndSharedOwnerContextDistinctly() {
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
+                .resolve(101L, List.of("friend"));
+
+        ContactMemorySnapshot fullSnapshot = new ContactMemorySnapshot(
+                "- Lives in Berlin.",
+                "Close college friend.",
+                "- Promised coffee Saturday.",
+                "Traveling to Lisbon next week.");
+        PromptAssembler.AssembledBlock named = assembler.buildBlock2WithSpans(
+                101L, "Alice", "alice", policy, null, fullSnapshot, List.of(), null);
+        assertThat(named.text())
+                .contains("## About Alice (Contact Memory Snapshot)\n"
+                        + "### Peer Card\n- Lives in Berlin.\n"
+                        + "### Working Representation\nClose college friend.\n"
+                        + "### What Alice Knows About the Owner (From This Chat)\n- Promised coffee Saturday.\n"
+                        + "### Shared Owner Context\nTraveling to Lisbon next week.");
+        assertThat(named.sources()).anySatisfy(s -> assertThat(s.sourceId()).isEqualTo("runtime:honcho_tier2"));
+        assertThat(named.spans()).anySatisfy(span -> {
+            assertThat(span.sourceId()).isEqualTo("runtime:honcho_tier2");
+            assertThat(span.text())
+                    .contains("### What Alice Knows About the Owner (From This Chat)")
+                    .contains("### Shared Owner Context");
+        });
+
+        ContactMemorySnapshot ownerOnly = new ContactMemorySnapshot(null, "  ", "- Knows owner runs.", null);
+        assertThat(ownerOnly.isEmpty()).isFalse();
+        String unnamedOwnerOnly = assembler.buildBlock2(101L, null, null, policy, null, ownerOnly, List.of());
+        assertThat(unnamedOwnerOnly)
+                .contains("## About This Contact (Contact Memory Snapshot)\n"
+                        + "### What This Contact Knows About the Owner (From This Chat)\n- Knows owner runs.")
+                .doesNotContain("### Peer Card")
+                .doesNotContain("### Working Representation")
+                .doesNotContain("### Shared Owner Context");
+
+        ContactMemorySnapshot sharedOnly = new ContactMemorySnapshot(" ", null, "", "Office hours Tue-Thu.");
+        assertThat(sharedOnly.isEmpty()).isFalse();
+        String sharedOnlyBlock = assembler.buildBlock2(101L, "Bob", null, policy, null, sharedOnly, List.of());
+        assertThat(sharedOnlyBlock)
+                .contains("## About Bob (Contact Memory Snapshot)\n"
+                        + "### Shared Owner Context\nOffice hours Tue-Thu.")
+                .doesNotContain("### Peer Card")
+                .doesNotContain("### What Bob Knows About the Owner");
+
+        ContactMemorySnapshot allBlank = new ContactMemorySnapshot(null, " ", "", "   ");
+        assertThat(allBlank.isEmpty()).isTrue();
+        assertThat(assembler.buildBlock2(101L, "Bob", null, policy, null, allBlank, List.of()))
+                .doesNotContain("(Contact Memory Snapshot)");
     }
 
     @Test

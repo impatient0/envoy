@@ -1,8 +1,10 @@
 package com.impatient0.envoy.honcho;
 
+import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.ContactMemoryProvider;
 import com.impatient0.envoy.runner.ContactMemorySnapshot;
+import com.impatient0.envoy.runner.MemoryRecallSubject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -11,8 +13,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Honcho {@code v3.6.2} implementation of {@link ContactMemoryProvider} enforcing
- * tag-gated {@code honchoSync} and Scope firewall isolation (ADR 0003 §3–4).
+ * Honcho {@code v3.6.2} implementation of {@link ContactMemoryProvider} enforcing observer-scoped
+ * wake snapshots, {@code subject}-routed recall, self-alias isolation, and Scope firewall isolation
+ * (ADR 0003 §3–4, ADR 0022 §2, §4).
  */
 public final class HonchoContactMemoryProvider implements ContactMemoryProvider {
 
@@ -44,18 +47,52 @@ public final class HonchoContactMemoryProvider implements ContactMemoryProvider 
 
     @Override
     public Optional<ContactMemorySnapshot> loadOnWake(long chatId, String externalPeerId, ResolvedPolicy policy) {
-        if (policy == null || !policy.honchoSync()) {
+        if (policy == null
+                || !policy.honchoSync()
+                || policy.mode() == PolicyMode.IGNORE
+                || policy.mode() == PolicyMode.OBSERVE_ONLY) {
             return Optional.empty();
         }
         try {
             String workspaceId = peerIdResolver.validateId(properties.getWorkspaceId(), "workspaceId");
-            String contactPeerId = peerIdResolver.resolveContactPeerId(chatId, externalPeerId);
-            HonchoScopeFirewall.ScopeTarget target = scopeFirewall.resolve(chatId, policy);
+            String ownerPeerId = peerIdResolver.validateId(properties.getOwnerPeerId(), "ownerPeerId");
+            String contactPeerId = peerIdResolver.validateId(
+                    peerIdResolver.resolveContactPeerId(chatId, externalPeerId), "contactPeerId");
+            // ADR 0022 §2: Fail closed so Envoy never reads (owner_peer -> owner_peer) on self-alias.
+            if (contactPeerId.equals(ownerPeerId)) {
+                log.warn(
+                        "Skipping Honcho wake snapshot for chat_id={}: contactPeerId ({}) aliases ownerPeerId",
+                        chatId,
+                        contactPeerId);
+                return Optional.empty();
+            }
+            String chatSessionId = scopeFirewall.resolveChatSessionId(chatId);
+            List<String> allowedSharedScopes = scopeFirewall.resolveAllowedSharedScopes(policy);
 
-            String peerCard = fetchPeerCard(workspaceId, contactPeerId, chatId);
-            String representation = fetchRepresentation(workspaceId, contactPeerId, target, chatId);
+            String peerCard = fetchPeerCard(workspaceId, contactPeerId, null, chatId, "contact peer card");
+            String representation = fetchRepresentation(
+                    workspaceId,
+                    contactPeerId,
+                    new HonchoApiModels.RepresentationRequest(
+                            chatSessionId, null, null, properties.getMaxConclusions()),
+                    chatId,
+                    "contact representation");
+            // ADR 0022 §4: Load owner-in-chat card only (no second /representation call on wake).
+            String ownerCardInChat = fetchPeerCard(
+                    workspaceId, contactPeerId, ownerPeerId, chatId, "owner-in-chat peer card");
+            // ADR 0022 §4: Query shared-scope owner representation only when allowedSharedScopes is non-empty.
+            String sharedOwnerRepresentation = allowedSharedScopes.isEmpty()
+                    ? null
+                    : fetchRepresentation(
+                            workspaceId,
+                            ownerPeerId,
+                            new HonchoApiModels.RepresentationRequest(
+                                    null, allowedSharedScopes, null, properties.getMaxConclusions()),
+                            chatId,
+                            "shared owner representation");
 
-            ContactMemorySnapshot snapshot = new ContactMemorySnapshot(peerCard, representation);
+            ContactMemorySnapshot snapshot = new ContactMemorySnapshot(
+                    peerCard, representation, ownerCardInChat, sharedOwnerRepresentation);
             return snapshot.isEmpty() ? Optional.empty() : Optional.of(snapshot);
         } catch (RuntimeException ex) {
             log.warn("Failed open loading Honcho wake snapshot for chat_id={}: {}", chatId, ex.getMessage());
@@ -64,7 +101,12 @@ public final class HonchoContactMemoryProvider implements ContactMemoryProvider 
     }
 
     @Override
-    public String recallMemory(long chatId, String externalPeerId, ResolvedPolicy policy, String question) {
+    public String recallMemory(
+            long chatId,
+            String externalPeerId,
+            ResolvedPolicy policy,
+            String question,
+            MemoryRecallSubject subject) {
         if (policy == null || !policy.honchoSync()) {
             return "Long-term memory recall is disabled for this contact policy.";
         }
@@ -73,35 +115,92 @@ public final class HonchoContactMemoryProvider implements ContactMemoryProvider 
         }
 
         String workspaceId = peerIdResolver.validateId(properties.getWorkspaceId(), "workspaceId");
-        String contactPeerId = peerIdResolver.resolveContactPeerId(chatId, externalPeerId);
-        HonchoScopeFirewall.ScopeTarget target = scopeFirewall.resolve(chatId, policy);
+        String ownerPeerId = peerIdResolver.validateId(properties.getOwnerPeerId(), "ownerPeerId");
+        String contactPeerId = peerIdResolver.validateId(
+                peerIdResolver.resolveContactPeerId(chatId, externalPeerId), "contactPeerId");
+        // ADR 0022 §2: Fail closed with zero HTTP calls when contact_peer aliases owner_peer.
+        if (contactPeerId.equals(ownerPeerId)) {
+            log.warn(
+                    "Refusing Honcho recall_memory for chat_id={}: contactPeerId ({}) aliases ownerPeerId",
+                    chatId,
+                    contactPeerId);
+            return "Long-term memory recall is disabled because this contact aliases the owner peer.";
+        }
+
+        MemoryRecallSubject effectiveSubject = subject == null ? MemoryRecallSubject.CONTACT : subject;
+        String query = question.strip();
+        RecallTarget target = switch (effectiveSubject) {
+            case CONTACT -> new RecallTarget(
+                    contactPeerId,
+                    new HonchoApiModels.ChatRequest(
+                            query,
+                            scopeFirewall.resolveChatSessionId(chatId),
+                            null,
+                            null,
+                            properties.getChatReasoningLevel(),
+                            false));
+            case OWNER -> new RecallTarget(
+                    contactPeerId,
+                    new HonchoApiModels.ChatRequest(
+                            query,
+                            scopeFirewall.resolveChatSessionId(chatId),
+                            null,
+                            ownerPeerId,
+                            properties.getChatReasoningLevel(),
+                            false));
+            case SHARED -> {
+                List<String> allowedSharedScopes = scopeFirewall.resolveAllowedSharedScopes(policy);
+                yield allowedSharedScopes.isEmpty()
+                        ? null
+                        : new RecallTarget(
+                                ownerPeerId,
+                                new HonchoApiModels.ChatRequest(
+                                        query,
+                                        null,
+                                        allowedSharedScopes,
+                                        null,
+                                        properties.getChatReasoningLevel(),
+                                        false));
+            }
+        };
+        if (target == null) {
+            return "Shared owner memory scopes are not permitted for this contact policy.";
+        }
 
         try {
-            HonchoApiModels.ChatRequest request = new HonchoApiModels.ChatRequest(
-                    question.strip(),
-                    target.sessionId(),
-                    target.scopes(),
-                    null,
-                    properties.getChatReasoningLevel(),
-                    false);
-            HonchoApiModels.ChatResponse response = honchoClient.chatWithPeer(workspaceId, contactPeerId, request);
+            HonchoApiModels.ChatResponse response =
+                    honchoClient.chatWithPeer(workspaceId, target.observerPeerId(), target.request());
             if (response == null || response.content() == null || response.content().isBlank()) {
                 return "No relevant long-term memory found.";
             }
             return response.content().strip();
         } catch (HonchoException ex) {
             if (ex.isNotFound()) {
-                log.debug("Honcho recall found no peer/session for chat_id={} peer_id={}", chatId, contactPeerId);
-                return "No long-term memory is indexed for this contact yet.";
+                log.debug(
+                        "Honcho recall found no memory for chat_id={} subject={} observer_peer_id={}",
+                        chatId,
+                        effectiveSubject,
+                        target.observerPeerId());
+                return effectiveSubject == MemoryRecallSubject.SHARED
+                        ? "No shared owner memory is available in the permitted scopes yet."
+                        : "No long-term memory is indexed for this contact yet.";
             }
-            log.warn("Honcho recall_memory failed for chat_id={}: {}", chatId, ex.getMessage());
+            log.warn(
+                    "Honcho recall_memory failed for chat_id={} subject={}: {}",
+                    chatId,
+                    effectiveSubject,
+                    ex.getMessage());
             return "Long-term memory recall is temporarily unavailable.";
         }
     }
 
-    private String fetchPeerCard(String workspaceId, String contactPeerId, long chatId) {
+    private record RecallTarget(String observerPeerId, HonchoApiModels.ChatRequest request) {}
+
+    private String fetchPeerCard(
+            String workspaceId, String observerPeerId, String targetPeerId, long chatId, String label) {
         try {
-            HonchoApiModels.PeerCardResponse response = honchoClient.getPeerCard(workspaceId, contactPeerId, null);
+            HonchoApiModels.PeerCardResponse response =
+                    honchoClient.getPeerCard(workspaceId, observerPeerId, targetPeerId);
             if (response == null || response.peerCard().isEmpty()) {
                 return null;
             }
@@ -114,33 +213,32 @@ public final class HonchoContactMemoryProvider implements ContactMemoryProvider 
             return lines.isEmpty() ? null : String.join("\n", lines);
         } catch (HonchoException ex) {
             if (ex.isNotFound()) {
-                log.debug("Honcho peer card not found yet for chat_id={} peer_id={}", chatId, contactPeerId);
+                log.debug("Honcho {} not found yet for chat_id={} observer_peer_id={}", label, chatId, observerPeerId);
             } else {
-                log.warn("Honcho peer card lookup failed for chat_id={}: {}", chatId, ex.getMessage());
+                log.warn("Honcho {} lookup failed for chat_id={}: {}", label, chatId, ex.getMessage());
             }
             return null;
         }
     }
 
     private String fetchRepresentation(
-            String workspaceId, String contactPeerId, HonchoScopeFirewall.ScopeTarget target, long chatId) {
+            String workspaceId,
+            String observerPeerId,
+            HonchoApiModels.RepresentationRequest request,
+            long chatId,
+            String label) {
         try {
-            HonchoApiModels.RepresentationRequest request = new HonchoApiModels.RepresentationRequest(
-                    target.sessionId(),
-                    target.scopes(),
-                    null,
-                    properties.getMaxConclusions());
             HonchoApiModels.RepresentationResponse response =
-                    honchoClient.getPeerRepresentation(workspaceId, contactPeerId, request);
+                    honchoClient.getPeerRepresentation(workspaceId, observerPeerId, request);
             if (response == null || response.representation() == null || response.representation().isBlank()) {
                 return null;
             }
             return response.representation().strip();
         } catch (HonchoException ex) {
             if (ex.isNotFound()) {
-                log.debug("Honcho representation not found yet for chat_id={} peer_id={}", chatId, contactPeerId);
+                log.debug("Honcho {} not found yet for chat_id={} observer_peer_id={}", label, chatId, observerPeerId);
             } else {
-                log.warn("Honcho representation lookup failed for chat_id={}: {}", chatId, ex.getMessage());
+                log.warn("Honcho {} lookup failed for chat_id={}: {}", label, chatId, ex.getMessage());
             }
             return null;
         }
