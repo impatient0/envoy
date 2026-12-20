@@ -6,7 +6,7 @@ description: Defines the 4-block session-pinned prompt layout for multi-provider
 
 ## Status
 
-Accepted (cold-start `StyleProfile` lookup via `/mcp/ro` `get_style_profile` and Envoy-owned `chat_settings.external_peer_id` / mode filtering refined in [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md) and [ADR 0006](0006-envoy-owned-contact-settings-and-cadence-v1-2.md); Block 1–3 speaker framing, Cadence Protocol `v1.7` `StyleProfile` candidates/metrics, and async SQLite-cached LLM style curation refined in [ADR 0012](0012-prompt-overhaul-and-llm-curated-style-profiles.md)).
+Accepted (refined in [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md), [ADR 0006](0006-envoy-owned-contact-settings-and-cadence-v1-2.md), [ADR 0012](0012-prompt-overhaul-and-llm-curated-style-profiles.md), and [ADR 0022](0022-honcho-observer-scoped-topology-and-shared-scope-recall.md)).
 
 ## Context
 

@@ -105,7 +105,7 @@ Hostnames in the table are examples for a shared container network.
   `ENVOY_TIMEZONE` drives policy `availability_windows` (macro-pacing quiet hours) and the local timestamps rendered into prompts;
   servers commonly run in UTC, and inheriting that zone would shift quiet hours and every rendered time by the owner's UTC offset.
 - **Why Envoy shares the control plane's Honcho workspace:**
-  [ADR 0003 §4](adr/0003-memory-prompt-caching-and-honcho-isolation.md#4-honcho-3-peer-session-topology--scope-firewall) shares one workspace and one owner peer so manual phone replies update the owner's canonical Honcho profile and shared Scopes (`work`, `personal_shareable`) resolve across both agents.
+  [ADR 0003 §4](adr/0003-memory-prompt-caching-and-honcho-isolation.md#4-honcho-3-peer-session-topology--scope-firewall) and [ADR 0022](adr/0022-honcho-observer-scoped-topology-and-shared-scope-recall.md) share one workspace and one owner peer so manual phone replies update the owner's canonical `(owner -> owner)` self-vault, contact messages update shared `(contact -> contact)` self-vaults without duplicate derivations, and owner-authorized shared Scopes (`work`, `personal_shareable`) resolve across both agents while private control-plane sessions remain isolated.
   The `envoy` / `owner` defaults suit isolated local development or a deployment whose control plane does not use Honcho.
   Read the live workspace and peer values from the control plane's configuration rather than assuming its seeded defaults.
 - **Why enabling Honcho is safe by default:**
