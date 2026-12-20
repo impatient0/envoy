@@ -4,7 +4,8 @@ import com.impatient0.envoy.policy.ResolvedPolicy;
 import java.util.Optional;
 
 /**
- * SPI for Tier 2 wake-up contact dossiers and on-demand Tier 3 {@code recall_memory(question)} lookups (implemented by M2.2 Honcho).
+ * SPI for Tier 2 wake-up contact dossiers and on-demand Tier 3 {@code recall_memory(question, subject?)} lookups
+ * (implemented by M2.2 Honcho; ADR 0022 §4).
  */
 public interface ContactMemoryProvider {
 
@@ -17,7 +18,12 @@ public interface ContactMemoryProvider {
 
     Optional<ContactMemorySnapshot> loadOnWake(long chatId, String externalPeerId, ResolvedPolicy policy);
 
-    String recallMemory(long chatId, String externalPeerId, ResolvedPolicy policy, String question);
+    String recallMemory(
+            long chatId,
+            String externalPeerId,
+            ResolvedPolicy policy,
+            String question,
+            MemoryRecallSubject subject);
 
     static ContactMemoryProvider noop() {
         return new ContactMemoryProvider() {
@@ -34,7 +40,11 @@ public interface ContactMemoryProvider {
 
             @Override
             public String recallMemory(
-                    long chatId, String externalPeerId, ResolvedPolicy policy, String question) {
+                    long chatId,
+                    String externalPeerId,
+                    ResolvedPolicy policy,
+                    String question,
+                    MemoryRecallSubject subject) {
                 return "Long-term memory recall is not enabled yet in this runtime.";
             }
         };

@@ -240,6 +240,9 @@ class DialogTurnRunnerIntegrationTest {
         contactSettingsService.updateSettings(9102L, List.of("client"), null, true, null, true);
         contactSettingsService.updateSettings(9201L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(9202L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(9203L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(9204L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(9205L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(9301L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(9302L, List.of("friend"), null, true, null, true);
         contactSettingsService.updateSettings(9303L, List.of("friend"), null, true, null, true);
@@ -688,7 +691,11 @@ class DialogTurnRunnerIntegrationTest {
 
             @Override
             public String recallMemory(
-                    long chatId, String externalPeerId, ResolvedPolicy policy, String question) {
+                    long chatId,
+                    String externalPeerId,
+                    ResolvedPolicy policy,
+                    String question,
+                    MemoryRecallSubject subject) {
                 unavailableRecallCalls.incrementAndGet();
                 throw new AssertionError("recallMemory must not be invoked when memoryProvider.isAvailable() is false");
             }
@@ -749,10 +756,12 @@ class DialogTurnRunnerIntegrationTest {
         assertThat(unavailableSecondReq.get("messages").get(3).get("content").toString())
                 .contains("recall_memory is disabled or not configured");
 
-        // 2. Available memory provider exposes recall_memory and dispatches normally.
+        // 2. Available memory provider exposes recall_memory and routes optional subject (contact default, owner, shared)
+        // while rejecting invalid subject values before invoking the provider.
         wireMock.resetAll();
         AtomicInteger availableRecallCalls = new AtomicInteger();
         AtomicReference<String> capturedQuestion = new AtomicReference<>();
+        AtomicReference<MemoryRecallSubject> capturedSubject = new AtomicReference<>();
         ContactMemoryProvider availableMemory = new ContactMemoryProvider() {
             @Override
             public boolean isAvailable() {
@@ -767,9 +776,14 @@ class DialogTurnRunnerIntegrationTest {
 
             @Override
             public String recallMemory(
-                    long chatId, String externalPeerId, ResolvedPolicy policy, String question) {
+                    long chatId,
+                    String externalPeerId,
+                    ResolvedPolicy policy,
+                    String question,
+                    MemoryRecallSubject subject) {
                 availableRecallCalls.incrementAndGet();
                 capturedQuestion.set(question);
+                capturedSubject.set(subject);
                 return "Agreed to meet Friday at 3pm.";
             }
         };
@@ -821,6 +835,7 @@ class DialogTurnRunnerIntegrationTest {
 
         assertThat(availableRecallCalls).hasValue(1);
         assertThat(capturedQuestion.get()).isEqualTo("when are we meeting?");
+        assertThat(capturedSubject.get()).isEqualTo(MemoryRecallSubject.CONTACT);
         assertThat(fakeDialog.sentBubbles).containsExactly(List.of("Friday at 3pm."));
         var availableEvents = wireMock.getAllServeEvents();
         assertThat(availableEvents).hasSize(2);
@@ -831,6 +846,63 @@ class DialogTurnRunnerIntegrationTest {
         JsonNode availableSecondReq = JSON_MAPPER.readTree(availableEvents.get(0).getRequest().getBodyAsString());
         assertThat(availableSecondReq.get("messages").get(3).get("content").toString())
                 .contains("Agreed to meet Friday at 3pm.");
+
+        // 3. Explicit subject="owner", subject="shared", and invalid subject validation.
+        for (MemoryRecallSubject expectedSubject : List.of(MemoryRecallSubject.OWNER, MemoryRecallSubject.SHARED)) {
+            wireMock.resetAll();
+            availableRecallCalls.set(0);
+            capturedSubject.set(null);
+            long subjectChatId = expectedSubject == MemoryRecallSubject.OWNER ? 9203L : 9204L;
+            fakeDialog.sentBubbles.clear();
+            fakeDialog.nextReadChat = readChat(subjectChatId, 1, null, List.of(
+                    msg(subjectChatId, 710L, "peer", "checking?", 1_764_320_000L, null, List.of())));
+            wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                    .inScenario("recall-subject")
+                    .whenScenarioStateIs(Scenario.STARTED)
+                    .willSetStateTo("after-recall")
+                    .willReturn(toolCallResponse(
+                            "recall_memory",
+                            "{\"question\":\"check context\",\"subject\":\"" + expectedSubject.wireValue() + "\"}",
+                            400, 12, 0, 0, null)));
+            wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                    .inScenario("recall-subject")
+                    .whenScenarioStateIs("after-recall")
+                    .willReturn(toolCallResponse("noop", "{\"reason\":\"checked\"}", 450, 10, 0, 0, null)));
+            IncomingBurstWebhookPayload subjectBurst = webhook(
+                    subjectChatId, List.of("friend"), true, 1, null, null, List.of());
+            availableRunner.handle(RunnerFixtures.dialogTurnContext(
+                    subjectChatId, subjectBurst, List.of(subjectBurst), () -> false));
+            assertThat(availableRecallCalls).hasValue(1);
+            assertThat(capturedSubject.get()).isEqualTo(expectedSubject);
+        }
+
+        wireMock.resetAll();
+        availableRecallCalls.set(0);
+        long invalidSubjectChatId = 9205L;
+        fakeDialog.nextReadChat = readChat(invalidSubjectChatId, 1, null, List.of(
+                msg(invalidSubjectChatId, 711L, "peer", "checking?", 1_764_320_000L, null, List.of())));
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .inScenario("recall-invalid-subject")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willSetStateTo("after-err")
+                .willReturn(toolCallResponse(
+                        "recall_memory",
+                        "{\"question\":\"check context\",\"subject\":\"workspace\"}",
+                        400, 12, 0, 0, null)));
+        wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
+                .inScenario("recall-invalid-subject")
+                .whenScenarioStateIs("after-err")
+                .willReturn(toolCallResponse("noop", "{\"reason\":\"invalid subject\"}", 450, 10, 0, 0, null)));
+        IncomingBurstWebhookPayload invalidBurst = webhook(
+                invalidSubjectChatId, List.of("friend"), true, 1, null, null, List.of());
+        availableRunner.handle(RunnerFixtures.dialogTurnContext(
+                invalidSubjectChatId, invalidBurst, List.of(invalidBurst), () -> false));
+        assertThat(availableRecallCalls).hasValue(0);
+        var invalidEvents = wireMock.getAllServeEvents();
+        assertThat(invalidEvents).hasSize(2);
+        JsonNode invalidSecondReq = JSON_MAPPER.readTree(invalidEvents.get(0).getRequest().getBodyAsString());
+        assertThat(invalidSecondReq.get("messages").get(3).get("content").toString())
+                .contains("subject must be one of: contact, owner, shared");
     }
 
     @Test

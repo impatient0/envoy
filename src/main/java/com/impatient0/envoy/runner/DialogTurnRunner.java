@@ -3012,12 +3012,24 @@ public final class DialogTurnRunner implements TurnHandler {
                     if (question == null || question.isBlank()) {
                         yield ToolExecutionOutcome.error("{\"error\":\"question is required\"}");
                     }
+                    String rawSubject = asString(args.get("subject"));
+                    MemoryRecallSubject subject;
+                    if (rawSubject == null || rawSubject.isBlank()) {
+                        subject = MemoryRecallSubject.CONTACT;
+                    } else {
+                        Optional<MemoryRecallSubject> parsedSubject = MemoryRecallSubject.fromWireValue(rawSubject);
+                        if (parsedSubject.isEmpty()) {
+                            yield ToolExecutionOutcome.error(
+                                    "{\"error\":\"subject must be one of: contact, owner, shared\"}");
+                        }
+                        subject = parsedSubject.get();
+                    }
                     if (!memoryProvider.isAvailable()) {
                         yield ToolExecutionOutcome.error(toJson(Map.of("error", "recall_memory is disabled or not configured")));
                     }
                     ResolvedPolicy activePolicy = resolvePolicy(target.chatId(), resolveSettings(target.chatId()));
                     String answer = memoryProvider.recallMemory(
-                            target.chatId(), target.externalPeerId(), activePolicy, question);
+                            target.chatId(), target.externalPeerId(), activePolicy, question, subject);
                     yield ToolExecutionOutcome.nonTerminal(toJson(Map.of("answer", answer)));
                 }
                 case "record_directive_outcome" ->
