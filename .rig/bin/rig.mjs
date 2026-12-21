@@ -11,6 +11,7 @@
 //   rig eject [<target-dir>] [--home <dir>]
 //   rig hook pre-commit [<target-dir>]
 //   rig verify-stamp [<target-dir>] [--harness <id>] [--home <dir>] [--json]
+//   rig context [--conversation-id <id>] [--home <dir>] [--json]
 //   rig allow remote <host> [--ttl <duration> | --permanent] [<target-dir>] [--json]
 //   rig allow remote --list [<target-dir>] [--home <dir>] [--json]
 //   rig allow remote --revoke <host> [<target-dir>] [--json]
@@ -4207,6 +4208,91 @@ export function verifyStamp(targetDir = process.cwd(), { harness = null, homeDir
   };
 }
 
+function readLiveContext({ conversationId, homeDir }) {
+  const resolvedHome = path.resolve(homeDir);
+  const rawId = conversationId ?? process.env.ANTIGRAVITY_CONVERSATION_ID ?? '';
+  const resolvedId = typeof rawId === 'string' ? rawId.trim() : '';
+
+  const unavailable = (reason, extra = {}) => ({
+    available: false,
+    reason,
+    conversationId: resolvedId || null,
+    transcriptPath: null,
+    stepIndex: null,
+    model: null,
+    inputTokens: null,
+    cacheReadTokens: null,
+    outputTokens: null,
+    tokens: null,
+    ...extra,
+  });
+
+  if (!resolvedId) {
+    return unavailable('ANTIGRAVITY_CONVERSATION_ID is not set');
+  }
+  if (path.basename(resolvedId) !== resolvedId || resolvedId === '.' || resolvedId === '..') {
+    return unavailable(`Invalid conversation ID: ${resolvedId}`);
+  }
+
+  const transcriptPath = path.join(
+    resolvedHome,
+    '.gemini',
+    'antigravity',
+    'brain',
+    resolvedId,
+    '.system_generated',
+    'logs',
+    'transcript.jsonl',
+  );
+  if (!existsSync(transcriptPath)) {
+    return unavailable(`Transcript not found: ${transcriptPath}`, { transcriptPath });
+  }
+
+  let content;
+  try {
+    content = readFileSync(transcriptPath, 'utf8');
+  } catch (err) {
+    return unavailable(err?.message || 'Unable to read transcript', { transcriptPath });
+  }
+
+  const lines = content.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!entry || typeof entry !== 'object' || entry.type !== 'PLANNER_RESPONSE') continue;
+    const hasInput = Number.isFinite(entry.input_tokens);
+    const hasCacheRead = Number.isFinite(entry.cache_read_tokens);
+    if (!hasInput && !hasCacheRead) continue;
+
+    const inputTokens = hasInput ? entry.input_tokens : 0;
+    const cacheReadTokens = hasCacheRead ? entry.cache_read_tokens : 0;
+    const outputTokens = Number.isFinite(entry.output_tokens) ? entry.output_tokens : null;
+    const stepIndex = Number.isFinite(entry.step_index) ? entry.step_index : null;
+    const model = typeof entry.model === 'string' ? entry.model : null;
+
+    return {
+      available: true,
+      reason: null,
+      conversationId: resolvedId,
+      transcriptPath,
+      stepIndex,
+      model,
+      inputTokens,
+      cacheReadTokens,
+      outputTokens,
+      tokens: inputTokens + cacheReadTokens,
+    };
+  }
+
+  return unavailable('No PLANNER_RESPONSE entry with token counts found in transcript', { transcriptPath });
+}
+
 export function parseCliArgs(argv, valueFlags = []) {
   const flagsWithValues = new Set(valueFlags);
   const positionals = [];
@@ -4660,6 +4746,33 @@ async function main() {
     return;
   }
 
+  if (cmd === 'context') {
+    const json = args.includes('--json');
+    const { options } = parseCliArgs(args.slice(1), ['--conversation-id', '--home']);
+    const conversationId = options.get('--conversation-id') || null;
+    const rawHome = options.get('--home');
+    const homeDir = rawHome ? path.resolve(rawHome) : homedir();
+    const res = readLiveContext({ conversationId, homeDir });
+    if (res.available) {
+      if (json) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        const kLabel = Math.round(res.tokens / 1000);
+        const stepPart = res.stepIndex !== null ? `, step=${res.stepIndex}` : '';
+        console.log(
+          `rig context: ${res.tokens} tokens (~${kLabel}k; input=${res.inputTokens}, cache_read=${res.cacheReadTokens}${stepPart})`,
+        );
+      }
+      return;
+    }
+    if (json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.error(`rig context: unavailable (${res.reason})`);
+    }
+    process.exit(1);
+  }
+
   if (cmd === 'check-docs') {
     const { positionals } = parseCliArgs(args.slice(1));
     const pos = positionals[0] ?? process.cwd();
@@ -4701,6 +4814,7 @@ async function main() {
   rig eject [<target-dir>] [--home <dir>]
   rig hook pre-commit [<target-dir>]
   rig verify-stamp [<target-dir>] [--harness <id>] [--home <dir>] [--json]
+  rig context [--conversation-id <id>] [--home <dir>] [--json]
 ${ALLOW_REMOTE_USAGE}
   rig check-docs [<target-dir>] [--fix]
   rig reflow-docs [<target-dir>] [--check]
