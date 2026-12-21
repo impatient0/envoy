@@ -1532,7 +1532,12 @@ export function installRig({
   const state = readRigState(homeDir);
   const resolvedNodeBin = nodeBin || state.nodeBin || resolveNodeBinary();
   const currentSkills = listSkills(path.join(rigRoot, 'skills'));
-  const obsoleteSkills = (state.installedSkills || []).filter((s) => !currentSkills.includes(s));
+  const obsoleteSkills = [
+    ...new Set([
+      ...(state.installedSkills || []),
+      ...RETIRED_RIG_SKILLS,
+    ]),
+  ].filter((s) => !currentSkills.includes(s));
 
   const hydrated = [];
   const linked = [];
@@ -1572,11 +1577,15 @@ export function installRig({
     else throw new Error(`Unknown harness id: ${id}`);
   }
 
-  writeRigState(homeDir, {
-    installedHarnesses: selectedIds,
-    installedSkills: selectedIds.length > 0 ? currentSkills : [],
-    nodeBin: resolvedNodeBin,
-  });
+  writeRigState(
+    homeDir,
+    {
+      installedHarnesses: selectedIds,
+      installedSkills: selectedIds.length > 0 ? currentSkills : [],
+      nodeBin: resolvedNodeBin,
+    },
+    { replace: selectedIds.length > 0 ? { installedSkills: true } : false },
+  );
 
   if (existsSync(path.join(rigRoot, '.git'))) {
     attachMainCheckout(rigRoot);
