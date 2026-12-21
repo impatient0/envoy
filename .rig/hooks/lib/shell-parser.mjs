@@ -279,6 +279,7 @@ function splitTopLevel(str, mode) {
   let start = 0;
   let i = 0;
   let atWordBoundary = true;
+  let trailingPipe = false;
   const scoped = mode === 'scoped-lists';
   const enterStack = [];
   const cut = (endIdx, step) => {
@@ -287,6 +288,7 @@ function splitTopLevel(str, mode) {
     i = endIdx + step;
     start = i;
     atWordBoundary = true;
+    trailingPipe = false;
   };
   while (i < str.length) {
     const ch = str[i];
@@ -295,6 +297,7 @@ function splitTopLevel(str, mode) {
       while (i < str.length && str[i] !== "'") i++;
       if (i < str.length) i++;
       atWordBoundary = false;
+      trailingPipe = false;
       continue;
     }
     if (ch === '"') {
@@ -302,11 +305,12 @@ function splitTopLevel(str, mode) {
       while (i < str.length && str[i] !== '"') i += str[i] === '\\' ? 2 : 1;
       if (i < str.length) i++;
       atWordBoundary = false;
+      trailingPipe = false;
       continue;
     }
-    if (ch === '\\') { i += 2; atWordBoundary = false; continue; }
-    if ((ch === '$' || ch === '<' || ch === '>') && str[i + 1] === '(') { i = scanCommandSubstitutionEnd(str, i); atWordBoundary = false; continue; }
-    if (ch === '`') { i = scanBacktickEnd(str, i); atWordBoundary = false; continue; }
+    if (ch === '\\') { i += 2; atWordBoundary = false; trailingPipe = false; continue; }
+    if ((ch === '$' || ch === '<' || ch === '>') && str[i + 1] === '(') { i = scanCommandSubstitutionEnd(str, i); atWordBoundary = false; trailingPipe = false; continue; }
+    if (ch === '`') { i = scanBacktickEnd(str, i); atWordBoundary = false; trailingPipe = false; continue; }
     if (ch === '#' && atWordBoundary) {
       const nl = str.indexOf('\n', i);
       if (scoped) {
@@ -318,6 +322,7 @@ function splitTopLevel(str, mode) {
         i = nl === -1 ? str.length : nl + 1;
       }
       atWordBoundary = true;
+      trailingPipe = false;
       continue;
     }
     if (scoped) {
@@ -328,8 +333,14 @@ function splitTopLevel(str, mode) {
         const next = str[i + 1] ?? '';
         if (next !== '>' && prev !== '>' && prev !== '<' && prev !== '|') { cut(i, 1); continue; }
       }
+      if (ch === '|' && str[i + 1] === '&') { trailingPipe = true; i += 2; atWordBoundary = true; continue; }
+      if (ch === '|' && str[i - 1] !== '>') { trailingPipe = true; i++; atWordBoundary = true; continue; }
       if (ch === '(') {
+        // Mark the upstream list piped when followed by `|` / `|&` into a non-empty subshell (docs/adr/0007-thin-ergonomic-bump-stops-over-userland-dlp.md Decision 2).
+        const pipedIntoSubshell = trailingPipe && /^\s*[^\s)]/.test(str.slice(i + 1));
+        const prevLen = parts.length;
         cut(i, 1);
+        if (pipedIntoSubshell && parts.length > prevLen) parts[parts.length - 1].piped = true;
         enterStack.push(parts.length);
         parts.push({ type: 'enter' });
         continue;
@@ -353,6 +364,7 @@ function splitTopLevel(str, mode) {
       if (ch === '|' && str[i - 1] !== '>') { cut(i, 1); continue; }
     }
     atWordBoundary = /\s/.test(ch);
+    if (!atWordBoundary) trailingPipe = false;
     i++;
   }
   const tail = str.slice(start).trim();
@@ -384,7 +396,7 @@ export function resolveShellPath(targetPath, cwd, homeDir = homedir()) {
  * command substitution is skipped without inspection.
  */
 export function traverseShellCommand(command, cwd, visitor, { homeDir = homedir(), maxDepth = 10, onSkip } = {}) {
-  const walk = (cmd, baseCwd, depth) => {
+  const walk = (cmd, baseCwd, depth, outerPiped = false) => {
     if (typeof cmd !== 'string' || !cmd.trim() || depth > maxDepth) {
       if (depth > 0) {
         // Callers granting explicitAllow opt in via onSkip; other guards only scan reachable stages.
@@ -414,6 +426,7 @@ export function traverseShellCommand(command, cwd, visitor, { homeDir = homedir(
       }
       for (let idx = 0; idx < stages.length; idx++) {
         const raw = stages[idx];
+        const stagePiped = outerPiped || Boolean(item.piped) || idx < stages.length - 1;
         for (const sub of extractSubshells(raw)) {
           if (walk(sub, activeCwd, depth + 1) === false) return false;
         }
@@ -421,7 +434,8 @@ export function traverseShellCommand(command, cwd, visitor, { homeDir = homedir(
         const parsed = stripWrappers(tokens);
         const nested = parseNestedCommand(tokens);
         if (nested !== null) {
-          if (walk(nested, activeCwd, depth + 1) === false) return false;
+          // Inherit enclosing stage's pipe state so nested shells reflect stdout piping without fd-level AST tracking (docs/adr/0007-thin-ergonomic-bump-stops-over-userland-dlp.md Decision 2).
+          if (walk(nested, activeCwd, depth + 1, stagePiped) === false) return false;
           continue;
         }
         const cont = visitor({
@@ -432,7 +446,7 @@ export function traverseShellCommand(command, cwd, visitor, { homeDir = homedir(
           wrappers: parsed.wrappers,
           envAssignments: parsed.envAssignments,
           cwd: activeCwd,
-          isPiped: Boolean(item.piped) || idx < stages.length - 1,
+          isPiped: stagePiped,
         });
         if (cont === false) return false;
       }

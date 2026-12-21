@@ -34,7 +34,7 @@ export const MANAGED_DOCS_START = '<!-- AGENT-RIG:DOCS:START -->';
 export const MANAGED_DOCS_END = '<!-- AGENT-RIG:DOCS:END -->';
 const MANAGED_DOCS_HEADER = '<!-- Managed by `rig update` / `rig check-docs`. Do not edit between AGENT-RIG:DOCS:START and AGENT-RIG:DOCS:END. -->';
 
-function updateFenceState(fence, line) {
+export function updateFenceState(fence, line) {
   const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r$/, ''));
   if (!m) return fence;
   const char = m[1][0];
@@ -53,6 +53,7 @@ function updateFenceState(fence, line) {
 function extractManagedBlock(content, startMarker, endMarker) {
   if (typeof content !== 'string') return { block: null, before: '', after: '', hasBlock: false };
   const lines = content.split('\n');
+  const frontmatterEnd = findFrontmatterEndLine(lines);
   let fence = null;
   let offset = 0;
   let startIdx = -1;
@@ -62,6 +63,8 @@ function extractManagedBlock(content, startMarker, endMarker) {
     const line = lines[i];
     const lineStart = offset;
     offset += line.length + 1;
+
+    if (i <= frontmatterEnd) continue;
 
     const nextFence = updateFenceState(fence, line);
     if (nextFence !== fence) {
@@ -89,6 +92,27 @@ function extractManagedBlock(content, startMarker, endMarker) {
   const before = content.slice(0, startIdx);
   const after = content.slice(fullEnd);
   return { block, before, after, hasBlock: true };
+}
+
+function hasStandaloneMarker(content, markers) {
+  if (typeof content !== 'string') return false;
+  const markerSet = new Set(markers);
+  const lines = content.split('\n');
+  const frontmatterEnd = findFrontmatterEndLine(lines);
+  let fence = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    if (i <= frontmatterEnd) continue;
+    const line = lines[i];
+    const nextFence = updateFenceState(fence, line);
+    if (nextFence !== fence) {
+      fence = nextFence;
+      continue;
+    }
+    if (fence) continue;
+    if (markerSet.has(line.trim())) return true;
+  }
+  return false;
 }
 
 export function extractManagedAgentsBlock(content) {
@@ -699,8 +723,7 @@ export function runCli(argv = process.argv.slice(2)) {
       if (existsSync('AGENTS.md')) {
         const agentsContent = readFileSync('AGENTS.md', 'utf8');
         const isRigged =
-          agentsContent.includes('<!-- AGENT-RIG:START -->') ||
-          agentsContent.includes('<!-- AGENT-RIG:DOCS:START -->') ||
+          hasStandaloneMarker(agentsContent, [MANAGED_AGENTS_START, MANAGED_DOCS_START]) ||
           isOwnRepo;
         if (isRigged) {
           const { block: currentDocsBlock, hasBlock } = extractManagedDocsBlock(agentsContent);
