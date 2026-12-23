@@ -353,11 +353,6 @@ class DialogTurnRunnerStyleCurationTest {
         }
 
         @Override
-        public ReadChatResponse readChat() {
-            return readChat(null, null, null, null);
-        }
-
-        @Override
         public ReadChatResponse readChat(Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
             return McpFixtures.readChatResponse(
                     chatId, "Alice", "alice", "offline", null, false, 1, false,

@@ -131,11 +131,6 @@ class DialogTurnRunnerActivityTrackerTest {
 
         DialogClient stubDialogClient = new DialogClient() {
             @Override
-            public ReadChatResponse readChat() {
-                return readChat(null, null, null, null);
-            }
-
-            @Override
             public ReadChatResponse readChat(
                     Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
                 activityTracker.activePhase(701L).ifPresent(p -> observedPhases.add(p.phase()));
@@ -377,11 +372,6 @@ class DialogTurnRunnerActivityTrackerTest {
 
         DialogClient stubDialogClient = new DialogClient() {
             @Override
-            public ReadChatResponse readChat() {
-                return readChat(null, null, null, null);
-            }
-
-            @Override
             public ReadChatResponse readChat(
                     Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
                 return McpFixtures.readChatResponse(
@@ -573,11 +563,6 @@ class DialogTurnRunnerActivityTrackerTest {
                 10L));
 
         DialogClient stubDialogClient = new DialogClient() {
-            @Override
-            public ReadChatResponse readChat() {
-                return readChat(null, null, null, null);
-            }
-
             @Override
             public ReadChatResponse readChat(
                     Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {

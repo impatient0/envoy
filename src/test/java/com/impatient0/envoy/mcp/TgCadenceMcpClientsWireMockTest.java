@@ -987,7 +987,7 @@ class TgCadenceMcpClientsWireMockTest {
         assertThat(blankProps.toString()).doesNotContain("controlToken=  ");
         try (TgCadenceControlClient control = TgCadenceControlClient.fromProperties(blankProps, JSON_MAPPER);
                 TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(blankProps, JSON_MAPPER)) {
-            assertThatThrownBy(() -> control.mintDialogToken(42L))
+            assertThatThrownBy(() -> control.mintDialogToken(42L, "ro", null))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("TG_CADENCE_CONTROL_TOKEN");
             assertThatThrownBy(ro::getInboxStatus)

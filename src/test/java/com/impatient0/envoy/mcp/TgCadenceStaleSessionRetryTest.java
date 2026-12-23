@@ -289,7 +289,7 @@ class TgCadenceStaleSessionRetryTest {
 
         try (TgCadenceControlClient control = TgCadenceControlClient.fromProperties(properties(), JSON_MAPPER);
                 TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(properties(), JSON_MAPPER)) {
-            assertThatThrownBy(() -> control.mintDialogToken(88L))
+            assertThatThrownBy(() -> control.mintDialogToken(88L, "ro", null))
                     .isInstanceOf(TgCadenceToolException.class);
             assertThatThrownBy(() -> ro.readChat(88L))
                     .isInstanceOf(TgCadenceToolException.class);
@@ -337,7 +337,7 @@ class TgCadenceStaleSessionRetryTest {
 
         try (TgCadenceControlClient control = TgCadenceControlClient.fromProperties(properties(), JSON_MAPPER);
                 TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(properties(), JSON_MAPPER)) {
-            assertThatThrownBy(() -> control.mintDialogToken(88L))
+            assertThatThrownBy(() -> control.mintDialogToken(88L, "ro", null))
                     .isInstanceOf(TgCadenceToolException.class);
             assertThatThrownBy(ro::getInboxStatus)
                     .isInstanceOf(TgCadenceToolException.class);
@@ -378,7 +378,7 @@ class TgCadenceStaleSessionRetryTest {
             AtomicInteger opens = new AtomicInteger();
             try (TgCadenceControlClient control = new TgCadenceControlClient(
                     JSON_MAPPER, () -> opens.getAndIncrement() == 0 ? first : second)) {
-                MintedDialogTokenResponse response = control.mintDialogToken(42L);
+                MintedDialogTokenResponse response = control.mintDialogToken(42L, "ro", null);
                 assertThat(response.dialogMcpToken()).isEqualTo("fresh-tok");
             }
 
@@ -438,7 +438,7 @@ class TgCadenceStaleSessionRetryTest {
             }
             throw new IllegalStateException("connect refused");
         })) {
-            assertThatThrownBy(() -> control.mintDialogToken(42L))
+            assertThatThrownBy(() -> control.mintDialogToken(42L, "ro", null))
                     .isInstanceOf(TgCadenceToolException.class)
                     .hasMessageContaining("connect refused")
                     .satisfies(ex -> assertThat(ex.getSuppressed()).hasSize(1));

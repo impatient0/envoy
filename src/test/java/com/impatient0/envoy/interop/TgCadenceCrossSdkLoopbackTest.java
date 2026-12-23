@@ -256,7 +256,7 @@ class TgCadenceCrossSdkLoopbackTest {
         assertThat(mintedRo.chatId()).isEqualTo(101L);
         assertThat(mintedRo.mode()).isEqualTo("ro");
         try (DialogMcpClient roDialog = dialogMcpClientFactory.open(mintedRo)) {
-            assertThat(roDialog.readChat().chatId()).isEqualTo(101L);
+            assertThat(roDialog.readChat(null, null, null, null).chatId()).isEqualTo(101L);
             assertThatThrownBy(() -> roDialog.sendMessage(
                             List.of(OutboundBubble.plain("ro cannot send")), false, null, null, null, null, null, null))
                     .isInstanceOf(TgCadenceToolException.class);
@@ -272,7 +272,7 @@ class TgCadenceCrossSdkLoopbackTest {
         String envoyWebhookUrl = "http://127.0.0.1:" + envoyPort + "/webhooks/tg-cadence";
         harness.setWebhookUrl(envoyWebhookUrl);
         try (DialogMcpClient dialog = dialogMcpClientFactory.open(minted)) {
-            ReadChatResponse dlgAlice = dialog.readChat();
+            ReadChatResponse dlgAlice = dialog.readChat(null, null, null, null);
             assertThat(dlgAlice.chatId()).isEqualTo(101L);
             assertThat(dlgAlice.displayName()).isEqualTo("Alice");
             assertThat(dlgAlice.onlineStatus()).isEqualTo("online");
@@ -309,7 +309,7 @@ class TgCadenceCrossSdkLoopbackTest {
                     new OutboundBubble("on my way!", 12L),
                     new OutboundBubble("5 mins", 10L));
             assertThat(sentJob.sentMsgIds()).hasSize(2);
-            ReadChatResponse whileInHold = dialog.readChat();
+            ReadChatResponse whileInHold = dialog.readChat(null, null, null, null);
             assertThat(whileInHold.daemonInChat()).isTrue();
             assertThat(whileInHold.daemonTyping()).isFalse();
             assertThat(whileInHold.motorPhase()).isEqualTo("viewport_hold");
@@ -338,7 +338,7 @@ class TgCadenceCrossSdkLoopbackTest {
             assertThat(leftAfterSend.status()).isEqualTo("closed");
             assertThat(leftAfterSend.chatId()).isEqualTo(101L);
             assertThat(leftAfterSend.inChat()).isFalse();
-            assertThat(dialog.readChat().daemonInChat()).isFalse();
+            assertThat(dialog.readChat(null, null, null, null).daemonInChat()).isFalse();
 
             OutboundJobQueuedResponse reactQueued =
                     dialog.sendReaction(12L, "👍", true, 0.5, 45.0, 0.05, null, null);
@@ -346,7 +346,7 @@ class TgCadenceCrossSdkLoopbackTest {
             OutboundJobRecord reactJob = pollJobUntil(
                     dialog, reactQueued.jobId(), job -> "completed".equals(job.status()));
             assertThat(reactJob.jobType()).isEqualTo("send_reaction");
-            assertThat(dialog.readChat().daemonInChat()).isTrue();
+            assertThat(dialog.readChat(null, null, null, null).daemonInChat()).isTrue();
             assertThat(dialog.leaveChat(0.0, 0.05).inChat()).isFalse();
 
             OutboundJobQueuedResponse readQueued = dialog.markAsRead(12L, 45.0, 0.05, null, null, null);
@@ -354,11 +354,11 @@ class TgCadenceCrossSdkLoopbackTest {
             OutboundJobRecord readJob = pollJobUntil(
                     dialog, readQueued.jobId(), job -> "completed".equals(job.status()));
             assertThat(readJob.jobType()).isEqualTo("mark_as_read");
-            ReadChatResponse afterMarkRead = dialog.readChat();
+            ReadChatResponse afterMarkRead = dialog.readChat(null, null, null, null);
             assertThat(afterMarkRead.daemonInChat()).isTrue();
             assertThat(afterMarkRead.unreadCount()).isZero();
             assertThat(dialog.leaveChat(0.0, 0.05).inChat()).isFalse();
-            assertThat(dialog.readChat().daemonInChat()).isFalse();
+            assertThat(dialog.readChat(null, null, null, null).daemonInChat()).isFalse();
 
             // ADR 0006 §1: cancel_outbound_jobs replaces pause_autonomy on both /mcp/dialog and /mcp.
             CancelOutboundJobsResponse cancelled = dialog.cancelOutboundJobs("manual loopback check");
@@ -470,7 +470,7 @@ class TgCadenceCrossSdkLoopbackTest {
 
         MintedDialogTokenResponse bobMinted = controlClient.mintDialogToken(202L, "rw", 900);
         try (DialogMcpClient bobDialog = dialogMcpClientFactory.open(bobMinted)) {
-            ReadChatResponse bobChat = bobDialog.readChat();
+            ReadChatResponse bobChat = bobDialog.readChat(null, null, null, null);
             assertThat(bobChat.chatId()).isEqualTo(202L);
             assertThat(bobChat.displayName()).isEqualTo("Bob");
             assertThat(bobChat.messages())

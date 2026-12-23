@@ -1552,11 +1552,6 @@ class DialogTurnRunnerIntegrationTest {
         final List<String> cancelledReasons = new ArrayList<>();
 
         @Override
-        public ReadChatResponse readChat() {
-            return readChat(null, null, null, null);
-        }
-
-        @Override
         public ReadChatResponse readChat(Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
             this.lastReadLimit = limit;
             this.lastReadAfterMsgId = afterMsgId;

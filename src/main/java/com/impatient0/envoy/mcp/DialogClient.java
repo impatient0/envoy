@@ -7,8 +7,6 @@ import java.util.List;
  */
 public interface DialogClient extends AutoCloseable {
 
-    ReadChatResponse readChat();
-
     ReadChatResponse readChat(Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId);
 
     SearchChatHistoryResponse searchChatHistory(String query, Integer limit);

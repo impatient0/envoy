@@ -688,11 +688,6 @@ class DialogTurnRunnerFocusPacingTest {
         final List<SendCall> sendCalls = new ArrayList<>();
 
         @Override
-        public ReadChatResponse readChat() {
-            return nextReadChat;
-        }
-
-        @Override
         public ReadChatResponse readChat(Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
             return nextReadChat;
         }
