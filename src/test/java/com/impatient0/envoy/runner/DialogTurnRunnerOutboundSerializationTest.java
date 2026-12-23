@@ -762,11 +762,6 @@ class DialogTurnRunnerOutboundSerializationTest {
         }
 
         @Override
-        public ReadChatResponse readChat() {
-            return readChat(null, null, null, null);
-        }
-
-        @Override
         public ReadChatResponse readChat(Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
             readChatCallCount++;
             ReadChatResponse next = readResponses.poll();

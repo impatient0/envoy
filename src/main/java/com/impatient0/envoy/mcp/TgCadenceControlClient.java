@@ -31,14 +31,6 @@ public class TgCadenceControlClient implements AutoCloseable {
         return new TgCadenceControlClient(jsonMapper, () -> openControlClient(properties, jsonMapper));
     }
 
-    public MintedDialogTokenResponse mintDialogToken(long chatId) {
-        return mintDialogToken(chatId, "ro", null);
-    }
-
-    public MintedDialogTokenResponse mintDialogToken(long chatId, Integer ttlSec) {
-        return mintDialogToken(chatId, "ro", ttlSec);
-    }
-
     public MintedDialogTokenResponse mintDialogToken(long chatId, String mode, Integer ttlSec) {
         if (chatId <= 0) {
             throw new IllegalArgumentException("chatId must be positive");
@@ -58,10 +50,6 @@ public class TgCadenceControlClient implements AutoCloseable {
                 "mint_dialog_token",
                 client -> McpTransportSupport.callTool(
                         client, jsonMapper, "mint_dialog_token", args, MintedDialogTokenResponse.class));
-    }
-
-    public CancelOutboundJobsResponse cancelOutboundJobs(long chatId) {
-        return cancelOutboundJobs(chatId, null);
     }
 
     public CancelOutboundJobsResponse cancelOutboundJobs(long chatId, String reason) {

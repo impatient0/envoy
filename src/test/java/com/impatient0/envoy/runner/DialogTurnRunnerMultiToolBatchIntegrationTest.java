@@ -722,11 +722,6 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         }
 
         @Override
-        public ReadChatResponse readChat() {
-            return readChat(null, null, null, null);
-        }
-
-        @Override
         public ReadChatResponse readChat(Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
             readChatCount++;
             if (!readChatSequence.isEmpty()) {

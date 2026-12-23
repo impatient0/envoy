@@ -828,12 +828,6 @@ class DialogTurnWakeIntegrationTest {
         final List<List<String>> sentBubbles = new ArrayList<>();
 
         @Override
-        public ReadChatResponse readChat() {
-            readChatCalls++;
-            return readChatQueue.isEmpty() ? nextReadChat : readChatQueue.removeFirst();
-        }
-
-        @Override
         public ReadChatResponse readChat(Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
             readChatCalls++;
             return readChatQueue.isEmpty() ? nextReadChat : readChatQueue.removeFirst();

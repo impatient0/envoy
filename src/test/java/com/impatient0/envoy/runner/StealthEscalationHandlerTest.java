@@ -397,11 +397,6 @@ class StealthEscalationHandlerTest {
         boolean throwTakeoverOnCancel;
 
         @Override
-        public ReadChatResponse readChat() {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
         public ReadChatResponse readChat(Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
             throw new UnsupportedOperationException();
         }

@@ -22,10 +22,6 @@ public final class DialogMcpClient implements DialogClient {
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
     }
 
-    public ReadChatResponse readChat() {
-        return readChat(null, null, null, null);
-    }
-
     public ReadChatResponse readChat(
             Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
         Map<String, Object> args = new HashMap<>();
