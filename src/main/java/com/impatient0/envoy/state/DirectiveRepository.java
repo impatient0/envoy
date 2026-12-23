@@ -118,6 +118,22 @@ public interface DirectiveRepository {
     Optional<Directive> findLatestResolvedTemporaryAutonomyByChatId(
             @Bind("chatId") long chatId, @Bind("since") Instant since);
 
+    // ADR 0022 §3: Recently completed owner directives rendered in Block 2 across all runnable modes.
+    @SqlQuery("""
+            SELECT directive_id, mission_id, chat_id, display_name, instruction, definition_of_done,
+                   one_shot, status, outcome_summary, evidence_msg_id, evidence_quote, wrap_up_only,
+                   temporary_autonomy, deadline_at, created_at, updated_at, resolved_at
+            FROM directives
+            WHERE chat_id = :chatId
+              AND status IN ('confirmed', 'declined', 'tentative', 'needs_owner_input')
+              AND resolved_at IS NOT NULL
+              AND resolved_at >= :since
+            ORDER BY resolved_at DESC, directive_id DESC
+            LIMIT :limit
+            """)
+    List<Directive> findRecentlyResolvedByChatId(
+            @Bind("chatId") long chatId, @Bind("since") Instant since, @Bind("limit") int limit);
+
     @SqlUpdate("""
             UPDATE directives
             SET status = :status,

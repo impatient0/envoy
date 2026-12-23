@@ -13,6 +13,8 @@ public record ActiveChatSummary(
         @JsonProperty("tags") List<String> tags,
         @JsonProperty("policy_profile") String policyProfile,
         @JsonProperty("policy_mode") String policyMode,
+        @JsonProperty("effective_mode") String effectiveMode,
+        @JsonProperty("temporary_autonomy_active") boolean temporaryAutonomyActive,
         @JsonProperty("autonomy_paused") boolean autonomyPaused,
         @JsonProperty("autonomy_paused_reason") String autonomyPausedReason,
         @JsonProperty("state") LiveContactState state,

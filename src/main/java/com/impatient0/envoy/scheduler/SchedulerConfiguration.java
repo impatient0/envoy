@@ -2,6 +2,7 @@ package com.impatient0.envoy.scheduler;
 
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
+import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyChangeListener;
@@ -81,6 +82,7 @@ public class SchedulerConfiguration {
             LlmUrgencyClassifier urgencyClassifier,
             TgCadenceMcpProperties mcpProperties,
             ContactSettingsService contactSettingsService,
+            EffectiveModeResolver effectiveModeResolver,
             EnvoyMetrics envoyMetrics,
             LiveMonitorEventBus liveMonitorEventBus,
             ComposingHoldRegistry composingHoldRegistry,
@@ -102,6 +104,7 @@ public class SchedulerConfiguration {
                 clock,
                 ScheduledWakeService.defaultWakeupScheduler(),
                 contactSettingsService,
+                effectiveModeResolver,
                 envoyMetrics,
                 liveMonitorEventBus,
                 composingHoldRegistry,

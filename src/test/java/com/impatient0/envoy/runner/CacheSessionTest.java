@@ -144,6 +144,15 @@ class CacheSessionTest {
         assertThat(CacheSession.SessionFingerprint.of(policy, List.of(regular)))
                 .isNotEqualTo(CacheSession.SessionFingerprint.of(policy, List.of(oneShot)));
 
+        // ADR 0022 §2: temporaryAutonomy participates in active directive fingerprint; resolving invalidates once.
+        com.impatient0.envoy.state.Directive tempAuto = new com.impatient0.envoy.state.Directive(
+                "d1", null, 101L, "Alice", "Tell Alice", "Done", false,
+                "active", null, null, null, false, true, now.plusSeconds(600), now, now, null);
+        assertThat(CacheSession.SessionFingerprint.of(policy, List.of(regular)))
+                .isNotEqualTo(CacheSession.SessionFingerprint.of(policy, List.of(tempAuto)));
+        assertThat(CacheSession.SessionFingerprint.of(policy, List.of(tempAuto)))
+                .isNotEqualTo(CacheSession.SessionFingerprint.of(policy, List.of()));
+
         // ADR 0017 §2: style_profile participates in SessionFingerprint so changing it rotates warm sessions.
         ResolvedPolicy offPolicy = PolicyFixtures.resolvedPolicyBuilder(policy)
                 .styleProfile("off")

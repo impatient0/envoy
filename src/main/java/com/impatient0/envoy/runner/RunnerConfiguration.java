@@ -11,6 +11,7 @@ import com.impatient0.envoy.media.MediaProperties;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.VideoMediaProcessor;
 import com.impatient0.envoy.media.WebSearchClient;
+import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
 import com.impatient0.envoy.policy.MediaPolicyEvaluator;
@@ -317,6 +318,7 @@ public class RunnerConfiguration {
             FocusPacingEngine focusPacingEngine,
             TurnPacingClassifier turnPacingClassifier,
             ContactSettingsService contactSettingsService,
+            EffectiveModeResolver effectiveModeResolver,
             EnvoyMetrics envoyMetrics,
             LastPromptSnapshotStore promptSnapshotStore,
             PolicyOverrideService policyOverrideService,
@@ -367,6 +369,7 @@ public class RunnerConfiguration {
                 focusPacingEngine,
                 turnPacingClassifier,
                 contactSettingsService,
+                effectiveModeResolver,
                 envoyMetrics,
                 promptSnapshotStore,
                 policyOverrideService,

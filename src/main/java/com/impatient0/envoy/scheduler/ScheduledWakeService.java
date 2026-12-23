@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
+import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.PolicyChangeListener;
 import com.impatient0.envoy.policy.PolicyMode;
@@ -86,6 +87,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
     private final Clock clock;
     private final WakeupScheduler wakeupScheduler;
     private final ContactSettingsService contactSettingsService;
+    private final EffectiveModeResolver effectiveModeResolver;
     private final EnvoyMetrics metrics;
     private final LiveMonitorEventBus liveMonitorEventBus;
     private final ComposingHoldRegistry composingHoldRegistry;
@@ -109,6 +111,7 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             Clock clock,
             WakeupScheduler wakeupScheduler,
             ContactSettingsService contactSettingsService,
+            EffectiveModeResolver effectiveModeResolver,
             EnvoyMetrics metrics,
             LiveMonitorEventBus liveMonitorEventBus,
             ComposingHoldRegistry composingHoldRegistry,
@@ -128,6 +131,8 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
         this.wakeupScheduler = Objects.requireNonNull(wakeupScheduler, "wakeupScheduler must not be null");
         this.contactSettingsService =
                 Objects.requireNonNull(contactSettingsService, "contactSettingsService must not be null");
+        this.effectiveModeResolver =
+                Objects.requireNonNull(effectiveModeResolver, "effectiveModeResolver must not be null");
         this.metrics = Objects.requireNonNull(metrics, "metrics must not be null");
         this.liveMonitorEventBus =
                 Objects.requireNonNull(liveMonitorEventBus, "liveMonitorEventBus must not be null");
@@ -158,8 +163,17 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
             return true;
         }
         ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
-        if (policy.mode() == PolicyMode.IGNORE || policy.mode() == PolicyMode.OBSERVE_ONLY) {
-            log.debug("Ignoring incoming_burst for chat_id={} under mode={}", chatId, policy.mode());
+        // ADR 0022 §2, §4: Allow temporary_autonomy and observe_only tail-watch bursts through wake scheduling.
+        EffectiveModeResolver.Resolution resolution =
+                effectiveModeResolver.resolve(chatId, policy.mode(), settings.autonomyPaused());
+        if (resolution.effectiveMode() == PolicyMode.IGNORE
+                || (resolution.effectiveMode() == PolicyMode.OBSERVE_ONLY
+                        && resolution.posture() != EffectiveModeResolver.ExecutionPosture.TAIL_WATCH)) {
+            log.debug(
+                    "Ignoring incoming_burst for chat_id={} under mode={} posture={}",
+                    chatId,
+                    policy.mode(),
+                    resolution.posture());
             return true;
         }
 

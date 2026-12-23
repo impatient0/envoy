@@ -29,6 +29,7 @@ import com.impatient0.envoy.media.JailedDocumentException;
 import com.impatient0.envoy.media.JailedDocumentStore;
 import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.media.WebSearchException;
+import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyMode;
@@ -87,6 +88,7 @@ import tools.jackson.databind.json.JsonMapper;
 public final class DialogTurnRunner implements TurnHandler {
 
     public static final int MAX_WRITES_PER_TURN = 10;
+    public static final int MAX_RECENT_COMPLETED_DIRECTIVES = 5;
     static final Double BRIDGE_HOLD_IN_CHAT_SEC = 5.0;
     private static final Logger log = LoggerFactory.getLogger(DialogTurnRunner.class);
     private static final Set<String> VALID_DIRECTIVE_STATUSES =
@@ -133,6 +135,7 @@ public final class DialogTurnRunner implements TurnHandler {
     private final FocusPacingEngine focusPacingEngine;
     private final TurnPacingClassifier turnPacingClassifier;
     private final ContactSettingsService contactSettingsService;
+    private final EffectiveModeResolver effectiveModeResolver;
     private final EnvoyMetrics metrics;
     private final LastPromptSnapshotStore promptSnapshotStore;
     private final PolicyOverrideService policyOverrideService;
@@ -185,6 +188,7 @@ public final class DialogTurnRunner implements TurnHandler {
             FocusPacingEngine focusPacingEngine,
             TurnPacingClassifier turnPacingClassifier,
             ContactSettingsService contactSettingsService,
+            EffectiveModeResolver effectiveModeResolver,
             EnvoyMetrics metrics,
             LastPromptSnapshotStore promptSnapshotStore,
             PolicyOverrideService policyOverrideService,
@@ -231,6 +235,8 @@ public final class DialogTurnRunner implements TurnHandler {
                 Objects.requireNonNull(turnPacingClassifier, "turnPacingClassifier must not be null");
         this.contactSettingsService =
                 Objects.requireNonNull(contactSettingsService, "contactSettingsService must not be null");
+        this.effectiveModeResolver =
+                Objects.requireNonNull(effectiveModeResolver, "effectiveModeResolver must not be null");
         this.metrics = Objects.requireNonNull(metrics, "metrics must not be null");
         this.promptSnapshotStore =
                 Objects.requireNonNull(promptSnapshotStore, "promptSnapshotStore must not be null");
@@ -322,18 +328,26 @@ public final class DialogTurnRunner implements TurnHandler {
             log.debug("Skipping LLM turn for chat_id={}: autonomy_paused=true", chatId);
             return;
         }
-        ResolvedPolicy policy = resolvePolicy(chatId, settings);
-        if (policy.mode() == PolicyMode.IGNORE || policy.mode() == PolicyMode.OBSERVE_ONLY) {
-            log.debug("Skipping LLM turn for chat_id={} under mode={}", chatId, policy.mode());
+        ResolvedPolicy basePolicy = resolvePolicy(chatId, settings);
+        Instant turnStart = clock.instant();
+        EffectiveModeResolver.Resolution resolution =
+                effectiveModeResolver.resolve(chatId, basePolicy.mode(), settings.autonomyPaused());
+        if (!isRunnable(resolution)) {
+            log.debug(
+                    "Skipping LLM turn for chat_id={} under mode={} posture={}",
+                    chatId,
+                    basePolicy.mode(),
+                    resolution.posture());
             return;
         }
+        boolean tailWatch = resolution.posture() == EffectiveModeResolver.ExecutionPosture.TAIL_WATCH;
+        ResolvedPolicy policy = effectivePolicy(basePolicy, resolution);
 
-        List<Directive> activeDirectives = directiveRepository.findActiveByChatId(chatId);
-        Instant turnStart = clock.instant();
+        List<Directive> activeDirectives = tailWatch ? List.of() : loadActiveDirectives(chatId, turnStart);
         ZoneId zoneId = runnerProperties.resolvedZoneId();
 
-        // ADR 0006 §1: Mint scoped "rw" only for autonomous turns, "ro" for shadow_draft.
-        String requiredMode = requiredTokenMode(policy);
+        // ADR 0006 §1, ADR 0022 §2, §4: Mint "rw" for autonomous/temporary_autonomy, strictly "ro" for shadow_draft/tail_watch.
+        String requiredMode = requiredTokenMode(resolution);
         DialogEndpoint endpoint = resolveOrRefreshDialogEndpoint(
                 chatId, requiredMode, null, null, null, turnStart);
 
@@ -432,6 +446,7 @@ public final class DialogTurnRunner implements TurnHandler {
                         effectiveUnreadCount,
                         policy.typingPatience(),
                         recentlyInChat,
+                        tailWatch,
                         session,
                         mediaPlan.preLlmSilentEscalation(),
                         dialogClient);
@@ -486,6 +501,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     settings.externalPeerId(),
                     policy,
                     activeDirectives,
+                    tailWatch,
                     session,
                     readResponse,
                     activePeerMessages,
@@ -534,6 +550,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     settings.externalPeerId(),
                     policy.typingPatience(),
                     recentlyInChat,
+                    tailWatch,
                     mediaPlan.pendingSoftStallEscalation());
 
             executeTurnLoop(
@@ -572,18 +589,25 @@ public final class DialogTurnRunner implements TurnHandler {
         Instant turnStart = clock.instant();
         ZoneId zoneId = runnerProperties.resolvedZoneId();
 
-        // ADR 0006 §1–§4: Resolve Envoy-owned ContactSettings + 3-tier policy before minting or reading.
+        // ADR 0006 §1–§4, ADR 0022 §2, §4: Resolve Envoy-owned ContactSettings + effective mode before minting or reading.
         ContactSettings preSettings = resolveSettings(chatId);
-        ResolvedPolicy prePolicy = resolvePolicy(chatId, preSettings);
-        if (prePolicy.mode() == PolicyMode.IGNORE || prePolicy.mode() == PolicyMode.OBSERVE_ONLY) {
-            log.debug("Silently cancelling scheduled wake pre-read for chat_id={} under mode={}", chatId, prePolicy.mode());
+        ResolvedPolicy preBasePolicy = resolvePolicy(chatId, preSettings);
+        EffectiveModeResolver.Resolution preResolution =
+                effectiveModeResolver.resolve(chatId, preBasePolicy.mode(), preSettings.autonomyPaused());
+        if (!isRunnable(preResolution)) {
+            log.debug(
+                    "Silently cancelling scheduled wake pre-read for chat_id={} under mode={} posture={}",
+                    chatId,
+                    preBasePolicy.mode(),
+                    preResolution.posture());
             context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
             return;
         }
+        ResolvedPolicy prePolicy = effectivePolicy(preBasePolicy, preResolution);
 
         // While paused, open read_chat with a read-only token so last_human_message_at reconciliation can run
-        // without granting write capability; upgrade to "rw" below if reconciled and policy is AUTONOMOUS.
-        String initialMode = preSettings.autonomyPaused() ? "ro" : requiredTokenMode(prePolicy);
+        // without granting write capability; upgrade to "rw" below if reconciled and effective mode is AUTONOMOUS.
+        String initialMode = preSettings.autonomyPaused() ? "ro" : requiredTokenMode(preResolution);
         DialogEndpoint endpoint = resolveOrRefreshDialogEndpoint(
                 chatId, initialMode, dialogMcpUrl, cachedDialogToken, tokenExpiresAt, turnStart);
 
@@ -643,17 +667,26 @@ public final class DialogTurnRunner implements TurnHandler {
                 return;
             }
 
-            ResolvedPolicy policy = resolvePolicy(chatId, settings);
-            if (policy.mode() == PolicyMode.IGNORE || policy.mode() == PolicyMode.OBSERVE_ONLY) {
-                log.debug("Silently cancelling scheduled wake for chat_id={} under mode={}", chatId, policy.mode());
+            ResolvedPolicy basePolicy = resolvePolicy(chatId, settings);
+            Instant postReconcileNow = clock.instant();
+            EffectiveModeResolver.Resolution resolution =
+                    effectiveModeResolver.resolve(chatId, basePolicy.mode(), settings.autonomyPaused());
+            if (!isRunnable(resolution)) {
+                log.debug(
+                        "Silently cancelling scheduled wake for chat_id={} under mode={} posture={}",
+                        chatId,
+                        basePolicy.mode(),
+                        resolution.posture());
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
                 return;
             }
+            boolean tailWatch = resolution.posture() == EffectiveModeResolver.ExecutionPosture.TAIL_WATCH;
+            ResolvedPolicy policy = effectivePolicy(basePolicy, resolution);
 
-            String requiredMode = requiredTokenMode(policy);
+            String requiredMode = requiredTokenMode(resolution);
             if (!requiredMode.equalsIgnoreCase(endpoint.mode())) {
                 endpoint = resolveOrRefreshDialogEndpoint(
-                        chatId, requiredMode, null, null, null, clock.instant());
+                        chatId, requiredMode, null, null, null, postReconcileNow);
                 upgradedClient = dialogClientOpener.open(endpoint.url(), endpoint.token());
                 activeClient = upgradedClient;
                 if (context.isCancelled()) {
@@ -663,7 +696,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 }
             }
 
-            List<Directive> activeDirectives = directiveRepository.findActiveByChatId(chatId);
+            List<Directive> activeDirectives = tailWatch ? List.of() : loadActiveDirectives(chatId, postReconcileNow);
 
             CacheSession.SessionFingerprint fingerprint =
                     CacheSession.SessionFingerprint.of(policy, activeDirectives);
@@ -775,6 +808,7 @@ public final class DialogTurnRunner implements TurnHandler {
                         effectiveUnreadCount,
                         patience,
                         recentlyInChat,
+                        tailWatch,
                         session,
                         mediaPlan.preLlmSilentEscalation(),
                         activeClient);
@@ -834,6 +868,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     externalPeerId,
                     policy,
                     activeDirectives,
+                    tailWatch,
                     session,
                     readResponse,
                     activePeerMessages,
@@ -881,6 +916,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     externalPeerId,
                     patience,
                     recentlyInChat,
+                    tailWatch,
                     mediaPlan.pendingSoftStallEscalation());
 
             executeTurnLoop(
@@ -925,8 +961,40 @@ public final class DialogTurnRunner implements TurnHandler {
         return policyResolver.resolve(chatId, settings.tags());
     }
 
-    private static String requiredTokenMode(ResolvedPolicy policy) {
-        return policy.mode() == PolicyMode.AUTONOMOUS ? "rw" : "ro";
+    private static boolean isRunnable(EffectiveModeResolver.Resolution resolution) {
+        if (resolution.effectiveMode() == PolicyMode.IGNORE) {
+            return false;
+        }
+        return resolution.effectiveMode() != PolicyMode.OBSERVE_ONLY
+                || resolution.posture() == EffectiveModeResolver.ExecutionPosture.TAIL_WATCH;
+    }
+
+    private static ResolvedPolicy effectivePolicy(
+            ResolvedPolicy basePolicy, EffectiveModeResolver.Resolution resolution) {
+        return basePolicy.mode() == resolution.effectiveMode()
+                ? basePolicy
+                : basePolicy.withMode(resolution.effectiveMode());
+    }
+
+    private static String requiredTokenMode(EffectiveModeResolver.Resolution resolution) {
+        return resolution.effectiveMode() == PolicyMode.AUTONOMOUS ? "rw" : "ro";
+    }
+
+    private List<Directive> loadActiveDirectives(long chatId, Instant now) {
+        // ADR 0022 §2: Read-time expiry prevents stale pre-sweep temporary_autonomy rows from entering Block 2.
+        return directiveRepository.findActiveByChatId(chatId).stream()
+                .filter(d -> !(d.temporaryAutonomy() && d.deadlineAt() != null && !d.deadlineAt().isAfter(now)))
+                .toList();
+    }
+
+    private List<Directive> loadRecentlyCompletedDirectives(long chatId, Instant now) {
+        // ADR 0022 §3: Bounded recently resolved owner directives frozen into Block 2 on cold start.
+        Duration window = runnerProperties.getRecentResolvedDirectivesWindow();
+        if (window == null || window.isZero() || window.isNegative()) {
+            return List.of();
+        }
+        return directiveRepository.findRecentlyResolvedByChatId(
+                chatId, now.minus(window), MAX_RECENT_COMPLETED_DIRECTIVES);
     }
 
     private void reconcileHumanMessageSafely(long chatId, Long lastHumanMessageAt) {
@@ -975,7 +1043,17 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private List<String> shapeTools(
-            ResolvedPolicy policy, List<Directive> activeDirectives, boolean hasGroundedStickerCatalog) {
+            ResolvedPolicy policy,
+            List<Directive> activeDirectives,
+            boolean hasGroundedStickerCatalog,
+            boolean tailWatch) {
+        if (tailWatch) {
+            return toolpackShaper.shapeTailWatchTools(
+                    policy,
+                    jailedDocumentStore.isAvailable(),
+                    webSearchClient.isAvailable(),
+                    memoryProvider.isAvailable());
+        }
         return toolpackShaper.shapeTools(
                 policy,
                 jailedDocumentStore.isAvailable(),
@@ -1015,6 +1093,10 @@ public final class DialogTurnRunner implements TurnHandler {
 
     private void triggerColdWakeBackgroundCuration(
             long chatId, ResolvedPolicy policy, WakeStyleResolution effectiveStyle) {
+        // ADR 0022 §4: Never launch background style/pragmatics curation during read-only tail watch.
+        if (policy.mode() == PolicyMode.OBSERVE_ONLY) {
+            return;
+        }
         // ADR 0017 §3: skip background Run 1/Run 2 curation when style_profile is "off" or "library:<slug>".
         if (!PolicyCatalog.STYLE_PROFILE_CURATOR.equals(policy.styleProfile())) {
             return;
@@ -1794,6 +1876,7 @@ public final class DialogTurnRunner implements TurnHandler {
             int unreadCount,
             double typingPatience,
             boolean recentlyInChat,
+            boolean tailWatch,
             CacheSession existingSession,
             InboundMediaPipeline.PreLlmEscalation preLlm,
             DialogClient dialogClient)
@@ -1817,6 +1900,10 @@ public final class DialogTurnRunner implements TurnHandler {
                 recentlyInChat);
         startPhaseEscalating(chatId);
         escalationHandler.handle(req, dialogClient);
+        if (tailWatch) {
+            // ADR 0022 §4: A single tail-watch escalation ends the watch without latching autonomy_paused.
+            effectiveModeResolver.recordTailWatchEscalation(chatId);
+        }
         Instant now = clock.instant();
         clearUnresolvedAlerts(chatId);
         String sessionKey = existingSession != null
@@ -1880,6 +1967,8 @@ public final class DialogTurnRunner implements TurnHandler {
             Set<String> groundedStickerIds,
             ResolvedPolicy policy,
             List<Directive> activeDirectives,
+            List<Directive> recentlyCompletedDirectives,
+            boolean tailWatch,
             List<String> shapedToolNames,
             CacheSession.SessionFingerprint fingerprint,
             ReadChatResponse readResponse,
@@ -1912,6 +2001,8 @@ public final class DialogTurnRunner implements TurnHandler {
                 pragmaticsCurationActive,
                 memorySnapshot,
                 activeDirectives,
+                recentlyCompletedDirectives,
+                tailWatch,
                 policyOrigins,
                 shapedToolNames);
         String block2 = assembledBlock2.text();
@@ -2088,6 +2179,7 @@ public final class DialogTurnRunner implements TurnHandler {
             String externalPeerId,
             ResolvedPolicy policy,
             List<Directive> activeDirectives,
+            boolean tailWatch,
             CacheSession existingSession,
             ReadChatResponse readResponse,
             List<MessageRecord> activePeerMessages,
@@ -2098,13 +2190,15 @@ public final class DialogTurnRunner implements TurnHandler {
             Map<String, String> stickerVisualSummaries,
             List<LlmContentPart.ImagePart> activeImages) {
         if (existingSession == null) {
-            // ADR 0005 §1, §5 / ADR 0012 §3 / ADR 0013 §3 / ADR 0021 §2.2:
+            // ADR 0005 §1, §5 / ADR 0012 §3 / ADR 0013 §3 / ADR 0021 §2.2 / ADR 0022 §3–§4:
             // build cold session in-memory and defer sessionStore.put + curation until turn commit.
             WakeStyleResolution effectiveStyle = resolveStyleForColdWake(chatId, policy);
             ResolvedPragmaticsProfile resolvedPragmatics = resolvePragmaticsForColdWake(chatId, policy);
             boolean pragmaticsCurationActive = isPragmaticsCurationActive(policy);
             Set<String> groundedStickerIds = extractGroundedStickerIds(resolvedPragmatics);
-            List<String> shapedToolNames = shapeTools(policy, activeDirectives, !groundedStickerIds.isEmpty());
+            List<String> shapedToolNames = shapeTools(
+                    policy, activeDirectives, !groundedStickerIds.isEmpty(), tailWatch);
+            List<Directive> recentlyCompletedDirectives = loadRecentlyCompletedDirectives(chatId, turnStart);
             CacheSession.SessionFingerprint fingerprint = CacheSession.SessionFingerprint.of(policy, activeDirectives);
             CacheSession newSession = wakeNewSession(
                     chatId,
@@ -2117,6 +2211,8 @@ public final class DialogTurnRunner implements TurnHandler {
                     groundedStickerIds,
                     policy,
                     activeDirectives,
+                    recentlyCompletedDirectives,
+                    tailWatch,
                     shapedToolNames,
                     fingerprint,
                     readResponse,
@@ -2130,7 +2226,7 @@ public final class DialogTurnRunner implements TurnHandler {
             return new PreparedTurnSession(newSession, true, effectiveStyle, null, shapedToolNames);
         }
         List<String> shapedToolNames = shapeTools(
-                policy, activeDirectives, !existingSession.groundedStickerIds().isEmpty());
+                policy, activeDirectives, !existingSession.groundedStickerIds().isEmpty(), tailWatch);
         WarmReconciliationDelta warmDelta = computeWarmReconciliation(
                 existingSession,
                 readResponse,
@@ -2766,6 +2862,10 @@ public final class DialogTurnRunner implements TurnHandler {
                     false);
             startPhaseEscalating(target.chatId());
             escalationHandler.handle(fallbackReq, dialogClient);
+            if (target.tailWatch()) {
+                // ADR 0022 §4: A single tail-watch escalation ends the watch without latching autonomy_paused.
+                effectiveModeResolver.recordTailWatchEscalation(target.chatId());
+            }
             terminalAction = "escalate_to_owner";
         } else if (!abortedByTakeover && !escalationCalled && !committedWritesInTurn.isEmpty()) {
             // ADR 0016 §2: Ensure exhausted retry rounds never downgrade committed writes to noop.
@@ -3099,6 +3199,11 @@ public final class DialogTurnRunner implements TurnHandler {
         try {
             return switch (call.name()) {
                 case "save_shadow_draft" -> {
+                    if (target.tailWatch()) {
+                        // ADR 0022 §4: Tail watch is strictly escalation-only (no shadow drafts or writes).
+                        yield ToolExecutionOutcome.error(
+                                "{\"error\":\"save_shadow_draft is disabled during post-mission tail watch\"}");
+                    }
                     List<String> bubbles = extractBubbles(args.get("bubbles"));
                     if (bubbles.isEmpty()) {
                         yield ToolExecutionOutcome.error("{\"error\":\"bubbles must contain at least one non-blank string\"}");
@@ -3150,6 +3255,10 @@ public final class DialogTurnRunner implements TurnHandler {
                             target.recentlyInChat());
                     startPhaseEscalating(target.chatId());
                     escalationHandler.handle(req, dialogClient);
+                    if (target.tailWatch()) {
+                        // ADR 0022 §4: A single tail-watch escalation ends the watch without latching autonomy_paused.
+                        effectiveModeResolver.recordTailWatchEscalation(target.chatId());
+                    }
                     yield ToolExecutionOutcome.terminal(
                             "escalate_to_owner", toJson(Map.of("status", "escalated", "reason", reason)));
                 }
@@ -3846,6 +3955,7 @@ public final class DialogTurnRunner implements TurnHandler {
             String externalPeerId,
             double typingPatience,
             boolean recentlyInChat,
+            boolean tailWatch,
             InboundMediaPipeline.PendingSoftStallEscalation pendingEscalation) {}
 
     private record DialogEndpoint(String url, String token, String mode) {}

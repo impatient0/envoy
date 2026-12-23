@@ -116,6 +116,50 @@ public final class ToolpackShaper {
             boolean hasActiveDirectives,
             boolean memoryAvailable,
             boolean hasGroundedStickerCatalog) {
+        return shapeToolsInternal(
+                policy,
+                jailedDocsAvailable,
+                webSearchAvailable,
+                hasActiveDirectives,
+                memoryAvailable,
+                hasGroundedStickerCatalog,
+                false);
+    }
+
+    /**
+     * Shapes the alphabetically sorted read-only escalation toolpack for base {@code observe_only}
+     * post-mission {@code TAIL_WATCH}: read-only tools permitted by policy plus {@code escalate_to_owner}
+     * and {@code noop}, strictly stripping all {@link #DIALOG_WRITE_TOOLS}, {@code save_shadow_draft},
+     * and {@code record_directive_outcome} (ADR 0022 §4).
+     */
+    public List<String> shapeTailWatchTools(
+            ResolvedPolicy policy,
+            boolean jailedDocsAvailable,
+            boolean webSearchAvailable,
+            boolean memoryAvailable) {
+        Objects.requireNonNull(policy, "policy must not be null");
+        if (policy.mode() != PolicyMode.OBSERVE_ONLY) {
+            throw new IllegalArgumentException(
+                    "shapeTailWatchTools requires OBSERVE_ONLY policy mode, got " + policy.mode());
+        }
+        return shapeToolsInternal(
+                policy,
+                jailedDocsAvailable,
+                webSearchAvailable,
+                false,
+                memoryAvailable,
+                false,
+                true);
+    }
+
+    private List<String> shapeToolsInternal(
+            ResolvedPolicy policy,
+            boolean jailedDocsAvailable,
+            boolean webSearchAvailable,
+            boolean hasActiveDirectives,
+            boolean memoryAvailable,
+            boolean hasGroundedStickerCatalog,
+            boolean tailWatch) {
         Objects.requireNonNull(policy, "policy must not be null");
         if (policy.mode() == PolicyMode.IGNORE || policy.toolpack() == null) {
             return List.of();
@@ -151,9 +195,15 @@ public final class ToolpackShaper {
             case OBSERVE_ONLY -> {
                 shaped.removeAll(DIALOG_WRITE_TOOLS);
                 shaped.remove(SHADOW_DRAFT_TOOL);
-                shaped.remove(NOOP_TOOL);
-                shaped.remove(ESCALATE_TOOL);
                 shaped.remove(RECORD_DIRECTIVE_OUTCOME_TOOL);
+                if (tailWatch) {
+                    // ADR 0022 §4: Escalation-only tail watch exposes only read-only tools plus escalate_to_owner and noop.
+                    shaped.add(NOOP_TOOL);
+                    shaped.add(ESCALATE_TOOL);
+                } else {
+                    shaped.remove(NOOP_TOOL);
+                    shaped.remove(ESCALATE_TOOL);
+                }
             }
             case SHADOW_DRAFT -> {
                 shaped.removeAll(DIALOG_WRITE_TOOLS);

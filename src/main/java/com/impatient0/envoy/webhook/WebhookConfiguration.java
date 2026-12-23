@@ -1,5 +1,6 @@
 package com.impatient0.envoy.webhook;
 
+import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
@@ -52,6 +53,7 @@ public class WebhookConfiguration {
             WebhookProperties properties,
             PolicyCatalogProvider policyCatalogProvider,
             ContactSettingsService contactSettingsService,
+            EffectiveModeResolver effectiveModeResolver,
             ObjectProvider<DialogActorCoordinator> actorCoordinatorProvider,
             ConnectorActivityCache connectorActivityCache,
             LiveMonitorEventBus liveMonitorEventBus,
@@ -76,6 +78,7 @@ public class WebhookConfiguration {
                 () -> ThreadLocalRandom.current().nextDouble(),
                 IncomingBurstSettler.defaultSettleScheduler(),
                 contactSettingsService,
+                effectiveModeResolver,
                 chatId -> actorCoordinatorProvider.getObject().cancelIfPreemptible(chatId),
                 connectorActivityCache,
                 liveMonitorEventBus,

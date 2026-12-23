@@ -16,6 +16,8 @@ public record ContactLiveSnapshot(
         @JsonProperty("tags") List<String> tags,
         @JsonProperty("policy_profile") String policyProfile,
         @JsonProperty("policy_mode") String policyMode,
+        @JsonProperty("effective_mode") String effectiveMode,
+        @JsonProperty("temporary_autonomy_active") boolean temporaryAutonomyActive,
         @JsonProperty("mode_override") String modeOverride,
         @JsonProperty("external_peer_id") String externalPeerId,
         @JsonProperty("autonomy_paused") boolean autonomyPaused,

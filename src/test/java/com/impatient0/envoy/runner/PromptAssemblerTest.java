@@ -623,6 +623,8 @@ class PromptAssemblerTest {
                 true,
                 null,
                 List.of(),
+                List.of(),
+                false,
                 null,
                 List.of("read_chat", "send_message", "send_sticker"));
 
@@ -863,6 +865,8 @@ class PromptAssemblerTest {
                 true,
                 null,
                 List.of(),
+                List.of(),
+                false,
                 null,
                 List.of("read_chat", "send_message", "send_reaction"));
         assertThat(rendered.text())
@@ -1401,6 +1405,8 @@ class PromptAssemblerTest {
                 false,
                 null,
                 List.of(),
+                List.of(),
+                false,
                 null,
                 List.of("read_chat", "send_message", "send_reaction"));
 
@@ -1433,6 +1439,8 @@ class PromptAssemblerTest {
                 false,
                 null,
                 List.of(),
+                List.of(),
+                false,
                 null,
                 List.of("read_chat", "send_message", "send_sticker"));
         assertThat(withoutReactionTool.text())
@@ -1592,5 +1600,68 @@ class PromptAssemblerTest {
         assertThat(directOwnerWarm).hasSize(2);
         assertThat(directOwnerWarm.get(0).role()).isEqualTo(LlmMessage.Role.ASSISTANT);
         assertThat(directOwnerWarm.get(1).role()).isEqualTo(LlmMessage.Role.TOOL_RESULT);
+    }
+
+    @Test
+    void buildBlock2RendersTemporaryAutonomyCueRecentlyCompletedDirectivesAndTailWatchGuidance() {
+        ResolvedPolicy policy = PolicyResolver.forStaticCatalog(new PolicyLoader().load(Path.of("config/policies.yaml")))
+                .resolve(101L, List.of("friend"));
+
+        Directive tempActive = new Directive(
+                "dir-temp", "m-1", 101L, "Kathy", "Confirm arrival window", "Kathy confirms ETA",
+                false, "active", null, null, null, false, true, NOW.plusSeconds(1800), NOW, NOW, null);
+        Directive completedWithOutcome = new Directive(
+                "dir-done", "m-0", 101L, "Kathy", "Cancel 7pm dinner", "Kathy acknowledges",
+                true, "confirmed", "Kathy said ok, no worries", 44L, "ok", false, true,
+                NOW.plusSeconds(600), NOW.minusSeconds(3600), NOW.minusSeconds(1200), NOW.minusSeconds(1200));
+        Directive completedBlankOutcome = new Directive(
+                "dir-blank", "m-0", 101L, "Kathy", "Send address", "Address sent",
+                true, "tentative", "  ", null, null, false, false,
+                null, NOW.minusSeconds(7200), NOW.minusSeconds(2400), NOW.minusSeconds(2400));
+
+        PromptAssembler.AssembledBlock assembled = assembler.buildBlock2ResolvedWithSpans(
+                101L,
+                "Kathy",
+                "kathy",
+                policy,
+                null,
+                null,
+                false,
+                null,
+                List.of(tempActive),
+                List.of(completedWithOutcome, completedBlankOutcome),
+                true,
+                null,
+                List.of("read_chat", "escalate_to_owner", "noop"));
+
+        assertThat(assembled.text())
+                .contains("- [dir-temp] [TEMPORARY AUTONOMY] Confirm arrival window | definition_of_done: Kathy confirms ETA | TEMPORARY AUTONOMY: keep autonomous replies strictly scoped to this directive and avoid starting unrelated autonomous threads.")
+                .contains("## Recently Completed Owner Directives (Context Only — Already Completed, Do Not Re-Execute)")
+                .contains("- [dir-done] (resolved " + NOW.minusSeconds(1200) + ", status=confirmed): Cancel 7pm dinner | outcome: Kathy said ok, no worries")
+                .contains("- [dir-blank] (resolved " + NOW.minusSeconds(2400) + ", status=tentative): Send address | outcome: none")
+                .contains("## [POST-MISSION ESCALATION WATCH]")
+                .contains("Call `noop` on benign acknowledgments")
+                .contains("Mode 1 silent `escalate_to_owner` (omit `soft_stall_bubbles`)");
+        assertThat(assembled.spans())
+                .anySatisfy(s -> assertThat(s.sourceId()).isEqualTo("runtime:directives"));
+
+        // Non-tail-watch omits [POST-MISSION ESCALATION WATCH] while still rendering recently completed directives.
+        PromptAssembler.AssembledBlock nonWatch = assembler.buildBlock2ResolvedWithSpans(
+                101L,
+                "Kathy",
+                "kathy",
+                policy,
+                null,
+                null,
+                false,
+                null,
+                List.of(),
+                List.of(completedWithOutcome),
+                false,
+                null,
+                List.of("read_chat", "send_message"));
+        assertThat(nonWatch.text())
+                .contains("## Recently Completed Owner Directives (Context Only — Already Completed, Do Not Re-Execute)")
+                .doesNotContain("[POST-MISSION ESCALATION WATCH]");
     }
 }

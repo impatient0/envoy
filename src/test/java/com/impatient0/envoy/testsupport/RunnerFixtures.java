@@ -17,6 +17,7 @@ import com.impatient0.envoy.media.JailedDocumentStore;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.VideoMediaProcessor;
 import com.impatient0.envoy.media.WebSearchClient;
+import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyOverrideService;
@@ -546,6 +547,7 @@ public final class RunnerFixtures {
         private FocusPacingEngine focusPacingEngine;
         private TurnPacingClassifier turnPacingClassifier;
         private ContactSettingsService contactSettingsService;
+        private EffectiveModeResolver effectiveModeResolver;
         private EnvoyMetrics metrics = EnvoyMetrics.noop();
         private LastPromptSnapshotStore promptSnapshotStore;
         private PolicyOverrideService policyOverrideService;
@@ -662,6 +664,11 @@ public final class RunnerFixtures {
             return this;
         }
 
+        public DialogTurnRunnerBuilder effectiveModeResolver(EffectiveModeResolver effectiveModeResolver) {
+            this.effectiveModeResolver = effectiveModeResolver;
+            return this;
+        }
+
         public DialogTurnRunnerBuilder metrics(EnvoyMetrics metrics) {
             this.metrics = metrics;
             return this;
@@ -770,6 +777,9 @@ public final class RunnerFixtures {
                     contactSettingsService != null
                             ? contactSettingsService
                             : StateWebhookFixtures.permissiveContactSettingsService(),
+                    effectiveModeResolver != null
+                            ? effectiveModeResolver
+                            : new EffectiveModeResolver(directiveRepository, clock, Duration.ofMinutes(30)),
                     metrics != null ? metrics : EnvoyMetrics.noop(),
                     promptSnapshotStore != null ? promptSnapshotStore : lastPromptSnapshotStore(),
                     effectiveOverrideService,

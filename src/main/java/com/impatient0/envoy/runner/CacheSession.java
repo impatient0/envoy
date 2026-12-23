@@ -251,6 +251,7 @@ public final class CacheSession {
                             .map(d -> d.directiveId()
                                     + "|w=" + d.wrapUpOnly()
                                     + "|o=" + d.oneShot()
+                                    + "|t=" + d.temporaryAutonomy()
                                     + "|h=" + Integer.toHexString(Objects.hash(d.instruction(), d.definitionOfDone())))
                             .toList();
             return new SessionFingerprint(

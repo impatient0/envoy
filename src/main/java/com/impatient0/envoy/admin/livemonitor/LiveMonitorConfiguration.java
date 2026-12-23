@@ -2,6 +2,7 @@ package com.impatient0.envoy.admin.livemonitor;
 
 import com.impatient0.envoy.mcp.TgCadenceControlClient;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
+import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.runner.CacheSessionStore;
 import com.impatient0.envoy.runner.ChatActivityTracker;
@@ -40,6 +41,7 @@ public class LiveMonitorConfiguration {
     public LiveContactQueryService liveContactQueryService(
             ContactSettingsService contactSettingsService,
             PolicyResolver policyResolver,
+            EffectiveModeResolver effectiveModeResolver,
             DialogActorCoordinator coordinator,
             ChatActivityTracker activityTracker,
             IncomingBurstSettler burstSettler,
@@ -61,6 +63,7 @@ public class LiveMonitorConfiguration {
         return new LiveContactQueryService(
                 contactSettingsService,
                 policyResolver,
+                effectiveModeResolver,
                 coordinator,
                 activityTracker,
                 burstSettler,
@@ -102,6 +105,7 @@ public class LiveMonitorConfiguration {
     public LiveContactControlService liveContactControlService(
             ContactSettingsService contactSettingsService,
             PolicyResolver policyResolver,
+            EffectiveModeResolver effectiveModeResolver,
             DialogActorCoordinator coordinator,
             IncomingBurstSettler burstSettler,
             CacheSessionStore sessionStore,
@@ -117,6 +121,7 @@ public class LiveMonitorConfiguration {
         return new LiveContactControlService(
                 contactSettingsService,
                 policyResolver,
+                effectiveModeResolver,
                 coordinator,
                 burstSettler,
                 sessionStore,
