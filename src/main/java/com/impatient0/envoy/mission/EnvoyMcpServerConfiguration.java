@@ -29,6 +29,7 @@ import io.modelcontextprotocol.server.transport.HttpServletStatelessServerTransp
 import io.modelcontextprotocol.spec.McpSchema;
 import jakarta.servlet.DispatcherType;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -63,7 +64,7 @@ import tools.jackson.databind.json.JsonMapper;
 @EnableConfigurationProperties(EnvoyMcpServerProperties.class)
 public class EnvoyMcpServerConfiguration {
 
-    // Owner Control Protocol v2.0 §4 / ADR 0018 §1: Keep the 3-actor ontology (owner vs. driving agent vs. Envoy) explicit with v2.0 tool names.
+    // Owner Control Protocol v3.0 §4 / ADR 0022 §1: Keep the 3-actor ontology (owner vs. driving agent vs. Envoy) explicit with v3.0 tool names.
     static final String ENVOY_MCP_SERVER_INSTRUCTIONS =
             "Envoy is an autonomous per-dialog Telegram DM proxy acting on behalf of the human owner. "
                     + "Keep the three actors distinct: the human owner, the driving agent (you, the MCP/webhook control plane), "
@@ -72,8 +73,17 @@ public class EnvoyMcpServerConfiguration {
                     + "escalations, shadow drafts, and mission updates report actions taken by Envoy. "
                     + "The driving agent does not send Telegram messages or author shadow drafts directly: "
                     + "use resolve_draft only for Envoy-created pending shadow drafts, "
-                    + "set_chat_directive/dispatch_outreach to instruct Envoy to message contacts, "
+                    + "start_mission/continue_mission/cancel_mission to instruct Envoy to message or monitor contacts, "
                     + "and update_contact_settings/set_chat_pause to manage per-chat autonomy.";
+
+    @Bean
+    @ConditionalOnMissingBean(EffectiveModeResolver.class)
+    public EffectiveModeResolver effectiveModeResolver(
+            DirectiveRepository directiveRepository,
+            Clock clock,
+            @Value("${envoy.missions.temporary-autonomy-tail-watch:30m}") Duration tailWatchWindow) {
+        return new EffectiveModeResolver(directiveRepository, clock, tailWatchWindow);
+    }
 
     @Bean
     @ConditionalOnMissingBean(MissionService.class)
@@ -149,6 +159,7 @@ public class EnvoyMcpServerConfiguration {
             ContactSettingsService contactSettingsService,
             PolicyResolver policyResolver,
             PolicyOverrideService policyOverrideService,
+            EffectiveModeResolver effectiveModeResolver,
             TgCadenceReadOnlyOperations tgCadenceReadOnly,
             ObjectProvider<IncomingBurstSettler> burstSettlerProvider,
             ObjectProvider<ScheduledWakeService> wakeServiceProvider,
@@ -161,6 +172,7 @@ public class EnvoyMcpServerConfiguration {
                 contactSettingsService,
                 policyResolver,
                 policyOverrideService,
+                effectiveModeResolver,
                 tgCadenceReadOnly,
                 chatId -> {
                     burstSettlerProvider.getObject().cancelPendingBurst(chatId);
@@ -220,10 +232,10 @@ public class EnvoyMcpServerConfiguration {
             JsonMapper jsonMapper) {
         McpJsonMapper mcpMapper = new JacksonMcpJsonMapper(jsonMapper);
         List<McpStatelessServerFeatures.SyncToolSpecification> specs = List.of(
-                // Owner Control Protocol v2.0 §4 / ADR 0018 §1: Consolidated 11-tool contact, draft, mission, & status surface.
+                // Owner Control Protocol v3.0 §4 / ADR 0022 §1: Consolidated 9-tool contact, draft, mission, & status surface.
                 buildTool(
                         "list_contacts",
-                        "List Envoy-configured contacts (optionally merging unconfigured visible tg-cadence dialogs), or perform exact batch pre-flight eligibility lookup for specific chat_ids.",
+                        "List Envoy-configured contacts (optionally merging unconfigured visible tg-cadence dialogs), or perform exact batch pre-flight eligibility lookup for specific chat_ids, including effective_mode, temporary_autonomy_active, and temporary_autonomy_eligible.",
                         schema(
                                 orderedMap(
                                         "chat_ids", orderedMap(
@@ -332,8 +344,8 @@ public class EnvoyMcpServerConfiguration {
                                 asString(args.get("reason"))),
                         jsonMapper),
                 buildTool(
-                        "dispatch_outreach",
-                        "Dispatch a multi-contact outreach mission with all-or-nothing pre-flight eligibility checks, required definition_of_done, optional one_shot fire-and-forget mode, completion policy, and staggered wakes.",
+                        "start_mission",
+                        "Start a single- or multi-contact mission (proactive outreach or passive standing instruction) with all-or-nothing pre-flight eligibility checks, required definition_of_done, execution_mode gating, optional one_shot fire-and-forget mode, and completion policy.",
                         schema(
                                 orderedMap(
                                         "targets", Map.of(
@@ -345,26 +357,28 @@ public class EnvoyMcpServerConfiguration {
                                                                         "chat_id", Map.of("type", "integer"),
                                                                         "objective", Map.of("type", List.of("string", "null")),
                                                                         "definition_of_done", Map.of("type", List.of("string", "null")),
-                                                                        "one_shot", Map.of("type", List.of("boolean", "null"))),
+                                                                        "one_shot", Map.of("type", List.of("boolean", "null")),
+                                                                        "execution_mode", Map.of("type", List.of("string", "null"), "description", "Optional per-target override: default | allow_shadow_drafts | temporary_autonomy.")),
                                                                 List.of("chat_id")))),
-                                                "description", "Target chat_ids or {chat_id, objective?, definition_of_done?, one_shot?} override objects."),
+                                                "description", "Target chat_ids or {chat_id, objective?, definition_of_done?, one_shot?, execution_mode?} override objects."),
                                         "objective", Map.of("type", "string", "description", "Shared mission objective."),
                                         "definition_of_done", Map.of("type", "string", "description", "Required non-blank condition before Envoy may resolve a target directive (still overridable per target with a non-blank value)."),
                                         "one_shot", Map.of("type", List.of("boolean", "null"), "description", "Set true for fire-and-forget announcements or verbatim sends requiring no peer confirmation (Envoy confirms only when the turn explicitly records outcome='confirmed' alongside a committed outbound write or save_shadow_draft); leave false (default) for reply-awaiting outreach requiring post-directive peer evidence."),
+                                        "proactive", Map.of("type", List.of("boolean", "null"), "description", "When true (default), schedules staggered proactive wakes immediately; when false, creates mission and directive rows without scheduling proactive wakes."),
+                                        "execution_mode", Map.of("type", List.of("string", "null"), "description", "default (default: requires autonomous when proactive=true, or autonomous/shadow_draft when proactive=false) | allow_shadow_drafts (permits autonomous and shadow_draft) | temporary_autonomy (permits autonomous, shadow_draft, and observe_only with a runnable model and send_message tool; requires strictly future deadline_at). Overridable per target."),
                                         "completion_mode", Map.of("type", List.of("string", "null"), "description", "collect_all | require_all_confirmed | quorum_confirmed | first_confirmed."),
                                         "quorum_count", Map.of("type", List.of("integer", "null"), "description", "Required confirmations when completion_mode is quorum_confirmed."),
                                         "urgency", Map.of("type", List.of("string", "null"), "description", "normal (default, clamps to availability_windows/quiet hours) | urgent (short delay, clamps to availability_windows/quiet hours) | immediate (bypasses quiet hours; use only when owner explicitly wants to message right now during quiet hours)."),
-                                        "allow_shadow_drafts", Map.of("type", List.of("boolean", "null"), "description", "Allow shadow_draft/read-only targets instead of rejecting."),
                                         "notify_on_progress", Map.of("type", List.of("boolean", "null"), "description", "Emit directive_resolved webhooks as each contact answers."),
-                                        "context_notes", Map.of("type", List.of("string", "null"), "description", "Optional extra context for the outreach."),
-                                        "deadline_at", Map.of("type", List.of("string", "null"), "description", "Optional ISO-8601 UTC deadline timestamp.")),
+                                        "context_notes", Map.of("type", List.of("string", "null"), "description", "Optional extra context for the mission."),
+                                        "deadline_at", Map.of("type", List.of("string", "null"), "description", "Optional ISO-8601 UTC deadline timestamp; required and strictly in the future whenever any target has effective execution_mode='temporary_autonomy'.")),
                                 List.of("targets", "objective", "definition_of_done")),
-                        annotations("Dispatch Outreach Mission", false, false, false),
-                        args -> missionService.dispatchOutreach(parseDispatchRequest(args)),
+                        annotations("Start Mission", false, false, false),
+                        args -> missionService.startMission(parseStartMissionRequest(args)),
                         jsonMapper),
                 buildTool(
                         "continue_mission",
-                        "Issue round-2 follow-up instructions for specific contacts under an existing mission and schedule staggered wakes.",
+                        "Issue round-2 follow-up instructions for specific contacts under an existing mission and schedule staggered wakes. Never silently inherits temporary_autonomy from superseded directives.",
                         schema(
                                 orderedMap(
                                         "mission_id", Map.of("type", "string"),
@@ -376,11 +390,12 @@ public class EnvoyMcpServerConfiguration {
                                                                 "instruction", Map.of("type", List.of("string", "null")),
                                                                 "objective", Map.of("type", List.of("string", "null")),
                                                                 "definition_of_done", Map.of("type", List.of("string", "null"), "description", "Optional override; inherits parent mission definition_of_done when omitted."),
-                                                                "one_shot", Map.of("type", List.of("boolean", "null"), "description", "Set true for fire-and-forget sends requiring no peer confirmation; defaults to false.")),
+                                                                "one_shot", Map.of("type", List.of("boolean", "null"), "description", "Set true for fire-and-forget sends requiring no peer confirmation; defaults to false."),
+                                                                "execution_mode", Map.of("type", List.of("string", "null"), "description", "Optional per-update override: default | allow_shadow_drafts | temporary_autonomy.")),
                                                         List.of("chat_id"))),
-                                        "deadline_at", Map.of("type", List.of("string", "null")),
+                                        "deadline_at", Map.of("type", List.of("string", "null"), "description", "Optional ISO-8601 UTC deadline timestamp; effective deadline must be strictly in the future when any update uses temporary_autonomy."),
                                         "urgency", Map.of("type", List.of("string", "null"), "description", "normal | urgent (both clamp to availability_windows/quiet hours) | immediate (bypasses quiet hours; use only when owner explicitly wants to message right now during quiet hours). Defaults to existing mission urgency."),
-                                        "allow_shadow_drafts", Map.of("type", List.of("boolean", "null"))),
+                                        "execution_mode", Map.of("type", List.of("string", "null"), "description", "default (default) | allow_shadow_drafts | temporary_autonomy. Never silently inherits temporary_autonomy from superseded directives.")),
                                 List.of("mission_id", "updates")),
                         annotations("Continue Mission", false, false, false),
                         args -> missionService.continueMission(
@@ -388,51 +403,22 @@ public class EnvoyMcpServerConfiguration {
                                 parseContinuationUpdates(args.get("updates")),
                                 parseOptionalInstant(args.get("deadline_at"), "deadline_at"),
                                 asString(args.get("urgency")),
-                                Boolean.TRUE.equals(asBoolean(args.get("allow_shadow_drafts")))),
+                                asString(args.get("execution_mode"))),
                         jsonMapper),
                 buildTool(
                         "cancel_mission",
-                        "Cancel an active mission, cancel pending proactive wakes, and emit a mission_completed report with outcome=cancelled.",
+                        "Cancel an active mission (or only one target chat_id under it, re-evaluating the parent mission), cancel pending proactive wakes, and emit mission_completed if finalized. Idempotent on already non-active missions.",
                         schema(
                                 orderedMap(
                                         "mission_id", Map.of("type", "string"),
+                                        "chat_id", Map.of("type", List.of("integer", "null"), "description", "Optional positive Telegram chat_id to cancel only that target's active directive(s) under mission_id; omit to cancel the entire mission."),
                                         "reason", Map.of("type", List.of("string", "null"))),
                                 List.of("mission_id")),
                         annotations("Cancel Mission", false, true, true),
                         args -> missionService.cancelMission(
-                                asString(args.get("mission_id")), asString(args.get("reason"))),
-                        jsonMapper),
-                buildTool(
-                        "set_chat_directive",
-                        "Attach a standalone standing directive to a single chat with required definition_of_done and optional one_shot fire-and-forget mode, optionally scheduling a proactive wake.",
-                        schema(
-                                orderedMap(
-                                        "chat_id", Map.of("type", "integer"),
-                                        "instruction", Map.of("type", "string"),
-                                        "definition_of_done", Map.of("type", "string", "description", "Required non-blank condition before Envoy may resolve the directive."),
-                                        "one_shot", Map.of("type", List.of("boolean", "null"), "description", "Set true for fire-and-forget announcements or verbatim sends requiring no peer reply (Envoy confirms only when the turn explicitly records outcome='confirmed' alongside a committed outbound write or save_shadow_draft); leave false (default) when awaiting a peer reply."),
-                                        "deadline_at", Map.of("type", List.of("string", "null")),
-                                        "trigger_proactive_wake", Map.of("type", List.of("boolean", "null"), "description", "Set true to schedule a proactive wake for this directive (subject to urgency and availability_windows); leave false to wait for the next incoming message."),
-                                        "urgency", Map.of("type", List.of("string", "null"), "description", "normal (default, clamps to availability_windows/quiet hours) | urgent (short delay, clamps to availability_windows/quiet hours) | immediate (bypasses quiet hours; use only when owner explicitly wants to message right now during quiet hours).")),
-                                List.of("chat_id", "instruction", "definition_of_done")),
-                        annotations("Set Chat Directive", false, false, false),
-                        args -> missionService.setChatDirective(
-                                requirePositiveLong(args.get("chat_id"), "chat_id"),
-                                asString(args.get("instruction")),
-                                asString(args.get("definition_of_done")),
-                                Boolean.TRUE.equals(asBoolean(args.get("one_shot"))),
-                                parseOptionalInstant(args.get("deadline_at"), "deadline_at"),
-                                Boolean.TRUE.equals(asBoolean(args.get("trigger_proactive_wake"))),
-                                asString(args.get("urgency"))),
-                        jsonMapper),
-                buildTool(
-                        "clear_chat_directive",
-                        "Clear an active standing directive by directive_id and cancel any pending proactive wake for it.",
-                        schema(
-                                Map.of("directive_id", Map.of("type", "string")),
-                                List.of("directive_id")),
-                        annotations("Clear Chat Directive", false, true, true),
-                        args -> missionService.clearChatDirective(asString(args.get("directive_id"))),
+                                asString(args.get("mission_id")),
+                                asOptionalPositiveLong(args.get("chat_id"), "chat_id"),
+                                asString(args.get("reason"))),
                         jsonMapper),
                 buildTool(
                         "get_missions",
@@ -611,36 +597,42 @@ public class EnvoyMcpServerConfiguration {
         return m;
     }
 
-    private static MissionService.DispatchOutreachRequest parseDispatchRequest(Map<String, Object> args) {
-        List<MissionService.OutreachTarget> targets = parseOutreachTargets(args.get("targets"));
-        return new MissionService.DispatchOutreachRequest(
+    private static MissionService.StartMissionRequest parseStartMissionRequest(Map<String, Object> args) {
+        List<MissionService.MissionTarget> targets = parseMissionTargets(args.get("targets"));
+        Boolean oneShot = asStrictBoolean(args.get("one_shot"), "one_shot");
+        Boolean proactive = asStrictBoolean(args.get("proactive"), "proactive");
+        Boolean notifyOnProgress = asStrictBoolean(args.get("notify_on_progress"), "notify_on_progress");
+        return new MissionService.StartMissionRequest(
                 targets,
                 asString(args.get("objective")),
                 asString(args.get("definition_of_done")),
-                Boolean.TRUE.equals(asBoolean(args.get("one_shot"))),
+                Boolean.TRUE.equals(oneShot),
+                proactive == null || proactive,
+                asString(args.get("execution_mode")),
                 asString(args.get("completion_mode")),
                 asInteger(args.get("quorum_count")),
                 asString(args.get("urgency")),
-                Boolean.TRUE.equals(asBoolean(args.get("allow_shadow_drafts"))),
-                Boolean.TRUE.equals(asBoolean(args.get("notify_on_progress"))),
+                Boolean.TRUE.equals(notifyOnProgress),
                 asString(args.get("context_notes")),
                 parseOptionalInstant(args.get("deadline_at"), "deadline_at"));
     }
 
-    private static List<MissionService.OutreachTarget> parseOutreachTargets(Object raw) {
+    private static List<MissionService.MissionTarget> parseMissionTargets(Object raw) {
         if (!(raw instanceof Collection<?> col) || col.isEmpty()) {
             throw new IllegalArgumentException("targets must be a non-empty array");
         }
-        List<MissionService.OutreachTarget> targets = new ArrayList<>(col.size());
+        List<MissionService.MissionTarget> targets = new ArrayList<>(col.size());
         for (Object item : col) {
-            if (item instanceof Number n) {
-                targets.add(new MissionService.OutreachTarget(n.longValue(), null, null, null));
+            if (item instanceof Number) {
+                long chatId = requirePositiveLong(item, "targets[]");
+                targets.add(new MissionService.MissionTarget(chatId, null, null, null, null));
             } else if (item instanceof Map<?, ?> map) {
                 long chatId = requirePositiveLong(map.get("chat_id"), "targets[].chat_id");
                 String obj = asString(map.get("objective"));
                 String dod = asString(map.get("definition_of_done"));
-                Boolean oneShot = asBoolean(map.get("one_shot"));
-                targets.add(new MissionService.OutreachTarget(chatId, obj, dod, oneShot));
+                Boolean oneShot = asStrictBoolean(map.get("one_shot"), "targets[].one_shot");
+                String executionMode = asString(map.get("execution_mode"));
+                targets.add(new MissionService.MissionTarget(chatId, obj, dod, oneShot, executionMode));
             } else {
                 throw new IllegalArgumentException("Each target must be a numeric chat_id or an object with chat_id");
             }
@@ -663,10 +655,18 @@ public class EnvoyMcpServerConfiguration {
                 instruction = asString(map.get("objective"));
             }
             String dod = asString(map.get("definition_of_done"));
-            Boolean oneShot = asBoolean(map.get("one_shot"));
-            updates.add(new MissionService.ContinuationUpdate(chatId, instruction, dod, oneShot));
+            Boolean oneShot = asStrictBoolean(map.get("one_shot"), "updates[].one_shot");
+            String executionMode = asString(map.get("execution_mode"));
+            updates.add(new MissionService.ContinuationUpdate(chatId, instruction, dod, oneShot, executionMode));
         }
         return updates;
+    }
+
+    private static Long asOptionalPositiveLong(Object raw, String field) {
+        if (raw == null) {
+            return null;
+        }
+        return requirePositiveLong(raw, field);
     }
 
     // ADR 0018 §1: Consolidated resolve_draft(draft_id, decision, edited_bubbles?) for Owner Control Protocol v2.0.

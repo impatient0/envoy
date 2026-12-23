@@ -36,6 +36,7 @@ import com.impatient0.envoy.scheduler.SchedulerProperties;
 import com.impatient0.envoy.state.ContactSettingsService;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.DirectiveRepository;
+import com.impatient0.envoy.state.Mission;
 import com.impatient0.envoy.state.MissionRepository;
 import com.impatient0.envoy.state.ScheduledWake;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
@@ -238,23 +239,30 @@ class MissionServiceIntegrationTest {
     }
 
     @Test
-    void checkContactsEligibilityAndEnforceAllOrNothingDispatch() {
+    void checkContactsEligibilityAndEnforceAllOrNothingStartMission() {
         List<MissionService.ContactEligibility> checks = missionService.checkContactsEligibility(
                 List.of(101L, 104L, 105L, 106L, 107L, 108L, 999L));
         assertThat(checks).hasSize(7);
         assertThat(checks.get(0).outreachEligible()).isTrue();
+        assertThat(checks.get(0).temporaryAutonomyEligible()).isTrue();
         assertThat(checks.get(0).availabilityWindows()).containsExactly("10:00-23:30");
         assertThat(checks.get(0).externalPeerId()).isEqualTo("peer_101");
         assertThat(checks.get(1).ineligibleReason()).isEqualTo("shadow_draft_only");
         assertThat(checks.get(1).shadowDraftEligible()).isTrue();
+        assertThat(checks.get(1).temporaryAutonomyEligible()).isTrue();
         assertThat(checks.get(2).ineligibleReason()).isEqualTo("policy_mode_observe_only");
+        assertThat(checks.get(2).temporaryAutonomyEligible()).isTrue();
         assertThat(checks.get(2).modeOverride()).isEqualTo("observe_only");
         assertThat(checks.get(3).ineligibleReason()).isEqualTo("autonomy_paused");
+        assertThat(checks.get(3).temporaryAutonomyEligible()).isFalse();
         assertThat(checks.get(3).autonomyPausedReason()).isEqualTo("manual_pause");
         assertThat(checks.get(4).ineligibleReason()).isEqualTo("policy_mode_ignore");
+        assertThat(checks.get(4).temporaryAutonomyEligible()).isFalse();
         assertThat(checks.get(4).modeOverride()).isEqualTo("ignore");
         assertThat(checks.get(5).ineligibleReason()).isEqualTo("policy_mode_ignore");
+        assertThat(checks.get(5).temporaryAutonomyEligible()).isFalse();
         assertThat(checks.get(6).found()).isFalse();
+        assertThat(checks.get(6).temporaryAutonomyEligible()).isFalse();
         assertThat(checks.get(6).ineligibleReason()).isEqualTo("not_found");
 
         // ADR 0006 §5: checkContactsEligibility reconciles tg-cadence last_human_message_at > paused_at.
@@ -266,17 +274,17 @@ class MissionServiceIntegrationTest {
         assertThat(reconciled.autonomyPaused()).isFalse();
         assertThat(contactSettingsService.getOrDefault(102L).autonomyPaused()).isFalse();
 
-        // Reject all-or-nothing if 104 (shadow) is included without allow_shadow_drafts=true
-        assertThatThrownBy(() -> missionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
+        // Reject all-or-nothing if 104 (shadow) is included under default execution_mode with proactive=true
+        assertThatThrownBy(() -> missionService.startMission(MissionFixtures.startMissionRequest(
                 List.of(
-                        MissionFixtures.outreachTarget(101L, null, null),
-                        MissionFixtures.outreachTarget(104L, null, null)),
+                        MissionFixtures.missionTarget(101L, null, null),
+                        MissionFixtures.missionTarget(104L, null, null)),
                 "Ask about Sunday brunch",
                 "Explicit yes/no",
                 "collect_all",
                 null,
                 "normal",
-                false,
+                "default",
                 false,
                 null,
                 null)))
@@ -284,17 +292,53 @@ class MissionServiceIntegrationTest {
         assertThat(missionRepo.findAll()).isEmpty();
         assertThat(wakeRepo.countPending()).isZero();
 
-        // Succeeds when allow_shadow_drafts=true for 104 & 105
-        MissionService.MissionDetails details = missionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
+        // Passive mission (proactive=false) permits shadow_draft under default mode without scheduling wakes,
+        // while still rejecting observe_only.
+        assertThatThrownBy(() -> missionService.startMission(new MissionService.StartMissionRequest(
+                List.of(MissionFixtures.missionTarget(105L, null, null)),
+                "Watch Dan",
+                "Note reply",
+                false,
+                false,
+                "default",
+                "collect_all",
+                null,
+                "normal",
+                false,
+                null,
+                null)))
+                .isInstanceOf(MissionService.MissionEligibilityException.class);
+
+        MissionService.MissionDetails passive = missionService.startMission(new MissionService.StartMissionRequest(
                 List.of(
-                        MissionFixtures.outreachTarget(101L, null, null),
-                        MissionFixtures.outreachTarget(104L, "Draft message for Sam", null)),
+                        MissionFixtures.missionTarget(101L, null, null),
+                        MissionFixtures.missionTarget(104L, "Passive draft for Sam", null)),
+                "Wait for Sunday reply",
+                "Explicit yes/no",
+                false,
+                false,
+                "default",
+                "collect_all",
+                null,
+                "normal",
+                false,
+                null,
+                null));
+        assertThat(passive.directives()).hasSize(2);
+        assertThat(passive.directives()).allSatisfy(d -> assertThat(d.temporaryAutonomy()).isFalse());
+        assertThat(wakeRepo.countPending()).isZero();
+
+        // Succeeds when execution_mode=allow_shadow_drafts for 104
+        MissionService.MissionDetails details = missionService.startMission(MissionFixtures.startMissionRequest(
+                List.of(
+                        MissionFixtures.missionTarget(101L, null, null),
+                        MissionFixtures.missionTarget(104L, "Draft message for Sam", null)),
                 "Ask about Sunday brunch",
                 "Explicit yes/no",
                 "collect_all",
                 null,
                 "urgent",
-                true,
+                "allow_shadow_drafts",
                 false,
                 null,
                 null));
@@ -305,17 +349,17 @@ class MissionServiceIntegrationTest {
 
     @Test
     void quorumConfirmedCancelsUnsentWakesAndFlipsAlreadyDispatchedTargetsToWrapUpOnly() throws Exception {
-        MissionService.MissionDetails details = missionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
+        MissionService.MissionDetails details = missionService.startMission(MissionFixtures.startMissionRequest(
                 List.of(
-                        MissionFixtures.outreachTarget(101L, null, null),
-                        MissionFixtures.outreachTarget(102L, null, null),
-                        MissionFixtures.outreachTarget(103L, null, null)),
+                        MissionFixtures.missionTarget(101L, null, null),
+                        MissionFixtures.missionTarget(102L, null, null),
+                        MissionFixtures.missionTarget(103L, null, null)),
                 "Find 1 person to cover Friday shift",
                 "Peer confirms they can cover Friday shift",
                 "first_confirmed",
                 null,
                 "normal",
-                false,
+                "default",
                 false,
                 null,
                 null));
@@ -359,16 +403,16 @@ class MissionServiceIntegrationTest {
 
     @Test
     void requireAllConfirmedFailsImmediatelyOnFirstDecline() {
-        MissionService.MissionDetails details = missionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
+        MissionService.MissionDetails details = missionService.startMission(MissionFixtures.startMissionRequest(
                 List.of(
-                        MissionFixtures.outreachTarget(101L, null, null),
-                        MissionFixtures.outreachTarget(102L, null, null)),
+                        MissionFixtures.missionTarget(101L, null, null),
+                        MissionFixtures.missionTarget(102L, null, null)),
                 "Book doubles tennis",
                 "Both confirm Tuesday 18:00",
                 "require_all_confirmed",
                 null,
                 "immediate",
-                false,
+                "default",
                 false,
                 null,
                 null));
@@ -387,18 +431,18 @@ class MissionServiceIntegrationTest {
     }
 
     @Test
-    void continueMissionCancelMissionDirectivesAndDeadlineSweep() throws Exception {
+    void continueMissionCancelMissionPerChatAndDeadlineSweep() throws Exception {
         Instant deadline = clock.instant().plusSeconds(600);
-        MissionService.MissionDetails m1 = missionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
+        MissionService.MissionDetails m1 = missionService.startMission(MissionFixtures.startMissionRequest(
                 List.of(
-                        MissionFixtures.outreachTarget(101L, null, null),
-                        MissionFixtures.outreachTarget(102L, null, null)),
+                        MissionFixtures.missionTarget(101L, null, null),
+                        MissionFixtures.missionTarget(102L, null, null)),
                 "Propose Thursday 19:00",
                 "Yes or alternative time",
                 "collect_all",
                 null,
                 "normal",
-                false,
+                "default",
                 false,
                 null,
                 deadline));
@@ -412,7 +456,7 @@ class MissionServiceIntegrationTest {
                 List.of(MissionFixtures.continuationUpdate(102L, "Ask if Bob prefers 20:00", "Bob confirms 20:00")),
                 deadline.plusSeconds(600),
                 "urgent",
-                false);
+                "default");
         assertThat(continued.status()).isEqualTo("active");
         assertThat(continued.directives()).hasSize(3); // 101 confirmed + 102 old cancelled + 102 round-2 active
         assertThat(wakeRepo.findPendingByChatId(102L)).hasSize(1);
@@ -425,21 +469,28 @@ class MissionServiceIntegrationTest {
         assertThat(afterSweep.status()).isEqualTo("deadline_exceeded");
         assertThat(afterSweep.reportSummary()).isEqualTo("1 confirmed, 1 no_response, 1 cancelled");
 
-        // Test cancel_mission & standalone directive lifecycle
-        MissionService.MissionDetails m2 = missionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
-                List.of(MissionFixtures.outreachTarget(103L, null, null)),
+        // Test whole-mission cancel_mission + idempotency + get_missions validation
+        MissionService.MissionDetails m2 = missionService.startMission(MissionFixtures.startMissionRequest(
+                List.of(MissionFixtures.missionTarget(103L, null, null)),
                 "Ask Charlie for slides",
                 "Charlie sends slides",
                 "collect_all",
                 null,
                 "normal",
-                false,
+                "default",
                 false,
                 null,
                 null));
-        MissionService.MissionDetails cancelled = missionService.cancelMission(m2.missionId(), "Found slides myself");
+        int webhooksBeforeCancel = wireMock.getAllServeEvents().size();
+        MissionService.MissionDetails cancelled = missionService.cancelMission(m2.missionId(), null, "Found slides myself");
         assertThat(cancelled.status()).isEqualTo("cancelled");
         assertThat(wakeRepo.findPendingByChatId(103L)).isEmpty();
+        assertThat(wireMock.getAllServeEvents()).hasSize(webhooksBeforeCancel + 1);
+        // Repeating cancel on already-cancelled mission emits no duplicate webhook
+        assertThat(missionService.cancelMission(m2.missionId(), null, "Duplicate cancel").status())
+                .isEqualTo("cancelled");
+        assertThat(wireMock.getAllServeEvents()).hasSize(webhooksBeforeCancel + 1);
+
         assertThat(missionService.getMissions(null, "cancelled")).extracting(MissionService.MissionDetails::missionId)
                 .containsExactly(m2.missionId());
         assertThatThrownBy(() -> missionService.getMissions(m2.missionId(), "cancelled"))
@@ -449,50 +500,332 @@ class MissionServiceIntegrationTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Mission not found: mission-does-not-exist");
 
-        MissionService.MissionTargetOutcome standalone = missionService.setChatDirective(
-                101L, "Remind Alice about umbrella", "Alice acknowledges", null, true, "urgent");
-        assertThat(wakeRepo.findPendingByChatId(101L)).hasSize(1);
-        MissionService.MissionTargetOutcome cleared = missionService.clearChatDirective(standalone.directiveId());
-        assertThat(cleared.status()).isEqualTo("cancelled");
+        // Test per-chat cancel_mission on multi-target and single-target missions
+        MissionService.MissionDetails m3 = missionService.startMission(MissionFixtures.startMissionRequest(
+                List.of(
+                        MissionFixtures.missionTarget(101L, null, null),
+                        MissionFixtures.missionTarget(102L, null, null)),
+                "Check availability",
+                "Yes or no",
+                "collect_all",
+                null,
+                "normal",
+                "default",
+                false,
+                null,
+                null));
+        MissionService.MissionDetails afterFirstDrop =
+                missionService.cancelMission(m3.missionId(), 101L, "Drop Alice");
+        assertThat(afterFirstDrop.status()).isEqualTo("active");
         assertThat(wakeRepo.findPendingByChatId(101L)).isEmpty();
+        assertThat(wakeRepo.findPendingByChatId(102L)).hasSize(1);
+        MissionService.MissionDetails afterSecondDrop =
+                missionService.cancelMission(m3.missionId(), 102L, "Drop Bob");
+        assertThat(afterSecondDrop.status()).isEqualTo("cancelled");
+        assertThat(wakeRepo.findPendingByChatId(102L)).isEmpty();
+
+        // Legacy standalone row (mission_id IS NULL) still sweeps and emits directive_resolved
+        Instant now = clock.instant();
+        directiveRepo.insert(new Directive(
+                "dir-legacy-exp", null, 101L, "Alice", "Legacy reminder", "Done", false,
+                "active", null, null, null, false, false, now.minusSeconds(5), now.minusSeconds(60),
+                now.minusSeconds(60), null));
+        int webhooksBeforeLegacy = wireMock.getAllServeEvents().size();
+        missionService.sweepExpiredMissions();
+        assertThat(directiveRepo.findById("dir-legacy-exp").orElseThrow().status()).isEqualTo("no_response");
+        assertThat(wireMock.getAllServeEvents()).hasSize(webhooksBeforeLegacy + 1);
+        assertThat(wireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString())
+                .contains("\"event\":\"directive_resolved\"");
+    }
+
+    @Test
+    void enforcesTemporaryAutonomyDeadlinesEligibilityWrapUpSweepAndObserveOnlyBurstCancellation()
+            throws Exception {
+        Instant now = clock.instant();
+        Instant futureDeadline = now.plusSeconds(1200);
+
+        // 1. Missing or non-future deadline rejected when any target has effective execution_mode=temporary_autonomy
+        assertThatThrownBy(() -> missionService.startMission(MissionFixtures.startMissionRequest(
+                List.of(MissionFixtures.missionTarget(105L, null, null)),
+                "Reach out to Dan",
+                "Dan confirms",
+                "collect_all",
+                null,
+                "normal",
+                "temporary_autonomy",
+                false,
+                null,
+                null)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("deadline_at is required");
+
+        assertThatThrownBy(() -> missionService.startMission(MissionFixtures.startMissionRequest(
+                List.of(MissionFixtures.missionTarget(105L, null, null)),
+                "Reach out to Dan",
+                "Dan confirms",
+                "collect_all",
+                null,
+                "normal",
+                "temporary_autonomy",
+                false,
+                null,
+                now)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("strictly in the future");
+
+        // 2. Per-target override to "default" avoids requiring deadline_at when no target uses temporary_autonomy
+        MissionService.MissionDetails overriddenDefault = missionService.startMission(
+                MissionFixtures.startMissionRequest(
+                        List.of(new MissionService.MissionTarget(101L, null, null, null, "default")),
+                        "Ping Alice",
+                        "Alice replies",
+                        "collect_all",
+                        null,
+                        "normal",
+                        "temporary_autonomy",
+                        false,
+                        null,
+                        null));
+        assertThat(overriddenDefault.directives().getFirst().temporaryAutonomy()).isFalse();
+
+        // 3. Custom catalog checks no_runnable_model and no_send_tool errors explicitly
+        PolicyLoader loader = new PolicyLoader();
+        PolicyCatalog base = loader.load(Path.of("config/policies.yaml"));
+        var customProfiles = new LinkedHashMap<>(base.primaryProfiles());
+        PolicyCatalog.PrimaryProfile friend = customProfiles.get("friend");
+        customProfiles.put("nomodel", new PolicyCatalog.PrimaryProfile(
+                "nomodel", friend.priority(), PolicyMode.OBSERVE_ONLY, friend.honchoSync(),
+                friend.allowedHonchoScopes(), friend.toolpack(), "none", friend.reasoningEffort(),
+                friend.cacheTtl(), friend.sessionIdleTtl(), friend.coldStartVoiceNotes(), friend.instructions(),
+                friend.pickupCurve(), friend.mediaRules(), friend.explicitAvailabilityWindows(),
+                friend.explicitAllowEmergencyQuietHoursBypass(), friend.styleSampleTurns(),
+                friend.sttModel(), friend.sttExtractTone(), friend.visionSummaryModel(),
+                friend.initialHistoryBudgetTokens(), friend.dynamicContextBudgetTokens(),
+                friend.typingPatience(), friend.description(), friend.focus(), friend.takeoverCooldown(),
+                friend.styleProfile(), friend.explicitStyleProfile()));
+        customProfiles.put("nosend", new PolicyCatalog.PrimaryProfile(
+                "nosend", friend.priority(), PolicyMode.OBSERVE_ONLY, friend.honchoSync(),
+                friend.allowedHonchoScopes(), "none", friend.model(), friend.reasoningEffort(),
+                friend.cacheTtl(), friend.sessionIdleTtl(), friend.coldStartVoiceNotes(), friend.instructions(),
+                friend.pickupCurve(), friend.mediaRules(), friend.explicitAvailabilityWindows(),
+                friend.explicitAllowEmergencyQuietHoursBypass(), friend.styleSampleTurns(),
+                friend.sttModel(), friend.sttExtractTone(), friend.visionSummaryModel(),
+                friend.initialHistoryBudgetTokens(), friend.dynamicContextBudgetTokens(),
+                friend.typingPatience(), friend.description(), friend.focus(), friend.takeoverCooldown(),
+                friend.styleProfile(), friend.explicitStyleProfile()));
+        PolicyCatalog customCatalog = new PolicyCatalog(
+                base.defaults().withAvailabilityJitter(Duration.ZERO),
+                base.toolpacks(), customProfiles, base.modifiers(), base.chatOverrides());
+        StateConfiguration stateConfig = new StateConfiguration();
+        Jdbi jdbi = stateConfig.jdbi(dataSource);
+        PolicyResolver customResolver = PolicyResolver.forStaticCatalog(customCatalog);
+        ContactSettingsService customSettings = StateWebhookFixtures.contactSettingsService(
+                jdbi, customCatalog, JSON_MAPPER, clock);
+        customSettings.updateSettings(105L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, "p105", false);
+        customSettings.updateSettings(110L, List.of("nomodel"), null, true, "p110", false);
+        customSettings.updateSettings(111L, List.of("nosend"), null, true, "p111", false);
+        contactsById.put(110L, dialog(110L, "NoModel", null));
+        contactsById.put(111L, dialog(111L, "NoSend", null));
+        MissionService customMissionService = new MissionService(
+                missionRepo,
+                directiveRepo,
+                new TgCadenceReadOnlyOperations() {
+                    @Override
+                    public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                        return new InboxStatusResponse("offline", false, null, List.of(
+                                dialog(105L, "ObserveDan", null),
+                                dialog(110L, "NoModel", null),
+                                dialog(111L, "NoSend", null)), null);
+                    }
+
+                    @Override
+                    public ReadChatResponse readChat(
+                            long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                        throw new UnsupportedOperationException();
+                    }
+                },
+                customResolver,
+                SchedulerFixtures.macroAvailabilityPlanner(customCatalog, new RunnerProperties(), () -> 0.5),
+                wakeService,
+                StateWebhookFixtures.hermesWebhookClient(
+                        new HermesWebhookProperties(
+                                wireMock.baseUrl() + "/webhooks/envoy",
+                                "hermes-mission-secret",
+                                Duration.ofSeconds(2),
+                                Duration.ofSeconds(5),
+                                1,
+                                Duration.ZERO),
+                        HttpClient.newHttpClient(),
+                        JSON_MAPPER,
+                        clock),
+                customSettings,
+                JSON_MAPPER,
+                clock);
+        assertThatThrownBy(() -> customMissionService.startMission(MissionFixtures.startMissionRequest(
+                List.of(
+                        MissionFixtures.missionTarget(110L, null, null),
+                        MissionFixtures.missionTarget(111L, null, null)),
+                "Try blocked contacts",
+                "Replies",
+                "collect_all",
+                null,
+                "normal",
+                "temporary_autonomy",
+                false,
+                null,
+                futureDeadline)))
+                .isInstanceOfSatisfying(MissionService.MissionEligibilityException.class, ex -> {
+                    assertThat(ex.ineligibleTargets())
+                            .extracting(MissionService.ContactEligibility::chatId,
+                                    MissionService.ContactEligibility::ineligibleReason)
+                            .containsExactly(
+                                    org.assertj.core.groups.Tuple.tuple(110L, "no_runnable_model"),
+                                    org.assertj.core.groups.Tuple.tuple(111L, "no_send_tool"));
+                });
+
+        // 4. Quorum completion keeps wrap_up_only temp autonomy active until sweepExpiredMissions expires it,
+        // and cancels pending incoming_burst wakes on observe_only once the last active temp autonomy ends.
+        contactSettingsService.updateSettings(109L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, "peer_109", false);
+        contactsById.put(109L, dialog(109L, "ObserveOlivia", null));
+
+        MissionService.MissionDetails quorumTemp = missionService.startMission(MissionFixtures.startMissionRequest(
+                List.of(
+                        MissionFixtures.missionTarget(101L, null, null),
+                        MissionFixtures.missionTarget(105L, null, null),
+                        MissionFixtures.missionTarget(109L, null, null)),
+                "Urgent coverage",
+                "Confirm shift",
+                "first_confirmed",
+                null,
+                "normal",
+                "temporary_autonomy",
+                true,
+                null,
+                futureDeadline));
+        assertThat(quorumTemp.directives()).allSatisfy(d -> assertThat(d.temporaryAutonomy()).isTrue());
+        // Base policy_mode was never mutated
+        assertThat(contactSettingsService.resolvePolicy(105L).mode()).isEqualTo(PolicyMode.OBSERVE_ONLY);
+        assertThat(contactSettingsService.resolvePolicy(109L).mode()).isEqualTo(PolicyMode.OBSERVE_ONLY);
+
+        // Seed pending incoming_burst wakes on both observe_only chats (105 and 109)
+        long burst105 = wakeRepo.insert(StateWebhookFixtures.scheduledWake(
+                null, 105L, ScheduledWakeService.REASON_INCOMING_BURST, now.plusSeconds(30),
+                "pending", "normal", null, null, "{}", now, now));
+        long burst109 = wakeRepo.insert(StateWebhookFixtures.scheduledWake(
+                null, 109L, ScheduledWakeService.REASON_INCOMING_BURST, now.plusSeconds(30),
+                "pending", "normal", null, null, "{}", now, now));
+
+        // Claim 101 and 105 (already messaged); leave 109 pending (unsent)
+        wakeRepo.claimPending(wakeRepo.findPendingByChatIdAndReason(101L,
+                MissionService.missionWakeReason(quorumTemp.missionId())).getFirst().id(), now);
+        wakeRepo.claimPending(wakeRepo.findPendingByChatIdAndReason(105L,
+                MissionService.missionWakeReason(quorumTemp.missionId())).getFirst().id(), now);
+
+        String dir101 = quorumTemp.directives().get(0).directiveId();
+        String dir105 = quorumTemp.directives().get(1).directiveId();
+        String dir109 = quorumTemp.directives().get(2).directiveId();
+
+        // 101 confirms -> mission completes; 109 (unsent) cancelled + burst109 cancelled; 105 wraps up keeping temp autonomy + burst105 intact!
+        missionService.recordOutcome(dir101, "confirmed", "Alice confirmed", 801L, "I got it");
+        assertThat(directiveRepo.findById(dir109).orElseThrow().status()).isEqualTo("cancelled");
+        assertThat(wakeRepo.findById(burst109).orElseThrow().status()).isEqualTo("cancelled");
+        Directive wrap105 = directiveRepo.findById(dir105).orElseThrow();
+        assertThat(wrap105.status()).isEqualTo("active");
+        assertThat(wrap105.wrapUpOnly()).isTrue();
+        assertThat(wrap105.temporaryAutonomy()).isTrue();
+        assertThat(wakeRepo.findById(burst105).orElseThrow().status()).isEqualTo("pending");
+
+        // 5. continue_mission never silently inherits temporary_autonomy and checks future effective deadline
+        assertThatThrownBy(() -> missionService.continueMission(
+                quorumTemp.missionId(),
+                List.of(new MissionService.ContinuationUpdate(105L, "Follow up", "Done", false, null)),
+                null,
+                null,
+                "default"))
+                .isInstanceOf(MissionService.MissionEligibilityException.class);
+
+        // Expire clock past futureDeadline -> sweepExpiredMissions expires wrap_up_only dir105 on already-completed mission
+        // and cancels burst105!
+        clock.advance(Duration.ofSeconds(1300));
+        missionService.sweepExpiredMissions();
+        assertThat(directiveRepo.findById(dir105).orElseThrow().status()).isEqualTo("no_response");
+        assertThat(wakeRepo.findById(burst105).orElseThrow().status()).isEqualTo("cancelled");
+
+        // Re-granting temporary_autonomy on expired mission without supplying a new future deadline fails
+        assertThatThrownBy(() -> missionService.continueMission(
+                quorumTemp.missionId(),
+                List.of(new MissionService.ContinuationUpdate(105L, "Follow up", "Done", false, null)),
+                null,
+                null,
+                "temporary_autonomy"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("deadline_at");
+
+        // Re-granting with a new future deadline succeeds
+        Instant newDeadline = clock.instant().plusSeconds(900);
+        MissionService.MissionDetails reopened = missionService.continueMission(
+                quorumTemp.missionId(),
+                List.of(new MissionService.ContinuationUpdate(105L, "Second round", "Done", false, null)),
+                newDeadline,
+                null,
+                "temporary_autonomy");
+        assertThat(reopened.directives().getLast().temporaryAutonomy()).isTrue();
+        assertThat(reopened.directives().getLast().deadlineAt()).isEqualTo(newDeadline);
+
+        // Cancelling a second overlapping temp-autonomy mission preserves incoming_burst until the last one ends
+        long burst105Overlap = wakeRepo.insert(StateWebhookFixtures.scheduledWake(
+                null, 105L, ScheduledWakeService.REASON_INCOMING_BURST, clock.instant().plusSeconds(30),
+                "pending", "normal", null, null, "{}", clock.instant(), clock.instant()));
+        MissionService.MissionDetails secondTemp = missionService.startMission(MissionFixtures.startMissionRequest(
+                List.of(MissionFixtures.missionTarget(105L, null, null)),
+                "Overlap mission",
+                "Done",
+                "collect_all",
+                null,
+                "normal",
+                "temporary_autonomy",
+                false,
+                null,
+                newDeadline));
+        missionService.cancelMission(secondTemp.missionId(), null, "Cancel overlap");
+        assertThat(wakeRepo.findById(burst105Overlap).orElseThrow().status()).isEqualTo("pending");
+        missionService.cancelMission(reopened.missionId(), 105L, "Cancel final");
+        assertThat(wakeRepo.findById(burst105Overlap).orElseThrow().status()).isEqualTo("cancelled");
     }
 
     @Test
     void enforcesNonBlankDefinitionOfDonePropagatesOneShotAndInheritsDodOnContinueMission() {
-        // 1. Blank / null definition_of_done rejected on dispatch_outreach and set_chat_directive
-        assertThatThrownBy(() -> missionService.dispatchOutreach(new MissionService.DispatchOutreachRequest(
-                List.of(MissionFixtures.outreachTarget(101L, null, null)),
+        // 1. Blank / null definition_of_done rejected on start_mission
+        assertThatThrownBy(() -> missionService.startMission(new MissionService.StartMissionRequest(
+                List.of(MissionFixtures.missionTarget(101L, null, null)),
                 "Ask Alice",
                 "   ",
                 false,
+                true,
+                "default",
                 "collect_all",
                 null,
                 "normal",
-                false,
                 false,
                 null,
                 null)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("definition_of_done");
 
-        assertThatThrownBy(() -> missionService.setChatDirective(
-                101L, "Tell Alice", "  ", true, null, false, "normal"))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("definition_of_done");
-
         // 2. Mission-level one_shot=true propagates and allows per-target override (false)
-        MissionService.MissionDetails dispatched = missionService.dispatchOutreach(
-                new MissionService.DispatchOutreachRequest(
+        MissionService.MissionDetails dispatched = missionService.startMission(
+                new MissionService.StartMissionRequest(
                         List.of(
-                                new MissionService.OutreachTarget(101L, null, null, null),
-                                new MissionService.OutreachTarget(102L, null, "Bob replies ok", false)),
+                                new MissionService.MissionTarget(101L, null, null, null, null),
+                                new MissionService.MissionTarget(102L, null, "Bob replies ok", false, null)),
                         "Broadcast dinner time moved to 20:00",
                         "Send dinner update",
                         true,
+                        true,
+                        "default",
                         "collect_all",
                         null,
                         "normal",
-                        false,
                         false,
                         null,
                         null));
@@ -503,25 +836,25 @@ class MissionServiceIntegrationTest {
         // 3. continue_mission inherits parent definition_of_done when omitted and supports one_shot
         MissionService.MissionDetails continued = missionService.continueMission(
                 dispatched.missionId(),
-                List.of(new MissionService.ContinuationUpdate(102L, "Send final reminder", null, true)),
+                List.of(new MissionService.ContinuationUpdate(102L, "Send final reminder", null, true, null)),
                 null,
                 null,
-                false);
+                "default");
         Directive continuedDir = directiveRepo.findActiveByChatId(102L).getFirst();
         assertThat(continuedDir.definitionOfDone()).isEqualTo("Send dinner update");
         assertThat(continuedDir.oneShot()).isTrue();
 
         // 4. continue_mission fails closed if both parent mission and update have blank definition_of_done
         Instant now = clock.instant();
-        missionRepo.insert(new com.impatient0.envoy.state.Mission(
+        missionRepo.insert(new Mission(
                 "m-blank-dod", "Legacy objective", "   ", "collect_all", null, "normal",
                 false, null, "active", null, null, now, now, null));
         assertThatThrownBy(() -> missionService.continueMission(
                 "m-blank-dod",
-                List.of(new MissionService.ContinuationUpdate(101L, "Follow up", "  ", false)),
+                List.of(new MissionService.ContinuationUpdate(101L, "Follow up", "  ", false, null)),
                 null,
                 null,
-                false))
+                "default"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("definition_of_done");
     }

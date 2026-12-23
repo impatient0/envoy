@@ -366,14 +366,14 @@ class ScheduledWakeServiceReclampTest {
         MissionService missionService = createMissionService(chatId, "Client", "client");
 
         Instant start = clock.instant(); // 03:30 +03:00
-        missionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
-                List.of(MissionFixtures.outreachTarget(chatId, null, null)),
+        missionService.startMission(MissionFixtures.startMissionRequest(
+                List.of(MissionFixtures.missionTarget(chatId, null, null)),
                 "Confirm meeting",
                 "Client confirms time",
                 "collect_all",
                 null,
                 "normal",
-                false,
+                "default",
                 false,
                 null,
                 null));
@@ -404,27 +404,27 @@ class ScheduledWakeServiceReclampTest {
 
         Instant start = clock.instant(); // 03:30 +03:00 (quiet hours for both client 09:00-18:00 and colleague 08:30-19:30)
         MissionService clientMissionService = createMissionService(immediateChatId, "Client", "client");
-        clientMissionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
-                List.of(MissionFixtures.outreachTarget(immediateChatId, null, null)),
+        clientMissionService.startMission(MissionFixtures.startMissionRequest(
+                List.of(MissionFixtures.missionTarget(immediateChatId, null, null)),
                 "Urgent owner outreach",
                 "Client acknowledges",
                 "collect_all",
                 null,
                 "immediate",
-                false,
+                "default",
                 false,
                 null,
                 null));
 
         MissionService colleagueMissionService = createMissionService(urgentChatId, "Colleague", "colleague");
-        colleagueMissionService.dispatchOutreach(MissionFixtures.dispatchOutreachRequest(
-                List.of(MissionFixtures.outreachTarget(urgentChatId, null, null)),
+        colleagueMissionService.startMission(MissionFixtures.startMissionRequest(
+                List.of(MissionFixtures.missionTarget(urgentChatId, null, null)),
                 "Urgent work check-in",
                 "Colleague replies",
                 "collect_all",
                 null,
                 "urgent",
-                false,
+                "default",
                 false,
                 null,
                 null));

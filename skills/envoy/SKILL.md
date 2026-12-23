@@ -22,13 +22,13 @@ Keep three actors strictly distinct at all times:
 
 ## 2. MCP Tool Surface
 
-Envoy exposes 11 control-plane MCP tools across four areas:
+Envoy exposes 9 control-plane MCP tools across four areas:
 - **Contacts & autonomy:**
-  `list_contacts` (`chat_ids` for exact batch pre-flight eligibility lookup, or `tags`, `mode`, `paused_only`, `include_unconfigured` for filtered browsing; every row includes `found`, `outreach_eligible`, `shadow_draft_eligible`, and optional `ineligible_reason`), `update_contact_settings` (`chat_id`, `tags`, `mode_override` / `clear_mode_override`, `external_peer_id` / `clear_external_peer_id`, `availability_windows`, `allow_emergency_quiet_hours_bypass`, `instructions`, `clear_policy_fields`), `set_chat_pause` (`chat_id`, `paused`, optional `reason` required when `paused=true` and rejected when `paused=false`).
+  `list_contacts` (`chat_ids` for exact batch pre-flight eligibility lookup, or `tags`, `mode`, `paused_only`, `include_unconfigured` for filtered browsing; every row preserves `policy_mode` as the base configured mode and includes `found`, `effective_mode`, `temporary_autonomy_active`, `outreach_eligible`, `shadow_draft_eligible`, `temporary_autonomy_eligible`, and optional `ineligible_reason`), `update_contact_settings` (`chat_id`, `tags`, `mode_override` / `clear_mode_override`, `external_peer_id` / `clear_external_peer_id`, `availability_windows`, `allow_emergency_quiet_hours_bypass`, `instructions`, `clear_policy_fields`), `set_chat_pause` (`chat_id`, `paused`, optional `reason` required when `paused=true` and rejected when `paused=false`).
 - **Shadow drafts:**
   `resolve_draft` (`draft_id`, `decision`: `"approve"` or `"discard"`, optional `edited_bubbles` when `decision="approve"`).
-- **Directives & missions:**
-  `set_chat_directive`, `clear_chat_directive`, `dispatch_outreach`, `continue_mission`, `cancel_mission`, `get_missions` (optional `mission_id` or `status`, returning `{"missions": [MissionDetails, ...]}`).
+- **Missions:**
+  `start_mission` (unified single- or multi-contact tool with `proactive` default `true`, `execution_mode`: `"default" | "allow_shadow_drafts" | "temporary_autonomy"`, and mandatory future `deadline_at` for `temporary_autonomy`), `continue_mission` (with `execution_mode`; never silently inherits `temporary_autonomy`), `cancel_mission` (optional `chat_id` to cancel only one target under the mission), `get_missions` (optional `mission_id` or `status`, returning `{"missions": [MissionDetails, ...]}`).
 - **Operations:**
   `get_envoy_status`.
 
@@ -44,7 +44,7 @@ Envoy emits `event: "escalation"` when it hands a chat off to the owner (`mode: 
    name the contact (`display_name` / `chat_id`), state what the contact asked **the owner**, state why **Envoy** escalated (`reason` and `summary`), and note whether `autonomy_paused` is active and whether `soft_stall_status` indicates a stall reply went out.
 2. Offer only accurate next actions based on Envoy's real capabilities:
    - The owner replies directly in Telegram (human takeover).
-   - You instruct Envoy to send a follow-up via `set_chat_directive` (with `one_shot: true` for a verbatim/fire-and-forget reply or `one_shot: false` when awaiting an answer) and, if paused, call `set_chat_pause` (`paused: false`) once the owner is ready.
+   - You instruct Envoy to send a follow-up via `start_mission` (with `one_shot: true` for a verbatim/fire-and-forget reply or `one_shot: false` when awaiting an answer, and `execution_mode: "temporary_autonomy"` with a tight task-bounded `deadline_at` if the owner explicitly names a `shadow_draft` or `observe_only` contact) and, if paused, call `set_chat_pause` (`paused: false`) once the owner is ready.
    - You change the contact's autonomy mode via `update_contact_settings` (for example, `mode_override: "observe_only"` or `"shadow_draft"`) or keep autonomy paused.
    - Do not offer to "create a shadow draft for approval" unless a pending `shadow_draft` webhook already exists or the contact is switched to `shadow_draft` mode for Envoy to draft on its next turn.
 
@@ -58,29 +58,36 @@ Envoy emits `event: "shadow_draft"` (`draft_id`, `chat_id`, `bubbles`, optional 
 4. `resolve_draft` (`decision: "approve"`) returns a `job_id` and `job_status` (`"queued"`);
    report it as queued for paced delivery, not yet confirmed delivered.
 
-### Workflow C: Directives & Multi-Contact Outreach (`set_chat_directive`, `dispatch_outreach`, `continue_mission`)
+### Workflow C: Missions & Temporary Autonomy (`start_mission`, `continue_mission`, `cancel_mission`)
 
 1. **Pre-flight eligibility:**
-   Call `list_contacts` with `chat_ids` as an array of positive integers before dispatching outreach (or inspect `outreach_eligible` / `shadow_draft_eligible` on browsed `list_contacts` rows).
-   If `outreach_eligible` is `false` (for example, `ineligible_reason: "shadow_draft_only"` or `"autonomy_paused"`), stop and tell the owner rather than silently bypassing it with `allow_shadow_drafts: true` or rephrasing the request.
-2. **Confirm before autonomous sends:**
-   Outreach missions and proactive directives send real Telegram messages in the owner's voice.
-   Confirm the exact question, target contacts, and any commitment or time with the owner before dispatching, and never turn a tentative owner remark into a binding promise.
-3. **Choose `one_shot` vs. reply-awaiting `definition_of_done`:**
+   Call `list_contacts` with `chat_ids` as an array of positive integers before starting a mission (or inspect `outreach_eligible` / `shadow_draft_eligible` / `temporary_autonomy_eligible` on browsed `list_contacts` rows).
+   Always treat `not_found`, `autonomy_paused`, `policy_mode_ignore`, `no_runnable_model`, and `no_send_tool` as hard blocks and report them to the owner.
+2. **Targeted confirmation guardrails:**
+   - When a direct owner command **explicitly names** a target contact (for example, *"Message Kathy..."* or *"Message all clients including Kathy"*), dispatch directly with `execution_mode: "temporary_autonomy"` and a tight task-bounded future `deadline_at` regardless of that contact's base `policy_mode` (when `temporary_autonomy_eligible` is `true`), and report the temporary elevation and `deadline_at` in your reply.
+   - Stop and require explicit owner confirmation **only** when:
+     1. A non-`autonomous` contact (`observe_only` or `shadow_draft`) is **transitively** pulled into mission scope (for example, via tag or group expansion) without being explicitly named by the owner;
+     2. The trigger is **unattended or reactive** (a webhook callback, cron/scheduled job, or `continue_mission` round 2 without fresh owner approval);
+     3. Key commitments or **timing / `deadline_at`** are ambiguous (never turn a tentative owner remark into a binding promise).
+   - Never silently bypass a non-autonomous contact via `execution_mode: "allow_shadow_drafts"` or `execution_mode: "temporary_autonomy"` outside those explicitly authorized cases.
+3. **Choose `one_shot`, `proactive`, and reply-awaiting `definition_of_done`:**
    - Set `one_shot: true` for fire-and-forget announcements or verbatim sends requiring no peer reply (Envoy confirms explicitly when its turn calls `record_directive_outcome(status="confirmed")` alongside a committed outbound write or `save_shadow_draft`; in `shadow_draft` mode `outcome_summary` includes `(shadow_draft=<draft_id>, pending owner approval)`, so never report a pending draft as already sent).
    - Leave `one_shot: false` (default) when awaiting a peer reply, and write a concrete, checkable `definition_of_done` (for example, `"clear yes or no on Friday 18:00-22:00"`, not `"asked"`).
+   - Leave `proactive: true` (default) to schedule staggered proactive wakes immediately, or set `proactive: false` for passive standing instructions that wait for incoming messages.
 4. **Dispatch & track:**
-   Use `set_chat_directive` for a single-chat standing instruction (with `trigger_proactive_wake: true` to schedule a proactive wake) or `dispatch_outreach` for multi-contact missions (`completion_mode`: `collect_all`, `require_all_confirmed`, `quorum_confirmed`, or `first_confirmed`; `notify_on_progress: true` for per-contact `directive_resolved` webhooks).
+   Use `start_mission` for both single-contact and multi-contact missions (`completion_mode`: `collect_all`, `require_all_confirmed`, `quorum_confirmed`, or `first_confirmed`; `notify_on_progress: true` for per-contact `directive_resolved` webhooks).
+   Whenever any target has effective `execution_mode: "temporary_autonomy"`, supply an explicit, task-bounded, strictly future ISO-8601 UTC `deadline_at` (Envoy rejects missing or expired deadlines and never mutates `policy_overrides.mode`).
    Choose `urgency` deliberately:
    default to `"normal"` (or `"urgent"` for a shorter delay), as both respect the contact's `availability_windows` and wait out quiet hours;
    use `"immediate"` **only** when the owner explicitly asks to bypass quiet hours right now.
-   Record the returned `mission_id` or `directive_id`, use `continue_mission` for round-2 follow-ups, and report the contact's actual outcome (`outcome_summary` / `evidence_quote`) when `directive_resolved` or `mission_completed` arrives.
-5. **Clean retry on failure:**
-   Before re-dispatching a failed or stalled mission, call `cancel_mission` and confirm its status is `cancelled` so Envoy cannot send duplicate messages.
+   Record the returned `mission_id` and per-target `directive_id`, use `continue_mission` for round-2 follow-ups (explicitly re-passing `execution_mode: "temporary_autonomy"` and a future effective `deadline_at` only with fresh owner approval, because `continue_mission` never silently inherits `temporary_autonomy`), and report the contact's actual outcome (`outcome_summary` / `evidence_quote`) when `directive_resolved` or `mission_completed` arrives.
+5. **Cancel or clean retry on failure:**
+   Use `cancel_mission(mission_id, chat_id, reason?)` to cancel a single target inside a mission (re-evaluating the parent mission), or omit `chat_id` to cancel the entire mission.
+   Before re-starting a failed or stalled mission, call `cancel_mission` and confirm its status is `cancelled` so Envoy cannot send duplicate messages.
 
 ### Workflow D: Manage Contacts, Policies & Availability
 
-1. Use `list_contacts` (set `include_unconfigured: true` to discover unconfigured Telegram dialogs) to inspect current `tags`, `policy_mode`, `autonomy_paused`, `availability_windows`, `allow_emergency_quiet_hours_bypass`, `instructions_override`, and `overridden_fields`.
+1. Use `list_contacts` (set `include_unconfigured: true` to discover unconfigured Telegram dialogs) to inspect current `tags`, base `policy_mode`, `effective_mode`, `temporary_autonomy_active`, `temporary_autonomy_eligible`, `autonomy_paused`, `availability_windows`, `allow_emergency_quiet_hours_bypass`, `instructions_override`, and `overridden_fields`.
 2. Remember that `update_contact_settings.tags` **replaces** the contact's full tag list rather than appending;
    read the current tags first before adding or removing a single tag.
 3. `update_contact_settings` supports per-chat overrides for `mode_override`, `availability_windows` (`"HH:MM-HH:MM"` entries), `allow_emergency_quiet_hours_bypass`, and `instructions` directly via `/mcp`, plus `clear_mode_override`, `clear_external_peer_id`, and `clear_policy_fields` (`["availability_windows", "allow_emergency_quiet_hours_bypass", "instructions"]`) to revert to profile defaults.

@@ -377,7 +377,7 @@ class AdminRestApiMockMvcTest {
         // Contacts endpoints
         ContactControlService.ContactSummary summary = sampleContactSummary(1001L, false);
         ContactControlService.ContactSummary summaryWithVolume = new ContactControlService.ContactSummary(
-                1002L, true, List.of("friend"), "friend", "autonomous", false, "Bob", "bob_tg",
+                1002L, true, List.of("friend"), "friend", "autonomous", "autonomous", false, false, "Bob", "bob_tg",
                 null, null, null, null, 2, 1795975900L, List.of("09:00-23:00"), true, null, null,
                 14200L, 12000L, 2200L);
         when(contactControlService.listContacts(List.of("friend"), "autonomous", true, true, true, 7))

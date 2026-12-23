@@ -136,10 +136,10 @@ class CacheSessionTest {
         Instant now = Instant.parse("2026-11-30T01:00:00Z");
         com.impatient0.envoy.state.Directive regular = new com.impatient0.envoy.state.Directive(
                 "d1", null, 101L, "Alice", "Tell Alice", "Done", false,
-                "active", null, null, null, false, null, now, now, null);
+                "active", null, null, null, false, false, null, now, now, null);
         com.impatient0.envoy.state.Directive oneShot = new com.impatient0.envoy.state.Directive(
                 "d1", null, 101L, "Alice", "Tell Alice", "Done", true,
-                "active", null, null, null, false, null, now, now, null);
+                "active", null, null, null, false, false, null, now, now, null);
 
         assertThat(CacheSession.SessionFingerprint.of(policy, List.of(regular)))
                 .isNotEqualTo(CacheSession.SessionFingerprint.of(policy, List.of(oneShot)));

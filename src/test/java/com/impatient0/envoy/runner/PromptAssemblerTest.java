@@ -258,10 +258,10 @@ class PromptAssemblerTest {
                 .resolve(101L, List.of("friend"));
         Directive oneShot = new Directive(
                 "dir-os", null, 101L, "Alice", "Tell Alice 5pm", "Send update", true,
-                "active", null, null, null, false, null, NOW, NOW, null);
+                "active", null, null, null, false, false, null, NOW, NOW, null);
         Directive normal = new Directive(
                 "dir-rw", null, 101L, "Alice", "Ask Alice about Friday", "Alice confirms", false,
-                "active", null, null, null, false, null, NOW, NOW, null);
+                "active", null, null, null, false, false, null, NOW, NOW, null);
 
         String block2 = assembler.buildBlock2(101L, "Alice", "alice", policy, null, null, List.of(oneShot, normal));
         assertThat(block2)

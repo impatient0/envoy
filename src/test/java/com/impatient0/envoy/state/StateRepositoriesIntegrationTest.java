@@ -302,7 +302,9 @@ class StateRepositoriesIntegrationTest {
         assertThat(directives.findActiveByChatId(606L)).isEmpty();
 
         assertThat(missions.updateStatus("mission-1", "completed", "1/1 confirmed", t2, t2)).isEqualTo(1);
-        assertThat(missions.findByStatus("completed")).hasSize(1);
+        assertThat(missions.findByStatus("completed"))
+                .extracting(Mission::missionId)
+                .contains("mission-1");
     }
 
     @Test
@@ -557,15 +559,59 @@ class StateRepositoriesIntegrationTest {
 
         directives.insert(new Directive(
                 "dir-a1", null, 801L, "Alice", "ask about Friday", "confirmed", true, "active",
-                null, null, null, false, t3, t1, t1, null));
+                null, null, null, false, false, t3, t1, t1, null));
         directives.insert(new Directive(
                 "dir-a2", null, 802L, "Bob", "follow up", "confirmed", false, "confirmed",
-                "done", null, null, false, t3, t2, t2, t3));
+                "done", null, null, false, false, t3, t2, t2, t3));
 
         assertThat(directives.findAllActive())
                 .extracting(Directive::directiveId)
                 .contains("dir-a1")
                 .doesNotContain("dir-a2");
+    }
+
+    @Test
+    void v16DirectiveTemporaryAutonomyQueriesAndDeadlineSweep() {
+        Instant t0 = Instant.parse("2026-12-20T10:00:00Z");
+        Instant earlierDeadline = t0.plusSeconds(300);
+        Instant laterDeadline = t0.plusSeconds(900);
+        Instant expiredDeadline = t0.minusSeconds(60);
+
+        missions.insert(StateWebhookFixtures.mission(
+                "mission-closed", "Wrap up mission", "Done", "completed", laterDeadline, "1 confirmed", t0, t0, t0));
+
+        directives.insert(new Directive(
+                "dir-ta-late", "mission-closed", 901L, "Alice", "late wrap-up", "Close loop", false, "active",
+                null, null, null, true, true, laterDeadline, t0, t0, null));
+        directives.insert(new Directive(
+                "dir-ta-early", "mission-closed", 901L, "Alice", "early active", "Close loop", false, "active",
+                null, null, null, false, true, earlierDeadline, t0, t0, null));
+        directives.insert(new Directive(
+                "dir-ta-expired", "mission-closed", 901L, "Alice", "expired wrap-up", "Close loop", false, "active",
+                null, null, null, true, true, expiredDeadline, t0, t0, null));
+        directives.insert(new Directive(
+                "dir-ta-null-dl", null, 901L, "Alice", "no deadline", "Close loop", false, "active",
+                null, null, null, false, true, null, t0, t0, null));
+        directives.insert(new Directive(
+                "dir-ta-resolved", null, 902L, "Bob", "resolved ok", "Done", false, "confirmed",
+                "yes", 5L, "ok", false, true, laterDeadline, t0, t0.plusSeconds(10), t0.plusSeconds(10)));
+        directives.insert(new Directive(
+                "dir-ta-cancelled", null, 902L, "Bob", "cancelled", "Done", false, "cancelled",
+                "stopped", null, null, false, true, laterDeadline, t0, t0.plusSeconds(20), t0.plusSeconds(20)));
+
+        assertThat(directives.findActiveTemporaryAutonomyByChatId(901L, t0))
+                .extracting(Directive::directiveId)
+                .containsExactly("dir-ta-early", "dir-ta-late", "dir-ta-null-dl");
+        assertThat(directives.findAllActiveWithDeadlineBefore(t0))
+                .extracting(Directive::directiveId)
+                .contains("dir-ta-expired")
+                .doesNotContain("dir-ta-early", "dir-ta-late", "dir-ta-null-dl");
+        assertThat(directives.findLatestResolvedTemporaryAutonomyByChatId(902L, t0))
+                .map(Directive::directiveId)
+                .contains("dir-ta-resolved");
+        assertThat(directives.findLatestResolvedTemporaryAutonomyByChatId(902L, t0.plusSeconds(15)))
+                .isEmpty();
+        assertThat(directives.findById("dir-ta-late").orElseThrow().temporaryAutonomy()).isTrue();
     }
 
     @Test

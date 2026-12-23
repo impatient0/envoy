@@ -91,6 +91,12 @@ public class MissionService implements DirectiveOutcomeRecorder {
     }
 
     public List<ContactEligibility> checkContactsEligibility(List<Long> chatIds) {
+        return checkContactsEligibilityInternal(chatIds).stream()
+                .map(CheckedEligibility::eligibility)
+                .toList();
+    }
+
+    private List<CheckedEligibility> checkContactsEligibilityInternal(List<Long> chatIds) {
         if (chatIds == null || chatIds.isEmpty()) {
             throw new IllegalArgumentException("chat_ids must contain at least one chat_id");
         }
@@ -108,30 +114,37 @@ public class MissionService implements DirectiveOutcomeRecorder {
         InboxStatusResponse inbox = tgCadenceReadOnly.getInboxStatus(new InboxStatusQuery(
                 Math.max(uniqueIds.size(), 100), null, null, uniqueIds, null, false, null, null));
         Map<Long, InboxDialogSummary> byChatId = new LinkedHashMap<>();
-        for (InboxDialogSummary dialog : inbox.dialogs()) {
-            byChatId.put(dialog.chatId(), dialog);
+        if (inbox != null && inbox.dialogs() != null) {
+            for (InboxDialogSummary dialog : inbox.dialogs()) {
+                if (dialog != null && dialog.chatId() > 0) {
+                    byChatId.put(dialog.chatId(), dialog);
+                }
+            }
         }
 
-        List<ContactEligibility> results = new ArrayList<>(uniqueIds.size());
+        List<CheckedEligibility> results = new ArrayList<>(uniqueIds.size());
         for (long chatId : uniqueIds) {
             InboxDialogSummary dialog = byChatId.get(chatId);
             if (dialog == null) {
                 ContactSettings settings = contactSettingsService.getOrDefault(chatId);
                 PolicyMode activeModeOverride = policyResolver.activeChatModeOverride(chatId);
-                results.add(new ContactEligibility(
-                        chatId,
-                        false,
-                        null,
-                        settings.tags(),
-                        settings.autonomyPaused(),
-                        settings.autonomyPausedReason(),
-                        activeModeOverride == null ? null : activeModeOverride.yamlValue(),
-                        settings.externalPeerId(),
-                        null,
-                        null,
-                        List.of(),
-                        false,
-                        false,
+                results.add(new CheckedEligibility(
+                        new ContactEligibility(
+                                chatId,
+                                false,
+                                null,
+                                settings.tags(),
+                                settings.autonomyPaused(),
+                                settings.autonomyPausedReason(),
+                                activeModeOverride == null ? null : activeModeOverride.yamlValue(),
+                                settings.externalPeerId(),
+                                null,
+                                null,
+                                List.of(),
+                                false,
+                                false,
+                                false,
+                                "not_found"),
                         "not_found"));
                 continue;
             }
@@ -148,28 +161,32 @@ public class MissionService implements DirectiveOutcomeRecorder {
                     .toList();
 
             ContactControlService.EligibilityStatus eligibility =
-                    ContactControlService.evaluateEligibility(settings.autonomyPaused(), policy.mode());
+                    ContactControlService.evaluateEligibility(settings.autonomyPaused(), policy, policyResolver);
 
-            results.add(new ContactEligibility(
-                    chatId,
-                    true,
-                    dialog.displayName(),
-                    settings.tags(),
-                    settings.autonomyPaused(),
-                    settings.autonomyPausedReason(),
-                    activeModeOverride == null ? null : activeModeOverride.yamlValue(),
-                    settings.externalPeerId(),
-                    policy.primaryTag(),
-                    policy.mode().yamlValue(),
-                    formattedWindows,
-                    eligibility.outreachEligible(),
-                    eligibility.shadowDraftEligible(),
-                    eligibility.ineligibleReason()));
+            results.add(new CheckedEligibility(
+                    new ContactEligibility(
+                            chatId,
+                            true,
+                            dialog.displayName(),
+                            settings.tags(),
+                            settings.autonomyPaused(),
+                            settings.autonomyPausedReason(),
+                            activeModeOverride == null ? null : activeModeOverride.yamlValue(),
+                            settings.externalPeerId(),
+                            policy.primaryTag(),
+                            policy.mode().yamlValue(),
+                            formattedWindows,
+                            eligibility.outreachEligible(),
+                            eligibility.shadowDraftEligible(),
+                            eligibility.temporaryAutonomyEligible(),
+                            eligibility.ineligibleReason()),
+                    eligibility.temporaryAutonomyIneligibleReason()));
         }
         return List.copyOf(results);
     }
 
-    public MissionDetails dispatchOutreach(DispatchOutreachRequest request) {
+    // ADR 0022 §1: Unified Owner Control Protocol v3.0 start_mission (replaces dispatch_outreach and set_chat_directive).
+    public MissionDetails startMission(StartMissionRequest request) {
         Objects.requireNonNull(request, "request must not be null");
         String objective = requireNonBlank(request.objective(), "objective");
         String defaultDod = requireNonBlank(request.definitionOfDone(), "definition_of_done");
@@ -177,16 +194,30 @@ public class MissionService implements DirectiveOutcomeRecorder {
             throw new IllegalArgumentException("targets must contain at least one contact");
         }
 
+        MissionExecutionMode missionExecutionMode = MissionExecutionMode.parse(request.executionMode());
         List<Long> targetChatIds = new ArrayList<>(request.targets().size());
+        List<MissionExecutionMode> targetExecutionModes = new ArrayList<>(request.targets().size());
         Set<Long> seenChatIds = new LinkedHashSet<>();
-        for (OutreachTarget target : request.targets()) {
+        boolean anyTemporaryAutonomy = false;
+        for (MissionTarget target : request.targets()) {
             if (target == null || target.chatId() <= 0) {
                 throw new IllegalArgumentException("Every target chat_id must be positive");
             }
             if (!seenChatIds.add(target.chatId())) {
                 throw new IllegalArgumentException("Duplicate target chat_id: " + target.chatId());
             }
+            MissionExecutionMode effectiveMode = resolveEffectiveExecutionMode(
+                    target.executionMode(), missionExecutionMode);
             targetChatIds.add(target.chatId());
+            targetExecutionModes.add(effectiveMode);
+            if (effectiveMode == MissionExecutionMode.TEMPORARY_AUTONOMY) {
+                anyTemporaryAutonomy = true;
+            }
+        }
+
+        Instant validationNow = clock.instant();
+        if (anyTemporaryAutonomy) {
+            requireFutureDeadline(request.deadlineAt(), validationNow);
         }
 
         MissionCompletionMode completionMode = MissionCompletionMode.parse(request.completionMode());
@@ -205,20 +236,29 @@ public class MissionService implements DirectiveOutcomeRecorder {
         }
 
         String urgency = normalizeUrgency(request.urgency());
-        List<ContactEligibility> eligibilities = checkContactsEligibility(targetChatIds);
-        List<ContactEligibility> ineligible = eligibilities.stream()
-                .filter(e -> !isEligibleForMission(e, request.allowShadowDrafts()))
-                .toList();
+        List<CheckedEligibility> eligibilities = checkContactsEligibilityInternal(targetChatIds);
+        Map<Long, CheckedEligibility> eligibilityByChat = new LinkedHashMap<>();
+        for (CheckedEligibility checked : eligibilities) {
+            eligibilityByChat.put(checked.eligibility().chatId(), checked);
+        }
+
+        List<ContactEligibility> ineligible = new ArrayList<>();
+        for (int i = 0; i < request.targets().size(); i++) {
+            CheckedEligibility checked = eligibilityByChat.get(targetChatIds.get(i));
+            ContactEligibility rejected = rejectIfIneligible(
+                    checked, targetExecutionModes.get(i), request.proactive());
+            if (rejected != null) {
+                ineligible.add(rejected);
+            }
+        }
         if (!ineligible.isEmpty()) {
             throw new MissionEligibilityException(ineligible);
         }
 
-        Map<Long, ContactEligibility> eligibilityByChat = new LinkedHashMap<>();
-        for (ContactEligibility e : eligibilities) {
-            eligibilityByChat.put(e.chatId(), e);
-        }
-
         Instant now = clock.instant();
+        if (anyTemporaryAutonomy) {
+            requireFutureDeadline(request.deadlineAt(), now);
+        }
         String missionId = "mission-" + UUID.randomUUID().toString().substring(0, 12);
         String contextNotes = blankToNull(request.contextNotes());
 
@@ -241,8 +281,10 @@ public class MissionService implements DirectiveOutcomeRecorder {
 
         List<Directive> createdDirectives = new ArrayList<>(request.targets().size());
         for (int i = 0; i < request.targets().size(); i++) {
-            OutreachTarget target = request.targets().get(i);
-            ContactEligibility eligibility = eligibilityByChat.get(target.chatId());
+            MissionTarget target = request.targets().get(i);
+            MissionExecutionMode effectiveMode = targetExecutionModes.get(i);
+            boolean temporaryAutonomy = effectiveMode == MissionExecutionMode.TEMPORARY_AUTONOMY;
+            ContactEligibility eligibility = eligibilityByChat.get(target.chatId()).eligibility();
             String directiveId = "dir-" + UUID.randomUUID().toString().substring(0, 12);
             String instruction = nonBlankOr(target.objective(), objective);
             String dod = nonBlankOr(target.definitionOfDone(), defaultDod);
@@ -261,6 +303,7 @@ public class MissionService implements DirectiveOutcomeRecorder {
                     null,
                     null,
                     false,
+                    temporaryAutonomy,
                     request.deadlineAt(),
                     now,
                     now,
@@ -268,31 +311,37 @@ public class MissionService implements DirectiveOutcomeRecorder {
             directiveRepository.insert(directive);
             createdDirectives.add(directive);
 
-            scheduleOutreachWake(
-                    target.chatId(),
-                    missionWakeReason(missionId),
-                    urgency,
-                    i,
-                    now,
-                    serializeMissionWakePayload(
-                            missionId, directiveId, instruction, dod, oneShot, contextNotes, eligibility.tags()));
+            if (request.proactive()) {
+                scheduleOutreachWake(
+                        target.chatId(),
+                        missionWakeReason(missionId),
+                        urgency,
+                        i,
+                        now,
+                        serializeMissionWakePayload(
+                                missionId, directiveId, instruction, dod, oneShot, contextNotes, eligibility.tags()));
+            }
         }
 
         return toMissionDetails(mission, createdDirectives);
     }
 
+    // ADR 0022 §1: continue_mission uses execution_mode and never silently inherits temporary_autonomy.
     public MissionDetails continueMission(
             String missionId,
             List<ContinuationUpdate> updates,
             Instant deadlineAt,
             String urgency,
-            boolean allowShadowDrafts) {
+            String executionMode) {
         String id = requireNonBlank(missionId, "mission_id");
         if (updates == null || updates.isEmpty()) {
             throw new IllegalArgumentException("updates must contain at least one target");
         }
+        MissionExecutionMode missionExecutionMode = MissionExecutionMode.parse(executionMode);
         List<Long> targetChatIds = new ArrayList<>(updates.size());
+        List<MissionExecutionMode> updateExecutionModes = new ArrayList<>(updates.size());
         Set<Long> seenChatIds = new LinkedHashSet<>();
+        boolean anyTemporaryAutonomy = false;
         for (ContinuationUpdate update : updates) {
             if (update == null || update.chatId() <= 0) {
                 throw new IllegalArgumentException("Every update chat_id must be positive");
@@ -300,7 +349,13 @@ public class MissionService implements DirectiveOutcomeRecorder {
             if (!seenChatIds.add(update.chatId())) {
                 throw new IllegalArgumentException("Duplicate update chat_id: " + update.chatId());
             }
+            MissionExecutionMode effectiveMode = resolveEffectiveExecutionMode(
+                    update.executionMode(), missionExecutionMode);
             targetChatIds.add(update.chatId());
+            updateExecutionModes.add(effectiveMode);
+            if (effectiveMode == MissionExecutionMode.TEMPORARY_AUTONOMY) {
+                anyTemporaryAutonomy = true;
+            }
         }
 
         Mission existing = missionRepository.findById(id)
@@ -311,32 +366,49 @@ public class MissionService implements DirectiveOutcomeRecorder {
                 throw new IllegalArgumentException("definition_of_done is required");
             }
         }
+        Instant candidateDeadline = deadlineAt != null ? deadlineAt : existing.deadlineAt();
+        if (anyTemporaryAutonomy) {
+            requireFutureDeadline(candidateDeadline, clock.instant());
+        }
         String effectiveUrgency = (urgency == null || urgency.isBlank())
                 ? existing.urgency()
                 : normalizeUrgency(urgency);
 
-        List<ContactEligibility> eligibilities = checkContactsEligibility(targetChatIds);
-        List<ContactEligibility> ineligible = eligibilities.stream()
-                .filter(e -> !isEligibleForMission(e, allowShadowDrafts))
-                .toList();
+        List<CheckedEligibility> eligibilities = checkContactsEligibilityInternal(targetChatIds);
+        Map<Long, CheckedEligibility> eligibilityByChat = new LinkedHashMap<>();
+        for (CheckedEligibility checked : eligibilities) {
+            eligibilityByChat.put(checked.eligibility().chatId(), checked);
+        }
+
+        List<ContactEligibility> ineligible = new ArrayList<>();
+        for (int i = 0; i < updates.size(); i++) {
+            CheckedEligibility checked = eligibilityByChat.get(targetChatIds.get(i));
+            ContactEligibility rejected = rejectIfIneligible(checked, updateExecutionModes.get(i), true);
+            if (rejected != null) {
+                ineligible.add(rejected);
+            }
+        }
         if (!ineligible.isEmpty()) {
             throw new MissionEligibilityException(ineligible);
         }
 
-        Map<Long, ContactEligibility> eligibilityByChat = new LinkedHashMap<>();
-        for (ContactEligibility e : eligibilities) {
-            eligibilityByChat.put(e.chatId(), e);
-        }
-
         synchronized (lockForMission(id)) {
             Instant now = clock.instant();
+            if (anyTemporaryAutonomy) {
+                Mission fresh = missionRepository.findById(id)
+                        .orElseThrow(() -> new IllegalArgumentException("Mission not found: " + id));
+                Instant effectiveCheckDeadline = deadlineAt != null ? deadlineAt : fresh.deadlineAt();
+                requireFutureDeadline(effectiveCheckDeadline, now);
+            }
             missionRepository.reopenForContinuation(id, deadlineAt, effectiveUrgency, now);
             Mission reopened = missionRepository.findById(id).orElseThrow();
             Instant effectiveDeadline = reopened.deadlineAt();
 
             for (int i = 0; i < updates.size(); i++) {
                 ContinuationUpdate update = updates.get(i);
-                ContactEligibility eligibility = eligibilityByChat.get(update.chatId());
+                MissionExecutionMode effectiveMode = updateExecutionModes.get(i);
+                boolean temporaryAutonomy = effectiveMode == MissionExecutionMode.TEMPORARY_AUTONOMY;
+                ContactEligibility eligibility = eligibilityByChat.get(update.chatId()).eligibility();
                 wakeService.cancelPendingByReason(update.chatId(), missionWakeReason(id));
                 directiveRepository.resolveActiveByMissionAndChatId(
                         id, update.chatId(), "cancelled", "Superseded by continue_mission", now, now);
@@ -360,6 +432,7 @@ public class MissionService implements DirectiveOutcomeRecorder {
                         null,
                         null,
                         false,
+                        temporaryAutonomy,
                         effectiveDeadline,
                         now,
                         now,
@@ -380,137 +453,67 @@ public class MissionService implements DirectiveOutcomeRecorder {
         }
     }
 
-    public MissionDetails cancelMission(String missionId, String reason) {
+    // ADR 0022 §1: cancel_mission supports optional chat_id targeting (absorbing clear_chat_directive).
+    public MissionDetails cancelMission(String missionId, Long chatId, String reason) {
         String id = requireNonBlank(missionId, "mission_id");
+        if (chatId != null && chatId <= 0) {
+            throw new IllegalArgumentException("chat_id must be a positive integer");
+        }
         HermesWebhookEvent.MissionCompletedEvent eventToEmit = null;
+        Set<Long> tempAutonomyChatsEnded = new LinkedHashSet<>();
         MissionDetails result;
 
         synchronized (lockForMission(id)) {
             Mission mission = missionRepository.findById(id)
                     .orElseThrow(() -> new IllegalArgumentException("Mission not found: " + id));
-            if (!"active".equals(mission.status())) {
-                return toMissionDetails(mission, directiveRepository.findByMissionId(id));
-            }
             Instant now = clock.instant();
             String cleanReason = (reason == null || reason.isBlank()) ? "Cancelled by owner" : reason.strip();
-            List<Directive> active = directiveRepository.findActiveByMissionId(id);
-            for (Directive d : active) {
-                wakeService.cancelPendingByReason(d.chatId(), missionWakeReason(id));
-                directiveRepository.resolveWithEvidence(
-                        d.directiveId(), "cancelled", cleanReason, null, null, now, now);
+
+            if (chatId == null) {
+                if (!"active".equals(mission.status())) {
+                    return toMissionDetails(mission, directiveRepository.findByMissionId(id));
+                }
+                List<Directive> active = directiveRepository.findActiveByMissionId(id);
+                for (Directive d : active) {
+                    wakeService.cancelPendingByReason(d.chatId(), missionWakeReason(id));
+                    directiveRepository.resolveWithEvidence(
+                            d.directiveId(), "cancelled", cleanReason, null, null, now, now);
+                    if (d.temporaryAutonomy()) {
+                        tempAutonomyChatsEnded.add(d.chatId());
+                    }
+                }
+                List<Directive> all = directiveRepository.findByMissionId(id);
+                String summary = buildTallySummary(all);
+                missionRepository.updateStatus(id, "cancelled", summary, now, now);
+                Mission updated = missionRepository.findById(id).orElseThrow();
+                eventToEmit = toMissionCompletedEvent(updated, all, "cancelled", summary, now);
+                result = toMissionDetails(updated, all);
+            } else {
+                List<Directive> matchingActive = directiveRepository.findActiveByMissionId(id).stream()
+                        .filter(d -> d.chatId() == chatId)
+                        .toList();
+                if (!matchingActive.isEmpty()) {
+                    wakeService.cancelPendingByReason(chatId, missionWakeReason(id));
+                    for (Directive d : matchingActive) {
+                        directiveRepository.resolveWithEvidence(
+                                d.directiveId(), "cancelled", cleanReason, null, null, now, now);
+                        if (d.temporaryAutonomy()) {
+                            tempAutonomyChatsEnded.add(d.chatId());
+                        }
+                    }
+                }
+                if ("active".equals(mission.status())) {
+                    EvaluationOutcome eval = evaluateMissionLocked(mission, now, tempAutonomyChatsEnded);
+                    eventToEmit = eval.missionCompletedEvent();
+                    mission = eval.mission();
+                }
+                result = toMissionDetails(mission, directiveRepository.findByMissionId(id));
             }
-            List<Directive> all = directiveRepository.findByMissionId(id);
-            String summary = buildTallySummary(all);
-            missionRepository.updateStatus(id, "cancelled", summary, now, now);
-            Mission updated = missionRepository.findById(id).orElseThrow();
-            eventToEmit = toMissionCompletedEvent(updated, all, "cancelled", summary, now);
-            result = toMissionDetails(updated, all);
         }
 
+        cancelPendingIncomingBurstIfTempAutonomyEnded(tempAutonomyChatsEnded);
         emitIfNonNull(eventToEmit);
         return result;
-    }
-
-    public MissionTargetOutcome setChatDirective(
-            long chatId,
-            String instruction,
-            String definitionOfDone,
-            Instant deadlineAt,
-            boolean triggerProactiveWake,
-            String urgency) {
-        return setChatDirective(chatId, instruction, definitionOfDone, false, deadlineAt, triggerProactiveWake, urgency);
-    }
-
-    public MissionTargetOutcome setChatDirective(
-            long chatId,
-            String instruction,
-            String definitionOfDone,
-            boolean oneShot,
-            Instant deadlineAt,
-            boolean triggerProactiveWake,
-            String urgency) {
-        if (chatId <= 0) {
-            throw new IllegalArgumentException("chat_id must be positive");
-        }
-        String cleanInstruction = requireNonBlank(instruction, "instruction");
-        String cleanDod = requireNonBlank(definitionOfDone, "definition_of_done");
-        String effectiveUrgency = normalizeUrgency(urgency);
-
-        ContactEligibility eligibility = null;
-        if (triggerProactiveWake) {
-            List<ContactEligibility> checks = checkContactsEligibility(List.of(chatId));
-            eligibility = checks.getFirst();
-            if (!isEligibleForMission(eligibility, false)) {
-                throw new MissionEligibilityException(List.of(eligibility));
-            }
-        } else {
-            eligibility = bestEffortLookupEligibility(chatId);
-        }
-
-        Instant now = clock.instant();
-        String directiveId = "dir-" + UUID.randomUUID().toString().substring(0, 12);
-        Directive directive = new Directive(
-                directiveId,
-                null,
-                chatId,
-                eligibility != null ? eligibility.displayName() : null,
-                cleanInstruction,
-                cleanDod,
-                oneShot,
-                "active",
-                null,
-                null,
-                null,
-                false,
-                deadlineAt,
-                now,
-                now,
-                null);
-        directiveRepository.insert(directive);
-
-        if (triggerProactiveWake) {
-            scheduleOutreachWake(
-                    chatId,
-                    directiveWakeReason(directiveId),
-                    effectiveUrgency,
-                    0,
-                    now,
-                    serializeMissionWakePayload(
-                            null, directiveId, cleanInstruction, cleanDod, oneShot, null, eligibility.tags()));
-        }
-
-        return toMissionTargetOutcome(directive);
-    }
-
-    public MissionTargetOutcome clearChatDirective(String directiveId) {
-        String id = requireNonBlank(directiveId, "directive_id");
-        Directive existing = directiveRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Directive not found: " + id));
-        String wakeReason = existing.missionId() != null
-                ? missionWakeReason(existing.missionId())
-                : directiveWakeReason(existing.directiveId());
-        wakeService.cancelPendingByReason(existing.chatId(), wakeReason);
-
-        Instant now = clock.instant();
-        if (existing.missionId() == null) {
-            directiveRepository.resolveWithEvidence(
-                    id, "cancelled", "Cleared by owner", null, null, now, now);
-            return toMissionTargetOutcome(directiveRepository.findById(id).orElseThrow());
-        }
-
-        HermesWebhookEvent.MissionCompletedEvent completedEvent = null;
-        MissionTargetOutcome outcome;
-        synchronized (lockForMission(existing.missionId())) {
-            directiveRepository.resolveWithEvidence(
-                    id, "cancelled", "Cleared by owner", null, null, now, now);
-            outcome = toMissionTargetOutcome(directiveRepository.findById(id).orElseThrow());
-            Mission mission = missionRepository.findById(existing.missionId()).orElse(null);
-            if (mission != null && "active".equals(mission.status())) {
-                completedEvent = evaluateMissionLocked(mission, now).missionCompletedEvent();
-            }
-        }
-        emitIfNonNull(completedEvent);
-        return outcome;
     }
 
     // ADR 0018 §1: Unified get_missions returns MissionDetails[] for single-ID and filtered queries.
@@ -553,6 +556,9 @@ public class MissionService implements DirectiveOutcomeRecorder {
             Directive current = directiveRepository.findById(id).orElseThrow();
             if (updated > 0) {
                 wakeService.cancelPendingByReason(current.chatId(), directiveWakeReason(id));
+                if (current.temporaryAutonomy()) {
+                    cancelPendingIncomingBurstIfTempAutonomyEnded(Set.of(current.chatId()));
+                }
                 hermesWebhookClient.emit(toDirectiveResolvedEvent(current, now));
             }
             return new DirectiveOutcomeRecorder.Result(id, null, current.status(), null, false);
@@ -560,6 +566,7 @@ public class MissionService implements DirectiveOutcomeRecorder {
 
         HermesWebhookEvent.DirectiveResolvedEvent progressEvent = null;
         HermesWebhookEvent.MissionCompletedEvent completedEvent = null;
+        Set<Long> tempAutonomyChatsEnded = new LinkedHashSet<>();
         DirectiveOutcomeRecorder.Result result;
 
         synchronized (lockForMission(existing.missionId())) {
@@ -570,13 +577,16 @@ public class MissionService implements DirectiveOutcomeRecorder {
 
             if (updated > 0) {
                 wakeService.cancelPendingByReason(current.chatId(), missionWakeReason(existing.missionId()));
+                if (current.temporaryAutonomy()) {
+                    tempAutonomyChatsEnded.add(current.chatId());
+                }
             }
             if (updated > 0 && mission.notifyOnProgress()) {
                 progressEvent = toDirectiveResolvedEvent(current, now);
             }
 
             if (updated > 0 && "active".equals(mission.status())) {
-                EvaluationOutcome eval = evaluateMissionLocked(mission, now);
+                EvaluationOutcome eval = evaluateMissionLocked(mission, now, tempAutonomyChatsEnded);
                 completedEvent = eval.missionCompletedEvent();
                 mission = eval.mission();
             }
@@ -589,19 +599,23 @@ public class MissionService implements DirectiveOutcomeRecorder {
                     !"active".equals(mission.status()));
         }
 
+        cancelPendingIncomingBurstIfTempAutonomyEnded(tempAutonomyChatsEnded);
         emitIfNonNull(progressEvent);
         emitIfNonNull(completedEvent);
         return result;
     }
 
     /**
-     * Closes expired active missions past {@code deadline_at} as {@code deadline_exceeded} (ADR 0004 §5).
+     * Closes expired active missions past {@code deadline_at} as {@code deadline_exceeded} and
+     * expires any remaining active directives past {@code deadline_at}, including {@code wrap_up_only}
+     * rows on already-closed missions and legacy standalone rows (ADR 0004 §5, ADR 0022 §2).
      *
      * @return number of missions transitioned to {@code deadline_exceeded}.
      */
     public int sweepExpiredMissions() {
         Instant now = clock.instant();
         List<Mission> expiredMissions = missionRepository.findActiveWithDeadlineBefore(now);
+        Set<Long> tempAutonomyChatsEnded = new LinkedHashSet<>();
         int closedCount = 0;
 
         for (Mission candidate : expiredMissions) {
@@ -623,6 +637,9 @@ public class MissionService implements DirectiveOutcomeRecorder {
                             null,
                             now,
                             now);
+                    if (d.temporaryAutonomy()) {
+                        tempAutonomyChatsEnded.add(d.chatId());
+                    }
                 }
                 List<Directive> all = directiveRepository.findByMissionId(fresh.missionId());
                 String summary = buildTallySummary(all);
@@ -634,46 +651,93 @@ public class MissionService implements DirectiveOutcomeRecorder {
             emitIfNonNull(completedEvent);
         }
 
-        List<Directive> expiredStandalone = directiveRepository.findActiveStandaloneWithDeadlineBefore(now);
-        for (Directive standalone : expiredStandalone) {
-            wakeService.cancelPendingByReason(standalone.chatId(), directiveWakeReason(standalone.directiveId()));
-            int updated = directiveRepository.resolveWithEvidence(
-                    standalone.directiveId(),
-                    "no_response",
-                    "Directive deadline exceeded without peer response",
-                    null,
-                    null,
-                    now,
-                    now);
-            if (updated > 0) {
-                Directive resolved = directiveRepository.findById(standalone.directiveId()).orElseThrow();
-                hermesWebhookClient.emit(toDirectiveResolvedEvent(resolved, now));
+        // ADR 0022 §2: Sweep all remaining active directives past deadline_at (including wrap_up_only rows).
+        List<Directive> expiredDirectives = directiveRepository.findAllActiveWithDeadlineBefore(now);
+        for (Directive candidate : expiredDirectives) {
+            if (candidate.missionId() == null) {
+                wakeService.cancelPendingByReason(candidate.chatId(), directiveWakeReason(candidate.directiveId()));
+                int updated = directiveRepository.resolveWithEvidence(
+                        candidate.directiveId(),
+                        "no_response",
+                        "Directive deadline exceeded without peer response",
+                        null,
+                        null,
+                        now,
+                        now);
+                if (updated > 0) {
+                    if (candidate.temporaryAutonomy()) {
+                        tempAutonomyChatsEnded.add(candidate.chatId());
+                    }
+                    Directive resolved = directiveRepository.findById(candidate.directiveId()).orElseThrow();
+                    hermesWebhookClient.emit(toDirectiveResolvedEvent(resolved, now));
+                }
+                continue;
             }
+
+            HermesWebhookEvent.DirectiveResolvedEvent progressEvent = null;
+            HermesWebhookEvent.MissionCompletedEvent completedEvent = null;
+            synchronized (lockForMission(candidate.missionId())) {
+                Directive fresh = directiveRepository.findById(candidate.directiveId()).orElse(null);
+                if (fresh == null || !"active".equals(fresh.status())
+                        || fresh.deadlineAt() == null || fresh.deadlineAt().isAfter(now)) {
+                    continue;
+                }
+                wakeService.cancelPendingByReason(fresh.chatId(), missionWakeReason(fresh.missionId()));
+                String expireSummary = fresh.wrapUpOnly()
+                        ? "Wrap-up deadline exceeded without peer response"
+                        : "Directive deadline exceeded without peer response";
+                int updated = directiveRepository.resolveWithEvidence(
+                        fresh.directiveId(), "no_response", expireSummary, null, null, now, now);
+                if (updated > 0) {
+                    if (fresh.temporaryAutonomy()) {
+                        tempAutonomyChatsEnded.add(fresh.chatId());
+                    }
+                    Mission mission = missionRepository.findById(fresh.missionId()).orElse(null);
+                    if (mission != null && mission.notifyOnProgress()) {
+                        Directive resolved = directiveRepository.findById(fresh.directiveId()).orElseThrow();
+                        progressEvent = toDirectiveResolvedEvent(resolved, now);
+                    }
+                    if (mission != null && "active".equals(mission.status())) {
+                        EvaluationOutcome eval = evaluateMissionLocked(mission, now, tempAutonomyChatsEnded);
+                        completedEvent = eval.missionCompletedEvent();
+                    }
+                }
+            }
+            emitIfNonNull(progressEvent);
+            emitIfNonNull(completedEvent);
         }
 
+        cancelPendingIncomingBurstIfTempAutonomyEnded(tempAutonomyChatsEnded);
         return closedCount;
     }
 
-    private EvaluationOutcome evaluateMissionLocked(Mission mission, Instant now) {
+    private EvaluationOutcome evaluateMissionLocked(
+            Mission mission, Instant now, Set<Long> tempAutonomyChatsEnded) {
         List<Directive> all = directiveRepository.findByMissionId(mission.missionId());
         MissionCompletionMode mode = MissionCompletionMode.parse(mission.completionMode());
         long activeCount = all.stream().filter(d -> "active".equals(d.status())).count();
+        boolean allCancelled = !all.isEmpty() && all.stream().allMatch(d -> "cancelled".equals(d.status()));
 
         switch (mode) {
             case COLLECT_ALL -> {
                 if (activeCount == 0) {
-                    return finalizeMissionLocked(mission, "completed", now);
+                    return finalizeMissionLocked(mission, allCancelled ? "cancelled" : "completed", now);
                 }
                 return new EvaluationOutcome(mission, null);
             }
             case REQUIRE_ALL_CONFIRMED -> {
                 boolean anyDeclined = all.stream().anyMatch(d -> "declined".equals(d.status()));
                 if (anyDeclined) {
-                    cancelOrWrapUpRemainingActive(mission.missionId(), all, "Cancelled: another target declined under require_all_confirmed", now);
+                    cancelOrWrapUpRemainingActive(
+                            mission.missionId(),
+                            all,
+                            "Cancelled: another target declined under require_all_confirmed",
+                            now,
+                            tempAutonomyChatsEnded);
                     return finalizeMissionLocked(mission, "failed", now);
                 }
                 if (activeCount == 0) {
-                    return finalizeMissionLocked(mission, "completed", now);
+                    return finalizeMissionLocked(mission, allCancelled ? "cancelled" : "completed", now);
                 }
                 return new EvaluationOutcome(mission, null);
             }
@@ -681,11 +745,16 @@ public class MissionService implements DirectiveOutcomeRecorder {
                 int quorum = mission.quorumCount() == null ? 1 : mission.quorumCount();
                 long confirmedCount = all.stream().filter(d -> "confirmed".equals(d.status())).count();
                 if (confirmedCount >= quorum) {
-                    cancelOrWrapUpRemainingActive(mission.missionId(), all, "Cancelled: mission quorum met before outreach was sent", now);
+                    cancelOrWrapUpRemainingActive(
+                            mission.missionId(),
+                            all,
+                            "Cancelled: mission quorum met before outreach was sent",
+                            now,
+                            tempAutonomyChatsEnded);
                     return finalizeMissionLocked(mission, "completed", now);
                 }
                 if (activeCount == 0) {
-                    return finalizeMissionLocked(mission, "failed", now);
+                    return finalizeMissionLocked(mission, allCancelled ? "cancelled" : "failed", now);
                 }
                 return new EvaluationOutcome(mission, null);
             }
@@ -694,7 +763,11 @@ public class MissionService implements DirectiveOutcomeRecorder {
     }
 
     private void cancelOrWrapUpRemainingActive(
-            String missionId, List<Directive> allDirectives, String cancelReason, Instant now) {
+            String missionId,
+            List<Directive> allDirectives,
+            String cancelReason,
+            Instant now,
+            Set<Long> tempAutonomyChatsEnded) {
         String reasonKey = missionWakeReason(missionId);
         for (Directive d : allDirectives) {
             if (!"active".equals(d.status())) {
@@ -704,8 +777,11 @@ public class MissionService implements DirectiveOutcomeRecorder {
             if (cancelledWakes > 0) {
                 directiveRepository.resolveWithEvidence(
                         d.directiveId(), "cancelled", cancelReason, null, null, now, now);
+                if (d.temporaryAutonomy()) {
+                    tempAutonomyChatsEnded.add(d.chatId());
+                }
             } else {
-                // Already messaged / dispatched: flip to polite wrap-up mode instead of double-booking or ghosting.
+                // Already messaged / dispatched: flip to polite wrap-up mode while preserving temporary_autonomy (ADR 0022 §2).
                 directiveRepository.convertToWrapUp(
                         d.directiveId(), WRAP_UP_INSTRUCTION, WRAP_UP_DEFINITION_OF_DONE, now);
             }
@@ -754,12 +830,22 @@ public class MissionService implements DirectiveOutcomeRecorder {
                 chatId, wakeReason, wakeAt, rawWakeAt, wakeUrgency.dbValue(), null, null, payloadJson);
     }
 
-    private ContactEligibility bestEffortLookupEligibility(long chatId) {
-        try {
-            return checkContactsEligibility(List.of(chatId)).getFirst();
-        } catch (RuntimeException ex) {
-            log.debug("Skipping display_name lookup for passive set_chat_directive on chat_id={}: {}", chatId, ex.getMessage());
-            return null;
+    // ADR 0022 §2: When the last active unexpired temporary_autonomy directive ends on an observe_only chat,
+    // cancel any pending incoming_burst wakes for that chat.
+    private void cancelPendingIncomingBurstIfTempAutonomyEnded(Set<Long> chatIds) {
+        if (chatIds.isEmpty()) {
+            return;
+        }
+        Instant now = clock.instant();
+        for (long chatId : chatIds) {
+            ContactSettings settings = contactSettingsService.getOrDefault(chatId);
+            ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
+            if (policy.mode() != PolicyMode.OBSERVE_ONLY) {
+                continue;
+            }
+            if (directiveRepository.findActiveTemporaryAutonomyByChatId(chatId, now).isEmpty()) {
+                wakeService.cancelPendingByReason(chatId, ScheduledWakeService.REASON_INCOMING_BURST);
+            }
         }
     }
 
@@ -900,19 +986,48 @@ public class MissionService implements DirectiveOutcomeRecorder {
                 d.evidenceMsgId(),
                 d.evidenceQuote(),
                 d.wrapUpOnly(),
+                d.temporaryAutonomy(),
                 d.deadlineAt(),
                 d.createdAt(),
                 d.resolvedAt());
     }
 
-    private static boolean isEligibleForMission(ContactEligibility e, boolean allowShadowDrafts) {
-        if (!e.found() || e.autonomyPaused()) {
-            return false;
+    private static MissionExecutionMode resolveEffectiveExecutionMode(
+            String targetOverride, MissionExecutionMode missionDefault) {
+        return (targetOverride == null || targetOverride.isBlank())
+                ? missionDefault
+                : MissionExecutionMode.parse(targetOverride);
+    }
+
+    private static void requireFutureDeadline(Instant deadlineAt, Instant now) {
+        if (deadlineAt == null) {
+            throw new IllegalArgumentException(
+                    "deadline_at is required when execution_mode is 'temporary_autonomy'");
         }
-        if ("ignore".equals(e.policyMode()) || "observe_only".equals(e.policyMode())) {
-            return false;
+        if (!deadlineAt.isAfter(now)) {
+            throw new IllegalArgumentException(
+                    "deadline_at must be strictly in the future when execution_mode is 'temporary_autonomy'");
         }
-        return e.outreachEligible() || (allowShadowDrafts && e.shadowDraftEligible());
+    }
+
+    private static ContactEligibility rejectIfIneligible(
+            CheckedEligibility checked, MissionExecutionMode effectiveMode, boolean proactive) {
+        ContactEligibility e = checked.eligibility();
+        if (!e.found() || e.autonomyPaused() || "ignore".equals(e.policyMode())) {
+            return e;
+        }
+        return switch (effectiveMode) {
+            case DEFAULT -> {
+                boolean allowed = proactive
+                        ? e.outreachEligible()
+                        : (e.outreachEligible() || e.shadowDraftEligible());
+                yield allowed ? null : e;
+            }
+            case ALLOW_SHADOW_DRAFTS -> (e.outreachEligible() || e.shadowDraftEligible()) ? null : e;
+            case TEMPORARY_AUTONOMY -> e.temporaryAutonomyEligible()
+                    ? null
+                    : e.withIneligibleReason(checked.temporaryAutonomyIneligibleReason());
+        };
     }
 
     public static String missionWakeReason(String missionId) {
@@ -950,6 +1065,9 @@ public class MissionService implements DirectiveOutcomeRecorder {
         return (primary != null && !primary.isBlank()) ? primary.strip() : fallback;
     }
 
+    private record CheckedEligibility(
+            ContactEligibility eligibility, String temporaryAutonomyIneligibleReason) {}
+
     private record EvaluationOutcome(Mission mission, HermesWebhookEvent.MissionCompletedEvent missionCompletedEvent) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -967,23 +1085,46 @@ public class MissionService implements DirectiveOutcomeRecorder {
             @JsonProperty("availability_windows") List<String> availabilityWindows,
             @JsonProperty("outreach_eligible") boolean outreachEligible,
             @JsonProperty("shadow_draft_eligible") boolean shadowDraftEligible,
-            @JsonProperty("ineligible_reason") String ineligibleReason) {}
+            @JsonProperty("temporary_autonomy_eligible") boolean temporaryAutonomyEligible,
+            @JsonProperty("ineligible_reason") String ineligibleReason) {
 
-    public record OutreachTarget(
+        ContactEligibility withIneligibleReason(String reason) {
+            return new ContactEligibility(
+                    chatId,
+                    found,
+                    displayName,
+                    tags,
+                    autonomyPaused,
+                    autonomyPausedReason,
+                    modeOverride,
+                    externalPeerId,
+                    policyProfile,
+                    policyMode,
+                    availabilityWindows,
+                    outreachEligible,
+                    shadowDraftEligible,
+                    temporaryAutonomyEligible,
+                    reason);
+        }
+    }
+
+    public record MissionTarget(
             long chatId,
             String objective,
             String definitionOfDone,
-            Boolean oneShot) {}
+            Boolean oneShot,
+            String executionMode) {}
 
-    public record DispatchOutreachRequest(
-            List<OutreachTarget> targets,
+    public record StartMissionRequest(
+            List<MissionTarget> targets,
             String objective,
             String definitionOfDone,
             boolean oneShot,
+            boolean proactive,
+            String executionMode,
             String completionMode,
             Integer quorumCount,
             String urgency,
-            boolean allowShadowDrafts,
             boolean notifyOnProgress,
             String contextNotes,
             Instant deadlineAt) {}
@@ -992,7 +1133,8 @@ public class MissionService implements DirectiveOutcomeRecorder {
             long chatId,
             String instruction,
             String definitionOfDone,
-            Boolean oneShot) {}
+            Boolean oneShot,
+            String executionMode) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record MissionTargetOutcome(
@@ -1007,6 +1149,7 @@ public class MissionService implements DirectiveOutcomeRecorder {
             @JsonProperty("evidence_msg_id") Long evidenceMsgId,
             @JsonProperty("evidence_quote") String evidenceQuote,
             @JsonProperty("wrap_up_only") boolean wrapUpOnly,
+            @JsonProperty("temporary_autonomy") boolean temporaryAutonomy,
             @JsonProperty("deadline_at") Instant deadlineAt,
             @JsonProperty("created_at") Instant createdAt,
             @JsonProperty("resolved_at") Instant resolvedAt) {}

@@ -14,9 +14,12 @@ import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
+import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.state.ChatSettingsRepository;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.Directive;
+import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import com.impatient0.envoy.state.StateConfiguration;
@@ -55,6 +58,7 @@ class ContactControlServiceTest {
     private HikariDataSource dataSource;
     private ContactSettingsService contactSettingsService;
     private MediaArtifactRepository mediaArtifactRepository;
+    private DirectiveRepository directiveRepository;
     private PolicyResolver policyResolver;
 
     @BeforeEach
@@ -69,6 +73,7 @@ class ContactControlServiceTest {
         StateConfiguration stateConfig = new StateConfiguration();
         Jdbi jdbi = stateConfig.jdbi(dataSource);
         mediaArtifactRepository = stateConfig.mediaArtifactRepository(jdbi);
+        directiveRepository = stateConfig.directiveRepository(jdbi);
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         policyResolver = PolicyResolver.forStaticCatalog(catalog);
         contactSettingsService = StateWebhookFixtures.contactSettingsService(
@@ -484,12 +489,18 @@ class ContactControlServiceTest {
                 service.listContactsForMcp(null, null, null, false, false);
         assertThat(browsed).hasSize(3);
         assertThat(browsed.get(0).found()).isTrue();
+        assertThat(browsed.get(0).policyMode()).isEqualTo("autonomous");
+        assertThat(browsed.get(0).effectiveMode()).isEqualTo("autonomous");
+        assertThat(browsed.get(0).temporaryAutonomyActive()).isFalse();
         assertThat(browsed.get(0).outreachEligible()).isTrue();
         assertThat(browsed.get(0).shadowDraftEligible()).isTrue();
+        assertThat(browsed.get(0).temporaryAutonomyEligible()).isTrue();
         assertThat(browsed.get(0).ineligibleReason()).isNull();
         assertThat(browsed.get(1).outreachEligible()).isFalse();
         assertThat(browsed.get(1).shadowDraftEligible()).isTrue();
+        assertThat(browsed.get(1).temporaryAutonomyEligible()).isTrue();
         assertThat(browsed.get(1).ineligibleReason()).isEqualTo("shadow_draft_only");
+        assertThat(browsed.get(2).temporaryAutonomyEligible()).isFalse();
         assertThat(browsed.get(2).ineligibleReason()).isEqualTo("autonomy_paused");
 
         // Exact chat_ids lookup deduplicates preserving order, reconciles 30L, and marks 999L not_found
@@ -500,9 +511,13 @@ class ContactControlServiceTest {
         assertThat(batch.get(0).found()).isTrue();
         assertThat(batch.get(0).autonomyPaused()).isFalse();
         assertThat(batch.get(0).outreachEligible()).isTrue();
+        assertThat(batch.get(0).temporaryAutonomyEligible()).isTrue();
         assertThat(batch.get(1).found()).isFalse();
+        assertThat(batch.get(1).effectiveMode()).isNull();
+        assertThat(batch.get(1).temporaryAutonomyActive()).isFalse();
         assertThat(batch.get(1).outreachEligible()).isFalse();
         assertThat(batch.get(1).shadowDraftEligible()).isFalse();
+        assertThat(batch.get(1).temporaryAutonomyEligible()).isFalse();
         assertThat(batch.get(1).ineligibleReason()).isEqualTo("not_found");
         assertThat(batch.get(2).found()).isTrue();
         assertThat(batch.get(2).outreachEligible()).isTrue();
@@ -529,5 +544,80 @@ class ContactControlServiceTest {
         assertThat(resumed.autonomyPaused()).isFalse();
         ContactControlService.ContactSummary resumedBlankReason = service.setChatPause(10L, false, "   ");
         assertThat(resumedBlankReason.autonomyPaused()).isFalse();
+    }
+
+    @Test
+    void exposesEffectiveModeAndTemporaryAutonomyStatusWhilePreservingBasePolicyMode() {
+        contactSettingsService.updateSettings(40L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false);
+        directiveRepository.insert(new Directive(
+                "dir-temp-40", null, 40L, "Dana", "Follow up", "Dana replies", false, "active",
+                null, null, null, false, true, NOW.plusSeconds(600), NOW, NOW, null));
+
+        // Base untagged/no-send-tool check via custom catalog
+        PolicyCatalog base = new PolicyLoader().load(Path.of("config/policies.yaml"));
+        var noSendProfiles = new java.util.LinkedHashMap<>(base.primaryProfiles());
+        PolicyCatalog.PrimaryProfile friend = noSendProfiles.get("friend");
+        noSendProfiles.put("nosend", new PolicyCatalog.PrimaryProfile(
+                "nosend", friend.priority(), PolicyMode.OBSERVE_ONLY, friend.honchoSync(),
+                friend.allowedHonchoScopes(), "none", friend.model(), friend.reasoningEffort(),
+                friend.cacheTtl(), friend.sessionIdleTtl(), friend.coldStartVoiceNotes(), friend.instructions(),
+                friend.pickupCurve(), friend.mediaRules(), friend.explicitAvailabilityWindows(),
+                friend.explicitAllowEmergencyQuietHoursBypass(), friend.styleSampleTurns(),
+                friend.sttModel(), friend.sttExtractTone(), friend.visionSummaryModel(),
+                friend.initialHistoryBudgetTokens(), friend.dynamicContextBudgetTokens(),
+                friend.typingPatience(), friend.description(), friend.focus(), friend.takeoverCooldown(),
+                friend.styleProfile(), friend.explicitStyleProfile()));
+        PolicyCatalog customCatalog = new PolicyCatalog(
+                base.defaults(), base.toolpacks(), noSendProfiles, base.modifiers(), base.chatOverrides());
+        Jdbi customJdbi = new StateConfiguration().jdbi(dataSource);
+        var overrideRepo = customJdbi.onDemand(com.impatient0.envoy.state.PolicyOverrideRepository.class);
+        var styleRepo = customJdbi.onDemand(com.impatient0.envoy.state.StyleLibraryRepository.class);
+        var customCatalogProvider = new com.impatient0.envoy.policy.CompositePolicyCatalogProvider(
+                com.impatient0.envoy.policy.PolicyCatalogProvider.staticCatalog(customCatalog),
+                overrideRepo,
+                styleRepo,
+                new PolicyLoader(),
+                JSON_MAPPER,
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        PolicyResolver customResolver = new PolicyResolver(customCatalogProvider);
+        var customOverrideService = new com.impatient0.envoy.policy.PolicyOverrideService(
+                customCatalogProvider, overrideRepo, new PolicyLoader(), customJdbi, JSON_MAPPER,
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        ContactSettingsService customSettings = StateWebhookFixtures.contactSettingsService(
+                customJdbi.onDemand(ChatSettingsRepository.class),
+                customResolver,
+                customOverrideService,
+                customJdbi,
+                JSON_MAPPER,
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        customSettings.updateSettings(40L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false);
+        customSettings.updateSettings(41L, List.of("nosend"), null, false, null, false);
+
+        EffectiveModeResolver resolver = new EffectiveModeResolver(
+                directiveRepository, Clock.fixed(NOW, ZoneOffset.UTC), Duration.ofMinutes(30));
+        ContactControlService service = MissionFixtures.contactControlServiceBuilder()
+                .contactSettingsService(customSettings)
+                .policyResolver(customResolver)
+                .effectiveModeResolver(resolver)
+                .mediaArtifactRepository(mediaArtifactRepository)
+                .clock(Clock.fixed(NOW, ZoneOffset.UTC))
+                .build();
+
+        ContactControlService.ContactSummary contact40 = service.getContact(40L);
+        assertThat(contact40.policyMode()).isEqualTo("observe_only");
+        assertThat(contact40.effectiveMode()).isEqualTo("autonomous");
+        assertThat(contact40.temporaryAutonomyActive()).isTrue();
+
+        List<ContactControlService.McpContactSummary> mcpRows =
+                service.listContactsForMcp(null, null, "observe_only", false, false);
+        assertThat(mcpRows).extracting(ContactControlService.McpContactSummary::chatId).containsExactly(40L, 41L);
+        assertThat(mcpRows.get(0).policyMode()).isEqualTo("observe_only");
+        assertThat(mcpRows.get(0).effectiveMode()).isEqualTo("autonomous");
+        assertThat(mcpRows.get(0).temporaryAutonomyActive()).isTrue();
+        assertThat(mcpRows.get(0).temporaryAutonomyEligible()).isTrue();
+        assertThat(mcpRows.get(1).policyMode()).isEqualTo("observe_only");
+        assertThat(mcpRows.get(1).effectiveMode()).isEqualTo("observe_only");
+        assertThat(mcpRows.get(1).temporaryAutonomyActive()).isFalse();
+        assertThat(mcpRows.get(1).temporaryAutonomyEligible()).isFalse();
     }
 }

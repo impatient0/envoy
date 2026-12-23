@@ -39,19 +39,21 @@ import tools.jackson.databind.node.BooleanNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
- * Orchestrates Owner Control Protocol v2.0 / Admin API contact-management operations over
+ * Orchestrates Owner Control Protocol v3.0 / Admin API contact-management operations over
  * {@link ContactSettingsService}, {@link PolicyOverrideService}, {@link PolicyResolver},
- * Envoy burst/wake timers, and {@code tg-cadence} read-only/control clients
- * (ADR 0006 §5, ADR 0007 §4, ADR 0018 §1, Owner Control Protocol v2.0 §4.1).
+ * {@link EffectiveModeResolver}, Envoy burst/wake timers, and {@code tg-cadence} read-only/control
+ * clients (ADR 0006 §5, ADR 0007 §4, ADR 0018 §1, ADR 0022 §1–§2, Owner Control Protocol v3.0 §4.1).
  */
 public class ContactControlService {
 
     private static final Logger log = LoggerFactory.getLogger(ContactControlService.class);
     private static final int INBOX_PAGE_LIMIT = 100;
+    private static final String SEND_MESSAGE_TOOL = "send_message";
 
     private final ContactSettingsService contactSettingsService;
     private final PolicyResolver policyResolver;
     private final PolicyOverrideService policyOverrideService;
+    private final EffectiveModeResolver effectiveModeResolver;
     private final TgCadenceReadOnlyOperations tgCadenceReadOnly;
     private final LongConsumer pendingTimerCanceller;
     private final LongConsumer inFlightTurnCanceller;
@@ -63,6 +65,7 @@ public class ContactControlService {
             ContactSettingsService contactSettingsService,
             PolicyResolver policyResolver,
             PolicyOverrideService policyOverrideService,
+            EffectiveModeResolver effectiveModeResolver,
             TgCadenceReadOnlyOperations tgCadenceReadOnly,
             LongConsumer pendingTimerCanceller,
             LongConsumer inFlightTurnCanceller,
@@ -74,6 +77,8 @@ public class ContactControlService {
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
         this.policyOverrideService = Objects.requireNonNull(
                 policyOverrideService, "policyOverrideService must not be null");
+        this.effectiveModeResolver = Objects.requireNonNull(
+                effectiveModeResolver, "effectiveModeResolver must not be null");
         this.tgCadenceReadOnly = Objects.requireNonNull(
                 tgCadenceReadOnly, "tgCadenceReadOnly must not be null");
         this.pendingTimerCanceller = Objects.requireNonNull(
@@ -147,10 +152,11 @@ public class ContactControlService {
     }
 
     /**
-     * Owner Control Protocol v2.0 {@code list_contacts} handler (ADR 0018 §1).
+     * Owner Control Protocol v3.0 {@code list_contacts} handler (ADR 0018 §1, ADR 0022 §1).
      *
-     * <p>Returns a dedicated {@link McpContactSummary} projection so {@code /admin/api/contacts/**}'s
-     * governed {@link ContactSummary} shape remains strictly unchanged.
+     * <p>Returns a dedicated {@link McpContactSummary} projection carrying eligibility fields
+     * alongside additive {@code effective_mode}, {@code temporary_autonomy_active}, and
+     * {@code temporary_autonomy_eligible}.
      */
     public List<McpContactSummary> listContactsForMcp(
             List<Long> chatIds,
@@ -177,7 +183,9 @@ public class ContactControlService {
         List<McpContactSummary> results = new ArrayList<>(matched.size());
         for (MatchedContact entry : matched) {
             EligibilityStatus eligibility = evaluateEligibility(
-                    entry.settings().autonomyPaused(), entry.resolved().mode());
+                    entry.settings().autonomyPaused(),
+                    entry.resolved(),
+                    policyResolver);
             results.add(toMcpSummary(
                     entry.settings(),
                     entry.resolved(),
@@ -226,6 +234,8 @@ public class ContactControlService {
                         settings.tags(),
                         null,
                         null,
+                        null,
+                        false,
                         settings.autonomyPaused(),
                         null,
                         null,
@@ -241,6 +251,7 @@ public class ContactControlService {
                         null,
                         false,
                         false,
+                        false,
                         "not_found"));
                 continue;
             }
@@ -252,7 +263,8 @@ public class ContactControlService {
             ContactSettings settings = contactSettingsService.getOrDefault(chatId);
             ResolvedPolicy resolved = policyResolver.resolve(chatId, settings.tags());
             PolicyMode activeModeOverride = policyResolver.activeChatModeOverride(chatId);
-            EligibilityStatus eligibility = evaluateEligibility(settings.autonomyPaused(), resolved.mode());
+            EligibilityStatus eligibility = evaluateEligibility(
+                    settings.autonomyPaused(), resolved, policyResolver);
             results.add(toMcpSummary(
                     settings,
                     resolved,
@@ -312,15 +324,38 @@ public class ContactControlService {
         return matched;
     }
 
-    static EligibilityStatus evaluateEligibility(boolean autonomyPaused, PolicyMode mode) {
-        if (autonomyPaused) {
-            return new EligibilityStatus(false, false, "autonomy_paused");
+    static boolean hasRunnableModel(ResolvedPolicy policy) {
+        return policy.model() != null
+                && !policy.model().isBlank()
+                && !"none".equalsIgnoreCase(policy.model().strip());
+    }
+
+    static boolean hasSendTool(PolicyResolver policyResolver, ResolvedPolicy policy) {
+        if (policy.toolpack() == null || policy.toolpack().isBlank()) {
+            return false;
         }
-        return switch (mode) {
-            case IGNORE -> new EligibilityStatus(false, false, "policy_mode_ignore");
-            case OBSERVE_ONLY -> new EligibilityStatus(false, false, "policy_mode_observe_only");
-            case SHADOW_DRAFT -> new EligibilityStatus(false, true, "shadow_draft_only");
-            case AUTONOMOUS -> new EligibilityStatus(true, true, null);
+        return policyResolver.catalogProvider().current().toolpacks()
+                .getOrDefault(policy.toolpack(), List.of())
+                .contains(SEND_MESSAGE_TOOL);
+    }
+
+    // ADR 0022 §1: Evaluate base-mode and temporary-autonomy eligibility without mutating policy_mode.
+    static EligibilityStatus evaluateEligibility(
+            boolean autonomyPaused, ResolvedPolicy resolved, PolicyResolver policyResolver) {
+        if (autonomyPaused) {
+            return new EligibilityStatus(false, false, false, "autonomy_paused", "autonomy_paused");
+        }
+        boolean runnableModel = hasRunnableModel(resolved);
+        boolean sendTool = hasSendTool(policyResolver, resolved);
+        boolean tempEligible = runnableModel && sendTool;
+        String tempReason = !runnableModel ? "no_runnable_model" : (!sendTool ? "no_send_tool" : null);
+        return switch (resolved.mode()) {
+            case IGNORE -> new EligibilityStatus(false, false, false, "policy_mode_ignore", "policy_mode_ignore");
+            case OBSERVE_ONLY -> new EligibilityStatus(
+                    false, false, tempEligible, "policy_mode_observe_only", tempReason);
+            case SHADOW_DRAFT -> new EligibilityStatus(
+                    false, true, tempEligible, "shadow_draft_only", tempReason);
+            case AUTONOMOUS -> new EligibilityStatus(true, true, tempEligible, null, tempReason);
         };
     }
 
@@ -593,6 +628,8 @@ public class ContactControlService {
                 .toList();
         PolicyOverrideService.McpChatOverrideSummary mcpOverrides =
                 policyOverrideService.inspectMcpChatOverrides(settings.chatId());
+        EffectiveModeResolver.Resolution modeResolution = effectiveModeResolver.resolve(
+                settings.chatId(), resolved.mode(), settings.autonomyPaused());
         return new McpContactSummary(
                 settings.chatId(),
                 found,
@@ -600,6 +637,8 @@ public class ContactControlService {
                 settings.tags(),
                 resolved.primaryTag(),
                 resolved.mode().yamlValue(),
+                modeResolution.effectiveMode().yamlValue(),
+                modeResolution.temporaryAutonomyActive(),
                 settings.autonomyPaused(),
                 dialog == null ? null : dialog.displayName(),
                 dialog == null ? null : dialog.username(),
@@ -615,6 +654,7 @@ public class ContactControlService {
                 mcpOverrides.overriddenFields(),
                 eligibility.outreachEligible(),
                 eligibility.shadowDraftEligible(),
+                eligibility.temporaryAutonomyEligible(),
                 eligibility.ineligibleReason());
     }
 
@@ -637,12 +677,16 @@ public class ContactControlService {
                 .toList();
         PolicyOverrideService.McpChatOverrideSummary mcpOverrides =
                 policyOverrideService.inspectMcpChatOverrides(settings.chatId());
+        EffectiveModeResolver.Resolution modeResolution = effectiveModeResolver.resolve(
+                settings.chatId(), resolved.mode(), settings.autonomyPaused());
         return new ContactSummary(
                 settings.chatId(),
                 settings.configured(),
                 settings.tags(),
                 resolved.primaryTag(),
                 resolved.mode().yamlValue(),
+                modeResolution.effectiveMode().yamlValue(),
+                modeResolution.temporaryAutonomyActive(),
                 settings.autonomyPaused(),
                 dialog == null ? null : dialog.displayName(),
                 dialog == null ? null : dialog.username(),
@@ -667,7 +711,12 @@ public class ContactControlService {
             PolicyMode activeModeOverride,
             InboxDialogSummary dialog) {}
 
-    record EligibilityStatus(boolean outreachEligible, boolean shadowDraftEligible, String ineligibleReason) {}
+    record EligibilityStatus(
+            boolean outreachEligible,
+            boolean shadowDraftEligible,
+            boolean temporaryAutonomyEligible,
+            String ineligibleReason,
+            String temporaryAutonomyIneligibleReason) {}
 
     private record DialogMetadata(String displayName, String username, Integer unreadCount, Long lastMessageAt) {}
 
@@ -691,7 +740,9 @@ public class ContactControlService {
 
     /**
      * Contact summary payload returned by {@code update_contact_settings}, {@code set_chat_pause},
-     * and the Dashboard Admin API (additive 7-day volume metrics per ADR 0010 §5).
+     * and the Dashboard Admin API (additive 7-day volume metrics per ADR 0010 §5; additive
+     * {@code effective_mode} and {@code temporary_autonomy_active} preserving {@code policy_mode}
+     * as base configured mode per ADR 0022 §1).
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ContactSummary(
@@ -700,6 +751,8 @@ public class ContactControlService {
             @JsonProperty("tags") List<String> tags,
             @JsonProperty("policy_profile") String policyProfile,
             @JsonProperty("policy_mode") String policyMode,
+            @JsonProperty("effective_mode") String effectiveMode,
+            @JsonProperty("temporary_autonomy_active") boolean temporaryAutonomyActive,
             @JsonProperty("autonomy_paused") boolean autonomyPaused,
             @JsonProperty("display_name") String displayName,
             @JsonProperty("username") String username,
@@ -718,8 +771,8 @@ public class ContactControlService {
             @JsonProperty("volume_7d_transcript_chars") Long volume7dTranscriptChars) {}
 
     /**
-     * Dedicated MCP-only contact row returned by Owner Control Protocol v2.0 {@code list_contacts}
-     * (ADR 0018 §1), keeping {@link ContactSummary} used by {@code /admin/api/contacts/**} unchanged.
+     * Dedicated MCP-only contact row returned by Owner Control Protocol v3.0 {@code list_contacts}
+     * (ADR 0018 §1, ADR 0022 §1), preserving {@code policy_mode} strictly as base configured mode.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record McpContactSummary(
@@ -729,6 +782,8 @@ public class ContactControlService {
             @JsonProperty("tags") List<String> tags,
             @JsonProperty("policy_profile") String policyProfile,
             @JsonProperty("policy_mode") String policyMode,
+            @JsonProperty("effective_mode") String effectiveMode,
+            @JsonProperty("temporary_autonomy_active") boolean temporaryAutonomyActive,
             @JsonProperty("autonomy_paused") boolean autonomyPaused,
             @JsonProperty("display_name") String displayName,
             @JsonProperty("username") String username,
@@ -744,5 +799,6 @@ public class ContactControlService {
             @JsonProperty("overridden_fields") List<String> overriddenFields,
             @JsonProperty("outreach_eligible") boolean outreachEligible,
             @JsonProperty("shadow_draft_eligible") boolean shadowDraftEligible,
+            @JsonProperty("temporary_autonomy_eligible") boolean temporaryAutonomyEligible,
             @JsonProperty("ineligible_reason") String ineligibleReason) {}
 }
