@@ -16,6 +16,7 @@ public record Directive(
         Long evidenceMsgId,
         String evidenceQuote,
         boolean wrapUpOnly,
+        boolean temporaryAutonomy,
         Instant deadlineAt,
         Instant createdAt,
         Instant updatedAt,

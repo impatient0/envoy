@@ -233,10 +233,10 @@ class DraftResolutionAndStatusTest {
     void approveDraftAndDiscardDraftDoNotMutateActiveDirectives() {
         directiveRepo.insert(new Directive(
                 "dir-one-shot", null, 444L, "Dan", "Send link", "Link sent", true,
-                "active", null, null, null, false, null, NOW, NOW, null));
+                "active", null, null, null, false, false, null, NOW, NOW, null));
         directiveRepo.insert(new Directive(
                 "dir-reply-needed", null, 444L, "Dan", "Ask time", "Dan confirms time", false,
-                "active", null, null, null, false, null, NOW, NOW, null));
+                "active", null, null, null, false, false, null, NOW, NOW, null));
         draftRepo.insert(new ShadowDraft(
                 "draft-fail", 444L, "[\"here is the link\"]", "note", "pending", 20L, NOW, null));
 

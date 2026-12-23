@@ -162,7 +162,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         seedStickerCatalog(chatId, "stk_smile", "Smiling cat waving");
         directiveRepo.insert(new Directive(
                 "dir-9501", null, chatId, "Alice", "Ask about dinner", "Alice answers", false,
-                "active", null, null, null, false, null, NOW.minusSeconds(300), NOW.minusSeconds(300), null));
+                "active", null, null, null, false, false, null, NOW.minusSeconds(300), NOW.minusSeconds(300), null));
 
         RecordingDialogClient client = new RecordingDialogClient(chatId);
         client.nextMessages = List.of(peerMsg(chatId, 100L, "sounds good for 7pm!", NOW.minusSeconds(5).getEpochSecond()));

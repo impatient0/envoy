@@ -204,7 +204,7 @@ class LiveContactServicesTest {
         activityTracker.startCallingLlm(101L, 1);
         directiveRepository.insert(new Directive(
                 "dir-1", null, 101L, "Alice", "check schedule", "confirmed", true, "active",
-                null, null, null, false, T0.plusSeconds(3600), T0, T0, null));
+                null, null, null, false, false, T0.plusSeconds(3600), T0, T0, null));
 
         // Clamped pending wake on 102
         wakeRepository.insert(new ScheduledWake(

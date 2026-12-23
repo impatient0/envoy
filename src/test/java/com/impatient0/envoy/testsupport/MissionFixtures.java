@@ -7,12 +7,15 @@ import static org.mockito.Mockito.when;
 import com.impatient0.envoy.mcp.TgCadenceControlClient;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
 import com.impatient0.envoy.mission.ContactControlService;
+import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.mission.MissionService;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.MediaArtifactRepository;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.function.LongConsumer;
@@ -51,6 +54,8 @@ public final class MissionFixtures {
                 tags,
                 policyProfile,
                 policyMode,
+                policyMode,
+                false,
                 autonomyPaused,
                 displayName,
                 username,
@@ -69,31 +74,32 @@ public final class MissionFixtures {
                 null);
     }
 
-    public static MissionService.OutreachTarget outreachTarget(
+    public static MissionService.MissionTarget missionTarget(
             long chatId, String objective, String definitionOfDone) {
-        return new MissionService.OutreachTarget(chatId, objective, definitionOfDone, null);
+        return new MissionService.MissionTarget(chatId, objective, definitionOfDone, null, null);
     }
 
-    public static MissionService.DispatchOutreachRequest dispatchOutreachRequest(
-            List<MissionService.OutreachTarget> targets,
+    public static MissionService.StartMissionRequest startMissionRequest(
+            List<MissionService.MissionTarget> targets,
             String objective,
             String definitionOfDone,
             String completionMode,
             Integer quorumCount,
             String urgency,
-            boolean allowShadowDrafts,
+            String executionMode,
             boolean notifyOnProgress,
             String contextNotes,
             Instant deadlineAt) {
-        return new MissionService.DispatchOutreachRequest(
+        return new MissionService.StartMissionRequest(
                 targets,
                 objective,
                 definitionOfDone,
                 false,
+                true,
+                executionMode,
                 completionMode,
                 quorumCount,
                 urgency,
-                allowShadowDrafts,
                 notifyOnProgress,
                 contextNotes,
                 deadlineAt);
@@ -101,7 +107,7 @@ public final class MissionFixtures {
 
     public static MissionService.ContinuationUpdate continuationUpdate(
             long chatId, String instruction, String definitionOfDone) {
-        return new MissionService.ContinuationUpdate(chatId, instruction, definitionOfDone, null);
+        return new MissionService.ContinuationUpdate(chatId, instruction, definitionOfDone, null, null);
     }
 
     public static ContactControlServiceBuilder contactControlServiceBuilder() {
@@ -112,6 +118,7 @@ public final class MissionFixtures {
         private ContactSettingsService contactSettingsService;
         private PolicyResolver policyResolver;
         private PolicyOverrideService policyOverrideService;
+        private EffectiveModeResolver effectiveModeResolver;
         private TgCadenceReadOnlyOperations tgCadenceReadOnly;
         private LongConsumer pendingTimerCanceller;
         private LongConsumer inFlightTurnCanceller;
@@ -131,6 +138,11 @@ public final class MissionFixtures {
 
         public ContactControlServiceBuilder policyOverrideService(PolicyOverrideService v) {
             this.policyOverrideService = v;
+            return this;
+        }
+
+        public ContactControlServiceBuilder effectiveModeResolver(EffectiveModeResolver v) {
+            this.effectiveModeResolver = v;
             return this;
         }
 
@@ -187,11 +199,20 @@ public final class MissionFixtures {
                     ? mediaArtifactRepository
                     : mock(MediaArtifactRepository.class);
             Clock effectiveClock = clock != null ? clock : Clock.systemUTC();
+            EffectiveModeResolver effectiveResolver = effectiveModeResolver;
+            if (effectiveResolver == null) {
+                DirectiveRepository emptyDirectiveRepo = mock(DirectiveRepository.class);
+                when(emptyDirectiveRepo.findActiveTemporaryAutonomyByChatId(anyLong(), org.mockito.ArgumentMatchers.any()))
+                        .thenReturn(List.of());
+                effectiveResolver = new EffectiveModeResolver(
+                        emptyDirectiveRepo, effectiveClock, Duration.ofMinutes(30));
+            }
 
             return new ContactControlService(
                     contactSettingsService,
                     policyResolver,
                     effectiveOverrideService,
+                    effectiveResolver,
                     effectiveRo,
                     effectiveTimerCanceller,
                     effectiveTurnCanceller,

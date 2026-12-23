@@ -16,11 +16,11 @@ public interface DirectiveRepository {
             INSERT INTO directives (
                 directive_id, mission_id, chat_id, display_name, instruction, definition_of_done,
                 one_shot, status, outcome_summary, evidence_msg_id, evidence_quote, wrap_up_only,
-                deadline_at, created_at, updated_at, resolved_at
+                temporary_autonomy, deadline_at, created_at, updated_at, resolved_at
             ) VALUES (
                 :directiveId, :missionId, :chatId, :displayName, :instruction, :definitionOfDone,
                 :oneShot, :status, :outcomeSummary, :evidenceMsgId, :evidenceQuote, :wrapUpOnly,
-                :deadlineAt, :createdAt, :updatedAt, :resolvedAt
+                :temporaryAutonomy, :deadlineAt, :createdAt, :updatedAt, :resolvedAt
             )
             """)
     void insert(@BindMethods Directive directive);
@@ -28,7 +28,7 @@ public interface DirectiveRepository {
     @SqlQuery("""
             SELECT directive_id, mission_id, chat_id, display_name, instruction, definition_of_done,
                    one_shot, status, outcome_summary, evidence_msg_id, evidence_quote, wrap_up_only,
-                   deadline_at, created_at, updated_at, resolved_at
+                   temporary_autonomy, deadline_at, created_at, updated_at, resolved_at
             FROM directives
             WHERE directive_id = :directiveId
             """)
@@ -37,7 +37,7 @@ public interface DirectiveRepository {
     @SqlQuery("""
             SELECT directive_id, mission_id, chat_id, display_name, instruction, definition_of_done,
                    one_shot, status, outcome_summary, evidence_msg_id, evidence_quote, wrap_up_only,
-                   deadline_at, created_at, updated_at, resolved_at
+                   temporary_autonomy, deadline_at, created_at, updated_at, resolved_at
             FROM directives
             WHERE chat_id = :chatId AND status = 'active'
             ORDER BY created_at ASC
@@ -47,7 +47,7 @@ public interface DirectiveRepository {
     @SqlQuery("""
             SELECT directive_id, mission_id, chat_id, display_name, instruction, definition_of_done,
                    one_shot, status, outcome_summary, evidence_msg_id, evidence_quote, wrap_up_only,
-                   deadline_at, created_at, updated_at, resolved_at
+                   temporary_autonomy, deadline_at, created_at, updated_at, resolved_at
             FROM directives
             WHERE status = 'active'
             ORDER BY created_at ASC
@@ -57,7 +57,7 @@ public interface DirectiveRepository {
     @SqlQuery("""
             SELECT directive_id, mission_id, chat_id, display_name, instruction, definition_of_done,
                    one_shot, status, outcome_summary, evidence_msg_id, evidence_quote, wrap_up_only,
-                   deadline_at, created_at, updated_at, resolved_at
+                   temporary_autonomy, deadline_at, created_at, updated_at, resolved_at
             FROM directives
             WHERE mission_id = :missionId
             ORDER BY created_at ASC
@@ -67,25 +67,56 @@ public interface DirectiveRepository {
     @SqlQuery("""
             SELECT directive_id, mission_id, chat_id, display_name, instruction, definition_of_done,
                    one_shot, status, outcome_summary, evidence_msg_id, evidence_quote, wrap_up_only,
-                   deadline_at, created_at, updated_at, resolved_at
+                   temporary_autonomy, deadline_at, created_at, updated_at, resolved_at
             FROM directives
             WHERE mission_id = :missionId AND status = 'active'
             ORDER BY created_at ASC
             """)
     List<Directive> findActiveByMissionId(@Bind("missionId") String missionId);
 
+    // ADR 0022 §2: Sweep all active directives past deadline_at, including wrap_up_only rows on closed missions.
     @SqlQuery("""
             SELECT directive_id, mission_id, chat_id, display_name, instruction, definition_of_done,
                    one_shot, status, outcome_summary, evidence_msg_id, evidence_quote, wrap_up_only,
-                   deadline_at, created_at, updated_at, resolved_at
+                   temporary_autonomy, deadline_at, created_at, updated_at, resolved_at
             FROM directives
-            WHERE mission_id IS NULL
-              AND status = 'active'
+            WHERE status = 'active'
               AND deadline_at IS NOT NULL
               AND deadline_at <= :now
             ORDER BY deadline_at ASC
             """)
-    List<Directive> findActiveStandaloneWithDeadlineBefore(@Bind("now") Instant now);
+    List<Directive> findAllActiveWithDeadlineBefore(@Bind("now") Instant now);
+
+    // ADR 0022 §2: Read-time expiry guarantees temporary autonomy stops immediately once deadline_at <= now.
+    @SqlQuery("""
+            SELECT directive_id, mission_id, chat_id, display_name, instruction, definition_of_done,
+                   one_shot, status, outcome_summary, evidence_msg_id, evidence_quote, wrap_up_only,
+                   temporary_autonomy, deadline_at, created_at, updated_at, resolved_at
+            FROM directives
+            WHERE chat_id = :chatId
+              AND status = 'active'
+              AND temporary_autonomy = 1
+              AND (deadline_at IS NULL OR deadline_at > :now)
+            ORDER BY CASE WHEN deadline_at IS NULL THEN 1 ELSE 0 END ASC, deadline_at ASC, created_at ASC
+            """)
+    List<Directive> findActiveTemporaryAutonomyByChatId(@Bind("chatId") long chatId, @Bind("now") Instant now);
+
+    // ADR 0022 §4: Latest eligible resolved temporary_autonomy directive inside the observe_only tail-watch window.
+    @SqlQuery("""
+            SELECT directive_id, mission_id, chat_id, display_name, instruction, definition_of_done,
+                   one_shot, status, outcome_summary, evidence_msg_id, evidence_quote, wrap_up_only,
+                   temporary_autonomy, deadline_at, created_at, updated_at, resolved_at
+            FROM directives
+            WHERE chat_id = :chatId
+              AND temporary_autonomy = 1
+              AND status IN ('confirmed', 'declined', 'tentative', 'needs_owner_input')
+              AND resolved_at IS NOT NULL
+              AND resolved_at >= :since
+            ORDER BY resolved_at DESC
+            LIMIT 1
+            """)
+    Optional<Directive> findLatestResolvedTemporaryAutonomyByChatId(
+            @Bind("chatId") long chatId, @Bind("since") Instant since);
 
     @SqlUpdate("""
             UPDATE directives

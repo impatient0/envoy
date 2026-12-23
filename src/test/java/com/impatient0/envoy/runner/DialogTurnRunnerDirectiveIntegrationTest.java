@@ -463,7 +463,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         directiveRepo.insert(new Directive(
                 "dir-os1", "mission-os1", chatId, "Alice",
                 "Tell Alice dinner moved to 20:00", "Send dinner time update", true,
-                "active", null, null, null, false, null, t0, t0, null));
+                "active", null, null, null, false, false, null, t0, t0, null));
 
         wireMock.stubFor(post(urlEqualTo("/webhooks/envoy")).willReturn(aResponse().withStatus(200)));
 
@@ -559,7 +559,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         directiveRepo.insert(new Directive(
                 "dir-os-guard", null, chatId, "Bob",
                 "Tell Bob about schedule", "Send schedule update", true,
-                "active", null, null, null, false, null, t0, t0, null));
+                "active", null, null, null, false, false, null, t0, t0, null));
 
         fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 chatId, "Bob", "bob", "offline", null, false, 1, false, null, null,
@@ -628,7 +628,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         directiveRepo.insert(new Directive(
                 "dir-os-shadow", null, shadowChatId, "Eve",
                 "Draft schedule update for Eve", "Draft submitted", true,
-                "active", null, null, null, false, null, t0, t0, null));
+                "active", null, null, null, false, false, null, t0, t0, null));
         fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 shadowChatId, "Eve", "eve", "offline", null, false, 1, false, null, null,
                 List.of(msg(shadowChatId, 450L, "peer", "hey", t0.getEpochSecond() + 1)),
@@ -662,7 +662,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         directiveRepo.insert(new Directive(
                 "dir-normal", null, normalChatId, "Carol",
                 "Ask Carol if Friday works", "Carol confirms Friday", false,
-                "active", null, null, null, false, null, t0, t0, null));
+                "active", null, null, null, false, false, null, t0, t0, null));
         fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 normalChatId, "Carol", "carol", "offline", null, false, 0, false, null, null,
                 List.of(msg(normalChatId, 500L, "peer", "hi", t0.getEpochSecond() - 10)),
@@ -701,6 +701,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
                 null,
                 null,
                 null,
+                false,
                 false,
                 null,
                 t0,
