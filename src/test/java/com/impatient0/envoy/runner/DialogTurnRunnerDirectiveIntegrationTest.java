@@ -548,7 +548,12 @@ class DialogTurnRunnerDirectiveIntegrationTest {
         String turn2Block2 = JSON_MAPPER.readTree(llmEvents.getFirst().getRequest().getBodyAsString())
                 .get("messages").get(0).get("content").get(1).get("text").asString();
         assertThat(turn1bBlock2).contains("[dir-os1] [ONE-SHOT]");
-        assertThat(turn2Block2).doesNotContain("dir-os1").doesNotContain("Active Standing Directives");
+        // ADR 0022 §3: Resolved directive leaves Active Standing Directives and surfaces in Block 2 Recently Completed context.
+        assertThat(turn2Block2)
+                .doesNotContain("Active Standing Directives")
+                .contains("## Recently Completed Owner Directives (Context Only — Already Completed, Do Not Re-Execute)")
+                .contains("[dir-os1]")
+                .contains("status=confirmed");
     }
 
     @Test

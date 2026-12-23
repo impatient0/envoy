@@ -225,6 +225,8 @@ public final class PromptAssembler {
                 pragmaticsCurationActive,
                 memorySnapshot,
                 activeDirectives,
+                List.of(),
+                false,
                 null,
                 activeToolNames).text();
     }
@@ -304,14 +306,18 @@ public final class PromptAssembler {
                 false,
                 memorySnapshot,
                 activeDirectives,
+                List.of(),
+                false,
                 policyOrigins,
                 activeToolNames);
     }
 
     /**
      * Unified Block 2 renderer with parallel turn-time origin-trace spans supporting curated
-     * {@code chat_style_profiles}, mechanical {@code v1.7} fallback, and per-chat
-     * {@link ResolvedPragmaticsProfile} sticker/emoji pragmatics (ADR 0007 §7, ADR 0012 §1, §3.4, ADR 0013 §3).
+     * {@code chat_style_profiles}, mechanical {@code v1.7} fallback, per-chat
+     * {@link ResolvedPragmaticsProfile} sticker/emoji pragmatics, temporary-autonomy framing,
+     * recently completed owner directives, and post-mission {@code TAIL_WATCH} guidance
+     * (ADR 0007 §7, ADR 0012 §1, §3.4, ADR 0013 §3, ADR 0022 §2–§4).
      */
     public AssembledBlock buildBlock2ResolvedWithSpans(
             long chatId,
@@ -323,6 +329,8 @@ public final class PromptAssembler {
             boolean pragmaticsCurationActive,
             ContactMemorySnapshot memorySnapshot,
             List<Directive> activeDirectives,
+            List<Directive> recentlyCompletedDirectives,
+            boolean tailWatch,
             PromptPolicyOrigins policyOrigins,
             Collection<String> activeToolNames) {
         Objects.requireNonNull(policy, "policy must not be null");
@@ -519,9 +527,16 @@ public final class PromptAssembler {
                 if (directive.oneShot()) {
                     dirSb.append(" [ONE-SHOT]");
                 }
+                if (directive.temporaryAutonomy()) {
+                    // ADR 0022 §2: Highlight elevated directives so autonomous replies stay tightly scoped.
+                    dirSb.append(" [TEMPORARY AUTONOMY]");
+                }
                 dirSb.append(' ').append(directive.instruction());
                 if (directive.definitionOfDone() != null && !directive.definitionOfDone().isBlank()) {
                     dirSb.append(" | definition_of_done: ").append(directive.definitionOfDone().trim());
+                }
+                if (directive.temporaryAutonomy()) {
+                    dirSb.append(" | TEMPORARY AUTONOMY: keep autonomous replies strictly scoped to this directive and avoid starting unrelated autonomous threads.");
                 }
                 if (directive.wrapUpOnly()) {
                     dirSb.append(" | WRAP-UP ONLY: mission already satisfied; do not press the request further; if the peer replies, politely thank them and let them know it is already sorted.");
@@ -546,6 +561,41 @@ public final class PromptAssembler {
             sb.append('\n').append(dirSb);
             sources.put(SRC_DIRECTIVES.sourceId(), SRC_DIRECTIVES);
             spans.add(new TextSpan(dirSb.toString().trim(), SRC_DIRECTIVES.sourceId()));
+        }
+
+        if (recentlyCompletedDirectives != null && !recentlyCompletedDirectives.isEmpty()) {
+            // ADR 0022 §3: Render recently completed owner directives in Block 2 across all runnable modes
+            // while excluding them from CacheSession.SessionFingerprint to prevent 24h expiry churn.
+            StringBuilder recentSb = new StringBuilder();
+            recentSb.append("## Recently Completed Owner Directives (Context Only — Already Completed, Do Not Re-Execute)\n");
+            for (Directive directive : recentlyCompletedDirectives) {
+                recentSb.append("- [").append(directive.directiveId()).append("]");
+                recentSb.append(" (resolved ")
+                        .append(directive.resolvedAt() != null ? directive.resolvedAt() : "unknown")
+                        .append(", status=").append(directive.status()).append("): ")
+                        .append(directive.instruction());
+                String outcome = (directive.outcomeSummary() == null || directive.outcomeSummary().isBlank())
+                        ? "none"
+                        : directive.outcomeSummary().trim();
+                recentSb.append(" | outcome: ").append(outcome).append('\n');
+            }
+            sb.append('\n').append(recentSb);
+            sources.put(SRC_DIRECTIVES.sourceId(), SRC_DIRECTIVES);
+            spans.add(new TextSpan(recentSb.toString().trim(), SRC_DIRECTIVES.sourceId()));
+        }
+
+        if (tailWatch) {
+            // ADR 0022 §4: Escalation-only read-only tail watch cue on base observe_only chats.
+            StringBuilder watchSb = new StringBuilder();
+            watchSb.append("## [POST-MISSION ESCALATION WATCH]\n");
+            watchSb.append("This observe_only chat just finished a temporary-autonomy directive and is in read-only escalation watch. ")
+                    .append("You have no outbound write tools and must not send messages or save shadow drafts. ")
+                    .append("Call `noop` on benign acknowledgments or small talk that need no owner attention. ")
+                    .append("Call Mode 1 silent `escalate_to_owner` (omit `soft_stall_bubbles`) only on strong pushback, ")
+                    .append("concrete logistical follow-ups needing the owner, or urgent issues.");
+            sb.append('\n').append(watchSb).append('\n');
+            sources.put(SRC_DIRECTIVES.sourceId(), SRC_DIRECTIVES);
+            spans.add(new TextSpan(watchSb.toString().trim(), SRC_DIRECTIVES.sourceId()));
         }
 
         return new AssembledBlock(sb.toString().trim(), spans, List.copyOf(sources.values()));

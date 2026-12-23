@@ -14,6 +14,7 @@ import com.impatient0.envoy.mcp.SendHumanMessageResponse;
 import com.impatient0.envoy.mcp.TgCadenceControlClient;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
 import com.impatient0.envoy.mcp.TgCadenceToolException;
+import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
@@ -60,6 +61,7 @@ public class LiveContactControlService {
 
     private final ContactSettingsService contactSettingsService;
     private final PolicyResolver policyResolver;
+    private final EffectiveModeResolver effectiveModeResolver;
     private final DialogActorCoordinator coordinator;
     private final IncomingBurstSettler burstSettler;
     private final CacheSessionStore sessionStore;
@@ -76,6 +78,7 @@ public class LiveContactControlService {
     public LiveContactControlService(
             ContactSettingsService contactSettingsService,
             PolicyResolver policyResolver,
+            EffectiveModeResolver effectiveModeResolver,
             DialogActorCoordinator coordinator,
             IncomingBurstSettler burstSettler,
             CacheSessionStore sessionStore,
@@ -91,6 +94,8 @@ public class LiveContactControlService {
         this.contactSettingsService = Objects.requireNonNull(
                 contactSettingsService, "contactSettingsService must not be null");
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
+        this.effectiveModeResolver = Objects.requireNonNull(
+                effectiveModeResolver, "effectiveModeResolver must not be null");
         this.coordinator = Objects.requireNonNull(coordinator, "coordinator must not be null");
         this.burstSettler = Objects.requireNonNull(burstSettler, "burstSettler must not be null");
         this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore must not be null");
@@ -121,29 +126,14 @@ public class LiveContactControlService {
 
         ContactSettings initialSettings = contactSettingsService.getOrDefault(chatId);
         ResolvedPolicy initialPolicy = policyResolver.resolve(chatId, initialSettings.tags());
-        if (initialPolicy.mode() == PolicyMode.IGNORE) {
-            throw new AdminConflictException(
-                    CODE_CONTACT_IGNORED, "Cannot wake chat_id=" + chatId + ": policy mode is ignore");
-        }
-        if (initialPolicy.mode() == PolicyMode.OBSERVE_ONLY) {
-            throw new AdminConflictException(
-                    CODE_CONTACT_OBSERVE_ONLY,
-                    "Cannot wake chat_id=" + chatId + ": policy mode is observe_only");
-        }
+        // ADR 0022 §2, §5: Enforce Force Wake eligibility against effective_mode (base + active temporary_autonomy).
+        assertWakeableMode(chatId, initialPolicy.mode(), initialSettings.autonomyPaused());
 
         ConnectorLiveState connector = LiveContactSupport.fetchConnectorLiveStateBestEffort(
                 tgCadenceReadOnly, contactSettingsService, connectorActivityCache, clock, chatId, true);
         ContactSettings settings = contactSettingsService.getOrDefault(chatId);
         ResolvedPolicy policy = policyResolver.resolve(chatId, settings.tags());
-        if (policy.mode() == PolicyMode.IGNORE) {
-            throw new AdminConflictException(
-                    CODE_CONTACT_IGNORED, "Cannot wake chat_id=" + chatId + ": policy mode is ignore");
-        }
-        if (policy.mode() == PolicyMode.OBSERVE_ONLY) {
-            throw new AdminConflictException(
-                    CODE_CONTACT_OBSERVE_ONLY,
-                    "Cannot wake chat_id=" + chatId + ": policy mode is observe_only");
-        }
+        assertWakeableMode(chatId, policy.mode(), settings.autonomyPaused());
         if (settings.autonomyPaused()) {
             throw new AdminConflictException(
                     CODE_CONTACT_PAUSED,
@@ -357,6 +347,25 @@ public class LiveContactControlService {
             publishSnapshotChanged(chatId);
         }
         return new SessionEvictResult(chatId, existed);
+    }
+
+    private void assertWakeableMode(long chatId, PolicyMode baseMode, boolean autonomyPaused) {
+        EffectiveModeResolver.Resolution resolution =
+                effectiveModeResolver.resolve(chatId, baseMode, autonomyPaused);
+        if (resolution.effectiveMode() == PolicyMode.IGNORE) {
+            throw new AdminConflictException(
+                    CODE_CONTACT_IGNORED, "Cannot wake chat_id=" + chatId + ": policy mode is ignore");
+        }
+        if (resolution.effectiveMode() == PolicyMode.OBSERVE_ONLY) {
+            if (autonomyPaused && effectiveModeResolver.hasActiveTemporaryAutonomy(chatId, baseMode, false)) {
+                throw new AdminConflictException(
+                        CODE_CONTACT_PAUSED,
+                        "Cannot wake chat_id=" + chatId + ": contact autonomy is paused");
+            }
+            throw new AdminConflictException(
+                    CODE_CONTACT_OBSERVE_ONLY,
+                    "Cannot wake chat_id=" + chatId + ": policy mode is observe_only");
+        }
     }
 
     private void publishSnapshotChanged(long chatId) {

@@ -1,7 +1,11 @@
 package com.impatient0.envoy.testsupport;
 
 import com.impatient0.envoy.llm.LlmRouter;
+import static org.mockito.Mockito.mock;
+
 import com.impatient0.envoy.mcp.TgCadenceMcpProperties;
+import com.impatient0.envoy.mission.EffectiveModeResolver;
+import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
@@ -22,6 +26,7 @@ import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.TakeoverBlackoutRegistry;
 import com.impatient0.envoy.webhook.ConnectorActivityCache;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.DoubleSupplier;
@@ -154,6 +159,7 @@ public final class SchedulerFixtures {
         private final Clock clock;
         private ScheduledWakeService.WakeupScheduler wakeupScheduler;
         private ContactSettingsService contactSettingsService;
+        private EffectiveModeResolver effectiveModeResolver;
         private EnvoyMetrics metrics = EnvoyMetrics.noop();
         private LiveMonitorEventBus liveMonitorEventBus;
         private ComposingHoldRegistry composingHoldRegistry;
@@ -193,6 +199,11 @@ public final class SchedulerFixtures {
 
         public ScheduledWakeServiceBuilder contactSettingsService(ContactSettingsService contactSettingsService) {
             this.contactSettingsService = contactSettingsService;
+            return this;
+        }
+
+        public ScheduledWakeServiceBuilder effectiveModeResolver(EffectiveModeResolver effectiveModeResolver) {
+            this.effectiveModeResolver = effectiveModeResolver;
             return this;
         }
 
@@ -248,6 +259,10 @@ public final class SchedulerFixtures {
                     contactSettingsService != null
                             ? contactSettingsService
                             : StateWebhookFixtures.permissiveContactSettingsService(),
+                    effectiveModeResolver != null
+                            ? effectiveModeResolver
+                            : new EffectiveModeResolver(
+                                    mock(DirectiveRepository.class), clock, Duration.ofMinutes(30)),
                     metrics != null ? metrics : EnvoyMetrics.noop(),
                     bus,
                     holdRegistry,

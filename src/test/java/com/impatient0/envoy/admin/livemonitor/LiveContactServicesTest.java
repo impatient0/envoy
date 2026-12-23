@@ -1403,6 +1403,113 @@ class LiveContactServicesTest {
         assertThat(nullJson.has("human_takeover_until")).isFalse();
     }
 
+    @Test
+    void temporaryAutonomyElevatesLiveDtosDeriveStateAndForceWakeWithoutMutatingBasePolicyMode()
+            throws Exception {
+        long chatId = 9901L;
+        contactSettingsService.updateSettings(
+                chatId, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false);
+        com.impatient0.envoy.mission.EffectiveModeResolver resolver =
+                new com.impatient0.envoy.mission.EffectiveModeResolver(
+                        directiveRepository, clock, Duration.ofMinutes(30));
+
+        // Insert active unexpired temporary_autonomy directive
+        directiveRepository.insert(new Directive(
+                "dir-ta-1", null, chatId, "Kathy", "Confirm ETA", "ETA confirmed", false,
+                "active", null, null, null, false, true, T0.plusSeconds(600), T0, T0, null));
+        // Add a pending wake so the chat appears in GlobalLiveSummary as well
+        wakeRepository.insert(new ScheduledWake(
+                null, chatId, "mission_outreach", T0.plusSeconds(120), T0.plusSeconds(120),
+                "pending", "normal", null, null, "{}", T0, T0));
+
+        CountDownLatch wakeSubmitted = new CountDownLatch(1);
+        try (DialogActorCoordinator coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> wakeSubmitted.countDown());
+             IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
+                             new NoopDispatcher(),
+                             () -> StateWebhookFixtures.burstSettleConfig(
+                                     Duration.ofSeconds(10), Duration.ofSeconds(10),
+                                     Duration.ofSeconds(4), Duration.ofSeconds(20)),
+                             clock)
+                     .contactSettingsService(contactSettingsService)
+                     .effectiveModeResolver(resolver)
+                     .build()) {
+            TgCadenceReadOnlyOperations ro = new TgCadenceReadOnlyOperations() {
+                @Override
+                public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
+                    throw new AssertionError("GlobalLiveSummary must not call get_inbox_status");
+                }
+
+                @Override
+                public ReadChatResponse readChat(
+                        long c, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
+                    return McpFixtures.readChatResponse(c)
+                            .displayName("Kathy")
+                            .username("kathy")
+                            .onlineStatus("online")
+                            .unreadCount(0)
+                            .build();
+                }
+            };
+
+            LiveContactQueryService queryService = queryServiceBuilder(coordinator)
+                    .effectiveModeResolver(resolver)
+                    .burstSettler(settler)
+                    .tgCadenceReadOnly(ro)
+                    .build();
+
+            ContactLiveSnapshot snapshot = queryService.getContactLive(chatId);
+            assertThat(snapshot.policyMode()).isEqualTo("observe_only");
+            assertThat(snapshot.effectiveMode()).isEqualTo("autonomous");
+            assertThat(snapshot.temporaryAutonomyActive()).isTrue();
+            assertThat(snapshot.state()).isEqualTo(LiveContactState.WAITING_WAKE);
+            assertThat(snapshot.activeDirectives()).hasSize(1);
+            assertThat(snapshot.activeDirectives().getFirst().temporaryAutonomy()).isTrue();
+
+            GlobalLiveSummary summary = queryService.getGlobalLiveSummary();
+            ActiveChatSummary row = summary.activeChats().stream()
+                    .filter(c -> c.chatId() == chatId)
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(row.policyMode()).isEqualTo("observe_only");
+            assertThat(row.effectiveMode()).isEqualTo("autonomous");
+            assertThat(row.temporaryAutonomyActive()).isTrue();
+            assertThat(row.state()).isEqualTo(LiveContactState.WAITING_WAKE);
+
+            LiveContactControlService controlService = controlServiceBuilder(coordinator)
+                    .effectiveModeResolver(resolver)
+                    .burstSettler(settler)
+                    .tgCadenceReadOnly(ro)
+                    .build();
+
+            // Paused supersedes temporary_autonomy -> contact_paused
+            contactSettingsService.pauseChat(chatId, "owner_check");
+            assertConflictCode(() -> controlService.forceWake(chatId, null), "contact_paused");
+
+            ContactLiveSnapshot pausedSnapshot = queryService.getContactLive(chatId);
+            assertThat(pausedSnapshot.policyMode()).isEqualTo("observe_only");
+            assertThat(pausedSnapshot.effectiveMode()).isEqualTo("observe_only");
+            assertThat(pausedSnapshot.temporaryAutonomyActive()).isFalse();
+            assertThat(pausedSnapshot.state()).isEqualTo(LiveContactState.OBSERVE_ONLY);
+
+            // Unpause -> Force Wake allowed under temporary_autonomy
+            contactSettingsService.resumeChat(chatId);
+            ForceWakeResult wakeRes = controlService.forceWake(chatId, "check ETA");
+            assertThat(wakeRes.dispatched()).isTrue();
+            assertThat(wakeSubmitted.await(2, TimeUnit.SECONDS)).isTrue();
+
+            // Resolve into TAIL_WATCH -> Force Wake rejected with contact_observe_only
+            directiveRepository.resolve("dir-ta-1", "confirmed", "ETA confirmed", T0, T0);
+            assertThat(resolver.executionPosture(chatId, PolicyMode.OBSERVE_ONLY, false))
+                    .isEqualTo(com.impatient0.envoy.mission.EffectiveModeResolver.ExecutionPosture.TAIL_WATCH);
+            assertConflictCode(() -> controlService.forceWake(chatId, null), "contact_observe_only");
+            ContactLiveSnapshot tailSnapshot = queryService.getContactLive(chatId);
+            assertThat(tailSnapshot.policyMode()).isEqualTo("observe_only");
+            assertThat(tailSnapshot.effectiveMode()).isEqualTo("observe_only");
+            assertThat(tailSnapshot.temporaryAutonomyActive()).isFalse();
+            assertThat(tailSnapshot.state()).isEqualTo(LiveContactState.OBSERVE_ONLY);
+        }
+    }
+
     private LiveContactFixtures.LiveContactQueryServiceBuilder queryServiceBuilder(
             DialogActorCoordinator coordinator) {
         IncomingBurstSettler defaultSettler = StateWebhookFixtures.incomingBurstSettlerBuilder(

@@ -2,6 +2,9 @@ package com.impatient0.envoy.testsupport;
 
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+
+import com.impatient0.envoy.mission.EffectiveModeResolver;
+import com.impatient0.envoy.state.DirectiveRepository;
 import static org.mockito.Mockito.when;
 
 import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
@@ -470,6 +473,7 @@ public final class StateWebhookFixtures {
         private DoubleSupplier randomDouble = () -> ThreadLocalRandom.current().nextDouble();
         private IncomingBurstSettler.SettleScheduler settleScheduler;
         private ContactSettingsService contactSettingsService;
+        private EffectiveModeResolver effectiveModeResolver;
         private LongConsumer peerMessagePreemptor = ignored -> {};
         private ConnectorActivityCache connectorActivityCache;
         private LiveMonitorEventBus liveMonitorEventBus;
@@ -496,6 +500,11 @@ public final class StateWebhookFixtures {
 
         public IncomingBurstSettlerBuilder contactSettingsService(ContactSettingsService contactSettingsService) {
             this.contactSettingsService = contactSettingsService;
+            return this;
+        }
+
+        public IncomingBurstSettlerBuilder effectiveModeResolver(EffectiveModeResolver effectiveModeResolver) {
+            this.effectiveModeResolver = effectiveModeResolver;
             return this;
         }
 
@@ -535,6 +544,10 @@ public final class StateWebhookFixtures {
                     contactSettingsService != null
                             ? contactSettingsService
                             : permissiveContactSettingsService(),
+                    effectiveModeResolver != null
+                            ? effectiveModeResolver
+                            : new EffectiveModeResolver(
+                                    mock(DirectiveRepository.class), clock, Duration.ofMinutes(30)),
                     peerMessagePreemptor,
                     connectorActivityCache != null
                             ? connectorActivityCache

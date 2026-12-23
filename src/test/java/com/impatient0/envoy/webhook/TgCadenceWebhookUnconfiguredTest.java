@@ -1,14 +1,17 @@
 package com.impatient0.envoy.webhook;
 
+import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.state.ComposingHoldRegistry;
 import com.impatient0.envoy.state.ContactSettingsService;
+import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.LiveMonitorEventBus;
 import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.testsupport.StateWebhookFixtures;
@@ -54,6 +57,11 @@ class TgCadenceWebhookUnconfiguredTest {
         @Bean
         ContactSettingsService contactSettingsService() {
             return StateWebhookFixtures.permissiveContactSettingsService();
+        }
+
+        @Bean
+        EffectiveModeResolver effectiveModeResolver(Clock clock) {
+            return new EffectiveModeResolver(mock(DirectiveRepository.class), clock, Duration.ofMinutes(30));
         }
 
         @Bean

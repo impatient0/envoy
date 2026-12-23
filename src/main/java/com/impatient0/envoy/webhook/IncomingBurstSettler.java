@@ -3,6 +3,7 @@ package com.impatient0.envoy.webhook;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
+import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.state.ComposingHoldRegistry;
@@ -52,6 +53,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
     private final DoubleSupplier randomDouble;
     private final SettleScheduler settleScheduler;
     private final ContactSettingsService contactSettingsService;
+    private final EffectiveModeResolver effectiveModeResolver;
     private final LongConsumer peerMessagePreemptor;
     private final ConnectorActivityCache connectorActivityCache;
     private final LiveMonitorEventBus liveMonitorEventBus;
@@ -67,6 +69,7 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             DoubleSupplier randomDouble,
             SettleScheduler settleScheduler,
             ContactSettingsService contactSettingsService,
+            EffectiveModeResolver effectiveModeResolver,
             LongConsumer peerMessagePreemptor,
             ConnectorActivityCache connectorActivityCache,
             LiveMonitorEventBus liveMonitorEventBus,
@@ -78,6 +81,8 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
         this.settleScheduler = Objects.requireNonNull(settleScheduler, "settleScheduler must not be null");
         this.contactSettingsService = Objects.requireNonNull(
                 contactSettingsService, "contactSettingsService must not be null");
+        this.effectiveModeResolver = Objects.requireNonNull(
+                effectiveModeResolver, "effectiveModeResolver must not be null");
         this.peerMessagePreemptor = Objects.requireNonNull(
                 peerMessagePreemptor, "peerMessagePreemptor must not be null");
         this.connectorActivityCache = Objects.requireNonNull(
@@ -455,8 +460,17 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
             return true;
         }
         ResolvedPolicy policy = contactSettingsService.resolvePolicy(chatId);
-        if (policy.mode() == PolicyMode.IGNORE || policy.mode() == PolicyMode.OBSERVE_ONLY) {
-            log.debug("Dropping webhook ingress for chat_id={} under mode={}", chatId, policy.mode());
+        // ADR 0022 §2, §4: Allow temporary_autonomy and observe_only tail-watch bursts through ingress.
+        EffectiveModeResolver.Resolution resolution =
+                effectiveModeResolver.resolve(chatId, policy.mode(), settings.autonomyPaused());
+        if (resolution.effectiveMode() == PolicyMode.IGNORE
+                || (resolution.effectiveMode() == PolicyMode.OBSERVE_ONLY
+                        && resolution.posture() != EffectiveModeResolver.ExecutionPosture.TAIL_WATCH)) {
+            log.debug(
+                    "Dropping webhook ingress for chat_id={} under mode={} posture={}",
+                    chatId,
+                    policy.mode(),
+                    resolution.posture());
             return true;
         }
         return false;

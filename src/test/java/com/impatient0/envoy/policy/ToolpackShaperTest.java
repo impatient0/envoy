@@ -372,4 +372,41 @@ class ToolpackShaperTest {
         assertThat(ToolpackShaper.forStaticCatalog(withObserveOverride).shapeTools(observeFriend, false, false, false, true, true))
                 .doesNotContain("send_sticker");
     }
+
+    @Test
+    void shapesTailWatchToolsAsStrictlyReadOnlyPlusEscalateAndNoop() {
+        PolicyCatalog base = loader.load(Path.of("config/policies.yaml"));
+        PolicyCatalog withObserveOverride = PolicyFixtures.withChatOverride(
+                base,
+                701L,
+                PolicyFixtures.policyPatchBuilder().mode(PolicyMode.OBSERVE_ONLY).build());
+        PolicyResolver resolver = PolicyResolver.forStaticCatalog(withObserveOverride);
+        ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(withObserveOverride);
+
+        ResolvedPolicy observeClient = resolver.resolve(701L, List.of("client"));
+        assertThat(observeClient.mode()).isEqualTo(PolicyMode.OBSERVE_ONLY);
+
+        List<String> tailWatchAllAvailable = shaper.shapeTailWatchTools(observeClient, true, true, true);
+        assertThat(tailWatchAllAvailable)
+                .isSorted()
+                .contains("read_chat", "search_chat_history", "recall_memory", "list_jailed_docs", "read_jailed_doc", "web_search", "escalate_to_owner", "noop")
+                .doesNotContainAnyElementsOf(ToolpackShaper.DIALOG_WRITE_TOOLS)
+                .doesNotContain(
+                        ToolpackShaper.SHADOW_DRAFT_TOOL,
+                        ToolpackShaper.RECORD_DIRECTIVE_OUTCOME_TOOL)
+                .doesNotContainAnyElementsOf(ToolpackShaper.FORBIDDEN_LLM_TOOLS);
+
+        List<String> tailWatchMinimal = shaper.shapeTailWatchTools(observeClient, false, false, false);
+        assertThat(tailWatchMinimal)
+                .isSorted()
+                .contains("read_chat", "search_chat_history", "escalate_to_owner", "noop")
+                .doesNotContain("recall_memory", "list_jailed_docs", "read_jailed_doc", "web_search", "save_shadow_draft", "record_directive_outcome")
+                .doesNotContainAnyElementsOf(ToolpackShaper.DIALOG_WRITE_TOOLS);
+
+        // Rejects non-OBSERVE_ONLY modes fail-closed.
+        ResolvedPolicy autonomousFriend = resolver.resolve(702L, List.of("friend"));
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> shaper.shapeTailWatchTools(autonomousFriend, false, false, true))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

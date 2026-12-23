@@ -96,6 +96,7 @@ envoy:
       - owner_lookup_required
     soft-stall-poll-interval: 1s
     soft-stall-drain-timeout: 60s
+    recent-resolved-directives-window: 24h
   style-curator:
     timeout: ${ENVOY_STYLE_CURATOR_TIMEOUT:30s}
     max-output-tokens: ${ENVOY_STYLE_CURATOR_MAX_OUTPUT_TOKENS:8192}
@@ -125,6 +126,7 @@ envoy:
   missions:
     deadline-sweep-enabled: ${ENVOY_MISSION_DEADLINE_SWEEP_ENABLED:true}
     deadline-sweep-interval: 15s
+    temporary-autonomy-tail-watch: 30m
   honcho:
     enabled: ${ENVOY_HONCHO_ENABLED:false}
     base-url: ${ENVOY_HONCHO_BASE_URL:http://127.0.0.1:8000}

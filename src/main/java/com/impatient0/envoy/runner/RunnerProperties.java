@@ -32,6 +32,7 @@ public class RunnerProperties {
     private Duration softStallDrainTimeout = Duration.ofSeconds(60);
     private Duration outboundSendWaitPollInterval = Duration.ofMillis(300);
     private Duration outboundSendWaitTimeout = Duration.ofSeconds(90);
+    private Duration recentResolvedDirectivesWindow = Duration.ofHours(24);
 
     public String getOwnerProfilePath() {
         return ownerProfilePath;
@@ -142,5 +143,21 @@ public class RunnerProperties {
                         || outboundSendWaitTimeout.isZero())
                 ? Duration.ofSeconds(90)
                 : outboundSendWaitTimeout;
+    }
+
+    public Duration getRecentResolvedDirectivesWindow() {
+        return recentResolvedDirectivesWindow;
+    }
+
+    public void setRecentResolvedDirectivesWindow(Duration recentResolvedDirectivesWindow) {
+        if (recentResolvedDirectivesWindow == null) {
+            this.recentResolvedDirectivesWindow = Duration.ofHours(24);
+            return;
+        }
+        if (recentResolvedDirectivesWindow.isNegative()) {
+            throw new IllegalArgumentException(
+                    "envoy.runner.recent-resolved-directives-window must not be negative");
+        }
+        this.recentResolvedDirectivesWindow = recentResolvedDirectivesWindow;
     }
 }

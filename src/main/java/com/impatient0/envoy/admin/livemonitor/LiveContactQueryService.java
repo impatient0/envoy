@@ -12,6 +12,7 @@ import com.impatient0.envoy.admin.livemonitor.dto.TurnDecisionSummary;
 import com.impatient0.envoy.admin.livemonitor.dto.WakeClampReason;
 import com.impatient0.envoy.admin.livemonitor.dto.WarmSessionSummary;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
+import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
@@ -66,6 +67,7 @@ public class LiveContactQueryService {
 
     private final ContactSettingsService contactSettingsService;
     private final PolicyResolver policyResolver;
+    private final EffectiveModeResolver effectiveModeResolver;
     private final DialogActorCoordinator coordinator;
     private final ChatActivityTracker activityTracker;
     private final IncomingBurstSettler burstSettler;
@@ -88,6 +90,7 @@ public class LiveContactQueryService {
     public LiveContactQueryService(
             ContactSettingsService contactSettingsService,
             PolicyResolver policyResolver,
+            EffectiveModeResolver effectiveModeResolver,
             DialogActorCoordinator coordinator,
             ChatActivityTracker activityTracker,
             IncomingBurstSettler burstSettler,
@@ -109,6 +112,8 @@ public class LiveContactQueryService {
         this.contactSettingsService = Objects.requireNonNull(
                 contactSettingsService, "contactSettingsService must not be null");
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
+        this.effectiveModeResolver = Objects.requireNonNull(
+                effectiveModeResolver, "effectiveModeResolver must not be null");
         this.coordinator = Objects.requireNonNull(coordinator, "coordinator must not be null");
         this.activityTracker = Objects.requireNonNull(activityTracker, "activityTracker must not be null");
         this.burstSettler = Objects.requireNonNull(burstSettler, "burstSettler must not be null");
@@ -312,8 +317,11 @@ public class LiveContactQueryService {
         Instant composingHoldExpiresAt = composingHoldRegistry.activeExpiresAt(chatId).orElse(null);
         boolean composingHoldActive = composingHoldExpiresAt != null;
 
+        // ADR 0022 §1–§2, §5: Keep policy_mode strictly as base mode while deriving live state from effective_mode.
+        EffectiveModeResolver.Resolution modeResolution =
+                effectiveModeResolver.resolve(chatId, policy.mode(), settings.autonomyPaused());
         LiveContactState derivedState = deriveState(
-                policy.mode(),
+                modeResolution.effectiveMode(),
                 settings.autonomyPaused(),
                 activeTurn || activePhase != null,
                 composingHoldActive,
@@ -330,6 +338,8 @@ public class LiveContactQueryService {
                 settings.tags(),
                 policy.primaryTag(),
                 policy.mode().yamlValue(),
+                modeResolution.effectiveMode().yamlValue(),
+                modeResolution.temporaryAutonomyActive(),
                 activeModeOverride == null ? null : activeModeOverride.yamlValue(),
                 settings.externalPeerId(),
                 settings.autonomyPaused(),
@@ -389,8 +399,11 @@ public class LiveContactQueryService {
         ConnectorLiveState cachedConnectorLive = (cachedConnector != null && cachedConnector.hasActiveConnectorWork())
                 ? ConnectorLiveState.reachable(cachedConnector, now)
                 : null;
+        // ADR 0022 §1–§2, §5: Keep policy_mode strictly as base mode while deriving live state from effective_mode.
+        EffectiveModeResolver.Resolution modeResolution =
+                effectiveModeResolver.resolve(chatId, policy.mode(), settings.autonomyPaused());
         LiveContactState derivedState = deriveState(
-                policy.mode(),
+                modeResolution.effectiveMode(),
                 settings.autonomyPaused(),
                 activeTurn || activePhase != null,
                 composingHoldActive,
@@ -413,6 +426,8 @@ public class LiveContactQueryService {
                 settings.tags(),
                 policy.primaryTag(),
                 policy.mode().yamlValue(),
+                modeResolution.effectiveMode().yamlValue(),
+                modeResolution.temporaryAutonomyActive(),
                 settings.autonomyPaused(),
                 settings.autonomyPausedReason(),
                 derivedState,
@@ -566,6 +581,7 @@ public class LiveContactQueryService {
                 d.definitionOfDone(),
                 d.oneShot(),
                 d.wrapUpOnly(),
+                d.temporaryAutonomy(),
                 d.deadlineAt(),
                 d.createdAt());
     }

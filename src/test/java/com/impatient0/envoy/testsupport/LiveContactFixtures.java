@@ -1,6 +1,9 @@
 package com.impatient0.envoy.testsupport;
 
+import static org.mockito.Mockito.mock;
+
 import com.impatient0.envoy.admin.livemonitor.LiveContactControlService;
+import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.admin.livemonitor.LiveContactMessagesService;
 import com.impatient0.envoy.admin.livemonitor.LiveContactQueryService;
 import com.impatient0.envoy.admin.livemonitor.dto.ActiveChatSummary;
@@ -211,6 +214,8 @@ public final class LiveContactFixtures {
         private List<String> tags = List.of();
         private String policyProfile = "default";
         private String policyMode = "autonomous";
+        private String effectiveMode;
+        private boolean temporaryAutonomyActive;
         private boolean autonomyPaused;
         private String autonomyPausedReason;
         private LiveContactState state = LiveContactState.IDLE;
@@ -256,6 +261,12 @@ public final class LiveContactFixtures {
 
         public ActiveChatSummaryBuilder policyMode(String policyMode) {
             this.policyMode = policyMode;
+            return this;
+        }
+
+        public ActiveChatSummaryBuilder effectiveMode(String effectiveMode, boolean temporaryAutonomyActive) {
+            this.effectiveMode = effectiveMode;
+            this.temporaryAutonomyActive = temporaryAutonomyActive;
             return this;
         }
 
@@ -321,6 +332,8 @@ public final class LiveContactFixtures {
                     tags,
                     policyProfile,
                     policyMode,
+                    effectiveMode != null ? effectiveMode : policyMode,
+                    temporaryAutonomyActive,
                     autonomyPaused,
                     autonomyPausedReason,
                     state,
@@ -359,6 +372,8 @@ public final class LiveContactFixtures {
         private List<String> tags = List.of();
         private String policyProfile = "default";
         private String policyMode = "autonomous";
+        private String effectiveMode;
+        private boolean temporaryAutonomyActive;
         private String modeOverride;
         private String externalPeerId;
         private boolean autonomyPaused;
@@ -409,6 +424,12 @@ public final class LiveContactFixtures {
 
         public ContactLiveSnapshotBuilder policyMode(String policyMode) {
             this.policyMode = policyMode;
+            return this;
+        }
+
+        public ContactLiveSnapshotBuilder effectiveMode(String effectiveMode, boolean temporaryAutonomyActive) {
+            this.effectiveMode = effectiveMode;
+            this.temporaryAutonomyActive = temporaryAutonomyActive;
             return this;
         }
 
@@ -467,6 +488,8 @@ public final class LiveContactFixtures {
                     tags,
                     policyProfile,
                     policyMode,
+                    effectiveMode != null ? effectiveMode : policyMode,
+                    temporaryAutonomyActive,
                     modeOverride,
                     externalPeerId,
                     autonomyPaused,
@@ -594,6 +617,7 @@ public final class LiveContactFixtures {
     public static final class LiveContactQueryServiceBuilder {
         private ContactSettingsService contactSettingsService;
         private PolicyResolver policyResolver;
+        private EffectiveModeResolver effectiveModeResolver;
         private DialogActorCoordinator coordinator;
         private ChatActivityTracker activityTracker;
         private IncomingBurstSettler burstSettler;
@@ -620,6 +644,11 @@ public final class LiveContactFixtures {
 
         public LiveContactQueryServiceBuilder policyResolver(PolicyResolver v) {
             this.policyResolver = v;
+            return this;
+        }
+
+        public LiveContactQueryServiceBuilder effectiveModeResolver(EffectiveModeResolver v) {
+            this.effectiveModeResolver = v;
             return this;
         }
 
@@ -739,6 +768,12 @@ public final class LiveContactFixtures {
             return new LiveContactQueryService(
                     contactSettingsService,
                     policyResolver,
+                    effectiveModeResolver != null
+                            ? effectiveModeResolver
+                            : new EffectiveModeResolver(
+                                    directiveRepository != null ? directiveRepository : mock(DirectiveRepository.class),
+                                    effectiveClock,
+                                    Duration.ofMinutes(30)),
                     coordinator,
                     activityTracker != null ? activityTracker : RunnerFixtures.chatActivityTracker(effectiveClock),
                     burstSettler,
@@ -808,6 +843,7 @@ public final class LiveContactFixtures {
     public static final class LiveContactControlServiceBuilder {
         private ContactSettingsService contactSettingsService;
         private PolicyResolver policyResolver;
+        private EffectiveModeResolver effectiveModeResolver;
         private DialogActorCoordinator coordinator;
         private IncomingBurstSettler burstSettler;
         private CacheSessionStore sessionStore;
@@ -828,6 +864,11 @@ public final class LiveContactFixtures {
 
         public LiveContactControlServiceBuilder policyResolver(PolicyResolver v) {
             this.policyResolver = v;
+            return this;
+        }
+
+        public LiveContactControlServiceBuilder effectiveModeResolver(EffectiveModeResolver v) {
+            this.effectiveModeResolver = v;
             return this;
         }
 
@@ -916,6 +957,10 @@ public final class LiveContactFixtures {
             return new LiveContactControlService(
                     contactSettingsService,
                     policyResolver,
+                    effectiveModeResolver != null
+                            ? effectiveModeResolver
+                            : new EffectiveModeResolver(
+                                    mock(DirectiveRepository.class), effectiveClock, Duration.ofMinutes(30)),
                     coordinator,
                     burstSettler,
                     sessionStore != null ? sessionStore : new CacheSessionStore(),

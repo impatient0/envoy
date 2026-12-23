@@ -12,5 +12,6 @@ public record ActiveDirectiveSummary(
         @JsonProperty("definition_of_done") String definitionOfDone,
         @JsonProperty("one_shot") boolean oneShot,
         @JsonProperty("wrap_up_only") boolean wrapUpOnly,
+        @JsonProperty("temporary_autonomy") boolean temporaryAutonomy,
         @JsonProperty("deadline_at") Instant deadlineAt,
         @JsonProperty("created_at") Instant createdAt) {}

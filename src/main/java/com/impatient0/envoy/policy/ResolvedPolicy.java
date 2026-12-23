@@ -84,6 +84,44 @@ public record ResolvedPolicy(
     }
 
     /**
+     * Returns a copy of this policy with {@code mode} replaced (used for read-time temporary autonomy
+     * elevation without mutating base policy configuration or SQLite overrides; ADR 0022 §2).
+     */
+    public ResolvedPolicy withMode(PolicyMode effectiveMode) {
+        Objects.requireNonNull(effectiveMode, "effectiveMode must not be null");
+        if (effectiveMode == mode) {
+            return this;
+        }
+        return new ResolvedPolicy(
+                chatId,
+                primaryTag,
+                appliedModifiers,
+                chatOverrideApplied,
+                effectiveMode,
+                honchoSync,
+                allowedHonchoScopes,
+                toolpack,
+                model,
+                reasoningEffort,
+                cacheTtl,
+                sessionIdleTtl,
+                coldStartVoiceNotes,
+                instructions,
+                pickupCurve,
+                mediaRules,
+                styleSampleTurns,
+                sttModel,
+                sttExtractTone,
+                visionSummaryModel,
+                initialHistoryBudgetTokens,
+                dynamicContextBudgetTokens,
+                typingPatience,
+                focus,
+                takeoverCooldown,
+                styleProfile);
+    }
+
+    /**
      * Resolves the 3-tier behavioral takeover blackout cooldown for {@code triggerReason}
      * ({@code outgoing_message}, {@code read_receipt}, or {@code draft}); unknown triggers fall
      * back safely to {@link Duration#ZERO} (ADR 0011 §2).

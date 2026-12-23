@@ -320,6 +320,10 @@ class ScheduledWakeServiceIntegrationTest {
                      clock,
                      ScheduledWakeService.defaultWakeupScheduler(),
                      contactSettingsService,
+                     new com.impatient0.envoy.mission.EffectiveModeResolver(
+                             org.mockito.Mockito.mock(com.impatient0.envoy.state.DirectiveRepository.class),
+                             clock,
+                             Duration.ofMinutes(30)),
                      com.impatient0.envoy.observability.EnvoyMetrics.noop(),
                      eventBus,
                      StateWebhookFixtures.composingHoldRegistry(
