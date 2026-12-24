@@ -6,7 +6,7 @@ description: Defines the 4-block session-pinned prompt layout for multi-provider
 
 ## Status
 
-Accepted (refined in [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md), [ADR 0006](0006-envoy-owned-contact-settings-and-cadence-v1-2.md), [ADR 0012](0012-prompt-overhaul-and-llm-curated-style-profiles.md), and [ADR 0022](0022-honcho-observer-scoped-topology-and-shared-scope-recall.md)).
+Accepted (refined in [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md), [ADR 0006](0006-envoy-owned-contact-settings-and-cadence-v1-2.md), [ADR 0012](0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0021](0021-llm-reasoning-cache-optout-and-runtime-guardrails.md), and [ADR 0022](0022-honcho-observer-scoped-topology-and-shared-scope-recall.md)).
 
 ## Context
 

@@ -26,7 +26,7 @@ First-class **Disclosed Assistant Mode** (allowing per-relationship or dedicated
 
 - **Per-Peer Security Isolation & Memory Firewalls:**
   Every conversation runs in an isolated virtual-thread actor with a single-chat, `chat_id`-free capability token minted on demand (`ro` for drafts, `rw` for autonomous replies).
-  Optional **Honcho** memory sync separates human messages from Envoy replies (`envoy_peer`) so AI turns never poison your personal profile, and tag-gated Scopes keep work, household, and personal memories strictly partitioned ([ADR 0003](docs/adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0006](docs/adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md)).
+  Optional **Honcho** memory sync uses a deduplicated 3-peer observer-scoped topology that separates human messages from Envoy replies (`envoy_peer`) so AI turns never poison your personal profile, while tag-gated shared Scopes keep work, household, and personal memories strictly partitioned ([ADR 0003](docs/adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0006](docs/adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md), [ADR 0022](docs/adr/0022-honcho-observer-scoped-topology-and-shared-scope-recall.md)).
 - **Relationship-Stratified Policies & Embedded Control Dashboard:**
   Combine declarative YAML profiles (`friend`, `colleague`, `client`, fail-closed `untagged`, and composable modifiers like `vip` and `shadow`) with sparse runtime SQLite overrides.
   Manage contacts, live SSE chat monitoring, shadow-draft approvals, manual takeover/composing holds, policy overrides, Block 1 Owner Profile guidelines, provider-backed model picking, pacing curves, and per-chat or reusable library style profiles from the embedded React Dashboard at `/admin` or via the Owner Control MCP surface ([ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0007](docs/adr/0007-policy-overrides-admin-api-and-dashboard.md), [ADR 0009](docs/adr/0009-live-contact-monitor-and-control-plane.md), [ADR 0010](docs/adr/0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md), [ADR 0017](docs/adr/0017-style-profile-library-and-three-tier-style-control.md), [ADR 0019](docs/adr/0019-owner-profile-editor-and-provider-model-picker.md)).
@@ -39,7 +39,7 @@ First-class **Disclosed Assistant Mode** (allowing per-relationship or dedicated
 - **Multimodal Media Pipeline:**
   Policy-gates media on metadata before downloading bytes, then runs speech-to-text on voice and video notes, native vision on images, `ffmpeg` keyframe extraction on short videos, thumbnail previews on oversized escalations, and sandboxed parsing for safe documents ([ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md)).
 - **Bidirectional Owner Control & Multi-Contact Missions:**
-  Exposes an authenticated MCP server (`/mcp`) and signed webhooks so a driving agent like **Hermes Agent** can dispatch multi-contact outreach missions (*"Check with Alice, Bob, and Charlie about tomorrow's schedule and report back"*), track multi-hour async replies into structured outcomes, and receive a single consolidated summary ([ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md), [ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0018](docs/adr/0018-owner-control-protocol-v2-and-ops-hygiene.md)).
+  Exposes an authenticated MCP server (`/mcp`) and signed webhooks so a driving agent like **Hermes Agent** can dispatch single- or multi-contact missions (*"Check with Alice, Bob, and Charlie about tomorrow's schedule and report back"*), grant deadline-bounded temporary autonomy on `observe_only` or `shadow_draft` contacts (with read-only escalation tail watch), track multi-hour async replies into structured outcomes, and receive a single consolidated summary ([ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md), [ADR 0004](docs/adr/0004-policy-engine-media-pacing-and-missions.md), [ADR 0018](docs/adr/0018-owner-control-protocol-v2-and-ops-hygiene.md), [ADR 0022](docs/adr/0022-mission-scoped-temporary-autonomy-and-owner-protocol-v3.md)).
 
 ---
 
@@ -60,7 +60,7 @@ Telegram MTProto <──> tg-cadence (transport & micro-cadence)
 2. **Envoy (Per-Dialog Cognitive Runtime, Policy Engine, & Operator Dashboard — this repository):**
    Single-process **Java 25 LTS** (`Spring Boot` + Virtual Threads) runtime owning per-chat settings and sparse overrides in SQLite WAL (`data/envoy.db`), multi-provider LLM execution, multimodal media processing, focus pacing, style/pragmatics curation, missions, and the embedded `/admin` Dashboard.
 3. **Hermes Agent + Self-Hosted Honcho (Owner Control Plane & Shared Memory):**
-   Serves as the owner's conversational control plane over the [Owner Control Protocol (`v2.0`)](docs/owner-control-protocol.md), backed by an optional shared Honcho workspace partitioned by explicit Scopes.
+   Serves as the owner's conversational control plane over the [Owner Control Protocol (`v3.0`)](docs/owner-control-protocol.md), backed by an optional shared Honcho workspace partitioned by explicit Scopes.
 
 Canonical topology, container deployment, and secret-pairing contracts live in [ADR 0002](docs/adr/0002-java25-stack-and-system-topology.md) and [`docs/deployment.md`](docs/deployment.md).
 

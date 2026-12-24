@@ -4,14 +4,14 @@ description: Actionability-tiered slice-level engineering backlog for Envoy.
 
 # Backlog
 
-<!-- last-doc-audit: 2026-12-15 commit=766df0b -->
+<!-- last-doc-audit: 2026-12-24 commit=609e518 -->
 <!-- Authoring rule: Check docs/adr/ for prior rejections and verify against live code (using a read-only utility research subagent if outside current session context) before inserting any item directly into its actionability tier below. -->
 
 ## Do next
 <!-- High-leverage, unblocked, spec-complete items ready for immediate execution or dispatch (Open Decisions = 0, identified Core files, and verification command). -->
 
 - **`AE` — Closed-Loop Alignment Eval Suite (`AlignmentEvalCli`, Beat-Anchored Peer Engine, Evidence-Typed Binary Judge, Rich HTML Viewer, & 6 Seed Scenarios) (Gear 1 — unblocked now that `MA1b` landed on `main`)** ([ADR 0023](adr/0023-closed-loop-alignment-eval-suite.md), [`src/main/java/com/impatient0/envoy/eval/AppConfigLoader.java`](../src/main/java/com/impatient0/envoy/eval/AppConfigLoader.java), [`src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java`](../src/main/java/com/impatient0/envoy/runner/DialogTurnRunner.java), [`src/main/resources/application.yaml`](../src/main/resources/application.yaml), [`docs/replay-eval.md`](replay-eval.md)):
-  Build sibling CLI `AlignmentEvalCli` driving real `DialogTurnRunner` against ephemeral Flyway SQLite + fake `DialogClient` + synthetic `Clock`, YAML scenario loader under `eval/alignment/scenarios/`, beat-anchored JSON peer simulator (`alignment-peer-simulator.md`, `cacheTtl = null`, harness-enforced stops), two-stage grading (deterministic assertions + evidence-typed `quote | absent` binary LLM-as-Judge `alignment-judge.md`, `pass@k` & `pass^k`), JSON + Markdown + rich single-file HTML renderer with `--diff`, offline WireMock test suite, 6 anonymized seed scenarios (calibrated live in Gear 1, including `completed-directive-pushback` exercising live `Recently Completed Owner Directives`), and dedicated documentation guide.
+  Build sibling CLI `AlignmentEvalCli` driving real `DialogTurnRunner` against ephemeral Flyway SQLite + fake `DialogClient` + synthetic `Clock`, YAML scenario loader under `eval/alignment/scenarios/`, beat-anchored JSON peer simulator (`alignment-peer-simulator.md`, `cacheTtl = null`, harness-enforced stops), two-stage grading (deterministic assertions + evidence-typed `quote | absent` binary LLM-as-Judge `alignment-judge.md`, `pass@k` & `pass^k`), JSON + Markdown + rich single-file HTML renderer with `--diff`, offline WireMock test suite, 6 anonymized seed scenarios (calibrated live in Gear 1, including `completed-directive-pushback` exercising live `Recently Completed Owner Directives`), dedicated documentation guide, and align [`ReplayEvalCli.java`](../src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java)'s invalid `--reasoning-effort` error message to include `xhigh|max`.
   Verification: `./mvnw test && rig check-docs && rig reflow-docs --check` (plus interactive live LLM smoke calibration).
 
 ## Ready, unblocked

@@ -6,7 +6,7 @@ description: Specifies the YAML policy engine with priority primary tags and mod
 
 ## Status
 
-Accepted (macro-pacing / `BurstPressureTracker` / `urgency_classifier` superseded by `FocusPacingEngine` and `semantic_classifier` in [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md); `modifiers.shadow`, Envoy-owned `chat_settings` / pause latches, and `cancel_outbound_jobs` refined in [ADR 0006](0006-envoy-owned-contact-settings-and-cadence-v1-2.md); sparse SQLite `policy_overrides` overlay via `CompositePolicyCatalogProvider` and `raw_wake_at` re-clamping added in [ADR 0007](0007-policy-overrides-admin-api-and-dashboard.md)).
+Accepted (macro-pacing / `BurstPressureTracker` / `urgency_classifier` superseded in [ADR 0005](0005-focus-pacing-and-cross-repo-delay-boundary.md); Envoy-owned `chat_settings`, pause latches, and `cancel_outbound_jobs` refined in [ADR 0006](0006-envoy-owned-contact-settings-and-cadence-v1-2.md); SQLite `policy_overrides` overlay and `raw_wake_at` re-clamping added in [ADR 0007](0007-policy-overrides-admin-api-and-dashboard.md); explicit `[ONE-SHOT]` confirmation refined in [ADR 0021](0021-llm-reasoning-cache-optout-and-runtime-guardrails.md); temporary autonomy and Owner Control Protocol `v3.0` added in [ADR 0022](0022-mission-scoped-temporary-autonomy-and-owner-protocol-v3.md)).
 
 ## Context
 

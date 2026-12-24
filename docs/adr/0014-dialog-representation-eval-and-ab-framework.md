@@ -6,7 +6,7 @@ description: Defines Envoy's M5 Epic 2 dialog representation audit, ReplayEvalCl
 
 ## Status
 
-Accepted (extends [ADR 0003](0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0012](0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0013](0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), and [ADR 0015](0015-per-chat-reaction-pragmatics.md); amended with empirical `E2c` 3-model sweep results, locked `E2d` promotion bundle, rejected full-unbounded `v4`, and deferred `engagement` field-trial trigger).
+Accepted (extends [ADR 0003](0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0012](0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0013](0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), and [ADR 0015](0015-per-chat-reaction-pragmatics.md); amended with empirical `E2c` 3-model sweep results, locked `E2d` promotion bundle, rejected full-unbounded `v4`, and deferred `engagement` field-trial trigger; unified cold/warm `v4` reconciliation and `TOOL_RESULT` `origin` attribution refined in [ADR 0021](0021-llm-reasoning-cache-optout-and-runtime-guardrails.md), and complemented by closed-loop `AlignmentEvalCli` in [ADR 0023](0023-closed-loop-alignment-eval-suite.md)).
 
 ## Context
 

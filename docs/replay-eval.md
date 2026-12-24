@@ -4,7 +4,7 @@ description: Guide for running Envoy's standalone offline historical replay eval
 
 # Offline Historical Replay Evaluation Guide
 
-[`ReplayEvalCli`](../src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java) is a standalone CLI (excluded from normal Spring Boot boot) that replays contiguous multi-turn conversation windows from a read-only `tg-cadence` `messages.db` snapshot through Envoy's production `PolicyResolver`, `ToolpackShaper`, `PromptAssembler`, and `LlmRouter` with zero live MTProto writes and zero future message leakage ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0006](adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0013](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), [ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [ADR 0015](adr/0015-per-chat-reaction-pragmatics.md), [ADR 0016](adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md), [ADR 0017](adr/0017-style-profile-library-and-three-tier-style-control.md), [ADR 0019](adr/0019-owner-profile-editor-and-provider-model-picker.md)).
+[`ReplayEvalCli`](../src/main/java/com/impatient0/envoy/eval/ReplayEvalCli.java) is a standalone CLI (excluded from normal Spring Boot boot) that replays contiguous multi-turn conversation windows from a read-only `tg-cadence` `messages.db` snapshot through Envoy's production `PolicyResolver`, `ToolpackShaper`, `PromptAssembler`, and `LlmRouter` with zero live MTProto writes and zero future message leakage ([ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0006](adr/0006-envoy-owned-contact-settings-and-cadence-v1-2.md), [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md), [ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0013](adr/0013-cadence-v1-8-multi-turn-excerpts-and-sticker-emoji-pragmatics.md), [ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [ADR 0015](adr/0015-per-chat-reaction-pragmatics.md), [ADR 0016](adr/0016-ordered-multi-tool-write-batching-and-cadence-v1-10.md), [ADR 0017](adr/0017-style-profile-library-and-three-tier-style-control.md), [ADR 0019](adr/0019-owner-profile-editor-and-provider-model-picker.md), [ADR 0021](adr/0021-llm-reasoning-cache-optout-and-runtime-guardrails.md)).
 
 ---
 
@@ -129,7 +129,7 @@ Following [ADR 0014 §6](adr/0014-dialog-representation-eval-and-ab-framework.md
 | `--chat-id <long>` | *(all active)* | Restrict evaluation to specific chat IDs (repeatable). |
 | `--tag <string>` | *(none)* | With `--envoy-db`, filters contacts by tag; without `--envoy-db`, applies as the eval profile tag. |
 | `--model <string>` | *(from policy)* | Override model slug (supports `<provider>:<model>` prefixes such as `google:gemini-4-hydrogen`). |
-| `--reasoning-effort <level>` | *(from policy)* | Override reasoning effort (`none`, `low`, `medium`, or `high`). |
+| `--reasoning-effort <level>` | *(from policy)* | Override reasoning effort (`none`, `low`, `medium`, `high`, `xhigh`, or `max`). |
 | `--windows <int>` | `3` | Maximum number of contiguous windows to sample. |
 | `--turns-per-window <int>` | `6` | Paired human turns per sampled window. |
 | `--session-gap-min <int>` | `60` | Minimum silence gap in minutes that starts a new session. |

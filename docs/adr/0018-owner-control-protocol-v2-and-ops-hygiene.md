@@ -6,7 +6,7 @@ description: Consolidates Owner Control Protocol v2.0 /mcp tools from 16 to 11 w
 
 ## Status
 
-Accepted (supersedes the `v1.3` 16-tool `/mcp` surface in [ADR 0007](0007-policy-overrides-admin-api-and-dashboard.md) and [`docs/owner-control-protocol.md`](../owner-control-protocol.md); refines [ADR 0009](0009-live-contact-monitor-and-control-plane.md) and [ADR 0010](0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md) summary-row `focus` semantics; adds standalone CI coverage for `LlmLiveProviderContractTest` decoupled from `.github/workflows/publish-ghcr.yaml`).
+Accepted (supersedes the `v1.3` 16-tool `/mcp` surface in [ADR 0007](0007-policy-overrides-admin-api-and-dashboard.md) and [`docs/owner-control-protocol.md`](../owner-control-protocol.md); `v2.0` 11-tool mission/directive `/mcp` surface subsequently superseded by Owner Control Protocol `v3.0` `11 -> 9` tools in [ADR 0022](0022-mission-scoped-temporary-autonomy-and-owner-protocol-v3.md); refines [ADR 0009](0009-live-contact-monitor-and-control-plane.md) and [ADR 0010](0010-cadence-v1-5-sse-live-monitor-and-manual-takeover.md) summary-row `focus` semantics; adds standalone CI coverage for `LlmLiveProviderContractTest` decoupled from `.github/workflows/publish-ghcr.yaml`).
 
 ## Context
 

@@ -161,7 +161,7 @@ Hermes Agent is the tested reference implementation, wired as follows:
    - `--prompt "<route prompt>"` (and `--skills` if an Envoy skill is installed):
      because each webhook event runs in an isolated session and `--mirror-to-session` appends the delivered alert as a `user`-role message that Hermes merges with the owner's next Telegram reply, give the route an explicit prompt defining the three actors (contact → owner, Envoy → separate DM proxy acting on the owner's behalf, driving agent → relay) and instructing every delivered alert to end with a clear closing delimiter (for example `--- [End of Envoy webhook] ---`) so the owner's follow-up reply is never mistaken for webhook content.
 3. **Register Envoy's MCP server** only after Envoy's `/actuator/health` reports `UP`, because `hermes mcp add envoy --url http://envoy:8770/mcp --auth header` (authenticated with `ENVOY_MCP_TOKEN`) performs discovery on registration.
-   Restart the Hermes gateway afterwards so live sessions load all 11 Envoy MCP tools.
+   Restart the Hermes gateway afterwards so live sessions load all 9 Envoy MCP tools.
 
 Keep these steps out of every-deploy automation unless they check for an existing registration first:
 they mutate the control plane's own runtime state, restart its gateway (interrupting live owner sessions), and must be ordered after Envoy is healthy.
