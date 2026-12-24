@@ -731,7 +731,7 @@ public final class AlignmentEvalRuntimeFactory {
         return new TgCadenceReadOnlyOperations() {
             @Override
             public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
-                return new InboxStatusResponse("online", false, null, List.of(), null);
+                return InboxStatusResponse.empty("online");
             }
 
             @Override

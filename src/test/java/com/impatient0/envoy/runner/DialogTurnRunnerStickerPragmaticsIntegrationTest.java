@@ -210,7 +210,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
     void coldWakeTriggersAsyncPragmaticsCurationGatesSendStickerAndExecutesWithPacingAndTelemetry()
             throws Exception {
         long chatId = 9101L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
 
         // Pre-populate sticker_visual_cache for AgAD_cat_1 so Run 2 can use it and Block 3 enriches peer sticker lines.
         visualRepo.upsert(new StickerVisualEntry(
@@ -270,7 +270,11 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
 
             @Override
             public Optional<StyleProfile> getStyleProfile(
-                    long id, Integer lookbackDays, Integer maxCandidates, Integer maxPromptGapSec) {
+                    long id,
+                    Integer lookbackDays,
+                    Integer maxCandidates,
+                    Integer maxPromptGapSec,
+                    Integer maxExchangeTurns) {
                 return Optional.of(rawStyle);
             }
 
@@ -280,6 +284,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                     Integer lookbackDays,
                     Integer maxStickers,
                     Integer maxEmojis,
+                    Integer maxReactions,
                     Integer samplesPerItem,
                     Integer contextMessagesBefore) {
                 roPragmaticsCalls.incrementAndGet();
@@ -451,7 +456,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
     @Test
     void failClosedRejectsHallucinatedDisabledAndInvalidStickersWithoutCallingDialogMcp() throws Exception {
         long chatId = 9102L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
 
         visualRepo.upsert(new StickerVisualEntry(
                 "s_enabled", "pack_a", "👍", false, "Thumbs up cat", "vision-model", NOW, NOW));
@@ -460,7 +465,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                 JSON_MAPPER.writeValueAsString(List.of(
                         new CuratedStickerEntry("s_enabled", "pack_a", "👍", false, 4, "Quick yes", "chill", false),
                         new CuratedStickerEntry("s_disabled", "pack_a", "🙄", false, 3, "Eye roll", "dry", true))),
-                JSON_MAPPER.writeValueAsString(List.of(new CuratedEmojiEntry("👍", 5, "Sincere approval", false))),
+                JSON_MAPPER.writeValueAsString(List.of(new CuratedEmojiEntry("👍", 5, "Sincere approval", false))), null,
                 7,
                 100L,
                 "curator-model",
@@ -526,13 +531,13 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
     void handlesHumanTakeoverSilentAbortAndStickerNotFoundCleanlyOnSendSticker() throws Exception {
         long takeoverChat = 9103L;
         long missingStickerChat = 9104L;
-        contactSettingsService.updateSettings(takeoverChat, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(missingStickerChat, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(takeoverChat, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(missingStickerChat, List.of("friend"), null, true, null, true, "test");
 
         String stickersJson = JSON_MAPPER.writeValueAsString(List.of(
                 new CuratedStickerEntry("s_ok", "pack_a", "👍", false, 4, "Quick yes", "chill", false)));
-        pragmaticsRepo.saveReady(takeoverChat, stickersJson, "[]", 4, 100L, "curator-model", NOW, NOW);
-        pragmaticsRepo.saveReady(missingStickerChat, stickersJson, "[]", 4, 100L, "curator-model", NOW, NOW);
+        pragmaticsRepo.saveReady(takeoverChat, stickersJson, "[]", null, 4, 100L, "curator-model", NOW, NOW);
+        pragmaticsRepo.saveReady(missingStickerChat, stickersJson, "[]", null, 4, 100L, "curator-model", NOW, NOW);
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("send_sticker", "{\"sticker_id\":\"s_ok\"}", 100, 10, 0, 0, null)));
@@ -592,15 +597,15 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
     void scheduledWakeGatesSendStickerAndColleagueToolpackKeepsSendStickerOptIn() throws Exception {
         long scheduledFriendChat = 9105L;
         long colleagueChat = 9106L;
-        contactSettingsService.updateSettings(scheduledFriendChat, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(colleagueChat, List.of("colleague"), null, true, null, true);
+        contactSettingsService.updateSettings(scheduledFriendChat, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(colleagueChat, List.of("colleague"), null, true, null, true, "test");
 
         String stickersJson = JSON_MAPPER.writeValueAsString(List.of(
                 new CuratedStickerEntry("s_scheduled", "pack_a", "🔥", false, 4, "Hype moment", "hype", false)));
         visualRepo.upsert(new StickerVisualEntry(
                 "s_scheduled", "pack_a", "🔥", false, "Animated fire thumbs up", "vision-model", NOW, NOW));
-        pragmaticsRepo.saveReady(scheduledFriendChat, stickersJson, "[]", 4, 100L, "curator-model", NOW, NOW);
-        pragmaticsRepo.saveReady(colleagueChat, stickersJson, "[]", 4, 100L, "curator-model", NOW, NOW);
+        pragmaticsRepo.saveReady(scheduledFriendChat, stickersJson, "[]", null, 4, 100L, "curator-model", NOW, NOW);
+        pragmaticsRepo.saveReady(colleagueChat, stickersJson, "[]", null, 4, 100L, "curator-model", NOW, NOW);
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .inScenario("scheduled-and-colleague")
@@ -632,8 +637,8 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         DialogTurnRunner friendRunner = createRunner(noOpReadOnly(), friendDialog);
 
         List<WebhookBurstMessage> delayedMsgs = List.of(new WebhookBurstMessage(
-                601L, null, null, "sticker",
-                new MediaMetadata(null, null, "image/webp", "🔥", 800L, "s_scheduled", "pack_a", false),
+                601L, null, "sticker", new MediaMetadata(null, null, "image/webp", "🔥", 800L, "s_scheduled", "pack_a", false),
+                null,
                 "2026-12-09T14:00:00Z", false, null));
         DialogTurnTrigger.DelayedBurstTrigger delayedTrigger = RunnerFixtures.delayedBurstTrigger(
                 1L,

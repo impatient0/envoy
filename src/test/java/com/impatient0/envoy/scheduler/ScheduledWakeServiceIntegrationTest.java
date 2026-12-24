@@ -200,7 +200,7 @@ class ScheduledWakeServiceIntegrationTest {
     @Test
     void persistsColdStartBurstCoalescesFollowUpAndBypassesOnActiveConversation() throws Exception {
         long chatId = 1001L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
 
         // 1. Cold-start friend burst at 03:30 +03:00 -> clamped to 10:00 +03:00 (07:00Z)
         assertThat(wakeService.submitIncomingBurst(burst(chatId, 1L, "hey"))).isTrue();
@@ -237,7 +237,7 @@ class ScheduledWakeServiceIntegrationTest {
 
         // 5. Polling a due delayed burst dispatches DelayedBurstTrigger with merged burst messages.
         long pollChatId = 1002L;
-        contactSettingsService.updateSettings(pollChatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(pollChatId, List.of("friend"), null, true, null, true, "test");
         assertThat(wakeService.submitIncomingBurst(burst(pollChatId, 20L, "morning"))).isTrue();
         clock.advance(Duration.ofHours(7));
         assertThat(wakeService.pollDueWakes()).isEqualTo(1);
@@ -305,7 +305,7 @@ class ScheduledWakeServiceIntegrationTest {
         localRunnerProps.setTimezone("+03:00");
         WebhookSignatureVerifier verifier = new WebhookSignatureVerifier(
                 StateWebhookFixtures.webhookProperties(WEBHOOK_SECRET, Duration.ofSeconds(300)), clock);
-        contactSettingsService.updateSettings(3003L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(3003L, List.of("friend"), null, true, null, true, "test");
         try (ScheduledWakeService localWakeService = new ScheduledWakeService(
                      schedulerProps,
                      policyResolver,
@@ -406,11 +406,12 @@ class ScheduledWakeServiceIntegrationTest {
 
     @Test
     void preventsDoubleDispatchAcrossConcurrentPollTicksAndSupportsProactiveWakeLifecycle() throws Exception {
-        contactSettingsService.updateSettings(4004L, List.of("friend", "vip"), null, true, null, true);
-        contactSettingsService.updateSettings(4005L, List.of("friend", "vip"), null, true, null, true);
+        contactSettingsService.updateSettings(4004L, List.of("friend", "vip"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(4005L, List.of("friend", "vip"), null, true, null, true, "test");
         long wakeId = wakeService.scheduleProactiveWake(
                 4004L,
                 "mission_outreach",
+                clock.instant().plusSeconds(10),
                 clock.instant().plusSeconds(10),
                 "normal",
                 "proactive-tok",
@@ -419,6 +420,7 @@ class ScheduledWakeServiceIntegrationTest {
         long cancelledId = wakeService.scheduleProactiveWake(
                 4005L,
                 "mission_outreach",
+                clock.instant().plusSeconds(60),
                 clock.instant().plusSeconds(60),
                 "normal",
                 null,
@@ -466,11 +468,12 @@ class ScheduledWakeServiceIntegrationTest {
 
     @Test
     void cancelsPendingIncomingBurstWakesResetsFocusAndAutoUnpausesOnlyOnOutgoingMessageTakeover() {
-        contactSettingsService.updateSettings(6006L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(6006L, List.of("friend"), null, true, null, true, "test");
         assertThat(wakeService.submitIncomingBurst(burst(6006L, 1L, "ping"))).isTrue();
         long proactiveId = wakeService.scheduleProactiveWake(
                 6006L,
                 "mission_outreach",
+                clock.instant().plusSeconds(30),
                 clock.instant().plusSeconds(30),
                 "normal",
                 "tok-pro",
@@ -491,7 +494,7 @@ class ScheduledWakeServiceIntegrationTest {
 
         // ADR 0006 §5: read_receipt must NEVER clear the pause latch, whereas outgoing_message does.
         long pausedChat = 6007L;
-        contactSettingsService.updateSettings(pausedChat, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(pausedChat, List.of("friend"), null, true, null, true, "test");
         contactSettingsService.pauseChat(pausedChat, "silent_escalation");
         wakeService.onHumanTakeover(StateWebhookFixtures.humanTakeover(
                 "human_takeover", pausedChat, "read_receipt", clock.instant().getEpochSecond()));
@@ -505,7 +508,7 @@ class ScheduledWakeServiceIntegrationTest {
     @Test
     void deserializesLegacyScheduledWakePayloadContainingTags() throws Exception {
         long chatId = 7007L;
-        contactSettingsService.updateSettings(chatId, List.of("friend", "vip"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend", "vip"), null, true, null, true, "test");
         String legacyPayloadJson = """
                 {
                   "dialog_mcp_url": "http://tg-cadence:8765/mcp/dialog",
@@ -613,7 +616,7 @@ class ScheduledWakeServiceIntegrationTest {
             long chatId = 8001L;
             // friend + instant_pickup: takeover_cooldown.draft=3m, outgoing_message=0s;
             // also test a true 0s..0s zero-delay chat override to verify immediateZeroDelay bypass is blocked during blackout.
-            contactSettingsService.updateSettings(chatId, List.of("friend", "instant_pickup"), null, true, null, true);
+            contactSettingsService.updateSettings(chatId, List.of("friend", "instant_pickup"), null, true, null, true, "test");
             PolicyCatalog prevCatalog = catalogRef.get();
             var instantZeroOverride = PolicyFixtures.policyPatchBuilder()
                     .pickupCurve(new com.impatient0.envoy.policy.PickupCurve.Patch(
@@ -674,7 +677,7 @@ class ScheduledWakeServiceIntegrationTest {
 
             // 3. Clearing blackout via reclampPendingWakes pulls a clamped wake back to raw_wake_at immediately.
             long chat2 = 8002L;
-            contactSettingsService.updateSettings(chat2, List.of("friend"), null, true, null, true);
+            contactSettingsService.updateSettings(chat2, List.of("friend"), null, true, null, true, "test");
             var shortPickupOverride = PolicyFixtures.policyPatchBuilder()
                     .pickupCurve(new com.impatient0.envoy.policy.PickupCurve.Patch(
                             Duration.ofSeconds(30),
@@ -763,7 +766,7 @@ class ScheduledWakeServiceIntegrationTest {
                 .build()) {
 
             long chatId = 8003L;
-            contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+            contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
 
             HumanTakeoverWebhookPayload takeover = new HumanTakeoverWebhookPayload(
                     "human_takeover",

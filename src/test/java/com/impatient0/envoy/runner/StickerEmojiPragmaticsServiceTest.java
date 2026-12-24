@@ -742,7 +742,7 @@ class StickerEmojiPragmaticsServiceTest {
                 JSON_MAPPER.writeValueAsString(List.of(
                         new CuratedStickerEntry("stk-1", "PackA", "🐶", false, 5, "original trigger", "playful", false))),
                 JSON_MAPPER.writeValueAsString(List.of(
-                        new CuratedEmojiEntry("✨", 9, "original irony", false))),
+                        new CuratedEmojiEntry("✨", 9, "original irony", false))), null,
                 14,
                 500L,
                 "test/curator",
@@ -907,7 +907,7 @@ class StickerEmojiPragmaticsServiceTest {
         pragmaticsRepo.saveReady(
                 chatId,
                 "[]",
-                "[{\"emoji\":\"✨\",\"owner_send_count\":5,\"meaning_and_register\":\"ironic\"}]",
+                "[{\"emoji\":\"✨\",\"owner_send_count\":5,\"meaning_and_register\":\"ironic\"}]", null,
                 20,
                 862710L,
                 "curator-v9",

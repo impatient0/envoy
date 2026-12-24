@@ -900,7 +900,11 @@ class StyleProfileCuratorServiceTest {
 
             @Override
             public Optional<StyleProfile> getStyleProfile(
-                    long id, Integer lookbackDays, Integer maxCandidates, Integer maxPromptGapSec) {
+                    long id,
+                    Integer lookbackDays,
+                    Integer maxCandidates,
+                    Integer maxPromptGapSec,
+                    Integer maxExchangeTurns) {
                 roCalls.incrementAndGet();
                 return Optional.ofNullable(liveProfile.get());
             }
@@ -1245,7 +1249,11 @@ class StyleProfileCuratorServiceTest {
 
         @Override
         public Optional<StyleProfile> getStyleProfile(
-                long chatId, Integer lookbackDays, Integer maxCandidates, Integer maxPromptGapSec) {
+                long chatId,
+                Integer lookbackDays,
+                Integer maxCandidates,
+                Integer maxPromptGapSec,
+                Integer maxExchangeTurns) {
             calls.incrementAndGet();
             return Optional.ofNullable(profile);
         }

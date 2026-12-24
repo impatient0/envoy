@@ -218,9 +218,10 @@ class LastPromptSnapshotStoreTest {
             assertThat(spannedBlock1.text()).isEqualTo(plainBlock1);
             assertThat(spannedBlock1.spans()).hasSize(2);
 
-            String plainBlock2 = assembler.buildBlock2(100042L, "Alex", "alex_k", resolved, null, null, List.of());
-            PromptAssembler.AssembledBlock spannedBlock2 = assembler.buildBlock2WithSpans(
-                    100042L, "Alex", "alex_k", resolved, null, null, List.of(), origins);
+            String plainBlock2 = assembler.buildBlock2Resolved(
+                    100042L, "Alex", "alex_k", resolved, null, null, false, null, List.of(), List.of());
+            PromptAssembler.AssembledBlock spannedBlock2 = assembler.buildBlock2ResolvedWithSpans(
+                    100042L, "Alex", "alex_k", resolved, null, null, false, null, List.of(), List.of(), false, origins, List.of());
             assertThat(spannedBlock2.text()).isEqualTo(plainBlock2);
             assertThat(spannedBlock2.spans())
                     .anySatisfy(s -> {

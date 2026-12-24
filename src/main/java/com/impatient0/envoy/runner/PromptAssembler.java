@@ -1,6 +1,5 @@
 package com.impatient0.envoy.runner;
 
-import com.impatient0.envoy.llm.LlmContentPart;
 import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.MediaMetadata;
@@ -11,7 +10,6 @@ import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.StyleCandidateMessage;
 import com.impatient0.envoy.mcp.StyleMetrics;
-import com.impatient0.envoy.mcp.StyleProfile;
 import com.impatient0.envoy.policy.PolicyOverrideService.InstructionOriginGroup;
 import com.impatient0.envoy.policy.PolicyOverrideService.PolicyOrigin;
 import com.impatient0.envoy.policy.PolicyOverrideService.PromptPolicyOrigins;
@@ -128,79 +126,6 @@ public final class PromptAssembler {
     }
 
     /**
-     * Block 2 — Session-pinned per-chat prefix frozen on session wake-up (ADR 0003 §1).
-     * Never mutated mid-session so downstream Tier 1 history stays cache-aligned.
-     */
-    public String buildBlock2(
-            long chatId,
-            String displayName,
-            String username,
-            ResolvedPolicy policy,
-            StyleProfile frozenStyleProfile,
-            ContactMemorySnapshot memorySnapshot,
-            List<Directive> activeDirectives) {
-        return buildBlock2(
-                chatId,
-                displayName,
-                username,
-                policy,
-                frozenStyleProfile,
-                memorySnapshot,
-                activeDirectives,
-                List.of());
-    }
-
-    /**
-     * Block 2 — Session-pinned per-chat prefix with active shaped toolpack names so unactionable
-     * style habits (such as sticker habits without {@code send_sticker}) are omitted (ADR 0003 §1, ADR 0012 §1).
-     */
-    public String buildBlock2(
-            long chatId,
-            String displayName,
-            String username,
-            ResolvedPolicy policy,
-            StyleProfile frozenStyleProfile,
-            ContactMemorySnapshot memorySnapshot,
-            List<Directive> activeDirectives,
-            Collection<String> activeToolNames) {
-        return buildBlock2WithSpans(
-                chatId,
-                displayName,
-                username,
-                policy,
-                frozenStyleProfile,
-                memorySnapshot,
-                activeDirectives,
-                null,
-                activeToolNames).text();
-    }
-
-    /**
-     * Block 2 using the unified {@link ResolvedStyleProfile} view (curated or mechanical fallback; ADR 0012 §3.4).
-     */
-    public String buildBlock2Resolved(
-            long chatId,
-            String displayName,
-            String username,
-            ResolvedPolicy policy,
-            ResolvedStyleProfile resolvedStyleProfile,
-            ContactMemorySnapshot memorySnapshot,
-            List<Directive> activeDirectives,
-            Collection<String> activeToolNames) {
-        return buildBlock2Resolved(
-                chatId,
-                displayName,
-                username,
-                policy,
-                resolvedStyleProfile,
-                null,
-                false,
-                memorySnapshot,
-                activeDirectives,
-                activeToolNames);
-    }
-
-    /**
      * Block 2 using the unified {@link ResolvedStyleProfile} view plus optional {@link ResolvedPragmaticsProfile}
      * grounding and bare {@code Top emojis:} retirement controls (ADR 0012 §3.4, ADR 0013 §3).
      */
@@ -229,87 +154,6 @@ public final class PromptAssembler {
                 false,
                 null,
                 activeToolNames).text();
-    }
-
-    /**
-     * Block 2 with parallel turn-time origin-trace spans (ADR 0007 §7); {@code text()} is byte-identical to {@link #buildBlock2}.
-     */
-    public AssembledBlock buildBlock2WithSpans(
-            long chatId,
-            String displayName,
-            String username,
-            ResolvedPolicy policy,
-            StyleProfile frozenStyleProfile,
-            ContactMemorySnapshot memorySnapshot,
-            List<Directive> activeDirectives,
-            PromptPolicyOrigins policyOrigins) {
-        return buildBlock2WithSpans(
-                chatId,
-                displayName,
-                username,
-                policy,
-                frozenStyleProfile,
-                memorySnapshot,
-                activeDirectives,
-                policyOrigins,
-                List.of());
-    }
-
-    /**
-     * Block 2 with parallel turn-time origin-trace spans and active shaped toolpack names (ADR 0007 §7, ADR 0012 §1).
-     */
-    public AssembledBlock buildBlock2WithSpans(
-            long chatId,
-            String displayName,
-            String username,
-            ResolvedPolicy policy,
-            StyleProfile frozenStyleProfile,
-            ContactMemorySnapshot memorySnapshot,
-            List<Directive> activeDirectives,
-            PromptPolicyOrigins policyOrigins,
-            Collection<String> activeToolNames) {
-        ResolvedStyleProfile resolved = ResolvedStyleProfile.fromMechanical(
-                frozenStyleProfile, policy.styleSampleTurns());
-        return buildBlock2ResolvedWithSpans(
-                chatId,
-                displayName,
-                username,
-                policy,
-                resolved,
-                memorySnapshot,
-                activeDirectives,
-                policyOrigins,
-                activeToolNames);
-    }
-
-    /**
-     * Unified Block 2 renderer with parallel turn-time origin-trace spans supporting both curated
-     * {@code chat_style_profiles} and mechanical {@code v1.7} fallback (ADR 0007 §7, ADR 0012 §1, §3.4).
-     */
-    public AssembledBlock buildBlock2ResolvedWithSpans(
-            long chatId,
-            String displayName,
-            String username,
-            ResolvedPolicy policy,
-            ResolvedStyleProfile resolvedStyleProfile,
-            ContactMemorySnapshot memorySnapshot,
-            List<Directive> activeDirectives,
-            PromptPolicyOrigins policyOrigins,
-            Collection<String> activeToolNames) {
-        return buildBlock2ResolvedWithSpans(
-                chatId,
-                displayName,
-                username,
-                policy,
-                resolvedStyleProfile,
-                null,
-                false,
-                memorySnapshot,
-                activeDirectives,
-                List.of(),
-                false,
-                policyOrigins,
-                activeToolNames);
     }
 
     /**
@@ -610,91 +454,6 @@ public final class PromptAssembler {
     }
 
     /**
-     * Renders initial or reconciled incremental Tier 1 messages into a single append-only Block 3 text chunk.
-     * Mutates {@code snapshotIndex} only by recording newly seen or updated message snapshots so earlier
-     * rendered Block 3 entries remain strictly immutable (ADR 0003 §1).
-     */
-    public String renderHistoryChunk(
-            List<MessageRecord> rawMessages,
-            Map<Long, CacheSession.MessageSnapshot> snapshotIndex,
-            Long previousLastTimestampSec,
-            ZoneId zoneId,
-            boolean initialWake) {
-        return renderHistoryChunk(
-                rawMessages,
-                snapshotIndex,
-                previousLastTimestampSec,
-                zoneId,
-                initialWake,
-                Map.of(),
-                Set.of());
-    }
-
-    /**
-     * Renders initial or reconciled incremental Tier 1 messages into a single append-only Block 3 text chunk,
-     * enriching attachments with cached {@link MediaArtifact} transcripts, document extracts, and visual summaries
-     * (for historical messages without active {@code ImagePart} blocks) (ADR 0003 §1, ADR 0004 §2).
-     */
-    public String renderHistoryChunk(
-            List<MessageRecord> rawMessages,
-            Map<Long, CacheSession.MessageSnapshot> snapshotIndex,
-            Long previousLastTimestampSec,
-            ZoneId zoneId,
-            boolean initialWake,
-            Map<Long, MediaArtifact> mediaArtifacts,
-            Set<Long> activeVisualMsgIds) {
-        return renderHistoryChunk(
-                rawMessages,
-                snapshotIndex,
-                previousLastTimestampSec,
-                zoneId,
-                initialWake,
-                mediaArtifacts,
-                activeVisualMsgIds,
-                Map.of());
-    }
-
-    /**
-     * Renders initial or reconciled incremental Tier 1 messages into a single append-only Block 3 text chunk,
-     * enriching attachments with cached {@link MediaArtifact} records and global {@code sticker_visual_cache}
-     * summaries by {@code sticker_id} (for messages without active {@code ImagePart} blocks), surfacing
-     * {@link MessageReaction#chosen()} attribution, and collapsing warm-turn delivered {@code daemon} echoes
-     * into compact {@code [delivered #id]} markers (ADR 0003 §1, ADR 0004 §2, ADR 0013 §3, ADR 0014 §6).
-     */
-    public String renderHistoryChunk(
-            List<MessageRecord> rawMessages,
-            Map<Long, CacheSession.MessageSnapshot> snapshotIndex,
-            Long previousLastTimestampSec,
-            ZoneId zoneId,
-            boolean initialWake,
-            Map<Long, MediaArtifact> mediaArtifacts,
-            Set<Long> activeVisualMsgIds,
-            Map<String, String> stickerVisualSummariesByStickerId) {
-        List<LlmMessage> rendered = HistoryTranscriptRenderer.render(
-                rawMessages,
-                snapshotIndex,
-                previousLastTimestampSec,
-                zoneId,
-                initialWake,
-                mediaArtifacts,
-                activeVisualMsgIds,
-                stickerVisualSummariesByStickerId,
-                List.of(),
-                Set.of(),
-                0,
-                "flat");
-        if (rendered.isEmpty()) {
-            return "";
-        }
-        return rendered.stream()
-                .flatMap(m -> m.parts().stream())
-                .filter(LlmContentPart.TextPart.class::isInstance)
-                .map(p -> ((LlmContentPart.TextPart) p).text())
-                .reduce((a, b) -> a + "\n" + b)
-                .orElse("");
-    }
-
-    /**
      * Renders cold-start Tier 1 history into Block 3 {@link LlmMessage} entries using bounded-tail multi-turn
      * tool-call synthesis (ADR 0014 §6, ADR 0016 §5.1, ADR 0021 §2.2).
      */
@@ -833,111 +592,16 @@ public final class PromptAssembler {
             AbortedDraftSummary newlySurfacedAbort,
             List<WebhookBurstMessage> currentBurstMessages) {
         return buildBlock4VolatileSuffix(
-                now, zoneId, unreadCount, newlySurfacedAbort, currentBurstMessages, null, null, List.of());
-    }
-
-    /**
-     * Block 4 — Always-uncached volatile per-turn suffix with optional proactive wake metadata (ADR 0003 §1, ADR 0004 §3).
-     */
-    public String buildBlock4VolatileSuffix(
-            Instant now,
-            ZoneId zoneId,
-            int unreadCount,
-            AbortedDraftSummary newlySurfacedAbort,
-            List<WebhookBurstMessage> currentBurstMessages,
-            String wakeReason,
-            String proactivePayloadJson) {
-        return buildBlock4VolatileSuffix(
                 now,
                 zoneId,
                 unreadCount,
                 newlySurfacedAbort,
                 currentBurstMessages,
-                wakeReason,
-                proactivePayloadJson,
-                List.of());
-    }
-
-    /**
-     * Block 4 — Always-uncached volatile per-turn suffix with optional proactive wake metadata and
-     * deterministic media-gate notices (ADR 0003 §1, ADR 0004 §2, §3).
-     */
-    public String buildBlock4VolatileSuffix(
-            Instant now,
-            ZoneId zoneId,
-            int unreadCount,
-            AbortedDraftSummary newlySurfacedAbort,
-            List<WebhookBurstMessage> currentBurstMessages,
-            String wakeReason,
-            String proactivePayloadJson,
-            List<String> mediaGateNotices) {
-        return buildBlock4VolatileSuffix(
-                now,
-                zoneId,
-                unreadCount,
-                newlySurfacedAbort,
-                currentBurstMessages,
-                wakeReason,
-                proactivePayloadJson,
-                mediaGateNotices,
-                false);
-    }
-
-    /**
-     * Block 4 — Always-uncached volatile per-turn suffix with optional proactive wake metadata,
-     * deterministic media-gate notices, and volatile {@code recently_in_chat} state
-     * (ADR 0003 §1, ADR 0004 §2, §3, §4).
-     */
-    public String buildBlock4VolatileSuffix(
-            Instant now,
-            ZoneId zoneId,
-            int unreadCount,
-            AbortedDraftSummary newlySurfacedAbort,
-            List<WebhookBurstMessage> currentBurstMessages,
-            String wakeReason,
-            String proactivePayloadJson,
-            List<String> mediaGateNotices,
-            boolean recentlyInChat) {
-        return buildBlock4VolatileSuffix(
-                now,
-                zoneId,
-                unreadCount,
-                newlySurfacedAbort,
-                currentBurstMessages,
-                wakeReason,
-                proactivePayloadJson,
-                mediaGateNotices,
-                recentlyInChat,
-                null);
-    }
-
-    /**
-     * Block 4 — Always-uncached volatile per-turn suffix with optional proactive wake metadata,
-     * deterministic media-gate notices, volatile {@code recently_in_chat} state, and mid-delivery
-     * {@code active_outbound_job} context (ADR 0003 §1, ADR 0004 §2, §3, §4, ADR 0005 §3).
-     */
-    public String buildBlock4VolatileSuffix(
-            Instant now,
-            ZoneId zoneId,
-            int unreadCount,
-            AbortedDraftSummary newlySurfacedAbort,
-            List<WebhookBurstMessage> currentBurstMessages,
-            String wakeReason,
-            String proactivePayloadJson,
-            List<String> mediaGateNotices,
-            boolean recentlyInChat,
-            OutboundJobRecord activeOutboundJob) {
-        return buildBlock4VolatileSuffix(
-                now,
-                zoneId,
-                unreadCount,
-                newlySurfacedAbort,
-                currentBurstMessages,
-                wakeReason,
-                proactivePayloadJson,
-                mediaGateNotices,
-                recentlyInChat,
-                activeOutboundJob,
+                null,
+                null,
+                List.of(),
+                false,
+                null,
                 null);
     }
 

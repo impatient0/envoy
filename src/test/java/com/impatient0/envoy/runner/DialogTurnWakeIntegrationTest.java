@@ -132,13 +132,13 @@ class DialogTurnWakeIntegrationTest {
         PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         Clock fixedClock = Clock.fixed(NOW, ZoneOffset.UTC);
         contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, fixedClock);
-        contactSettingsService.updateSettings(4101L, List.of("friend"), null, true, "alice_ext", false);
-        contactSettingsService.updateSettings(4102L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(4201L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(4301L, List.of("unknown_tag"), null, true, null, true);
-        contactSettingsService.updateSettings(4302L, List.of(), null, true, null, true);
-        contactSettingsService.updateSettings(4303L, List.of("random_tag"), null, true, null, true);
-        contactSettingsService.updateSettings(4304L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(4101L, List.of("friend"), null, true, "alice_ext", false, "test");
+        contactSettingsService.updateSettings(4102L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(4201L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(4301L, List.of("unknown_tag"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(4302L, List.of(), null, true, null, true, "test");
+        contactSettingsService.updateSettings(4303L, List.of("random_tag"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(4304L, List.of("friend"), null, true, null, true, "test");
 
         fakeDialog = new FakeDialogClient();
         openedTokens = new ArrayList<>();
@@ -160,7 +160,12 @@ class DialogTurnWakeIntegrationTest {
             }
 
             @Override
-            public Optional<StyleProfile> getStyleProfile(long chatId) {
+            public Optional<StyleProfile> getStyleProfile(
+                    long chatId,
+                    Integer lookbackDays,
+                    Integer maxCandidates,
+                    Integer maxPromptGapSec,
+                    Integer maxExchangeTurns) {
                 styleFetchCalls.add(chatId);
                 return stubbedStyles.getOrDefault(chatId, Optional.empty());
             }
@@ -427,7 +432,7 @@ class DialogTurnWakeIntegrationTest {
     @Test
     void delayedBurstWithZeroUnreadWaitsForActiveOutboundSendAndProceedsWhenNoNewerHumanReply() throws Exception {
         long chatId = 4401L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false, "test");
         long burstTs = NOW.minusSeconds(20).getEpochSecond();
         OutboundJobRecord activeJob = new OutboundJobRecord(
                 "job-out-1", chatId, "send_message", List.of(OutboundBubble.plain("one sec")), null, null, true, null,
@@ -481,7 +486,7 @@ class DialogTurnWakeIntegrationTest {
     void delayedBurstWithZeroUnreadProceedsOnLiveViewportAckAndRespectsBurstTimestampBoundary() throws Exception {
         // 1. daemon_in_chat == true with no newer human reply -> proceeds
         long inChatId = 4402L;
-        contactSettingsService.updateSettings(inChatId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(inChatId, List.of("friend"), null, false, null, false, "test");
         long burstTs1 = NOW.minusSeconds(10).getEpochSecond();
         fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 inChatId, "Dave", "dave", "online", null, false, 0, false,
@@ -510,7 +515,7 @@ class DialogTurnWakeIntegrationTest {
 
         // 2. daemon_in_chat == false, last_daemon_in_chat_at == newest burst timestamp -> proceeds
         long recentViewportId = 4403L;
-        contactSettingsService.updateSettings(recentViewportId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(recentViewportId, List.of("friend"), null, false, null, false, "test");
         long olderBurstTs = NOW.minusSeconds(15).getEpochSecond();
         long newestBurstTs = NOW.minusSeconds(10).getEpochSecond();
         fakeDialog.nextReadChat = McpFixtures.readChatResponse(
@@ -541,7 +546,7 @@ class DialogTurnWakeIntegrationTest {
 
         // 3. daemon_in_chat == false, last_daemon_in_chat_at < newest burst timestamp -> phone read it, cancels
         long staleViewportId = 4404L;
-        contactSettingsService.updateSettings(staleViewportId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(staleViewportId, List.of("friend"), null, false, null, false, "test");
         fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 staleViewportId, "Frank", "frank", "offline", null, false, 0, false,
                 null, null, null,
@@ -569,7 +574,7 @@ class DialogTurnWakeIntegrationTest {
     void delayedBurstWithZeroUnreadCancelsWhenNewerHumanReplyPostdatesBurst() throws Exception {
         // 1. daemon_in_chat == true, but outgoing origin=="human" message postdates the burst -> cancels
         long viewportChatId = 4405L;
-        contactSettingsService.updateSettings(viewportChatId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(viewportChatId, List.of("friend"), null, false, null, false, "test");
         long burstTs = NOW.minusSeconds(20).getEpochSecond();
         fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 viewportChatId, "Gina", "gina", "online", null, false, 0, false,
@@ -597,7 +602,7 @@ class DialogTurnWakeIntegrationTest {
 
         // 2. outboundWait.waited() == true, but refreshed read has outgoing origin=="human" newer than burst -> cancels
         long outboundChatId = 4406L;
-        contactSettingsService.updateSettings(outboundChatId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(outboundChatId, List.of("friend"), null, false, null, false, "test");
         OutboundJobRecord activeJob = new OutboundJobRecord(
                 "job-out-2", outboundChatId, "send_message", List.of(OutboundBubble.plain("checking")), null, null, true, null,
                 "in_progress", List.of(), null, NOW.minusSeconds(18).getEpochSecond(), NOW.minusSeconds(18).getEpochSecond());
@@ -643,7 +648,7 @@ class DialogTurnWakeIntegrationTest {
             throws Exception {
         // 1. Cold proactive wake into idle chat ending on trailing v4 synthetic ASSISTANT + TOOL_RESULT (>= 300s)
         long idleSyntheticChat = 4501L;
-        contactSettingsService.updateSettings(idleSyntheticChat, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(idleSyntheticChat, List.of("friend"), null, false, null, false, "test");
         long oldPeerTs = NOW.minusSeconds(1200).getEpochSecond();
         long oldOwnerTs = NOW.minusSeconds(900).getEpochSecond();
         fakeDialog.nextReadChat = McpFixtures.readChatResponse(
@@ -687,7 +692,7 @@ class DialogTurnWakeIntegrationTest {
 
         // 3. Idle proactive wake when last message is < 300s ago -> time_since_last_message omitted
         long recentChat = 4502L;
-        contactSettingsService.updateSettings(recentChat, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(recentChat, List.of("friend"), null, false, null, false, "test");
         long recentTs = NOW.minusSeconds(120).getEpochSecond();
         fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 recentChat, "Jay", "jay", "offline", null, false, 0, false,
@@ -708,7 +713,7 @@ class DialogTurnWakeIntegrationTest {
 
         // 4. Normal incoming peer burst (even delayed >= 300s) -> time_since_last_message omitted
         long burstChat = 4503L;
-        contactSettingsService.updateSettings(burstChat, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(burstChat, List.of("friend"), null, false, null, false, "test");
         long delayedBurstTs = NOW.minusSeconds(600).getEpochSecond();
         fakeDialog.nextReadChat = McpFixtures.readChatResponse(
                 burstChat, "Kim", "kim", "offline", null, false, 1, false,

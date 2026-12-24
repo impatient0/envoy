@@ -141,11 +141,11 @@ class PassiveHonchoSyncServiceIntegrationTest {
     @Test
     void syncsIncrementallyAcrossCursorsChunksSoftDeletesAndMediaArtifactsIdempotently() {
         // ADR 0006 §2, §5: Contact tags/overrides/external_peer_id and pause state live in Envoy ContactSettingsService.
-        contactSettingsService.updateSettings(101L, List.of("friend"), null, true, "alice_ext", false);
+        contactSettingsService.updateSettings(101L, List.of("friend"), null, true, "alice_ext", false, "test");
         contactSettingsService.pauseChat(101L, "manual_pause");
-        contactSettingsService.updateSettings(102L, List.of(), null, true, null, true);
-        contactSettingsService.updateSettings(103L, List.of("friend"), PolicyMode.IGNORE, false, "ignored_peer", false);
-        contactSettingsService.updateSettings(104L, List.of("friend", "no_honcho"), null, true, "muted_peer", false);
+        contactSettingsService.updateSettings(102L, List.of(), null, true, null, true, "test");
+        contactSettingsService.updateSettings(103L, List.of("friend"), PolicyMode.IGNORE, false, "ignored_peer", false, "test");
+        contactSettingsService.updateSettings(104L, List.of("friend", "no_honcho"), null, true, "muted_peer", false, "test");
 
         // Dialog 101 (friend -> honcho_sync=true, plus lastHumanMessageAt > pausedAt auto-unpauses chat 101!)
         // Dialog 102 (untagged -> honcho_sync=false)
@@ -253,7 +253,7 @@ class PassiveHonchoSyncServiceIntegrationTest {
 
     @Test
     void preservesLastSuccessfulBatchWatermarkAndSinceTimestampOnPartialFailure() {
-        contactSettingsService.updateSettings(505L, List.of("colleague"), null, true, null, true);
+        contactSettingsService.updateSettings(505L, List.of("colleague"), null, true, null, true, "test");
         fakeTgCadence.inboxPages.add(new InboxStatusResponse(
                 "offline",
                 false,
@@ -307,7 +307,7 @@ class PassiveHonchoSyncServiceIntegrationTest {
     void convergesLegacyNullFingerprintAndModeFlipsWithoutNewMessagesAndSkipsBootstrapAcrossRestarts() {
         long chatId = 201L;
         Instant t0 = clock.instant();
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
         watermarkRepository.upsert(new HonchoWatermark(chatId, "tg_201", "tg_dm_201", 10L, t0, t0, null));
 
         // 1. Quiet chat with legacy NULL fingerprint converges via startup sweep with 0 new messages.
@@ -348,7 +348,7 @@ class PassiveHonchoSyncServiceIntegrationTest {
         // 3. Mode flip AUTONOMOUS -> OBSERVE_ONLY with 0 new messages re-converges all 3 peers.
         wireMock.resetRequests();
         fakeTgCadence.inboxPages.clear();
-        contactSettingsService.updateSettings(chatId, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, true, "test");
 
         PassiveHonchoSyncService.SyncResult toObserve = restartedService.syncOnce();
         assertThat(toObserve.failedDialogs()).isZero();
@@ -360,7 +360,7 @@ class PassiveHonchoSyncServiceIntegrationTest {
 
         // 4. Mode flip OBSERVE_ONLY -> SHADOW_DRAFT with 0 new messages re-enables contact.observe_others.
         wireMock.resetRequests();
-        contactSettingsService.updateSettings(chatId, List.of("friend"), PolicyMode.SHADOW_DRAFT, false, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), PolicyMode.SHADOW_DRAFT, false, null, true, "test");
 
         PassiveHonchoSyncService.SyncResult toShadow = restartedService.syncOnce();
         assertThat(toShadow.failedDialogs()).isZero();
@@ -376,7 +376,7 @@ class PassiveHonchoSyncServiceIntegrationTest {
         long chatId = 301L;
         Instant t0 = clock.instant();
         String fingerprint = "v2|envoy|tg_dm_301|tg_301|true|owner|envoy_proxy";
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
         watermarkRepository.upsert(new HonchoWatermark(chatId, "tg_301", "tg_dm_301", 5L, t0, t0, fingerprint));
 
         fakeTgCadence.inboxPages.add(new InboxStatusResponse(
@@ -421,7 +421,7 @@ class PassiveHonchoSyncServiceIntegrationTest {
     void holdsLastInboxPollTsAndFailsClosedWhenSweepEncountersPeerCollision() {
         long chatId = 401L;
         Instant t0 = clock.instant();
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, "owner", false);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, "owner", false, "test");
         watermarkRepository.upsert(new HonchoWatermark(chatId, "owner", "tg_dm_401", 3L, t0, t0, null));
         try {
             PassiveHonchoSyncService.SyncResult first = syncService.syncOnce();

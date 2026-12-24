@@ -1,7 +1,6 @@
 package com.impatient0.envoy.policy;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -10,7 +9,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import org.springframework.core.io.Resource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
@@ -41,19 +39,6 @@ public final class PolicyLoader {
             return loadYaml(Files.readString(path, StandardCharsets.UTF_8));
         } catch (IOException e) {
             throw new PolicyValidationException("Failed to read policy configuration file: " + path, e);
-        }
-    }
-
-    public PolicyCatalog load(Resource resource) {
-        Objects.requireNonNull(resource, "resource must not be null");
-        if (!resource.exists()) {
-            throw new PolicyValidationException("Policy configuration resource not found: " + resource);
-        }
-        try (InputStream in = resource.getInputStream()) {
-            String yaml = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-            return loadYaml(yaml);
-        } catch (IOException e) {
-            throw new PolicyValidationException("Failed to read policy configuration resource: " + resource, e);
         }
     }
 

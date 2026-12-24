@@ -195,9 +195,9 @@ class LiveContactServicesTest {
 
     @Test
     void globalLiveSummaryMakesZeroConnectorCallsAndAggregatesLocalState() throws Exception {
-        contactSettingsService.updateSettings(101L, List.of("friend"), null, false, null, false);
-        contactSettingsService.updateSettings(102L, List.of("friend"), null, false, null, false);
-        contactSettingsService.updateSettings(103L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(101L, List.of("friend"), null, false, null, false, "test");
+        contactSettingsService.updateSettings(102L, List.of("friend"), null, false, null, false, "test");
+        contactSettingsService.updateSettings(103L, List.of("friend"), null, false, null, false, "test");
 
         // Warm session on 101 + active phase + active directive
         sessionStore.put(warmSession(101L, T0));
@@ -285,7 +285,7 @@ class LiveContactServicesTest {
 
     @Test
     void contactLiveAssemblesFullSnapshotAndDegradesGracefullyWhenConnectorUnreachable() throws Exception {
-        contactSettingsService.updateSettings(201L, List.of("friend"), null, false, "peer_201", false);
+        contactSettingsService.updateSettings(201L, List.of("friend"), null, false, "peer_201", false, "test");
         sessionStore.put(warmSession(201L, T0));
         focusPacingEngine.recordPeerMessages(
                 contactSettingsService.resolvePolicy(201L), 201L, 1, false, null, T0.minusSeconds(150));
@@ -453,13 +453,13 @@ class LiveContactServicesTest {
     @Test
     void forceWakeEnforcesAllPreconditionsAndDispatchesAcrossAllThreePathsBypassingQuietHours()
             throws Exception {
-        contactSettingsService.updateSettings(401L, List.of("friend"), PolicyMode.IGNORE, false, null, false);
-        contactSettingsService.updateSettings(402L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false);
-        contactSettingsService.updateSettings(403L, List.of("friend"), PolicyMode.AUTONOMOUS, false, null, false);
+        contactSettingsService.updateSettings(401L, List.of("friend"), PolicyMode.IGNORE, false, null, false, "test");
+        contactSettingsService.updateSettings(402L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false, "test");
+        contactSettingsService.updateSettings(403L, List.of("friend"), PolicyMode.AUTONOMOUS, false, null, false, "test");
         contactSettingsService.pauseChat(403L, "manual_hold");
-        contactSettingsService.updateSettings(404L, List.of("friend"), PolicyMode.AUTONOMOUS, false, null, false);
-        contactSettingsService.updateSettings(405L, List.of("friend"), PolicyMode.AUTONOMOUS, false, null, false);
-        contactSettingsService.updateSettings(406L, List.of("friend"), PolicyMode.AUTONOMOUS, false, null, false);
+        contactSettingsService.updateSettings(404L, List.of("friend"), PolicyMode.AUTONOMOUS, false, null, false, "test");
+        contactSettingsService.updateSettings(405L, List.of("friend"), PolicyMode.AUTONOMOUS, false, null, false, "test");
+        contactSettingsService.updateSettings(406L, List.of("friend"), PolicyMode.AUTONOMOUS, false, null, false, "test");
 
         AtomicBoolean humanActive405 = new AtomicBoolean(true);
         TgCadenceReadOnlyOperations ro = new TgCadenceReadOnlyOperations() {
@@ -606,7 +606,7 @@ class LiveContactServicesTest {
 
     @Test
     void cancelTurnAndEvictSessionWorkGranularlyWithoutPausingContact() throws Exception {
-        contactSettingsService.updateSettings(501L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(501L, List.of("friend"), null, false, null, false, "test");
         sessionStore.put(warmSession(501L, T0));
         wakeRepository.insert(new ScheduledWake(
                 null, 501L, "incoming_burst", T0.plusSeconds(60), T0.plusSeconds(60),
@@ -687,9 +687,9 @@ class LiveContactServicesTest {
     @Test
     void enrichesLiveSnapshotAndGlobalSummaryFromConnectorActivityCacheAndPreIngressPeerTyping()
             throws Exception {
-        contactSettingsService.updateSettings(701L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(701L, List.of("friend"), null, false, null, false, "test");
         contactSettingsService.pauseChat(701L, "manual_pause");
-        contactSettingsService.updateSettings(702L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false);
+        contactSettingsService.updateSettings(702L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false, "test");
 
         ConnectorActivityCache cache = StateWebhookFixtures.connectorActivityCache(clock);
         OutboundJobRecord activeJob = new OutboundJobRecord(
@@ -785,9 +785,9 @@ class LiveContactServicesTest {
 
     @Test
     void globalLiveSummaryAppliesCachedViewportFloorAndFallsBackWithoutCache() throws Exception {
-        contactSettingsService.updateSettings(710L, List.of("friend"), null, false, null, false);
-        contactSettingsService.updateSettings(711L, List.of("friend"), null, false, null, false);
-        contactSettingsService.updateSettings(712L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(710L, List.of("friend"), null, false, null, false, "test");
+        contactSettingsService.updateSettings(711L, List.of("friend"), null, false, null, false, "test");
+        contactSettingsService.updateSettings(712L, List.of("friend"), null, false, null, false, "test");
 
         ConnectorActivityCache cache = StateWebhookFixtures.connectorActivityCache(clock);
         // 710: daemon currently in chat -> un-decayed in_chat_reconcile_focus floor (0.75)
@@ -853,7 +853,7 @@ class LiveContactServicesTest {
 
     @Test
     void composeHoldCancelsPreCommitTurnDefersBurstAndWakeAndBlocksForceWake() throws Exception {
-        contactSettingsService.updateSettings(801L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(801L, List.of("friend"), null, false, null, false, "test");
         LiveMonitorEventBus bus = new LiveMonitorEventBus();
         List<Long> snapshotEvents = new CopyOnWriteArrayList<>();
         bus.addListener(new LiveMonitorEventBus.Listener() {
@@ -958,7 +958,7 @@ class LiveContactServicesTest {
                     LiveContactControlService.CODE_COMPOSING_HOLD_ACTIVE);
 
             // Due wake and incoming burst stay deferred while hold is active.
-            wakeService.scheduleProactiveWake(801L, "mission_check", T0.minusSeconds(1), "normal", null, null, null);
+            wakeService.scheduleProactiveWake(801L, "mission_check", T0.minusSeconds(1), T0.minusSeconds(1), "normal", null, null, null);
             assertThat(wakeService.pollDueWakes()).isZero();
             settler.submitPeerMessage(peerMessage(801L, 50L, "still there?"));
             Thread.sleep(120);
@@ -974,7 +974,7 @@ class LiveContactServicesTest {
 
     @Test
     void sendHumanMessageCancelsStalePreSendStatePreservesNewerBurstAutoUnpausesAndEmitsSseHints() throws Exception {
-        contactSettingsService.updateSettings(802L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(802L, List.of("friend"), null, false, null, false, "test");
         // Pause at T0 + 750ms to verify sub-second epoch precision auto-unpause when connector returns whole epoch sec.
         clock.current = T0.plusMillis(750);
         contactSettingsService.pauseChat(802L, "Escalated to owner");
@@ -1072,7 +1072,7 @@ class LiveContactServicesTest {
                     T0,
                     T0));
             wakeService.scheduleProactiveWake(
-                    802L, "mission_followup", T0.plusSeconds(300), "normal", null, null, "{\"note\":\"keep\"}");
+                    802L, "mission_followup", T0.plusSeconds(300), T0.plusSeconds(300), "normal", null, null, "{\"note\":\"keep\"}");
 
             service.setComposeHold(802L, true);
             assertThat(holdRegistry.isHeld(802L)).isTrue();
@@ -1110,10 +1110,10 @@ class LiveContactServicesTest {
         // 902: pending wake clamped by takeover_blackout only (daytime 12:00Z = 15:00 +03:00).
         // 903: pending wake clamped by quiet_hours only (03:30 +03:00 -> 10:00 +03:00).
         // 904: pending wake clamped by both (03:30 +03:00 with blackout until 03:45 +03:00 -> 10:00 +03:00).
-        contactSettingsService.updateSettings(901L, List.of("friend"), null, false, null, false);
-        contactSettingsService.updateSettings(902L, List.of("friend"), null, false, null, false);
-        contactSettingsService.updateSettings(903L, List.of("friend"), null, false, null, false);
-        contactSettingsService.updateSettings(904L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(901L, List.of("friend"), null, false, null, false, "test");
+        contactSettingsService.updateSettings(902L, List.of("friend"), null, false, null, false, "test");
+        contactSettingsService.updateSettings(903L, List.of("friend"), null, false, null, false, "test");
+        contactSettingsService.updateSettings(904L, List.of("friend"), null, false, null, false, "test");
 
         TakeoverBlackoutRegistry blackoutRegistry = StateWebhookFixtures.takeoverBlackoutRegistry(clock);
         blackoutRegistry.record(901L, Duration.ofMinutes(3), "draft");
@@ -1193,8 +1193,8 @@ class LiveContactServicesTest {
 
     @Test
     void forceWakeAutoClearsBlackoutAndClearTakeoverBlackoutReclampsAndNotifiesSse() throws Exception {
-        contactSettingsService.updateSettings(910L, List.of("friend"), null, false, null, false);
-        contactSettingsService.updateSettings(911L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(910L, List.of("friend"), null, false, null, false, "test");
+        contactSettingsService.updateSettings(911L, List.of("friend"), null, false, null, false, "test");
 
         LiveMonitorEventBus eventBus = new LiveMonitorEventBus();
         List<Long> sseSnapshots = new CopyOnWriteArrayList<>();
@@ -1296,8 +1296,8 @@ class LiveContactServicesTest {
 
     @Test
     void connectorLiveStateSerializesHumanTakeoverUntilFromReadChatAndCacheAndOmitsNull() throws Exception {
-        contactSettingsService.updateSettings(920L, List.of("friend"), null, false, null, false);
-        contactSettingsService.updateSettings(921L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(920L, List.of("friend"), null, false, null, false, "test");
+        contactSettingsService.updateSettings(921L, List.of("friend"), null, false, null, false, "test");
 
         long fuseUntil = T0.plusSeconds(5).getEpochSecond();
         TgCadenceReadOnlyOperations ro = new TgCadenceReadOnlyOperations() {
@@ -1408,7 +1408,7 @@ class LiveContactServicesTest {
             throws Exception {
         long chatId = 9901L;
         contactSettingsService.updateSettings(
-                chatId, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false);
+                chatId, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false, "test");
         com.impatient0.envoy.mission.EffectiveModeResolver resolver =
                 new com.impatient0.envoy.mission.EffectiveModeResolver(
                         directiveRepository, clock, Duration.ofMinutes(30));

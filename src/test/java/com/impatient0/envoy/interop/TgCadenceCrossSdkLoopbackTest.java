@@ -8,6 +8,7 @@ import com.impatient0.envoy.mcp.CancelOutboundJobsResponse;
 import com.impatient0.envoy.mcp.DialogMcpClient;
 import com.impatient0.envoy.mcp.DialogMcpClientFactory;
 import com.impatient0.envoy.mcp.InboxDialogSummary;
+import com.impatient0.envoy.mcp.InboxStatusQuery;
 import com.impatient0.envoy.mcp.InboxStatusResponse;
 import com.impatient0.envoy.mcp.LeaveChatResponse;
 import com.impatient0.envoy.mcp.MessageRecord;
@@ -172,15 +173,15 @@ class TgCadenceCrossSdkLoopbackTest {
         Assumptions.assumeTrue(harness != null, "Loopback harness not started");
 
         // ADR 0006 §2, §4: Contact settings and ingress filter policies are owned by Envoy.
-        contactSettingsService.updateSettings(101L, List.of("friend"), null, true, "alice_peer", false);
-        contactSettingsService.updateSettings(202L, List.of("client"), null, true, "bob_peer", false);
-        contactSettingsService.updateSettings(303L, List.of("friend"), null, true, "charlie_peer", false);
-        contactSettingsService.updateSettings(505L, List.of("observe"), null, true, null, true);
-        contactSettingsService.updateSettings(606L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(101L, List.of("friend"), null, true, "alice_peer", false, "test");
+        contactSettingsService.updateSettings(202L, List.of("client"), null, true, "bob_peer", false, "test");
+        contactSettingsService.updateSettings(303L, List.of("friend"), null, true, "charlie_peer", false, "test");
+        contactSettingsService.updateSettings(505L, List.of("observe"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(606L, List.of("friend"), null, true, null, true, "test");
         contactSettingsService.pauseChat(606L, "manual_pause");
 
         // 1. TgCadenceReadOnlyClient (/mcp/ro): get_inbox_status (denylisted 404 omitted, last_human_message_at present) & read_chat
-        InboxStatusResponse inbox = readOnlyClient.getInboxStatus();
+        InboxStatusResponse inbox = readOnlyClient.getInboxStatus(InboxStatusQuery.defaults());
         assertThat(inbox.dialogs()).extracting(InboxDialogSummary::chatId)
                 .contains(101L, 202L, 303L)
                 .doesNotContain(404L);
@@ -198,8 +199,8 @@ class TgCadenceCrossSdkLoopbackTest {
         assertThat(roAlice.messages()).extracting(MessageRecord::msgId).contains(10L, 11L, 12L);
 
         // Cold-start unknown chat returns Optional.empty(), seeded chat returns stratified v1.7 StyleProfile bounded by maxCandidates.
-        assertThat(readOnlyClient.getStyleProfile(555_555L, 3)).isEmpty();
-        StyleProfile aliceStyle = readOnlyClient.getStyleProfile(101L, 3).orElseThrow();
+        assertThat(readOnlyClient.getStyleProfile(555_555L, null, 3, null, null)).isEmpty();
+        StyleProfile aliceStyle = readOnlyClient.getStyleProfile(101L, null, 3, null, null).orElseThrow();
         assertThat(aliceStyle.sampleSizeTurns()).isGreaterThanOrEqualTo(3);
         assertThat(aliceStyle.latestOwnerMsgId()).isNotNull().isPositive();
         assertThat(aliceStyle.metrics()).isNotNull();
@@ -210,7 +211,7 @@ class TgCadenceCrossSdkLoopbackTest {
         // ADR 0008 §2 / Cadence Protocol v1.4 §4.2: get_pacing_history omits denylisted 404 without oracle,
         // returns non-plaintext chronological metadata, and truncates newest-first while sorting ascending.
         PacingHistoryResponse pacingFull = readOnlyClient.getPacingHistory(
-                PacingHistoryQuery.forChats(List.of(101L, 404L), null, null, null, null));
+                new PacingHistoryQuery(List.of(101L, 404L), null, null, null, null, null));
         assertThat(pacingFull.truncated()).isFalse();
         assertThat(pacingFull.chats()).singleElement().satisfies(chat -> {
             assertThat(chat.chatId()).isEqualTo(101L);
@@ -255,7 +256,8 @@ class TgCadenceCrossSdkLoopbackTest {
         MintedDialogTokenResponse mintedRo = controlClient.mintDialogToken(101L, "ro", 900);
         assertThat(mintedRo.chatId()).isEqualTo(101L);
         assertThat(mintedRo.mode()).isEqualTo("ro");
-        try (DialogMcpClient roDialog = dialogMcpClientFactory.open(mintedRo)) {
+        try (DialogMcpClient roDialog = dialogMcpClientFactory.open(
+                mintedRo.dialogMcpUrl(), mintedRo.dialogMcpToken())) {
             assertThat(roDialog.readChat(null, null, null, null).chatId()).isEqualTo(101L);
             assertThatThrownBy(() -> roDialog.sendMessage(
                             List.of(OutboundBubble.plain("ro cannot send")), false, null, null, null, null, null, null))
@@ -271,7 +273,8 @@ class TgCadenceCrossSdkLoopbackTest {
         // 3. DialogMcpClient (/mcp/dialog): read, search, send_message/send_reaction/mark_as_read, cancel_outbound_jobs, READ_ONLY_MODE
         String envoyWebhookUrl = "http://127.0.0.1:" + envoyPort + "/webhooks/tg-cadence";
         harness.setWebhookUrl(envoyWebhookUrl);
-        try (DialogMcpClient dialog = dialogMcpClientFactory.open(minted)) {
+        try (DialogMcpClient dialog = dialogMcpClientFactory.open(
+                minted.dialogMcpUrl(), minted.dialogMcpToken())) {
             ReadChatResponse dlgAlice = dialog.readChat(null, null, null, null);
             assertThat(dlgAlice.chatId()).isEqualTo(101L);
             assertThat(dlgAlice.displayName()).isEqualTo("Alice");
@@ -323,7 +326,7 @@ class TgCadenceCrossSdkLoopbackTest {
                     "Timed out waiting for daemon_activity viewport_hold webhook in ConnectorActivityCache");
 
             PacingHistoryResponse afterDaemonSend = readOnlyClient.getPacingHistory(
-                    PacingHistoryQuery.forChat(101L));
+                    new PacingHistoryQuery(List.of(101L), null, null, null, null, null));
             assertThat(afterDaemonSend.chats()).singleElement().satisfies(chat ->
                     assertThat(chat.messages().stream()
                             .filter(msg -> sentJob.sentMsgIds().contains(msg.msgId()))
@@ -469,7 +472,8 @@ class TgCadenceCrossSdkLoopbackTest {
         assertThat(payload.lastDaemonInChatAt()).isNull();
 
         MintedDialogTokenResponse bobMinted = controlClient.mintDialogToken(202L, "rw", 900);
-        try (DialogMcpClient bobDialog = dialogMcpClientFactory.open(bobMinted)) {
+        try (DialogMcpClient bobDialog = dialogMcpClientFactory.open(
+                bobMinted.dialogMcpUrl(), bobMinted.dialogMcpToken())) {
             ReadChatResponse bobChat = bobDialog.readChat(null, null, null, null);
             assertThat(bobChat.chatId()).isEqualTo(202L);
             assertThat(bobChat.displayName()).isEqualTo("Bob");

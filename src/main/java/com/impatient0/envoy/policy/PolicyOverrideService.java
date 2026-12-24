@@ -283,30 +283,6 @@ public class PolicyOverrideService {
     }
 
     /**
-     * Atomically validates and commits a {@code chat_settings} update alongside optional {@code chat.<id>.mode}
-     * updates in {@code policy_overrides} inside a single SQLite transaction while holding the composition lock
-     * (ADR 0007 §1).
-     */
-    public <T> T executeChatSettingsMutation(
-            long chatId,
-            PolicyMode modeOverride,
-            boolean clearModeOverride,
-            String updatedBy,
-            Consumer<PolicyCatalog> candidateValidator,
-            java.util.function.Function<Handle, T> txWork) {
-        return executeChatSettingsMutation(
-                chatId,
-                modeOverride,
-                clearModeOverride,
-                Map.of(),
-                Set.of(),
-                null,
-                updatedBy,
-                candidateValidator,
-                txWork);
-    }
-
-    /**
      * Atomically validates and commits a {@code chat_settings} update alongside optional chat-scoped
      * {@code policy_overrides} updates/resets (optionally restricted to an allowlist such as
      * {@link PolicyOverrideSchema#MCP_WRITABLE_CHAT_FIELDS}) inside a single SQLite transaction while

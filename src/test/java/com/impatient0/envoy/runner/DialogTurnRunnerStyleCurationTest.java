@@ -152,7 +152,7 @@ class DialogTurnRunnerStyleCurationTest {
         ContactSettingsService contactSettingsService = StateWebhookFixtures.contactSettingsService(
                 jdbi, catalog, JSON_MAPPER, clock);
         long chatId = 8101L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
 
         StyleProfile rawStyle = new StyleProfile(
                 35,
@@ -181,7 +181,11 @@ class DialogTurnRunnerStyleCurationTest {
 
             @Override
             public Optional<StyleProfile> getStyleProfile(
-                    long id, Integer lookbackDays, Integer maxCandidates, Integer maxPromptGapSec) {
+                    long id,
+                    Integer lookbackDays,
+                    Integer maxCandidates,
+                    Integer maxPromptGapSec,
+                    Integer maxExchangeTurns) {
                 roStyleCalls.incrementAndGet();
                 return Optional.of(rawStyle);
             }

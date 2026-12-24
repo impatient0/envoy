@@ -50,10 +50,6 @@ public final class AppConfigLoader {
             RunnerProperties runnerProperties,
             AlignmentEvalDefaults alignmentEval) {}
 
-    public static LoadedAppConfig load(Path overridePath) throws IOException {
-        return load(overridePath, System::getenv);
-    }
-
     public static LoadedAppConfig load(Path overridePath, Function<String, String> envLookup) throws IOException {
         Objects.requireNonNull(envLookup, "envLookup must not be null");
         String rawYaml;

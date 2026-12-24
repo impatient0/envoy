@@ -94,23 +94,6 @@ public class ContactSettingsService {
             PolicyMode modeOverride,
             boolean clearModeOverride,
             String externalPeerId,
-            boolean clearExternalPeerId) {
-        return updateSettings(
-                chatId,
-                tags,
-                modeOverride,
-                clearModeOverride,
-                externalPeerId,
-                clearExternalPeerId,
-                DEFAULT_UPDATED_BY);
-    }
-
-    public ContactSettings updateSettings(
-            long chatId,
-            Collection<String> tags,
-            PolicyMode modeOverride,
-            boolean clearModeOverride,
-            String externalPeerId,
             boolean clearExternalPeerId,
             String updatedBy) {
         return updateSettings(

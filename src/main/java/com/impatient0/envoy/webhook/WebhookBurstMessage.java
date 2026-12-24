@@ -11,9 +11,9 @@ import com.impatient0.envoy.mcp.MediaMetadata;
 public record WebhookBurstMessage(
         @JsonProperty("msg_id") long msgId,
         @JsonProperty("text") String text,
-        @JsonProperty("reply_to_msg_id") Long replyToMsgId,
         @JsonProperty("media_type") String mediaType,
         @JsonProperty("media_meta") MediaMetadata mediaMeta,
+        @JsonProperty("reply_to_msg_id") Long replyToMsgId,
         @JsonProperty("timestamp") String timestamp,
         @JsonProperty("edited") boolean edited,
         @JsonProperty("previous_text") String previousText) {}

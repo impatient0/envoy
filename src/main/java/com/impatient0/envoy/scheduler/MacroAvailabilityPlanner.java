@@ -54,10 +54,6 @@ public class MacroAvailabilityPlanner {
         return AvailabilityWindow.contains(effective, zdt.toLocalTime());
     }
 
-    public boolean isAvailable(ResolvedPolicy policy, long chatId, Instant instant) {
-        return isAvailable(policy, chatId, instant, null);
-    }
-
     /**
      * Unified availability check combining recurring {@code availability_windows} and one-time
      * Envoy behavioral takeover blackouts (ADR 0011 §3).
@@ -182,20 +178,6 @@ public class MacroAvailabilityPlanner {
         }
         long delayMs = sampleDelayMs(min, max);
         return now.plusMillis(delayMs);
-    }
-
-    public Instant planAcceleratedWake(
-            ResolvedPolicy policy, long chatId, Instant now, WakeUrgency urgency) {
-        return planAcceleratedWake(policy, chatId, now, urgency, null);
-    }
-
-    public Instant planAcceleratedWake(
-            ResolvedPolicy policy, long chatId, Instant now, WakeUrgency urgency, Instant blackoutUntil) {
-        Instant rawWakeAt = sampleAcceleratedRawWake(policy, now, urgency);
-        if (urgency == WakeUrgency.EMERGENCY && policy.allowEmergencyQuietHoursBypass()) {
-            return rawWakeAt;
-        }
-        return clampToAvailability(policy, chatId, rawWakeAt, blackoutUntil);
     }
 
     private long sampleDelayMs(Duration minDelay, Duration maxDelay) {

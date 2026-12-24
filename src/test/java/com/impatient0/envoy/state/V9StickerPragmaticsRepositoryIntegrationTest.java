@@ -137,7 +137,7 @@ class V9StickerPragmaticsRepositoryIntegrationTest {
             pragmaticsRepo.saveReady(
                     501L,
                     "[{\"sticker_id\":\"stk_1\",\"when_to_use\":\"prod broke\",\"tone\":\"deadpan\",\"disabled\":false}]",
-                    "[{\"emoji\":\"✨\",\"owner_send_count\":9,\"meaning_and_register\":\"ironic hype\"}]",
+                    "[{\"emoji\":\"✨\",\"owner_send_count\":9,\"meaning_and_register\":\"ironic hype\"}]", null,
                     18,
                     862710L,
                     "curator-model",

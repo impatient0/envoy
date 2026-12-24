@@ -120,14 +120,14 @@ class DialogTurnRunnerFocusPacingTest {
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
-        contactSettingsService.updateSettings(9001L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9002L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9003L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9004L, List.of("client"), null, true, null, true);
-        contactSettingsService.updateSettings(9009L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9010L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9011L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9012L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(9001L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9002L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9003L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9004L, List.of("client"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9009L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9010L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9011L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9012L, List.of("friend"), null, true, null, true, "test");
         focusEngine = SchedulerFixtures.focusPacingEngine(catalog, () -> Math.exp(-1.0));
         fakeDialog = new RecordingDialogClient();
         fakeRo = new RecordingReadOnlyClient();
@@ -223,7 +223,7 @@ class DialogTurnRunnerFocusPacingTest {
         // 2. Warm in-chat turn (daemon_in_chat=true): pre-LLM mark_as_read runs with start_typing=true and
         //    media_ingestion_speed=1.25; noop trims headroom hold via runner-internal leave_chat(0.0, offlineDelaySec)
         long chatInChat = 9016L;
-        contactSettingsService.updateSettings(chatInChat, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatInChat, List.of("friend"), null, true, null, true, "test");
         fakeDialog.nextReadChat = readChat(chatInChat, List.of("friend"), 1, true,
                 List.of(peerMsg(chatInChat, 11L, "haha nice")));
         IncomingBurstWebhookPayload inChatBurst = webhook(chatInChat, List.of("friend"), 1, true,
@@ -420,8 +420,8 @@ class DialogTurnRunnerFocusPacingTest {
         // 5. Positive settleElapsedSec on in-chat burst deducts from ingestionSec down to 0.0 (ADR 0020 §2).
         long chatCredited = 9014L;
         long chatFloored = 9015L;
-        contactSettingsService.updateSettings(chatCredited, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(chatFloored, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatCredited, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(chatFloored, List.of("friend"), null, true, null, true, "test");
         wireMock.resetAll();
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"got it\"}]}")));
@@ -478,7 +478,7 @@ class DialogTurnRunnerFocusPacingTest {
                 null, clock.instant().getEpochSecond(), null, null, List.of(), clock.instant().getEpochSecond());
         fakeDialog.nextReadChat = readChat(chatDanger, List.of("friend"), 1, false, List.of(exe));
         IncomingBurstWebhookPayload exeBurst = webhook(chatDanger, List.of("friend"), 1, false,
-                List.of(new WebhookBurstMessage(20L, "run this", null, "document", exe.mediaMeta(), "2026-12-01T12:00:00Z", false, null)));
+                List.of(new WebhookBurstMessage(20L, "run this", "document", exe.mediaMeta(), null, "2026-12-01T12:00:00Z", false, null)));
 
         runner.handle(RunnerFixtures.dialogTurnContext(chatDanger, exeBurst, List.of(exeBurst), () -> false));
 
@@ -511,8 +511,8 @@ class DialogTurnRunnerFocusPacingTest {
     void expandsInChatHeadroomForLongMediaAndPassesFullReadingPauseOnColdWake() throws Exception {
         long chatVoiceInChat = 9017L;
         long chatColdText = 9018L;
-        contactSettingsService.updateSettings(chatVoiceInChat, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(chatColdText, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatVoiceInChat, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(chatColdText, List.of("friend"), null, true, null, true, "test");
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"heard you!\"}],\"mark_read\":true}")));
 
@@ -526,7 +526,7 @@ class DialogTurnRunnerFocusPacingTest {
                 null, clock.instant().getEpochSecond(), null, null, List.of(), clock.instant().getEpochSecond());
         fakeDialog.nextReadChat = readChat(chatVoiceInChat, List.of("friend"), 1, true, List.of(voiceMsg));
         IncomingBurstWebhookPayload voiceBurst = webhook(chatVoiceInChat, List.of("friend"), 1, true,
-                List.of(new WebhookBurstMessage(50L, null, null, "voice", voiceMsg.mediaMeta(), "2026-12-01T12:00:00Z", false, null)));
+                List.of(new WebhookBurstMessage(50L, null, "voice", voiceMsg.mediaMeta(), null, "2026-12-01T12:00:00Z", false, null)));
 
         runner.handle(RunnerFixtures.dialogTurnContext(chatVoiceInChat, voiceBurst, List.of(voiceBurst), () -> false));
 
@@ -662,7 +662,12 @@ class DialogTurnRunnerFocusPacingTest {
         }
 
         @Override
-        public Optional<StyleProfile> getStyleProfile(long chatId, Integer maxSamples) {
+        public Optional<StyleProfile> getStyleProfile(
+                long chatId,
+                Integer lookbackDays,
+                Integer maxSamples,
+                Integer maxPromptGapSec,
+                Integer maxExchangeTurns) {
             this.lastStyleChatId = chatId;
             this.lastStyleMaxSamples = maxSamples;
             return Optional.of(new StyleProfile(

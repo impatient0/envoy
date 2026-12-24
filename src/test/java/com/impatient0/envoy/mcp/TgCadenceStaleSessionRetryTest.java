@@ -225,7 +225,7 @@ class TgCadenceStaleSessionRetryTest {
                 """);
 
         try (TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(properties(), JSON_MAPPER)) {
-            assertThat(ro.getInboxStatus().ownerStatus()).isEqualTo("online");
+            assertThat(ro.getInboxStatus(InboxStatusQuery.defaults()).ownerStatus()).isEqualTo("online");
 
             // Restart #1: read_chat fails on sess-ro-1 -> resets to sess-ro-2 and succeeds.
             stubInitializeLifecycle("/mcp/ro", RO_TOKEN, "sess-ro-2");
@@ -239,7 +239,7 @@ class TgCadenceStaleSessionRetryTest {
                       "has_more": false
                     }
                     """);
-            assertThat(ro.readChat(42L).displayName()).isEqualTo("Alice");
+            assertThat(ro.readChat(42L, null, null, null, null).displayName()).isEqualTo("Alice");
 
             // Restart #2: get_style_profile fails on sess-ro-2 -> resets to sess-ro-3 and succeeds.
             stubInitializeLifecycle("/mcp/ro", RO_TOKEN, "sess-ro-3");
@@ -264,7 +264,7 @@ class TgCadenceStaleSessionRetryTest {
                       }
                     }
                     """);
-            assertThat(ro.getStyleProfile(42L)).isPresent()
+            assertThat(ro.getStyleProfile(42L, null, null, null, null)).isPresent()
                     .get()
                     .extracting(StyleProfile::sampleSizeTurns)
                     .isEqualTo(3);
@@ -275,7 +275,7 @@ class TgCadenceStaleSessionRetryTest {
             stubSessionToolSuccess("/mcp/ro", RO_TOKEN, "sess-ro-4", "get_inbox_status", """
                     { "owner_status": "offline", "owner_active_recently": false, "dialogs": [] }
                     """);
-            assertThat(ro.getInboxStatus().ownerStatus()).isEqualTo("offline");
+            assertThat(ro.getInboxStatus(InboxStatusQuery.defaults()).ownerStatus()).isEqualTo("offline");
         }
     }
 
@@ -291,7 +291,7 @@ class TgCadenceStaleSessionRetryTest {
                 TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(properties(), JSON_MAPPER)) {
             assertThatThrownBy(() -> control.mintDialogToken(88L, "ro", null))
                     .isInstanceOf(TgCadenceToolException.class);
-            assertThatThrownBy(() -> ro.readChat(88L))
+            assertThatThrownBy(() -> ro.readChat(88L, null, null, null, null))
                     .isInstanceOf(TgCadenceToolException.class);
         }
 
@@ -339,9 +339,9 @@ class TgCadenceStaleSessionRetryTest {
                 TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(properties(), JSON_MAPPER)) {
             assertThatThrownBy(() -> control.mintDialogToken(88L, "ro", null))
                     .isInstanceOf(TgCadenceToolException.class);
-            assertThatThrownBy(ro::getInboxStatus)
+            assertThatThrownBy(() -> ro.getInboxStatus(InboxStatusQuery.defaults()))
                     .isInstanceOf(TgCadenceToolException.class);
-            assertThatThrownBy(() -> ro.readChat(88L))
+            assertThatThrownBy(() -> ro.readChat(88L, null, null, null, null))
                     .isInstanceOf(TgCadenceToolException.class)
                     .satisfies(ex -> assertThat(((TgCadenceToolException) ex).reason())
                             .isEqualTo(WritePolicyReason.CONTACT_NOT_FOUND));
@@ -403,19 +403,19 @@ class TgCadenceStaleSessionRetryTest {
                     opens.incrementAndGet();
                     return client;
                 })) {
-            assertThatThrownBy(() -> ro.readChat(-1L))
+            assertThatThrownBy(() -> ro.readChat(-1L, null, null, null, null))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThat(opens.get()).isZero();
 
-            assertThatThrownBy(() -> ro.readChat(42L))
+            assertThatThrownBy(() -> ro.readChat(42L, null, null, null, null))
                     .isInstanceOf(TgCadenceToolException.class)
                     .satisfies(ex -> assertThat(((TgCadenceToolException) ex).isSilentAbort()).isTrue());
 
-            assertThatThrownBy(() -> ro.readChat(42L))
+            assertThatThrownBy(() -> ro.readChat(42L, null, null, null, null))
                     .isInstanceOf(TgCadenceToolException.class)
                     .hasMessageContaining("peer said session not found");
 
-            assertThatThrownBy(() -> ro.getStyleProfile(42L))
+            assertThatThrownBy(() -> ro.getStyleProfile(42L, null, null, null, null))
                     .isInstanceOf(TgCadenceToolException.class)
                     .hasMessageContaining("Method not found");
 
@@ -471,7 +471,7 @@ class TgCadenceStaleSessionRetryTest {
             return attempt == 0 ? staleClient : freshClient;
         })) {
             // Warm initial client once so all virtual threads start on staleClient concurrently.
-            assertThat(ro.getInboxStatus().ownerStatus()).isEqualTo("online");
+            assertThat(ro.getInboxStatus(InboxStatusQuery.defaults()).ownerStatus()).isEqualTo("online");
 
             // Now simulate server restart: all concurrent calls on staleClient fail simultaneously.
             restarted.set(true);
@@ -479,7 +479,7 @@ class TgCadenceStaleSessionRetryTest {
             try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 List<Future<InboxStatusResponse>> futures = new ArrayList<>();
                 for (int i = 0; i < threads; i++) {
-                    futures.add(executor.submit(() -> ro.getInboxStatus()));
+                    futures.add(executor.submit(() -> ro.getInboxStatus(InboxStatusQuery.defaults())));
                 }
                 for (Future<InboxStatusResponse> future : futures) {
                     assertThat(future.get(10, TimeUnit.SECONDS).ownerStatus()).isEqualTo("online");

@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
@@ -40,6 +41,8 @@ import org.springframework.http.MediaType;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 @WebMvcTest(TgCadenceWebhookController.class)
 @Import({WebhookConfiguration.class, TgCadenceWebhookControllerTest.TestSupportConfig.class})
@@ -612,6 +615,32 @@ class TgCadenceWebhookControllerTest {
         postSigned(ts, daemonActivity)
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.error").value("shutting_down"));
+    }
+
+    @Test
+    void webhookBurstMessageJsonRoundTripPreservesWireFieldNames() {
+        JsonMapper mapper = JsonMapper.builder().build();
+        MediaMetadata meta = new MediaMetadata(12.5, "voice.ogg", "audio/ogg", null, 42000L, null, null, false);
+        WebhookBurstMessage original = new WebhookBurstMessage(
+                901L, "hey!", "voice", meta, 888L, "2026-11-25T18:00:00Z", true, "heyy");
+
+        String json = mapper.writeValueAsString(original);
+        JsonNode node = mapper.readTree(json);
+        assertThat(node.propertyNames())
+                .containsExactlyInAnyOrder(
+                        "msg_id",
+                        "text",
+                        "media_type",
+                        "media_meta",
+                        "reply_to_msg_id",
+                        "timestamp",
+                        "edited",
+                        "previous_text");
+        assertThat(node.get("media_type").stringValue()).isEqualTo("voice");
+        assertThat(node.get("reply_to_msg_id").longValue()).isEqualTo(888L);
+
+        WebhookBurstMessage decoded = mapper.readValue(json, WebhookBurstMessage.class);
+        assertThat(decoded).isEqualTo(original);
     }
 
     private org.springframework.test.web.servlet.ResultActions postSigned(String ts, byte[] body)

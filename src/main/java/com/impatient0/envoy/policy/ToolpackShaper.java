@@ -55,56 +55,6 @@ public final class ToolpackShaper {
     }
 
     /**
-     * Shapes the alphabetically sorted list of tool names exposed to the LLM for the resolved policy.
-     */
-    public List<String> shapeTools(ResolvedPolicy policy) {
-        return shapeTools(policy, true, true, false);
-    }
-
-    /**
-     * Shapes the alphabetically sorted list of tool names exposed to the LLM for the resolved policy
-     * and runtime availability of optional jailed-doc and web-search tools (ADR 0003 §1, ADR 0004 §1).
-     */
-    public List<String> shapeTools(
-            ResolvedPolicy policy,
-            boolean jailedDocsAvailable,
-            boolean webSearchAvailable) {
-        return shapeTools(policy, jailedDocsAvailable, webSearchAvailable, false);
-    }
-
-    /**
-     * Shapes the alphabetically sorted list of tool names exposed to the LLM including conditional
-     * {@code record_directive_outcome} exposure when active standing directives exist (ADR 0004 §5).
-     */
-    public List<String> shapeTools(
-            ResolvedPolicy policy,
-            boolean jailedDocsAvailable,
-            boolean webSearchAvailable,
-            boolean hasActiveDirectives) {
-        return shapeTools(policy, jailedDocsAvailable, webSearchAvailable, hasActiveDirectives, true);
-    }
-
-    /**
-     * Shapes the alphabetically sorted list of tool names exposed to the LLM strictly from {@code policy.mode()},
-     * including conditional {@code record_directive_outcome} exposure and memory-backend availability gating
-     * (ADR 0003 §1, §4; ADR 0004 §1, §5; ADR 0006 §1).
-     */
-    public List<String> shapeTools(
-            ResolvedPolicy policy,
-            boolean jailedDocsAvailable,
-            boolean webSearchAvailable,
-            boolean hasActiveDirectives,
-            boolean memoryAvailable) {
-        return shapeTools(
-                policy,
-                jailedDocsAvailable,
-                webSearchAvailable,
-                hasActiveDirectives,
-                memoryAvailable,
-                false);
-    }
-
-    /**
      * Shapes the alphabetically sorted list of tool names exposed to the LLM strictly from {@code policy.mode()},
      * gating {@code record_directive_outcome}, {@code recall_memory}, and {@code send_sticker} on runtime
      * backend and per-chat grounded catalog availability (ADR 0003 §1, §4; ADR 0004 §1, §5; ADR 0006 §1; ADR 0013 §3).

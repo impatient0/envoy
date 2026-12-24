@@ -132,13 +132,13 @@ class DialogTurnRunnerMediaIntegrationTest {
         ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
         clock = new MutableClock(Instant.parse("2026-11-29T12:00:00Z"));
         contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
-        contactSettingsService.updateSettings(8001L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(8002L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(8003L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(8004L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(8005L, List.of("client"), null, true, null, true);
-        contactSettingsService.updateSettings(8006L, List.of("client"), null, true, null, true);
-        contactSettingsService.updateSettings(8007L, List.of("client"), null, true, null, true);
+        contactSettingsService.updateSettings(8001L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(8002L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(8003L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(8004L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(8005L, List.of("client"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(8006L, List.of("client"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(8007L, List.of("client"), null, true, null, true, "test");
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");
@@ -884,7 +884,7 @@ class DialogTurnRunnerMediaIntegrationTest {
     private static WebhookBurstMessage burstMsg(
             long msgId, String mediaType, MediaMetadata meta, String text) {
         return new WebhookBurstMessage(
-                msgId, text, null, mediaType, meta, "2026-11-29T12:00:00Z", false, null);
+                msgId, text, mediaType, meta, null, "2026-11-29T12:00:00Z", false, null);
     }
 
     private static ReadChatResponse readChat(

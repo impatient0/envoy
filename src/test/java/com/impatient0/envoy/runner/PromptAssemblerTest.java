@@ -28,7 +28,9 @@ import com.impatient0.envoy.testsupport.RunnerFixtures;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,7 +54,9 @@ class PromptAssemblerTest {
                 null,
                 null,
                 List.of("[media_gate: escalate reason=large_video msg_id=10]"),
-                true);
+                true,
+                null,
+                null);
 
         assertThat(activeBlock4)
                 .startsWith("<turn_state>")
@@ -71,7 +75,9 @@ class PromptAssemblerTest {
                 null,
                 null,
                 List.of(),
-                false);
+                false,
+                null,
+                null);
 
         assertThat(inactiveBlock4)
                 .contains("unread_count: 1")
@@ -79,19 +85,19 @@ class PromptAssemblerTest {
     }
 
     @Test
-    void backwardCompatibleBlock4OverloadsOmitRecentlyInChat() {
+    void buildBlock4CanonicalAndFiveArgOverloadOmitRecentlyInChatByDefault() {
         String fiveArg = assembler.buildBlock4VolatileSuffix(NOW, ZoneOffset.UTC, 0, null, List.of());
-        String sevenArg = assembler.buildBlock4VolatileSuffix(
-                NOW, ZoneOffset.UTC, 2, null, List.of(), "scheduled_wake", "{\"k\":1}");
-        String eightArg = assembler.buildBlock4VolatileSuffix(
-                NOW, ZoneOffset.UTC, 2, null, List.of(), null, null, List.of());
+        String wakeBlock4 = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 2, null, List.of(), "scheduled_wake", "{\"k\":1}", List.of(), false, null, null);
+        String defaultBlock4 = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 2, null, List.of(), null, null, List.of(), false, null, null);
 
         assertThat(fiveArg).doesNotContain("recently_in_chat").doesNotContain("active_outbound_job");
-        assertThat(sevenArg).doesNotContain("recently_in_chat").doesNotContain("active_outbound_job");
-        assertThat(eightArg).doesNotContain("recently_in_chat").doesNotContain("active_outbound_job");
-        String nineArg = assembler.buildBlock4VolatileSuffix(
-                NOW, ZoneOffset.UTC, 2, null, List.of(), null, null, List.of(), true);
-        assertThat(nineArg).contains("recently_in_chat: true").doesNotContain("active_outbound_job");
+        assertThat(wakeBlock4).doesNotContain("recently_in_chat").doesNotContain("active_outbound_job");
+        assertThat(defaultBlock4).doesNotContain("recently_in_chat").doesNotContain("active_outbound_job");
+        String inChatBlock4 = assembler.buildBlock4VolatileSuffix(
+                NOW, ZoneOffset.UTC, 2, null, List.of(), null, null, List.of(), true, null, null);
+        assertThat(inChatBlock4).contains("recently_in_chat: true").doesNotContain("active_outbound_job");
     }
 
     @Test
@@ -112,7 +118,7 @@ class PromptAssemblerTest {
                 1700000001L);
 
         String block4 = assembler.buildBlock4VolatileSuffix(
-                NOW, ZoneOffset.UTC, 1, null, List.of(), null, null, List.of(), true, inProgress);
+                NOW, ZoneOffset.UTC, 1, null, List.of(), null, null, List.of(), true, inProgress, null);
         assertThat(block4)
                 .contains("active_outbound_job:")
                 .contains("  job_id: job_abc")
@@ -136,7 +142,7 @@ class PromptAssemblerTest {
                 1700000000L,
                 1700000000L);
         String block4Queued = assembler.buildBlock4VolatileSuffix(
-                NOW, ZoneOffset.UTC, 1, null, List.of(), null, null, List.of(), false, queuedNoSentIds);
+                NOW, ZoneOffset.UTC, 1, null, List.of(), null, null, List.of(), false, queuedNoSentIds, null);
         assertThat(block4Queued)
                 .contains("  job_id: job_q")
                 .contains("  status: queued")
@@ -149,12 +155,9 @@ class PromptAssemblerTest {
                 NOW, ZoneOffset.UTC, 0, null, List.of(), "scheduled_wake", null, List.of(), false, null, null);
         String omittedBelow = assembler.buildBlock4VolatileSuffix(
                 NOW, ZoneOffset.UTC, 0, null, List.of(), "scheduled_wake", null, List.of(), false, null, 299L);
-        String tenArgDefault = assembler.buildBlock4VolatileSuffix(
-                NOW, ZoneOffset.UTC, 0, null, List.of(), "scheduled_wake", null, List.of(), false, null);
 
         assertThat(omittedNull).doesNotContain("time_since_last_message:");
         assertThat(omittedBelow).doesNotContain("time_since_last_message:");
-        assertThat(tenArgDefault).doesNotContain("time_since_last_message:");
 
         String exactThreshold = assembler.buildBlock4VolatileSuffix(
                 NOW, ZoneOffset.UTC, 0, null, List.of(), "scheduled_wake", null, List.of(), false, null, 300L);
@@ -175,7 +178,7 @@ class PromptAssemblerTest {
                 List.of("first thought"),
                 List.of("second thought"));
         String block4WithSent = assembler.buildBlock4VolatileSuffix(
-                NOW, ZoneOffset.UTC, 1, withSentBubbles, List.of(), null, null, List.of(), true, null);
+                NOW, ZoneOffset.UTC, 1, withSentBubbles, List.of(), null, null, List.of(), true, null, null);
         assertThat(block4WithSent)
                 .contains("aborted_draft_recovery:")
                 .contains("  sent_bubbles: [\"first thought\"]")
@@ -188,7 +191,7 @@ class PromptAssemblerTest {
                 List.of(),
                 List.of("never sent"));
         String block4WithoutSent = assembler.buildBlock4VolatileSuffix(
-                NOW, ZoneOffset.UTC, 1, withoutSentBubbles, List.of(), null, null, List.of(), true, null);
+                NOW, ZoneOffset.UTC, 1, withoutSentBubbles, List.of(), null, null, List.of(), true, null, null);
         assertThat(block4WithoutSent)
                 .contains("aborted_draft_recovery:")
                 .contains("  sent_bubbles: []")
@@ -197,7 +200,7 @@ class PromptAssemblerTest {
                 .doesNotContain("sent_bubbles already landed");
 
         String block4NoAbort = assembler.buildBlock4VolatileSuffix(
-                NOW, ZoneOffset.UTC, 1, null, List.of(), null, null, List.of(), true, null);
+                NOW, ZoneOffset.UTC, 1, null, List.of(), null, null, List.of(), true, null, null);
         assertThat(block4NoAbort)
                 .doesNotContain("aborted_draft_recovery:")
                 .doesNotContain("opening bubble");
@@ -263,7 +266,7 @@ class PromptAssemblerTest {
                 "dir-rw", null, 101L, "Alice", "Ask Alice about Friday", "Alice confirms", false,
                 "active", null, null, null, false, false, null, NOW, NOW, null);
 
-        String block2 = assembler.buildBlock2(101L, "Alice", "alice", policy, null, null, List.of(oneShot, normal));
+        String block2 = buildBlock2Mechanical(101L, "Alice", "alice", policy, null, null, List.of(oneShot, normal), List.of());
         assertThat(block2)
                 .contains("- [dir-os] [ONE-SHOT] Tell Alice 5pm | definition_of_done: Send update")
                 .contains("- [dir-rw] Ask Alice about Friday | definition_of_done: Alice confirms")
@@ -302,7 +305,7 @@ class PromptAssemblerTest {
         ContactMemorySnapshot memory =
                 new ContactMemorySnapshot("Lives in Berlin.", "Close college friend.", null, null);
 
-        String withoutStickerTool = assembler.buildBlock2(
+        String withoutStickerTool = buildBlock2Mechanical(
                 101L,
                 "  Alice  ",
                 "alice",
@@ -329,7 +332,7 @@ class PromptAssemblerTest {
                 .contains("send_message(bubbles=[{\"text\":\"100%\",\"reply_to_msg_id\":301}])")
                 .doesNotContain("- Peer: \"\"");
 
-        String withStickerTool = assembler.buildBlock2(
+        String withStickerTool = buildBlock2Mechanical(
                 101L,
                 "   ",
                 null,
@@ -343,13 +346,14 @@ class PromptAssemblerTest {
                 .contains("## About This Contact (Contact Memory Snapshot)")
                 .contains("14% stickers");
 
-        String nullDisplayName = assembler.buildBlock2(
+        String nullDisplayName = buildBlock2Mechanical(
                 101L,
                 null,
                 null,
                 policy,
                 styleProfile,
                 memory,
+                List.of(),
                 List.of());
         assertThat(nullDisplayName)
                 .contains("## About This Contact (Contact Memory Snapshot)")
@@ -366,8 +370,8 @@ class PromptAssemblerTest {
                 "Close college friend.",
                 "- Promised coffee Saturday.",
                 "Traveling to Lisbon next week.");
-        PromptAssembler.AssembledBlock named = assembler.buildBlock2WithSpans(
-                101L, "Alice", "alice", policy, null, fullSnapshot, List.of(), null);
+        PromptAssembler.AssembledBlock named = assembler.buildBlock2ResolvedWithSpans(
+                101L, "Alice", "alice", policy, null, null, false, fullSnapshot, List.of(), List.of(), false, null, List.of());
         assertThat(named.text())
                 .contains("## About Alice (Contact Memory Snapshot)\n"
                         + "### Peer Card\n- Lives in Berlin.\n"
@@ -384,7 +388,7 @@ class PromptAssemblerTest {
 
         ContactMemorySnapshot ownerOnly = new ContactMemorySnapshot(null, "  ", "- Knows owner runs.", null);
         assertThat(ownerOnly.isEmpty()).isFalse();
-        String unnamedOwnerOnly = assembler.buildBlock2(101L, null, null, policy, null, ownerOnly, List.of());
+        String unnamedOwnerOnly = buildBlock2Mechanical(101L, null, null, policy, null, ownerOnly, List.of(), List.of());
         assertThat(unnamedOwnerOnly)
                 .contains("## About This Contact (Contact Memory Snapshot)\n"
                         + "### What This Contact Knows About the Owner (From This Chat)\n- Knows owner runs.")
@@ -394,7 +398,7 @@ class PromptAssemblerTest {
 
         ContactMemorySnapshot sharedOnly = new ContactMemorySnapshot(" ", null, "", "Office hours Tue-Thu.");
         assertThat(sharedOnly.isEmpty()).isFalse();
-        String sharedOnlyBlock = assembler.buildBlock2(101L, "Bob", null, policy, null, sharedOnly, List.of());
+        String sharedOnlyBlock = buildBlock2Mechanical(101L, "Bob", null, policy, null, sharedOnly, List.of(), List.of());
         assertThat(sharedOnlyBlock)
                 .contains("## About Bob (Contact Memory Snapshot)\n"
                         + "### Shared Owner Context\nOffice hours Tue-Thu.")
@@ -403,7 +407,7 @@ class PromptAssemblerTest {
 
         ContactMemorySnapshot allBlank = new ContactMemorySnapshot(null, " ", "", "   ");
         assertThat(allBlank.isEmpty()).isTrue();
-        assertThat(assembler.buildBlock2(101L, "Bob", null, policy, null, allBlank, List.of()))
+        assertThat(buildBlock2Mechanical(101L, "Bob", null, policy, null, allBlank, List.of(), List.of()))
                 .doesNotContain("(Contact Memory Snapshot)");
     }
 
@@ -415,8 +419,8 @@ class PromptAssemblerTest {
                 msg(2L, true, "human", "yo", 1_764_320_010L),
                 msg(3L, true, "daemon", "omw", 1_764_320_020L));
 
-        String initialChunk = assembler.renderHistoryChunk(
-                initialMessages, snapshots, null, ZoneOffset.UTC, true);
+        String initialChunk = renderFlatHistory(
+                initialMessages, snapshots, null, ZoneOffset.UTC, true, Map.of(), Set.of(), Map.of());
 
         assertThat(initialChunk)
                 .contains("<conversation_history>")
@@ -431,8 +435,8 @@ class PromptAssemblerTest {
                 msg(5L, false, "peer", "sounds good", 1_764_320_040L),
                 msg(6L, true, "daemon", "bet", 1_764_320_050L));
 
-        String deltaChunk = assembler.renderHistoryChunk(
-                incrementalMessages, snapshots, 1_764_320_020L, ZoneOffset.UTC, false);
+        String deltaChunk = renderFlatHistory(
+                incrementalMessages, snapshots, 1_764_320_020L, ZoneOffset.UTC, false, Map.of(), Set.of(), Map.of());
 
         assertThat(deltaChunk)
                 .contains("<new_messages>")
@@ -443,6 +447,61 @@ class PromptAssemblerTest {
                 .doesNotContain("envoy (proxy): bet")
                 .doesNotContain("[manual owner phone reply]")
                 .doesNotContain("envoy (you):");
+    }
+
+    private String buildBlock2Mechanical(
+            long chatId,
+            String displayName,
+            String username,
+            ResolvedPolicy policy,
+            StyleProfile frozenStyleProfile,
+            ContactMemorySnapshot memorySnapshot,
+            List<Directive> activeDirectives,
+            Collection<String> activeToolNames) {
+        return assembler.buildBlock2Resolved(
+                chatId,
+                displayName,
+                username,
+                policy,
+                ResolvedStyleProfile.fromMechanical(frozenStyleProfile, policy.styleSampleTurns()),
+                null,
+                false,
+                memorySnapshot,
+                activeDirectives,
+                activeToolNames);
+    }
+
+    private static String renderFlatHistory(
+            List<MessageRecord> rawMessages,
+            Map<Long, CacheSession.MessageSnapshot> snapshotIndex,
+            Long previousLastTimestampSec,
+            ZoneId zoneId,
+            boolean initialWake,
+            Map<Long, MediaArtifact> mediaArtifacts,
+            Set<Long> activeVisualMsgIds,
+            Map<String, String> stickerVisualSummariesByStickerId) {
+        List<LlmMessage> rendered = HistoryTranscriptRenderer.render(
+                rawMessages,
+                snapshotIndex,
+                previousLastTimestampSec,
+                zoneId,
+                initialWake,
+                mediaArtifacts,
+                activeVisualMsgIds,
+                stickerVisualSummariesByStickerId,
+                List.of(),
+                Set.of(),
+                0,
+                "flat");
+        if (rendered.isEmpty()) {
+            return "";
+        }
+        return rendered.stream()
+                .flatMap(m -> m.parts().stream())
+                .filter(LlmContentPart.TextPart.class::isInstance)
+                .map(p -> ((LlmContentPart.TextPart) p).text())
+                .reduce((a, b) -> a + "\n" + b)
+                .orElse("");
     }
 
     private static MessageRecord msg(long msgId, boolean isOutgoing, String origin, String text, long timestamp) {
@@ -482,7 +541,7 @@ class PromptAssemblerTest {
                 curated);
 
         String withoutStickerOrReaction = assembler.buildBlock2Resolved(
-                101L, "Alice", "alice", policy, resolved, null, List.of(), List.of("read_chat", "send_message"));
+                101L, "Alice", "alice", policy, resolved, null, false, null, List.of(), List.of("read_chat", "send_message"));
 
         assertThat(withoutStickerOrReaction)
                 .contains("## Owner's Writing Style in This Chat (Imitate This Voice)")
@@ -498,7 +557,7 @@ class PromptAssemblerTest {
                 .contains("[quote_reply]\n- Exchange:\n  [#201] peer: you free?\n  send_message(bubbles=[{\"text\":\"Impossiburu\",\"reply_to_msg_id\":201}]) [reactions: 👍 (peer)]");
 
         String withReactionOnly = assembler.buildBlock2Resolved(
-                101L, "Alice", "alice", policy, resolved, null, List.of(), List.of("read_chat", "send_message", "send_reaction"));
+                101L, "Alice", "alice", policy, resolved, null, false, null, List.of(), List.of("read_chat", "send_message", "send_reaction"));
         assertThat(withReactionOnly)
                 .contains("Observed baseline (42 authentic owner turns): 2.33 bubbles/turn, median 24 chars/bubble, 12% lowercase, 4% trailing periods, 3% emoji rate, 8% reaction rate.")
                 .contains("Top reactions: 👍")
@@ -506,7 +565,7 @@ class PromptAssemblerTest {
                 .doesNotContain("Uses stickers sparingly");
 
         String withStickerAndReaction = assembler.buildBlock2Resolved(
-                101L, "Alice", "alice", policy, resolved, null, List.of(), List.of("read_chat", "send_sticker", "send_reaction"));
+                101L, "Alice", "alice", policy, resolved, null, false, null, List.of(), List.of("read_chat", "send_sticker", "send_reaction"));
         assertThat(withStickerAndReaction)
                 .contains("6% stickers, 8% reaction rate.")
                 .contains("- The owner: Uses stickers sparingly when teasing");
@@ -538,7 +597,7 @@ class PromptAssemblerTest {
                 curated);
 
         String messageOnly = assembler.buildBlock2Resolved(
-                101L, "Alice", "alice", policy, resolved, null, List.of(), List.of("send_message"));
+                101L, "Alice", "alice", policy, resolved, null, false, null, List.of(), List.of("send_message"));
         assertThat(messageOnly)
                 .doesNotContain("stickers")
                 .doesNotContain("reaction rate")
@@ -553,7 +612,7 @@ class PromptAssemblerTest {
                 .contains("Stay proactive on follow-ups");
 
         String withReaction = assembler.buildBlock2Resolved(
-                101L, "Alice", "alice", policy, resolved, null, List.of(), List.of("send_message", "send_reaction"));
+                101L, "Alice", "alice", policy, resolved, null, false, null, List.of(), List.of("send_message", "send_reaction"));
         assertThat(withReaction)
                 .contains("25% reaction rate.")
                 .contains("Top reactions: 👍 🔥")
@@ -787,7 +846,7 @@ class PromptAssemblerTest {
                 "AgAD_cat_1", "Wide-eyed gray cat staring blankly",
                 "AgAD_fire_2", "Cache flame summary that must not duplicate");
 
-        String chunk = assembler.renderHistoryChunk(
+        String chunk = renderFlatHistory(
                 List.of(cachedOnlySticker, artifactAlreadySummarizedSticker, activeVisualSticker),
                 snapshots,
                 null,
@@ -1357,8 +1416,8 @@ class PromptAssemblerTest {
                         null, null, List.of(new MessageReaction("❤️", 1, false)), t0 + 2L),
                 msg(13L, false, "peer", "got it", t0 + 10L));
 
-        String chunk = assembler.renderHistoryChunk(
-                warmMessages, snapshots, t0 - 5L, ZoneOffset.UTC, false);
+        String chunk = renderFlatHistory(
+                warmMessages, snapshots, t0 - 5L, ZoneOffset.UTC, false, Map.of(), Set.of(), Map.of());
 
         assertThat(chunk)
                 .contains("[delivered #10, #11]")

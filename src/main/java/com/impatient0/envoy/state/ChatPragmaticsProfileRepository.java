@@ -115,27 +115,6 @@ public interface ChatPragmaticsProfileRepository {
             @Bind("curatedAt") Instant curatedAt,
             @Bind("now") Instant now);
 
-    default void saveReady(
-            long chatId,
-            String stickersJson,
-            String emojisJson,
-            int sourceSampleMsgs,
-            Long sourceLatestMsgId,
-            String curatedModel,
-            Instant curatedAt,
-            Instant now) {
-        saveReady(
-                chatId,
-                stickersJson,
-                emojisJson,
-                null,
-                sourceSampleMsgs,
-                sourceLatestMsgId,
-                curatedModel,
-                curatedAt,
-                now);
-    }
-
     /**
      * Records {@code status = 'failed'} without overwriting any prior {@code ready} pragmatics profile
      * (ADR 0013 §2 fail-open guarantee).

@@ -156,14 +156,7 @@ class PacingHistoryClientTest {
         List<Long> maxChatIds = LongStream.rangeClosed(1, 100).boxed().toList();
         List<Long> tooManyChatIds = LongStream.rangeClosed(1, 101).boxed().toList();
 
-        PacingHistoryQuery boundaryValid = PacingHistoryQuery.builder()
-                .chatIds(maxChatIds)
-                .since(0L)
-                .until(0L)
-                .maxChats(1)
-                .maxMessagesPerChat(1)
-                .maxTotalMessages(1)
-                .build();
+        PacingHistoryQuery boundaryValid = new PacingHistoryQuery(maxChatIds, 0L, 0L, 1, 1, 1);
         assertThat(boundaryValid.chatIds()).hasSize(100);
 
         PacingHistoryQuery upperBoundaryValid = new PacingHistoryQuery(
@@ -171,9 +164,9 @@ class PacingHistoryClientTest {
         assertThat(upperBoundaryValid.maxTotalMessages()).isEqualTo(25000);
 
         // Non-positive or null chat_ids entries
-        assertThatThrownBy(() -> PacingHistoryQuery.forChat(0L))
+        assertThatThrownBy(() -> new PacingHistoryQuery(List.of(0L), null, null, null, null, null))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> PacingHistoryQuery.forChat(-42L))
+        assertThatThrownBy(() -> new PacingHistoryQuery(List.of(-42L), null, null, null, null, null))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new PacingHistoryQuery(Arrays.asList(101L, null), null, null, null, null, null))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -206,7 +199,7 @@ class PacingHistoryClientTest {
 
         // Defensive copy of mutable list
         List<Long> mutable = new ArrayList<>(List.of(10L, 20L));
-        PacingHistoryQuery copied = PacingHistoryQuery.forChats(mutable, 10L, 20L, 500, 1000);
+        PacingHistoryQuery copied = new PacingHistoryQuery(mutable, 10L, 20L, null, 500, 1000);
         mutable.add(30L);
         assertThat(copied.chatIds()).containsExactly(10L, 20L);
     }
@@ -328,7 +321,7 @@ class PacingHistoryClientTest {
                 """);
 
         try (TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(properties(), JSON_MAPPER)) {
-            PacingHistoryResponse defaultResponse = ro.getPacingHistory();
+            PacingHistoryResponse defaultResponse = ro.getPacingHistory(PacingHistoryQuery.defaults());
             assertThat(defaultResponse.since()).isEqualTo(1_788_199_200L);
             assertThat(defaultResponse.until()).isNull();
             assertThat(defaultResponse.truncated()).isFalse();
@@ -373,7 +366,7 @@ class PacingHistoryClientTest {
                 """);
 
         try (TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(properties(), JSON_MAPPER)) {
-            assertThat(ro.getPacingHistory().chats()).isEmpty();
+            assertThat(ro.getPacingHistory(PacingHistoryQuery.defaults()).chats()).isEmpty();
 
             stubInitializeLifecycle("sess-ro-2");
             stubSessionNotFound("sess-ro-1");
@@ -403,7 +396,8 @@ class PacingHistoryClientTest {
                     }
                     """);
 
-            PacingHistoryResponse retried = ro.getPacingHistory(PacingHistoryQuery.forChat(77L));
+            PacingHistoryResponse retried = ro.getPacingHistory(
+                    new PacingHistoryQuery(List.of(77L), null, null, null, null, null));
             assertThat(retried.truncated()).isTrue();
             assertThat(retried.chats()).singleElement().satisfies(chat -> {
                 assertThat(chat.chatId()).isEqualTo(77L);
@@ -441,7 +435,7 @@ class PacingHistoryClientTest {
         TgCadenceMcpProperties blankRo = new TgCadenceMcpProperties(
                 wireMock.baseUrl(), "control-tok", "  ", Duration.ofSeconds(2), Duration.ofSeconds(2));
         try (TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(blankRo, JSON_MAPPER)) {
-            assertThatThrownBy(ro::getPacingHistory)
+            assertThatThrownBy(() -> ro.getPacingHistory(PacingHistoryQuery.defaults()))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("TG_CADENCE_RO_TOKEN");
         }
@@ -514,7 +508,8 @@ class PacingHistoryClientTest {
                                 """)));
 
         try (TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(properties(), JSON_MAPPER)) {
-            PacingHistoryResponse textOnly = ro.getPacingHistory(PacingHistoryQuery.forChat(55L));
+            PacingHistoryResponse textOnly = ro.getPacingHistory(
+                    new PacingHistoryQuery(List.of(55L), null, null, null, null, null));
             assertThat(textOnly.chats()).singleElement().satisfies(chat -> {
                 assertThat(chat.chatId()).isEqualTo(55L);
                 assertThat(chat.messages()).singleElement().satisfies(msg -> {
@@ -524,7 +519,8 @@ class PacingHistoryClientTest {
                 });
             });
 
-            assertThatThrownBy(() -> ro.getPacingHistory(PacingHistoryQuery.forChat(56L)))
+            assertThatThrownBy(() -> ro.getPacingHistory(
+                    new PacingHistoryQuery(List.of(56L), null, null, null, null, null)))
                     .isInstanceOf(TgCadenceToolException.class)
                     .hasMessageContaining("invalid pacing bounds");
         }

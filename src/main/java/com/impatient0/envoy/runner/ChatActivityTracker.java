@@ -112,10 +112,6 @@ public final class ChatActivityTracker {
         publishSnapshotChanged(chatId);
     }
 
-    public void recordError(long chatId, String errorMessage, Instant at) {
-        recordError(chatId, "turn_error", errorMessage, at);
-    }
-
     public void recordError(long chatId, String code, String errorMessage, Instant at) {
         if (chatId <= 0) {
             return;

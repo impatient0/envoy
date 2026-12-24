@@ -34,10 +34,6 @@ public record ReplayDiffReport(
         arms = arms == null ? List.of() : List.copyOf(arms);
     }
 
-    public static ReplayDiffReport compare(List<ReplayReport> reports) {
-        return compare(reports, List.of());
-    }
-
     public static ReplayDiffReport compare(List<ReplayReport> reports, List<String> sourceLabels) {
         Objects.requireNonNull(reports, "reports must not be null");
         if (reports.isEmpty()) {

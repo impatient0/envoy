@@ -86,16 +86,21 @@ class MacroAvailabilityPlannerTest {
                 List.of(AvailabilityWindow.parse("09:00-20:00")), true);
 
         // URGENT inside availability samples [urgentMinDelay, urgentMaxDelay] (10s..20s -> +15s).
-        assertThat(planner.planAcceleratedWake(withBypass, 1L, noon, WakeUrgency.URGENT))
+        Instant urgentNoon = planner.sampleAcceleratedRawWake(withBypass, noon, WakeUrgency.URGENT);
+        assertThat(planner.clampToAvailability(withBypass, 1L, urgentNoon))
                 .isEqualTo(noon.plusSeconds(15));
         // URGENT always clamps to availability even if bypass is true.
-        assertThat(planner.planAcceleratedWake(withBypass, 1L, night, WakeUrgency.URGENT))
+        Instant urgentNight = planner.sampleAcceleratedRawWake(withBypass, night, WakeUrgency.URGENT);
+        assertThat(planner.clampToAvailability(withBypass, 1L, urgentNight))
                 .isEqualTo(Instant.parse("2026-11-28T06:00:00Z"));
         // EMERGENCY without bypass clamps to availability.
-        assertThat(planner.planAcceleratedWake(noBypass, 1L, night, WakeUrgency.EMERGENCY))
+        Instant emergencyNoBypass = planner.sampleAcceleratedRawWake(noBypass, night, WakeUrgency.EMERGENCY);
+        assertThat(noBypass.allowEmergencyQuietHoursBypass()).isFalse();
+        assertThat(planner.clampToAvailability(noBypass, 1L, emergencyNoBypass))
                 .isEqualTo(Instant.parse("2026-11-28T06:00:00Z"));
         // EMERGENCY with bypass samples [emergencyMinDelay, emergencyMaxDelay] (0s..4s -> +2s).
-        assertThat(planner.planAcceleratedWake(withBypass, 1L, night, WakeUrgency.EMERGENCY))
+        assertThat(withBypass.allowEmergencyQuietHoursBypass()).isTrue();
+        assertThat(planner.sampleAcceleratedRawWake(withBypass, night, WakeUrgency.EMERGENCY))
                 .isEqualTo(night.plusSeconds(2));
     }
 
@@ -153,9 +158,9 @@ class MacroAvailabilityPlannerTest {
                 List.of(AvailabilityWindow.parse("09:00-20:00")), true);
         Instant night = Instant.parse("2026-11-28T00:17:00Z");
         Instant noon = Instant.parse("2026-11-28T09:00:00Z");
-        assertThat(planner.planAcceleratedWake(withBypass, 1L, noon, WakeUrgency.URGENT))
+        assertThat(planner.sampleAcceleratedRawWake(withBypass, noon, WakeUrgency.URGENT))
                 .isEqualTo(noon.plusSeconds(10));
-        assertThat(planner.planAcceleratedWake(withBypass, 1L, night, WakeUrgency.EMERGENCY))
+        assertThat(planner.sampleAcceleratedRawWake(withBypass, night, WakeUrgency.EMERGENCY))
                 .isEqualTo(night.plusSeconds(3));
 
         ref.set(withSchedulingDefaults(
@@ -165,9 +170,9 @@ class MacroAvailabilityPlannerTest {
                 Duration.ofSeconds(45),
                 Duration.ofSeconds(1),
                 Duration.ofSeconds(1)));
-        assertThat(planner.planAcceleratedWake(withBypass, 1L, noon, WakeUrgency.URGENT))
+        assertThat(planner.sampleAcceleratedRawWake(withBypass, noon, WakeUrgency.URGENT))
                 .isEqualTo(noon.plusSeconds(45));
-        assertThat(planner.planAcceleratedWake(withBypass, 1L, night, WakeUrgency.EMERGENCY))
+        assertThat(planner.sampleAcceleratedRawWake(withBypass, night, WakeUrgency.EMERGENCY))
                 .isEqualTo(night.plusSeconds(1));
     }
 

@@ -696,9 +696,9 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
                     new WebhookBurstMessage(
                             incoming.msgId(),
                             incoming.text(),
-                            incoming.replyToMsgId(),
                             incoming.mediaType(),
                             incoming.mediaMeta(),
+                            incoming.replyToMsgId(),
                             incoming.timestamp(),
                             false,
                             null));
@@ -712,9 +712,9 @@ public class IncomingBurstSettler implements CadenceWebhookHandler, AutoCloseabl
                     new WebhookBurstMessage(
                             incoming.msgId(),
                             incoming.text(),
-                            incoming.replyToMsgId(),
                             incoming.mediaType(),
                             incoming.mediaMeta(),
+                            incoming.replyToMsgId(),
                             incoming.timestamp(),
                             true,
                             originalPreviousText));

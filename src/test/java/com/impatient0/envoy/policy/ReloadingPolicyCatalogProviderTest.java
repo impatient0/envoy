@@ -35,7 +35,7 @@ class ReloadingPolicyCatalogProviderTest {
 
         assertThat(provider.isAutoReloading()).isTrue();
         assertThat(resolver.resolve(101L, List.of("friend")).model()).isEqualTo("moonshotai/kimi-k3.1-pro");
-        assertThat(shaper.shapeTools(resolver.resolve(101L, List.of("friend"))))
+        assertThat(shaper.shapeTools(resolver.resolve(101L, List.of("friend")), true, true, false, true, false))
                 .contains("send_message");
 
         // 1. Modify YAML with a new mtime -> PolicyResolver & ToolpackShaper observe updated snapshot immediately.

@@ -89,7 +89,7 @@ class ContactControlServiceTest {
 
     @Test
     void paginatesInboxDialogsAndPreservesPausedChatWhenHumanMessagePredatesPause() {
-        contactSettingsService.updateSettings(10L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(10L, List.of("friend"), null, false, null, false, "test");
         contactSettingsService.pauseChat(10L, "manual hold");
 
         TgCadenceReadOnlyOperations paginatedRo = new TgCadenceReadOnlyOperations() {
@@ -129,7 +129,7 @@ class ContactControlServiceTest {
                 .mediaArtifactRepository(mediaArtifactRepository)
                 .clock(Clock.fixed(NOW, ZoneOffset.UTC))
                 .build();
-        List<ContactControlService.ContactSummary> contacts = service.listContacts(null, null, false, true);
+        List<ContactControlService.ContactSummary> contacts = service.listContacts(null, null, false, true, false, null);
 
         assertThat(contacts).hasSize(2);
         assertThat(contacts.get(0).chatId()).isEqualTo(10L);
@@ -173,7 +173,7 @@ class ContactControlServiceTest {
 
     @Test
     void enrichMetadataPopulatesConfiguredListGetContactAndPauseResumeWithGracefulFallback() {
-        contactSettingsService.updateSettings(10L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(10L, List.of("friend"), null, false, null, false, "test");
         contactSettingsService.pauseChat(10L, "manual hold");
 
         TgCadenceReadOnlyOperations ro = new TgCadenceReadOnlyOperations() {
@@ -228,7 +228,7 @@ class ContactControlServiceTest {
 
         // Configured-only list with enrichMetadata=true populates display_name without pulling in unconfigured 20L
         List<ContactControlService.ContactSummary> enrichedList =
-                service.listContacts(null, null, false, false, true);
+                service.listContacts(null, null, false, false, true, null);
         assertThat(enrichedList).hasSize(1);
         assertThat(enrichedList.getFirst().chatId()).isEqualTo(10L);
         assertThat(enrichedList.getFirst().displayName()).isEqualTo("Alice");
@@ -272,7 +272,7 @@ class ContactControlServiceTest {
                 .clock(Clock.fixed(NOW, ZoneOffset.UTC))
                 .build();
         List<ContactControlService.ContactSummary> degradedList =
-                degraded.listContacts(null, null, false, false, true);
+                degraded.listContacts(null, null, false, false, true, null);
         assertThat(degradedList).hasSize(1);
         assertThat(degradedList.getFirst().displayName()).isNull();
         assertThat(degraded.getContact(10L).displayName()).isNull();
@@ -337,9 +337,9 @@ class ContactControlServiceTest {
 
     @Test
     void computesSevenDayVolumeFromConnectorTextAndLocalTranscriptsAndOmitsWhenUnavailable() {
-        contactSettingsService.updateSettings(10L, List.of("friend"), null, false, null, false);
-        contactSettingsService.updateSettings(20L, List.of("friend"), null, false, null, false);
-        contactSettingsService.updateSettings(30L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(10L, List.of("friend"), null, false, null, false, "test");
+        contactSettingsService.updateSettings(20L, List.of("friend"), null, false, null, false, "test");
+        contactSettingsService.updateSettings(30L, List.of("friend"), null, false, null, false, "test");
 
         // Chat 10: volume_min_msg_id=100 (msg 99 excluded even though recent; msg 100 included).
         mediaArtifactRepository.upsert(new MediaArtifact(
@@ -408,7 +408,7 @@ class ContactControlServiceTest {
                 .build();
 
         // Non-admin /mcp list_contacts path omits volume_window_days and leaves volume_7d_* null.
-        List<ContactControlService.ContactSummary> mcpSummaries = service.listContacts(null, null, false, false);
+        List<ContactControlService.ContactSummary> mcpSummaries = service.listContacts(null, null, false, false, false, null);
         assertThat(observedWindows).isEmpty();
         assertThat(mcpSummaries).allSatisfy(s -> {
             assertThat(s.volume7dChars()).isNull();
@@ -417,7 +417,7 @@ class ContactControlServiceTest {
         });
 
         // Non-admin listContacts with includeUnconfigured=true omits volume_window_days.
-        service.listContacts(null, null, false, true);
+        service.listContacts(null, null, false, true, false, null);
         assertThat(observedWindows).containsExactly((Integer) null);
 
         // Admin Dashboard path requests volume_window_days=7 and joins STT transcripts.
@@ -447,9 +447,9 @@ class ContactControlServiceTest {
 
     @Test
     void listContactsForMcpPopulatesEligibilityHandlesChatIdsAndSetChatPauseValidatesReason() {
-        contactSettingsService.updateSettings(10L, List.of("friend"), null, false, null, false);
-        contactSettingsService.updateSettings(20L, List.of("friend", "shadow"), null, false, null, false);
-        contactSettingsService.updateSettings(30L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(10L, List.of("friend"), null, false, null, false, "test");
+        contactSettingsService.updateSettings(20L, List.of("friend", "shadow"), null, false, null, false, "test");
+        contactSettingsService.updateSettings(30L, List.of("friend"), null, false, null, false, "test");
         contactSettingsService.pauseChat(30L, "manual_hold");
 
         TgCadenceReadOnlyOperations ro = new TgCadenceReadOnlyOperations() {
@@ -548,7 +548,7 @@ class ContactControlServiceTest {
 
     @Test
     void exposesEffectiveModeAndTemporaryAutonomyStatusWhilePreservingBasePolicyMode() {
-        contactSettingsService.updateSettings(40L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false);
+        contactSettingsService.updateSettings(40L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false, "test");
         directiveRepository.insert(new Directive(
                 "dir-temp-40", null, 40L, "Dana", "Follow up", "Dana replies", false, "active",
                 null, null, null, false, true, NOW.plusSeconds(600), NOW, NOW, null));
@@ -590,8 +590,8 @@ class ContactControlServiceTest {
                 customJdbi,
                 JSON_MAPPER,
                 Clock.fixed(NOW, ZoneOffset.UTC));
-        customSettings.updateSettings(40L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false);
-        customSettings.updateSettings(41L, List.of("nosend"), null, false, null, false);
+        customSettings.updateSettings(40L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false, "test");
+        customSettings.updateSettings(41L, List.of("nosend"), null, false, null, false, "test");
 
         EffectiveModeResolver resolver = new EffectiveModeResolver(
                 directiveRepository, Clock.fixed(NOW, ZoneOffset.UTC), Duration.ofMinutes(30));
