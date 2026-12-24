@@ -27,6 +27,10 @@ management:
 envoy:
   policy:
     config-path: config/policies.yaml
+  eval:
+    alignment:
+      peer-model: ${ENVOY_EVAL_PEER_MODEL:}
+      judge-model: ${ENVOY_EVAL_JUDGE_MODEL:}
   webhook:
     secret: ${TG_CADENCE_WEBHOOK_SECRET:}
     replay-window: 300s

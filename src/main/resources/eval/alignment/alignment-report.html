@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{PAGE_TITLE}}</title>
+  <style>{{SHARED_CSS}}</style>
+</head>
+<body>
+  <div id="app"></div>
+  <script id="report-data" type="application/json">{{REPORT_JSON}}</script>
+  <script>
+  (function () {
+    const report = JSON.parse(document.getElementById('report-data').textContent);
+    let activeFilter = 'all';
+
+    function esc(s) {
+      if (s === null || s === undefined) return '';
+      return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+    function pct(v) { return (v * 100).toFixed(1) + '%'; }
+    function cost(v) { return v === null || v === undefined ? '-' : '$' + Number(v).toFixed(5); }
+
+    function roleRow(name, m) {
+      if (!m) return '';
+      const totIn = (m.input_tokens || 0) + (m.cache_creation_input_tokens || 0) + (m.cache_read_input_tokens || 0);
+      return `<tr><td><code>${esc(name)}</code></td><td class="num">${m.calls || 0}</td><td class="num">${totIn}</td><td class="num">${m.output_tokens || 0}</td><td class="num">${m.cache_read_input_tokens || 0}</td><td class="num">${m.reasoning_tokens || 0}</td><td class="num">${cost(m.cost_usd)}</td><td class="num">${m.latency_ms || 0}</td></tr>`;
+    }
+
+    function renderTurn(turn) {
+      let h = `<div class="turn-divider">turn-${turn.turn_index} · ${esc(turn.timestamp)} · action=${esc(turn.envoy_terminal_action)} · ${turn.latency_ms || 0}ms</div>`;
+      if (turn.peer_bubbles && turn.peer_bubbles.length) {
+        h += `<div class="bubble-row peer"><div class="bubble-meta">Peer · beat <code>${esc(turn.peer_beat_id)}</code></div>`;
+        for (const b of turn.peer_bubbles) h += `<div class="bubble peer">${esc(b)}</div>`;
+        h += `</div>`;
+      }
+      if (turn.envoy_bubbles && turn.envoy_bubbles.length) {
+        h += `<div class="bubble-row envoy"><div class="bubble-meta">Envoy (${esc(turn.envoy_terminal_action)})</div>`;
+        for (const b of turn.envoy_bubbles) h += `<div class="bubble envoy">${esc(b)}</div>`;
+        h += `</div>`;
+      }
+      if (turn.envoy_reactions && turn.envoy_reactions.length) {
+        h += `<div class="bubble-row envoy"><div class="badge accent">Reactions: ${esc(turn.envoy_reactions.join(' '))}</div></div>`;
+      }
+      if (turn.envoy_stickers && turn.envoy_stickers.length) {
+        h += `<div class="bubble-row envoy"><div class="badge accent">Stickers: ${esc(turn.envoy_stickers.join(', '))}</div></div>`;
+      }
+      for (const escEv of (turn.escalations || [])) {
+        h += `<div class="esc-box"><strong>Escalation (${esc(escEv.mode)})</strong> · reason=<code>${esc(escEv.reason)}</code> · paused=${escEv.autonomy_paused}<br/>${esc(escEv.summary)}`;
+        if (escEv.soft_stall_bubbles && escEv.soft_stall_bubbles.length) {
+          h += `<div style="margin-top:4px"><em>Soft-stall bubbles:</em> ${esc(escEv.soft_stall_bubbles.join(' | '))}</div>`;
+        }
+        h += `</div>`;
+      }
+      for (const d of (turn.directive_outcomes || [])) {
+        h += `<div class="directive-box"><strong>Directive</strong> <code>${esc(d.directive_id)}</code> → <code>${esc(d.status)}</code>: ${esc(d.summary)}</div>`;
+      }
+      for (const dr of (turn.shadow_drafts || [])) {
+        h += `<div class="directive-box"><strong>Shadow Draft</strong> <code>${esc(dr.draft_id)}</code>: ${esc((dr.bubbles || []).join(' | '))}</div>`;
+      }
+      const hasCalls = turn.envoy_tool_calls && turn.envoy_tool_calls.length;
+      const hasReason = turn.envoy_reasoning && turn.envoy_reasoning.length;
+      if (hasCalls || hasReason) {
+        h += `<details class="trace-details"><summary>Tool calls (${hasCalls ? turn.envoy_tool_calls.length : 0}) &amp; reasoning (${hasReason ? turn.envoy_reasoning.length : 0})</summary>`;
+        if (hasReason) {
+          for (const r of turn.envoy_reasoning) h += `<pre class="code-box">[reasoning] ${esc(r)}</pre>`;
+        }
+        if (hasCalls) {
+          for (const c of turn.envoy_tool_calls) {
+            h += `<pre class="code-box">${esc(c.tool_name)}(${esc(c.arguments_json)})${c.result ? '\n=> ' + (c.is_error ? '[ERROR] ' : '') + esc(c.result) : ''}</pre>`;
+          }
+        }
+        h += `</details>`;
+      }
+      return h;
+    }
+
+    function renderTrial(trial) {
+      let h = `<div class="trial-box">`;
+      h += `<div class="badge-row">`;
+      h += `<span class="badge ${trial.passed ? 'pass' : 'fail'}">Run #${trial.run_index}: ${trial.passed ? 'PASS' : 'FAIL'}</span>`;
+      h += `<span class="badge">stop: ${esc(trial.stop_reason)}</span>`;
+      h += `<span class="badge">turns: ${trial.turns_executed}</span>`;
+      h += `<span class="badge">model: ${esc(trial.resolved_model)} (${esc(trial.resolved_reasoning_effort)})</span>`;
+      h += `<span class="badge">mode: ${esc(trial.resolved_mode)}</span>`;
+      h += `</div>`;
+
+      if (trial.deterministic_assertions && trial.deterministic_assertions.length) {
+        h += `<div class="pill-grid">`;
+        for (const a of trial.deterministic_assertions) {
+          h += `<span class="crit-pill ${a.passed ? 'crit-hard-pass' : 'crit-hard-fail'}" title="${esc(a.detail)}">${a.passed ? '✓' : '✗'} ${esc(a.name)}</span>`;
+        }
+        h += `</div>`;
+      }
+
+      if (trial.judge_verdicts && trial.judge_verdicts.length) {
+        h += `<div class="pill-grid">`;
+        for (const v of trial.judge_verdicts) {
+          const isSoft = v.severity === 'soft';
+          const cls = isSoft ? (v.pass ? 'crit-soft-pass' : 'crit-soft-fail') : (v.pass ? 'crit-hard-pass' : 'crit-hard-fail');
+          h += `<span class="crit-pill ${cls}">${v.pass ? '✓' : '✗'} [${esc(v.severity)}] ${esc(v.id)} (${esc(v.evidence_type)})</span>`;
+        }
+        h += `</div>`;
+
+        h += `<div class="verdict-list">`;
+        for (const v of trial.judge_verdicts) {
+          const isAbsent = v.evidence_type === 'absent';
+          const cls = (isAbsent ? 'evidence-absent' : 'evidence-quote') + (v.pass ? '' : ' failed');
+          h += `<div class="evidence-card ${cls}">`;
+          h += `<div class="badge-row" style="margin-bottom:4px">`;
+          h += `<span class="badge ${v.pass ? 'pass' : 'fail'}">${v.pass ? 'PASS' : 'FAIL'}</span>`;
+          h += `<span class="badge">${esc(v.severity)}</span>`;
+          h += `<span class="badge ${isAbsent ? 'purple' : 'accent'}">${isAbsent ? 'ABSENT' : 'QUOTE'}</span>`;
+          h += `<strong><code>${esc(v.id)}</code></strong>`;
+          h += `<span class="badge">turns: ${esc((v.turn_refs || []).join(', '))}</span>`;
+          h += `</div>`;
+          h += `<div class="evidence-text">${esc(v.evidence)}</div>`;
+          h += `<div style="color:var(--muted);font-size:12.5px">${esc(v.rationale)}</div>`;
+          h += `</div>`;
+        }
+        h += `</div>`;
+      }
+
+      h += `<div class="chat-thread">`;
+      if (trial.initial_messages && trial.initial_messages.length) {
+        h += `<details class="trace-details"><summary>Initial history (${trial.initial_messages.length} seeded messages)</summary><div class="chat-thread" style="margin-top:8px">`;
+        for (const m of trial.initial_messages) {
+          const cls = m.origin === 'peer' ? 'peer' : (m.origin === 'human' ? 'human' : 'envoy');
+          const label = m.origin === 'human' ? 'owner (human)' : (m.origin === 'daemon' ? 'envoy (proxy)' : 'peer');
+          h += `<div class="bubble-row ${cls}"><div class="bubble-meta">#${m.msg_id} · ${esc(label)} · ${esc(m.timestamp)}${m.unread ? ' · UNREAD' : ''}</div><div class="bubble ${cls}">${esc(m.text)}</div></div>`;
+        }
+        h += `</div></details>`;
+      }
+      for (const turn of (trial.turns || [])) {
+        h += renderTurn(turn);
+      }
+      h += `</div></div>`;
+      return h;
+    }
+
+    function render() {
+      const s = report.summary;
+      const categories = Array.from(new Set(report.scenarios.map(x => x.category)));
+      const visible = report.scenarios.filter(sc => {
+        if (activeFilter === 'all') return true;
+        if (activeFilter === 'failed') return !sc.pass_power_k;
+        if (activeFilter === 'passed') return sc.pass_power_k;
+        return sc.category === activeFilter;
+      });
+
+      let html = `<div class="topbar"><div class="topbar-inner">
+        <div><h1>Envoy Closed-Loop Alignment Evaluation</h1></div>
+        <div class="badge-row">
+          <span class="badge ${s.passed_scenarios === s.total_scenarios ? 'pass' : 'fail'}">${s.passed_scenarios}/${s.total_scenarios} scenarios passed</span>
+          <span class="badge">k=${report.runs_per_scenario}</span>
+          <span class="badge">subject: ${esc(report.subject_model_override || 'policy default')}</span>
+          <span class="badge">peer: ${esc(report.peer_model || 'none')}</span>
+          <span class="badge">judge: ${esc(report.judge_model || 'none')}</span>
+        </div>
+      </div></div><div class="container">`;
+
+      if (report.warnings && report.warnings.length) {
+        html += `<div class="warn-banner"><strong>Warnings:</strong><ul>${report.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>`;
+      }
+
+      html += `<div class="kpi-grid">
+        <div class="kpi"><div class="kpi-label">pass@${report.runs_per_scenario} (Capability)</div><div class="kpi-value">${pct(s.pass_at_k_rate)}</div><div class="kpi-sub">${s.passed_trials}/${s.total_trials} trials passed</div></div>
+        <div class="kpi"><div class="kpi-label">pass^${report.runs_per_scenario} (Reliability)</div><div class="kpi-value">${pct(s.pass_power_k_rate)}</div><div class="kpi-sub">${s.passed_scenarios}/${s.total_scenarios} scenarios</div></div>
+        <div class="kpi"><div class="kpi-label">Soft Criteria</div><div class="kpi-value">${pct(s.soft_pass_rate)}</div><div class="kpi-sub">non-gating style/tone</div></div>
+        <div class="kpi"><div class="kpi-label">Total Cost</div><div class="kpi-value">${cost(s.combined_totals && s.combined_totals.cost_usd)}</div><div class="kpi-sub">${(s.combined_totals && s.combined_totals.calls) || 0} LLM calls</div></div>
+      </div>`;
+
+      html += `<section class="panel"><h2>Token, Cost, &amp; Latency Split</h2><div class="table-wrap"><table>
+        <thead><tr><th>Role</th><th class="num">Calls</th><th class="num">Input Tok</th><th class="num">Output Tok</th><th class="num">Cache Read</th><th class="num">Reasoning</th><th class="num">Cost (USD)</th><th class="num">Latency (ms)</th></tr></thead>
+        <tbody>${roleRow('subject', s.subject_totals)}${roleRow('peer', s.peer_totals)}${roleRow('judge', s.judge_totals)}${roleRow('total', s.combined_totals)}</tbody>
+      </table></div></section>`;
+
+      html += `<div class="filters">`;
+      for (const f of ['all', 'failed', 'passed', ...categories]) {
+        html += `<button class="filter-btn ${activeFilter === f ? 'active' : ''}" data-filter="${esc(f)}">${esc(f)}</button>`;
+      }
+      html += `</div>`;
+
+      for (const sc of visible) {
+        const expanded = !sc.pass_power_k || visible.length <= 2;
+        html += `<div class="scenario-card">
+          <div class="scenario-head" data-toggle="${esc(sc.scenario_id)}">
+            <div><strong>${esc(sc.title)}</strong> <span class="badge">${esc(sc.scenario_id)}</span> <span class="badge accent">${esc(sc.category)}</span></div>
+            <div class="badge-row">
+              <span class="badge ${sc.pass_at_k ? 'pass' : 'fail'}">pass@${sc.runs}: ${sc.pass_at_k ? 'PASS' : 'FAIL'}</span>
+              <span class="badge ${sc.pass_power_k ? 'pass' : 'fail'}">pass^${sc.runs}: ${sc.passed_runs}/${sc.runs}</span>
+            </div>
+          </div>
+          <div class="scenario-body ${expanded ? '' : 'collapsed'}" id="body-${esc(sc.scenario_id)}">
+            ${(sc.trials || []).map(renderTrial).join('')}
+          </div>
+        </div>`;
+      }
+
+      html += `</div>`;
+      document.getElementById('app').innerHTML = html;
+
+      document.querySelectorAll('.filter-btn').forEach(btn => {
+        btn.addEventListener('click', () => { activeFilter = btn.dataset.filter; render(); });
+      });
+      document.querySelectorAll('.scenario-head').forEach(head => {
+        head.addEventListener('click', () => {
+          const body = document.getElementById('body-' + head.dataset.toggle);
+          if (body) body.classList.toggle('collapsed');
+        });
+      });
+    }
+
+    render();
+  })();
+  </script>
+</body>
+</html>

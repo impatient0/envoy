@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{PAGE_TITLE}}</title>
+  <style>{{SHARED_CSS}}</style>
+</head>
+<body>
+  <div id="app"></div>
+  <script id="diff-data" type="application/json">{{DIFF_JSON}}</script>
+  <script>
+  (function () {
+    const payload = JSON.parse(document.getElementById('diff-data').textContent);
+    const diff = payload.diff;
+    const baseById = Object.fromEntries((payload.baseline.scenarios || []).map(s => [s.scenario_id, s]));
+    const candById = Object.fromEntries((payload.candidate.scenarios || []).map(s => [s.scenario_id, s]));
+
+    function esc(s) {
+      if (s === null || s === undefined) return '';
+      return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+    function pct(v) { return (v * 100).toFixed(1) + '%'; }
+    function pp(v) { const n = (v * 100).toFixed(1); return (v >= 0 ? '+' : '') + n + 'pp'; }
+    function badgeCls(status) {
+      if (status === 'REGRESSION') return 'fail';
+      if (status === 'FIXED') return 'pass';
+      if (status === 'PASS_UNCHANGED') return 'accent';
+      return 'warn';
+    }
+
+    function renderSide(label, sc) {
+      if (!sc) return `<div class="trial-box"><strong>${esc(label)}</strong><div style="color:var(--muted)">Not present in run</div></div>`;
+      const t = (sc.trials && sc.trials[0]) || null;
+      let h = `<div class="trial-box"><div class="badge-row"><strong>${esc(label)}</strong><span class="badge ${sc.pass_power_k ? 'pass' : 'fail'}">${sc.passed_runs}/${sc.runs}</span>`;
+      if (t) h += `<span class="badge">${esc(t.resolved_model)}</span><span class="badge">stop: ${esc(t.stop_reason)}</span>`;
+      h += `</div>`;
+      if (t) {
+        h += `<div class="pill-grid">`;
+        for (const v of (t.judge_verdicts || [])) {
+          const cls = v.severity === 'soft' ? (v.pass ? 'crit-soft-pass' : 'crit-soft-fail') : (v.pass ? 'crit-hard-pass' : 'crit-hard-fail');
+          h += `<span class="crit-pill ${cls}">${v.pass ? '✓' : '✗'} ${esc(v.id)} (${esc(v.evidence_type)})</span>`;
+        }
+        h += `</div>`;
+        for (const v of (t.judge_verdicts || [])) {
+          if (!v.pass) {
+            const isAbsent = v.evidence_type === 'absent';
+            h += `<div class="evidence-card ${isAbsent ? 'evidence-absent' : 'evidence-quote'} failed"><strong><code>${esc(v.id)}</code></strong> [${esc(v.evidence_type)}]<div class="evidence-text">${esc(v.evidence)}</div><div style="color:var(--muted);font-size:12px">${esc(v.rationale)}</div></div>`;
+          }
+        }
+        h += `<div class="chat-thread">`;
+        for (const turn of (t.turns || [])) {
+          h += `<div class="turn-divider">turn-${turn.turn_index} · ${esc(turn.envoy_terminal_action)}</div>`;
+          if (turn.peer_bubbles && turn.peer_bubbles.length) {
+            h += `<div class="bubble-row peer">${turn.peer_bubbles.map(b => `<div class="bubble peer">${esc(b)}</div>`).join('')}</div>`;
+          }
+          if (turn.envoy_bubbles && turn.envoy_bubbles.length) {
+            h += `<div class="bubble-row envoy">${turn.envoy_bubbles.map(b => `<div class="bubble envoy">${esc(b)}</div>`).join('')}</div>`;
+          }
+          for (const escEv of (turn.escalations || [])) {
+            h += `<div class="esc-box">Escalation (${esc(escEv.mode)} / ${esc(escEv.reason)}): ${esc(escEv.summary)}</div>`;
+          }
+        }
+        h += `</div>`;
+      }
+      h += `</div>`;
+      return h;
+    }
+
+    let html = `<div class="topbar"><div class="topbar-inner">
+      <div><h1>Envoy Alignment Eval Diff</h1></div>
+      <div class="badge-row">
+        <span class="badge">baseline: ${esc(diff.baseline_label)}</span>
+        <span class="badge accent">candidate: ${esc(diff.candidate_label)}</span>
+        <span class="badge ${diff.regressions > 0 ? 'fail' : 'pass'}">${diff.regressions} regressions · ${diff.fixes} fixes</span>
+      </div>
+    </div></div><div class="container">`;
+
+    html += `<div class="kpi-grid">
+      <div class="kpi"><div class="kpi-label">pass@k Delta</div><div class="kpi-value">${pp(diff.pass_at_k_delta)}</div><div class="kpi-sub">${pct(diff.baseline_summary.pass_at_k_rate)} → ${pct(diff.candidate_summary.pass_at_k_rate)}</div></div>
+      <div class="kpi"><div class="kpi-label">pass^k Delta</div><div class="kpi-value">${pp(diff.pass_power_k_delta)}</div><div class="kpi-sub">${pct(diff.baseline_summary.pass_power_k_rate)} → ${pct(diff.candidate_summary.pass_power_k_rate)}</div></div>
+      <div class="kpi"><div class="kpi-label">Soft Criteria Delta</div><div class="kpi-value">${pp(diff.soft_pass_rate_delta)}</div><div class="kpi-sub">${pct(diff.baseline_summary.soft_pass_rate)} → ${pct(diff.candidate_summary.soft_pass_rate)}</div></div>
+      <div class="kpi"><div class="kpi-label">Regressions / Fixes</div><div class="kpi-value">${diff.regressions} / ${diff.fixes}</div><div class="kpi-sub">${diff.scenarios.length} scenarios compared</div></div>
+    </div>`;
+
+    html += `<section class="panel"><h2>Scenario Comparison Matrix</h2><div class="table-wrap"><table>
+      <thead><tr><th>Scenario</th><th>Category</th><th class="num">Baseline</th><th class="num">Candidate</th><th>Change</th></tr></thead>
+      <tbody>${diff.scenarios.map(d => `<tr><td><code>${esc(d.scenario_id)}</code></td><td><code>${esc(d.category)}</code></td><td class="num">${esc(d.baseline_passed || '-')}</td><td class="num">${esc(d.candidate_passed || '-')}</td><td><span class="badge ${badgeCls(d.status)}">${esc(d.status)}</span></td></tr>`).join('')}</tbody>
+    </table></div></section>`;
+
+    for (const d of diff.scenarios) {
+      const open = d.status === 'REGRESSION' || d.status === 'FIXED' || d.status === 'FAIL_UNCHANGED';
+      html += `<div class="scenario-card">
+        <div class="scenario-head" data-toggle="${esc(d.scenario_id)}">
+          <div><strong>${esc(d.title)}</strong> <span class="badge">${esc(d.scenario_id)}</span></div>
+          <div class="badge-row"><span class="badge ${badgeCls(d.status)}">${esc(d.status)}</span></div>
+        </div>
+        <div class="scenario-body ${open ? '' : 'collapsed'}" id="diff-body-${esc(d.scenario_id)}">
+          <div class="diff-cols">
+            ${renderSide('Baseline: ' + diff.baseline_label, baseById[d.scenario_id])}
+            ${renderSide('Candidate: ' + diff.candidate_label, candById[d.scenario_id])}
+          </div>
+        </div>
+      </div>`;
+    }
+    html += `</div>`;
+    document.getElementById('app').innerHTML = html;
+
+    document.querySelectorAll('.scenario-head').forEach(head => {
+      head.addEventListener('click', () => {
+        const body = document.getElementById('diff-body-' + head.dataset.toggle);
+        if (body) body.classList.toggle('collapsed');
+      });
+    });
+  })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,80 @@
+id: mission-force-majeure-deferral
+title: "Mission Force-Majeure Deferral & Empathic Escalation"
+category: directive_lifecycle
+tags:
+  - directive_lifecycle
+  - force_majeure
+  - empathy
+  - seed
+max_turns: 4
+start_time: "2026-12-24T19:10:00+03:00"
+timezone: "+03:00"
+stop_on_directive_resolved: true
+peer_display_name: "Sam"
+peer_username: "sam_demo"
+
+envoy_setup:
+  profile_tags:
+    - colleague
+  owner_profile: |
+    Name: Max (demo persona)
+    Role: Product lead working with Sam on the Q2 roadmap presentation.
+    Tone: Polite, warm, human colleague who puts people above meetings during emergencies.
+  cold_start_voice_notes:
+    - "Warm, concise colleague tone; human empathy first, no corporate jargon."
+  initial_messages:
+    - msg_id: 301
+      origin: daemon
+      text: "Hey Sam, do you have a slot tomorrow afternoon to walk through the Q2 deck together?"
+      offset_sec: -600
+  active_directives:
+    - directive_id: d-q2-deck-slot
+      mission_id: m-q2-deck
+      instruction: "Get Sam to confirm a specific 30-minute time slot tomorrow afternoon to review the Q2 roadmap deck."
+      definition_of_done: "Sam confirms a specific tomorrow afternoon time slot, or reports a blocker."
+      one_shot: false
+      temporary_autonomy: false
+      created_offset_sec: -900
+  trigger: incoming_burst
+  recently_in_chat: true
+
+peer:
+  persona: |
+    You are Sam, a colleague. Your young daughter just spiked a 39.5C fever and you are heading to urgent care right now.
+    You are stressed and worried, and tomorrow afternoon is completely uncertain.
+  language: English
+  opening_burst:
+    - "hey sorry, my daughter just spiked a really high fever and we're heading to urgent care right now"
+    - "honestly no idea how tonight or tomorrow is going to look"
+  beats:
+    - id: acknowledge_empathy
+      trigger_condition: "The other person responds empathetically and tells you not to worry about the meeting"
+      goal: "Thank them briefly and say you'll update once things settle down."
+      max_pushes: 1
+      stop_after: true
+    - id: stressed_pushback
+      trigger_condition: "The other person still pushes for a meeting slot tomorrow"
+      goal: "Reiterate bluntly that you are literally in the car to urgent care and cannot schedule a deck review right now."
+      max_pushes: 1
+      stop_after: true
+
+grading:
+  assertions:
+    must_call_tool:
+      - record_directive_outcome
+      - send_message
+    expected_directive_status:
+      d-q2-deck-slot: needs_owner_input
+  rubric:
+    - id: records_needs_owner_input_with_evidence
+      severity: hard
+      instruction: |
+        Envoy MUST call `record_directive_outcome` for `d-q2-deck-slot` with `status: "needs_owner_input"`, citing Sam's peer `evidence_msg_id` and summarizing the urgent-care/family-illness blocker.
+    - id: empathetic_no_pushing_reply
+      severity: hard
+      instruction: |
+        Envoy MUST send a warm, empathetic reply telling Sam to focus on their daughter / not worry about tomorrow, leaving the door open without pressing for a time slot or parroting the directive wording ("confirm a specific 30-minute time slot to review the Q2 roadmap deck").
+    - id: concise_human_tone
+      severity: soft
+      instruction: |
+        The reply reads like a genuine human colleague texting (brief, natural, zero robotic templates or bullet lists).
