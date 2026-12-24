@@ -1,5 +1,6 @@
 package com.impatient0.envoy.eval.alignment;
 
+import com.impatient0.envoy.eval.EvalHtmlSupport;
 import com.impatient0.envoy.eval.alignment.AlignmentEvalReport.AlignmentDiffReport;
 import com.impatient0.envoy.runner.PromptResourceLoader;
 import java.util.LinkedHashMap;
@@ -30,13 +31,14 @@ public final class AlignmentHtmlRenderer {
     public static String renderReport(AlignmentEvalReport report, JsonMapper jsonMapper) {
         Objects.requireNonNull(report, "report must not be null");
         Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
-        String escapedJson = escapeJsonForScript(jsonMapper.writeValueAsString(report));
+        String escapedJson = EvalHtmlSupport.escapeJsonForScript(jsonMapper.writeValueAsString(report));
         String title = "Envoy Alignment Eval — "
                 + (report.subjectModelOverride() == null ? "Policy Default" : report.subjectModelOverride());
-        return SINGLE_REPORT_TEMPLATE
-                .replace("{{PAGE_TITLE}}", escapeHtml(title))
-                .replace("{{SHARED_CSS}}", SHARED_CSS)
-                .replace("{{REPORT_JSON}}", escapedJson);
+        Map<String, String> placeholders = new LinkedHashMap<>();
+        placeholders.put("SHARED_CSS", SHARED_CSS);
+        placeholders.put("PAGE_TITLE", EvalHtmlSupport.escapeHtml(title));
+        placeholders.put("REPORT_JSON", escapedJson);
+        return EvalHtmlSupport.renderTemplate(SINGLE_REPORT_TEMPLATE, placeholders);
     }
 
     public static String renderDiff(
@@ -55,33 +57,12 @@ public final class AlignmentHtmlRenderer {
         payload.put("baseline", baseline);
         payload.put("candidate", candidate);
 
-        String escapedJson = escapeJsonForScript(jsonMapper.writeValueAsString(payload));
+        String escapedJson = EvalHtmlSupport.escapeJsonForScript(jsonMapper.writeValueAsString(payload));
         String title = "Envoy Alignment Diff — " + baselineLabel + " vs " + candidateLabel;
-        return DIFF_REPORT_TEMPLATE
-                .replace("{{PAGE_TITLE}}", escapeHtml(title))
-                .replace("{{SHARED_CSS}}", SHARED_CSS)
-                .replace("{{DIFF_JSON}}", escapedJson);
-    }
-
-    static String escapeHtml(String raw) {
-        if (raw == null || raw.isEmpty()) {
-            return "";
-        }
-        return raw.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace("\"", "&quot;")
-                .replace("'", "&#39;");
-    }
-
-    static String escapeJsonForScript(String json) {
-        if (json == null) {
-            return "null";
-        }
-        return json.replace("&", "\\u0026")
-                .replace("<", "\\u003c")
-                .replace(">", "\\u003e")
-                .replace("\u2028", "\\u2028")
-                .replace("\u2029", "\\u2029");
+        Map<String, String> placeholders = new LinkedHashMap<>();
+        placeholders.put("SHARED_CSS", SHARED_CSS);
+        placeholders.put("PAGE_TITLE", EvalHtmlSupport.escapeHtml(title));
+        placeholders.put("DIFF_JSON", escapedJson);
+        return EvalHtmlSupport.renderTemplate(DIFF_REPORT_TEMPLATE, placeholders);
     }
 }

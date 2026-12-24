@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>{{PAGE_TITLE}}</title>
+<style>
+{{SHARED_CSS}}
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+  }
+  .panel h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap; }
+  td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowrap; }
+  td.owner-col { color: #7dd3fc; }
+  .warn-banner {
+    background: rgba(251, 191, 36, 0.12);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    color: #fde68a;
+    padding: 10px 14px;
+    border-radius: 10px;
+    font-size: 13px;
+  }
+  .warn-banner ul { margin: 6px 0 0 18px; padding: 0; }
+  .window-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
+  .window-card {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .window-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+  .window-meta { font-size: 11.5px; color: var(--muted); font-family: var(--mono); margin-top: 2px; }
+  .badge-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .btn-link {
+    text-decoration: none;
+    color: #e0f2fe;
+    background: #1d354d;
+    border: 1px solid #38bdf8;
+    padding: 5px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .btn-link:hover { background: #264869; }
+</style>
+</head>
+<body>
+<div class="topbar"><div class="topbar-inner">
+<div class="header-row">
+  <div class="chat-title"><h1>{{PAGE_TITLE}}</h1>
+    <span class="badge">baseline: {{BASELINE_ARM_ID}}</span>
+    <span class="badge">{{ARM_COUNT_LABEL}}</span>
+    <span class="badge">{{WINDOWS_TURNS_LABEL}}</span>
+  </div>
+</div>
+</div></div>
+<div class="container">
+{{ALIGNMENT_WARNINGS}}
+<section class="panel">
+<h2>Token, Prefix Cache, Cost &amp; Latency Matrix</h2>
+<div class="table-wrap"><table><thead><tr><th>Metric</th>{{TOKEN_MATRIX_HEADERS}}</tr></thead><tbody>
+{{TOKEN_MATRIX_ROWS}}
+</tbody></table></div>
+</section>
+<section class="panel">
+<h2>Style Tells &amp; Distance-to-Owner-Baseline</h2>
+<div class="table-wrap"><table><thead><tr><th>Metric</th><th>Historical Owner</th>{{STYLE_MATRIX_HEADERS}}</tr></thead><tbody>
+{{STYLE_MATRIX_ROWS}}
+</tbody></table></div>
+</section>
+<section class="panel">
+<h2>Sampled Windows</h2>
+{{SAMPLED_WINDOWS}}
+</section>
+</div>
+</body>
+</html>
