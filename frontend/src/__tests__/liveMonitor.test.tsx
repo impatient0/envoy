@@ -9,7 +9,9 @@ import type {
   PoliciesOverviewResponse,
 } from '../api/types';
 import { ContactsPage } from '../features/contacts/ContactsPage';
+import { ContactDetailPage } from '../features/contacts/ContactDetailPage';
 import { LiveMonitorTab } from '../features/contacts/LiveMonitorTab';
+import { formatShortTimestamp } from '../api/policySections';
 import { formatLiveState } from '../features/live/liveFormatters';
 import { OverviewPage } from '../features/overview/OverviewPage';
 
@@ -40,6 +42,8 @@ const SAMPLE_LIVE: ContactLiveSnapshot = {
   tags: ['friend'],
   policy_profile: 'friend',
   policy_mode: 'shadow_draft',
+  effective_mode: 'shadow_draft',
+  temporary_autonomy_active: false,
   autonomy_paused: false,
   typing_patience_baseline: 0.65,
   state: 'waiting_wake',
@@ -90,6 +94,7 @@ const SAMPLE_LIVE: ContactLiveSnapshot = {
       instruction: 'Confirm dinner time for Friday.',
       one_shot: true,
       wrap_up_only: false,
+      temporary_autonomy: false,
       created_at: '2026-12-06T20:00:00Z',
     },
   ],
@@ -166,6 +171,8 @@ const SAMPLE_SUMMARY: GlobalLiveSummaryResponse = {
       tags: ['friend'],
       policy_profile: 'friend',
       policy_mode: 'shadow_draft',
+      effective_mode: 'shadow_draft',
+      temporary_autonomy_active: false,
       autonomy_paused: false,
       state: 'active_turn',
       active_turn: true,
@@ -222,7 +229,13 @@ describe('LiveMonitorTab', () => {
     });
 
     const onJumpToPrompt = vi.fn();
-    render(<LiveMonitorTab chatId={100042} onJumpToPrompt={onJumpToPrompt} />);
+    render(
+      <LiveMonitorTab
+        chatId={100042}
+        onJumpToPrompt={onJumpToPrompt}
+        onLiveTempAutonomyChange={() => {}}
+      />,
+    );
 
     // Waits for live snapshot & messages
     expect(await screen.findByText('Stealth Chat Stream')).toBeTruthy();
@@ -294,7 +307,13 @@ describe('LiveMonitorTab', () => {
       return jsonResponse({}, 200);
     });
 
-    render(<LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />);
+    render(
+      <LiveMonitorTab
+        chatId={100042}
+        onJumpToPrompt={() => {}}
+        onLiveTempAutonomyChange={() => {}}
+      />,
+    );
 
     expect(await screen.findByText(/Connector unreachable/i)).toBeTruthy();
     expect(screen.queryByText('tg-cadence offline')).toBeNull();
@@ -357,7 +376,11 @@ describe('LiveMonitorTab', () => {
     });
 
     const { container } = render(
-      <LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />,
+      <LiveMonitorTab
+        chatId={100042}
+        onJumpToPrompt={() => {}}
+        onLiveTempAutonomyChange={() => {}}
+      />,
     );
 
     expect(await screen.findByText('Recent Turn Events')).toBeTruthy();
@@ -445,7 +468,13 @@ describe('LiveMonitorTab', () => {
       return jsonResponse({}, 404);
     });
 
-    render(<LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />);
+    render(
+      <LiveMonitorTab
+        chatId={100042}
+        onJumpToPrompt={() => {}}
+        onLiveTempAutonomyChange={() => {}}
+      />,
+    );
 
     expect(await screen.findByText('Stealth Chat Stream')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Live' })).toBeTruthy();
@@ -590,6 +619,7 @@ describe('LiveMonitorTab', () => {
         chatId={100042}
         onJumpToPrompt={() => {}}
         onContactChanged={onContactChanged}
+        onLiveTempAutonomyChange={() => {}}
       />,
     );
 
@@ -654,7 +684,13 @@ describe('LiveMonitorTab', () => {
       return jsonResponse({}, 404);
     });
 
-    render(<LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />);
+    render(
+      <LiveMonitorTab
+        chatId={100042}
+        onJumpToPrompt={() => {}}
+        onLiveTempAutonomyChange={() => {}}
+      />,
+    );
 
     expect(await screen.findByText('Takeover blackout active')).toBeTruthy();
     expect(screen.getByText('Owner typing draft')).toBeTruthy();
@@ -702,7 +738,13 @@ describe('LiveMonitorTab', () => {
       return jsonResponse({}, 404);
     });
 
-    render(<LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />);
+    render(
+      <LiveMonitorTab
+        chatId={100042}
+        onJumpToPrompt={() => {}}
+        onLiveTempAutonomyChange={() => {}}
+      />,
+    );
 
     expect(await screen.findByText('Owner active recently')).toBeTruthy();
     const wakeBtn = screen.getByRole('button', { name: /Force Wake/i }) as HTMLButtonElement;
@@ -775,7 +817,13 @@ describe('LiveMonitorTab', () => {
       return jsonResponse({}, 404);
     });
 
-    render(<LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />);
+    render(
+      <LiveMonitorTab
+        chatId={100042}
+        onJumpToPrompt={() => {}}
+        onLiveTempAutonomyChange={() => {}}
+      />,
+    );
 
     expect(await screen.findByText('Quiet hours')).toBeTruthy();
     expect(screen.getByText('Takeover blackout')).toBeTruthy();
@@ -812,6 +860,8 @@ describe('ContactsPage & OverviewPage live integration', () => {
               tags: ['friend'],
               policy_profile: 'friend',
               policy_mode: 'shadow_draft',
+              effective_mode: 'shadow_draft',
+              temporary_autonomy_active: false,
               autonomy_paused: false,
               display_name: 'Alex K',
               availability_windows: [],
@@ -823,6 +873,8 @@ describe('ContactsPage & OverviewPage live integration', () => {
               tags: ['colleague'],
               policy_profile: 'colleague',
               policy_mode: 'autonomous',
+              effective_mode: 'autonomous',
+              temporary_autonomy_active: false,
               autonomy_paused: false,
               display_name: 'Idle Contact',
               availability_windows: [],
@@ -883,6 +935,8 @@ describe('ContactsPage & OverviewPage live integration', () => {
               tags: ['friend'],
               policy_profile: 'friend',
               policy_mode: 'autonomous',
+              effective_mode: 'autonomous',
+              temporary_autonomy_active: false,
               autonomy_paused: false,
               display_name: 'Alex K',
               availability_windows: [],
@@ -894,6 +948,8 @@ describe('ContactsPage & OverviewPage live integration', () => {
               tags: ['colleague'],
               policy_profile: 'colleague',
               policy_mode: 'autonomous',
+              effective_mode: 'autonomous',
+              temporary_autonomy_active: false,
               autonomy_paused: false,
               display_name: 'Expired Blackout',
               availability_windows: [],
@@ -1150,7 +1206,13 @@ describe('ContactsPage & OverviewPage live integration', () => {
       return jsonResponse({}, 404);
     });
 
-    render(<LiveMonitorTab chatId={100042} onJumpToPrompt={() => {}} />);
+    render(
+      <LiveMonitorTab
+        chatId={100042}
+        onJumpToPrompt={() => {}}
+        onLiveTempAutonomyChange={() => {}}
+      />,
+    );
 
     const reactionBadge = await screen.findByText('send_reaction');
     const stickerBadge = screen.getByText('send_sticker');
@@ -1173,5 +1235,356 @@ describe('ContactsPage & OverviewPage live integration', () => {
     // Ordered inline placement inside the write_batch row
     const batchRow = reactionBadge.closest('div');
     expect(batchRow?.textContent).toContain('send_reactionsend_messagesend_sticker');
+  });
+
+  it('renders temp_autonomy directive badge and evaluates Force Wake against effective_mode', async () => {
+    delete (globalThis as { EventSource?: unknown }).EventSource;
+
+    const onTempAutonomyChange = vi.fn();
+    let modeFixture: 'elevated' | 'plain_observe' | 'paused_observe' = 'elevated';
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/admin/api/contacts/100042/live')) {
+        if (modeFixture === 'elevated') {
+          return jsonResponse({
+            ...SAMPLE_LIVE,
+            policy_mode: 'observe_only',
+            effective_mode: 'autonomous',
+            temporary_autonomy_active: true,
+            autonomy_paused: false,
+            active_directives: [
+              {
+                directive_id: 'dir-temp-1',
+                mission_id: 'mission-temp-1',
+                instruction: 'Confirm Friday dinner logistics.',
+                one_shot: true,
+                wrap_up_only: true,
+                temporary_autonomy: true,
+                deadline_at: '2026-12-07T04:00:00Z',
+                created_at: '2026-12-06T23:00:00Z',
+              },
+              {
+                directive_id: 'dir-regular-1',
+                mission_id: 'mission-reg-1',
+                instruction: 'Regular non-elevated note.',
+                one_shot: false,
+                wrap_up_only: false,
+                temporary_autonomy: false,
+                deadline_at: '2026-12-07T01:00:00Z',
+                created_at: '2026-12-06T22:00:00Z',
+              },
+              {
+                directive_id: 'dir-temp-expired',
+                mission_id: 'mission-temp-0',
+                instruction: 'Expired elevated note awaiting sweep.',
+                one_shot: false,
+                wrap_up_only: false,
+                temporary_autonomy: true,
+                deadline_at: '2026-12-06T23:59:59Z',
+                created_at: '2026-12-06T21:00:00Z',
+              },
+              {
+                directive_id: 'dir-temp-later',
+                mission_id: 'mission-temp-2',
+                instruction: 'Later elevated note.',
+                one_shot: false,
+                wrap_up_only: false,
+                temporary_autonomy: true,
+                deadline_at: '2026-12-07T08:00:00Z',
+                created_at: '2026-12-06T23:10:00Z',
+              },
+            ],
+          });
+        }
+        if (modeFixture === 'plain_observe') {
+          return jsonResponse({
+            ...SAMPLE_LIVE,
+            policy_mode: 'observe_only',
+            effective_mode: 'observe_only',
+            temporary_autonomy_active: false,
+            autonomy_paused: false,
+            active_directives: [],
+          });
+        }
+        return jsonResponse({
+          ...SAMPLE_LIVE,
+          policy_mode: 'observe_only',
+          effective_mode: 'observe_only',
+          temporary_autonomy_active: false,
+          autonomy_paused: true,
+          active_directives: [],
+        });
+      }
+      if (url.includes('/admin/api/contacts/100042/messages')) {
+        return jsonResponse(SAMPLE_MESSAGES);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const { unmount } = render(
+      <LiveMonitorTab
+        chatId={100042}
+        onJumpToPrompt={() => {}}
+        onLiveTempAutonomyChange={onTempAutonomyChange}
+      />,
+    );
+
+    const tempBadges = await screen.findAllByText('temp_autonomy');
+    expect(tempBadges).toHaveLength(3);
+    expect(tempBadges[0]!.className).toContain('bg-[var(--warn-bg)]');
+    expect(screen.getByText('one_shot')).toBeTruthy();
+    expect(screen.getByText('wrap_up_only')).toBeTruthy();
+
+    // Unpaused observe_only elevated to effective_mode=autonomous can be Force-Woken.
+    const wakeBtn = screen.getByRole('button', { name: /Force Wake/i }) as HTMLButtonElement;
+    expect(wakeBtn.disabled).toBe(false);
+    // Reports earliest unexpired temporary_autonomy directive deadline (skips non-temp & expired).
+    expect(onTempAutonomyChange).toHaveBeenLastCalledWith(true, '2026-12-07T04:00:00Z');
+    unmount();
+
+    modeFixture = 'plain_observe';
+    const plain = render(
+      <LiveMonitorTab
+        chatId={100042}
+        onJumpToPrompt={() => {}}
+        onLiveTempAutonomyChange={onTempAutonomyChange}
+      />,
+    );
+    const plainWakeBtn = (await screen.findByRole('button', { name: /Force Wake/i })) as HTMLButtonElement;
+    expect(plainWakeBtn.disabled).toBe(true);
+    expect(plainWakeBtn.title).toBe('Contact mode is observe_only');
+    expect(onTempAutonomyChange).toHaveBeenLastCalledWith(false, null);
+    plain.unmount();
+
+    modeFixture = 'paused_observe';
+    render(
+      <LiveMonitorTab
+        chatId={100042}
+        onJumpToPrompt={() => {}}
+        onLiveTempAutonomyChange={onTempAutonomyChange}
+      />,
+    );
+    const pausedWakeBtn = (await screen.findByRole('button', { name: /Force Wake/i })) as HTMLButtonElement;
+    expect(pausedWakeBtn.disabled).toBe(true);
+    expect(pausedWakeBtn.title).toBe('Autonomy is paused');
+  });
+
+  it('preserves base policy_mode pill/filter and renders temp autonomous badge on ContactsPage', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/admin/api/live/summary')) {
+        return jsonResponse({
+          ...SAMPLE_SUMMARY,
+          active_chats: [
+            {
+              ...SAMPLE_SUMMARY.active_chats[0]!,
+              chat_id: 100255,
+              policy_mode: 'observe_only',
+              effective_mode: 'autonomous',
+              temporary_autonomy_active: true,
+            },
+            {
+              ...SAMPLE_SUMMARY.active_chats[0]!,
+              chat_id: 100300,
+              policy_mode: 'shadow_draft',
+              effective_mode: 'shadow_draft',
+              temporary_autonomy_active: false,
+            },
+          ],
+        });
+      }
+      if (url.includes('/admin/api/contacts')) {
+        return jsonResponse({
+          contacts: [
+            {
+              chat_id: 100255,
+              configured: true,
+              tags: ['client'],
+              policy_profile: 'client',
+              policy_mode: 'observe_only',
+              effective_mode: 'autonomous',
+              temporary_autonomy_active: true,
+              autonomy_paused: false,
+              display_name: 'Sarah (Elevated)',
+              availability_windows: [],
+              allow_emergency_quiet_hours_bypass: false,
+            },
+            {
+              chat_id: 100300,
+              configured: true,
+              tags: ['friend'],
+              policy_profile: 'friend',
+              policy_mode: 'shadow_draft',
+              effective_mode: 'shadow_draft',
+              // Stale true from /contacts overridden by fresher live summary false.
+              temporary_autonomy_active: true,
+              autonomy_paused: false,
+              display_name: 'Reverted Contact',
+              availability_windows: [],
+              allow_emergency_quiet_hours_bypass: false,
+            },
+            {
+              chat_id: 100400,
+              configured: true,
+              tags: ['friend'],
+              policy_profile: 'friend',
+              policy_mode: 'autonomous',
+              effective_mode: 'autonomous',
+              temporary_autonomy_active: false,
+              autonomy_paused: false,
+              display_name: 'Base Autonomous',
+              availability_windows: [],
+              allow_emergency_quiet_hours_bypass: false,
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <MemoryRouter>
+        <ContactsPage policies={MINIMAL_POLICIES} onPoliciesRefresh={async () => {}} />
+      </MemoryRouter>,
+    );
+
+    const tempBadge = await screen.findByText('temp autonomous');
+    expect(tempBadge.className).toContain('bg-[var(--warn-bg)]');
+    expect(tempBadge.getAttribute('title')).toContain('Base mode: observe_only');
+    expect(screen.getAllByText('temp autonomous')).toHaveLength(1);
+    expect(screen.getByText('observe_only')).toBeTruthy();
+
+    // Mode filter remains base-mode: filtering to observe_only includes Sarah (Elevated).
+    fireEvent.click(screen.getByRole('button', { name: 'Filter by mode' }));
+    fireEvent.click(screen.getByRole('option', { name: /observe_only/i }));
+    expect(screen.getByText('Sarah (Elevated)')).toBeTruthy();
+    expect(screen.queryByText('Base Autonomous')).toBeNull();
+    expect(screen.queryByText('Reverted Contact')).toBeNull();
+
+    // Filtering to autonomous excludes Sarah (Elevated) whose base mode is observe_only.
+    fireEvent.click(screen.getByRole('button', { name: 'Filter by mode' }));
+    fireEvent.click(screen.getByRole('option', { name: /autonomous/i }));
+    expect(screen.getByText('Base Autonomous')).toBeTruthy();
+    expect(screen.queryByText('Sarah (Elevated)')).toBeNull();
+  });
+
+  it('preserves base policy_mode pill and displays earliest temp-autonomy deadline tooltip on ContactDetailPage', async () => {
+    delete (globalThis as { EventSource?: unknown }).EventSource;
+    const earliestDeadline = '2026-12-07T04:00:00Z';
+    let paused = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/admin/api/contacts/100255/pause') && method === 'POST') {
+        paused = true;
+        return jsonResponse({
+          chat_id: 100255,
+          configured: true,
+          tags: ['client'],
+          policy_profile: 'client',
+          policy_mode: 'observe_only',
+          effective_mode: 'observe_only',
+          temporary_autonomy_active: false,
+          autonomy_paused: true,
+          autonomy_paused_reason: 'Paused by admin',
+          availability_windows: [],
+          allow_emergency_quiet_hours_bypass: false,
+        });
+      }
+      if (url.endsWith('/admin/api/contacts/100255') && method === 'GET') {
+        return jsonResponse({
+          contact: {
+            chat_id: 100255,
+            configured: true,
+            tags: ['client'],
+            policy_profile: 'client',
+            policy_mode: 'observe_only',
+            effective_mode: paused ? 'observe_only' : 'autonomous',
+            temporary_autonomy_active: !paused,
+            autonomy_paused: paused,
+            display_name: 'Sarah (Acme)',
+            availability_windows: [],
+            allow_emergency_quiet_hours_bypass: false,
+          },
+          provenance: {
+            chat_id: 100255,
+            tags: ['client'],
+            primary_profile: 'client',
+            applied_modifiers: [],
+            fields: [],
+          },
+        });
+      }
+      if (url.endsWith('/admin/api/contacts/100255/live')) {
+        return jsonResponse({
+          ...SAMPLE_LIVE,
+          chat_id: 100255,
+          policy_mode: 'observe_only',
+          effective_mode: paused ? 'observe_only' : 'autonomous',
+          temporary_autonomy_active: !paused,
+          autonomy_paused: paused,
+          active_directives: paused
+            ? []
+            : [
+                {
+                  directive_id: 'dir-temp-1',
+                  mission_id: 'mission-temp-1',
+                  instruction: 'Confirm deadline',
+                  one_shot: true,
+                  wrap_up_only: false,
+                  temporary_autonomy: true,
+                  deadline_at: earliestDeadline,
+                  created_at: '2026-12-06T23:00:00Z',
+                },
+                {
+                  directive_id: 'dir-temp-2',
+                  mission_id: 'mission-temp-2',
+                  instruction: 'Later follow-up',
+                  one_shot: false,
+                  wrap_up_only: false,
+                  temporary_autonomy: true,
+                  deadline_at: '2026-12-07T09:00:00Z',
+                  created_at: '2026-12-06T23:05:00Z',
+                },
+              ],
+        });
+      }
+      if (url.includes('/admin/api/contacts/100255/messages')) {
+        return jsonResponse({ ...SAMPLE_MESSAGES, chat_id: 100255 });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/contacts/100255?tab=live']}>
+        <Routes>
+          <Route
+            path="/contacts/:chatId"
+            element={
+              <ContactDetailPage policies={MINIMAL_POLICIES} onPoliciesRefresh={async () => {}} />
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const tempBadge = await screen.findByText('temp autonomous');
+    expect(tempBadge.className).toContain('bg-[var(--warn-bg)]');
+    expect(screen.getByText('observe_only')).toBeTruthy();
+    await waitFor(() => {
+      expect(tempBadge.getAttribute('title')).toBe(
+        `Base mode: observe_only · temporary autonomy until ${formatShortTimestamp(earliestDeadline)}`,
+      );
+    });
+
+    // Pausing clears cached live temporary-autonomy state and removes the badge.
+    fireEvent.click(screen.getByRole('button', { name: /Pause Autonomy/i }));
+    const confirmPauseBtns = await screen.findAllByRole('button', { name: /^Pause Autonomy$/i });
+    fireEvent.click(confirmPauseBtns[confirmPauseBtns.length - 1]!);
+    await waitFor(() => {
+      expect(screen.queryByText('temp autonomous')).toBeNull();
+    });
   });
 });

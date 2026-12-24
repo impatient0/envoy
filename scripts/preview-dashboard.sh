@@ -420,16 +420,23 @@ cur.execute(
        VALUES (?, ?, ?, ?, ?, ?, ?)""",
     ("draft-preview-1", 100255, json.dumps(["Sounds good, I will send the revised timeline tomorrow."]), "Client timeline", "pending", 881, t0),
 )
-cur.execute(
-    """INSERT OR REPLACE INTO missions (mission_id, objective, definition_of_done, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)""",
-    ("mission-preview-1", "Confirm Friday dinner time", "Alex confirms a time and restaurant", "active", t1, t0),
+temp_autonomy_deadline = iso(now + datetime.timedelta(hours=4))
+cur.executemany(
+    """INSERT OR REPLACE INTO missions (mission_id, objective, definition_of_done, status, deadline_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+    [
+        ("mission-preview-1", "Confirm Friday dinner time", "Alex confirms a time and restaurant", "active", None, t1, t0),
+        ("mission-preview-2", "Confirm Saturday hike pickup point", "Pickup time and location confirmed", "active", temp_autonomy_deadline, t1, t0),
+    ],
 )
-cur.execute(
+cur.executemany(
     """INSERT OR REPLACE INTO directives
-       (directive_id, mission_id, chat_id, display_name, instruction, definition_of_done, one_shot, status, wrap_up_only, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-    ("dir-preview-1", "mission-preview-1", 100042, "Alex K", "Confirm Friday dinner time and restaurant", "Time & place confirmed", 0, "active", 0, t1, t0),
+       (directive_id, mission_id, chat_id, display_name, instruction, definition_of_done, one_shot, status, wrap_up_only, temporary_autonomy, deadline_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+    [
+        ("dir-preview-1", "mission-preview-1", 100042, "Alex K", "Confirm Friday dinner time and restaurant", "Time & place confirmed", 0, "active", 0, 0, None, t1, t0),
+        ("dir-preview-2", "mission-preview-2", 100399, "Chat 100399", "Confirm Saturday hike pickup point and time before tonight", "Pickup time and location confirmed", 1, "active", 0, 1, temp_autonomy_deadline, t1, t0),
+    ],
 )
 cur.execute(
     """INSERT OR REPLACE INTO media_artifacts
