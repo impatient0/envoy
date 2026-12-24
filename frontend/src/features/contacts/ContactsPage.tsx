@@ -157,6 +157,10 @@ function ContactRow({
     contact.volume_7d_transcript_chars,
   );
   const labelName = contact.display_name || String(contact.chat_id);
+  // ADR 0022 §5: Prefer fresher live summary elevation state while keeping policy_mode strictly base-mode.
+  const tempAutonomyActive = live
+    ? live.temporary_autonomy_active
+    : contact.temporary_autonomy_active;
 
   return (
     <div
@@ -219,6 +223,14 @@ function ContactRow({
               </span>
             ) : null}
             <Badge tone={modeTone(contact.policy_mode)}>{contact.policy_mode}</Badge>
+            {tempAutonomyActive ? (
+              <Badge
+                tone="warn"
+                title={`Base mode: ${contact.policy_mode} · temporary autonomy active`}
+              >
+                temp autonomous
+              </Badge>
+            ) : null}
             {contact.autonomy_paused ? (
               <Badge tone="warn" title={contact.autonomy_paused_reason ?? 'Paused'}>
                 Paused

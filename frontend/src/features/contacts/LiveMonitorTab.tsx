@@ -24,6 +24,7 @@ import {
 import { adminApi, AdminApiError } from '../../api/client';
 import { formatShortTimestamp } from '../../api/policySections';
 import type {
+  ActiveDirectiveSummary,
   ContactLiveSnapshot,
   ContactMessagesPage,
   LiveChatMessage,
@@ -119,6 +120,26 @@ function parseTimestampMs(iso?: string | null): number {
   if (!iso) return 0;
   const parsed = Date.parse(iso);
   return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function findEarliestTempAutonomyDeadline(
+  directives: ActiveDirectiveSummary[],
+  referenceTimestampIso: string,
+): string | null {
+  const refMs = Date.parse(referenceTimestampIso);
+  let earliestIso: string | null = null;
+  let earliestMs = Number.POSITIVE_INFINITY;
+  for (const dir of directives) {
+    if (!dir.temporary_autonomy || !dir.deadline_at) continue;
+    const ms = Date.parse(dir.deadline_at);
+    if (!Number.isFinite(ms)) continue;
+    if (Number.isFinite(refMs) && ms <= refMs) continue;
+    if (ms < earliestMs) {
+      earliestMs = ms;
+      earliestIso = dir.deadline_at;
+    }
+  }
+  return earliestIso;
 }
 
 function buildTurnTimeline(
@@ -301,10 +322,12 @@ export function LiveMonitorTab({
   chatId,
   onJumpToPrompt,
   onContactChanged,
+  onLiveTempAutonomyChange,
 }: {
   chatId: number;
   onJumpToPrompt: () => void;
   onContactChanged?: () => Promise<void> | void;
+  onLiveTempAutonomyChange: (active: boolean, earliestDeadlineAt: string | null) => void;
 }) {
   const [live, setLive] = useState<ContactLiveSnapshot | null>(null);
   const [messagesPage, setMessagesPage] = useState<ContactMessagesPage | null>(null);
@@ -922,6 +945,16 @@ export function LiveMonitorTab({
     }
   };
 
+  useEffect(() => {
+    if (!live || live.chat_id !== chatId) return;
+    onLiveTempAutonomyChange(
+      live.temporary_autonomy_active,
+      live.temporary_autonomy_active
+        ? findEarliestTempAutonomyDeadline(live.active_directives, live.timestamp)
+        : null,
+    );
+  }, [chatId, live, onLiveTempAutonomyChange]);
+
   const timelineEntries = useMemo(
     () => buildTurnTimeline(live?.recent_decisions ?? [], live?.recent_events ?? []),
     [live?.recent_decisions, live?.recent_events],
@@ -987,14 +1020,15 @@ export function LiveMonitorTab({
         nowMs < live.connector.human_takeover_until * 1000),
   );
 
+  // ADR 0022 §2, §5: Evaluate effective_mode (checking autonomy_paused first to match LiveContactControlService).
   const wakeDisabledReason = !live
     ? null
-    : live.policy_mode === 'ignore'
+    : live.effective_mode === 'ignore'
       ? 'Contact mode is ignore'
-      : live.policy_mode === 'observe_only'
-        ? 'Contact mode is observe_only'
-        : live.autonomy_paused
-          ? 'Autonomy is paused'
+      : live.autonomy_paused
+        ? 'Autonomy is paused'
+        : live.effective_mode === 'observe_only'
+          ? 'Contact mode is observe_only'
           : live.active_turn
             ? 'Turn already running — cancel first'
             : isComposingHoldActive
@@ -1923,6 +1957,7 @@ export function LiveMonitorTab({
                         <div className="flex flex-wrap items-center gap-1.5">
                           {dir.one_shot ? <Badge tone="accent">one_shot</Badge> : null}
                           {dir.wrap_up_only ? <Badge tone="warn">wrap_up_only</Badge> : null}
+                          {dir.temporary_autonomy ? <Badge tone="warn">temp_autonomy</Badge> : null}
                           {dir.deadline_at ? (
                             <Badge tone="neutral" mono>
                               due {formatShortTimestamp(dir.deadline_at)}

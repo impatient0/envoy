@@ -91,6 +91,11 @@ export function ContactDetailPage({
   const [pauseOpen, setPauseOpen] = useState(false);
   const [pauseReason, setPauseReason] = useState('');
   const [pauseBusy, setPauseBusy] = useState(false);
+  const [liveTempAutonomy, setLiveTempAutonomy] = useState<{
+    chatId: number;
+    active: boolean;
+    earliestDeadlineAt: string | null;
+  } | null>(null);
 
   const loadDetail = useCallback(async (opts?: { initial?: boolean }) => {
     if (!Number.isFinite(chatId) || chatId <= 0) {
@@ -117,8 +122,26 @@ export function ContactDetailPage({
 
   useEffect(() => {
     setDetail(null);
+    setLiveTempAutonomy(null);
     void loadDetail({ initial: true });
   }, [loadDetail]);
+
+  const handleLiveTempAutonomyChange = useCallback(
+    (active: boolean, earliestDeadlineAt: string | null) => {
+      setLiveTempAutonomy((prev) => {
+        if (
+          prev &&
+          prev.chatId === chatId &&
+          prev.active === active &&
+          prev.earliestDeadlineAt === earliestDeadlineAt
+        ) {
+          return prev;
+        }
+        return { chatId, active, earliestDeadlineAt };
+      });
+    },
+    [chatId],
+  );
 
   const primaryNames = useMemo(
     () => (policies ? Object.keys(policies.primary_profiles).filter((k) => k !== 'untagged') : []),
@@ -213,6 +236,7 @@ export function ContactDetailPage({
     setError(null);
     try {
       await adminApi.pauseContact(chatId, pauseReason);
+      setLiveTempAutonomy(null);
       setPauseOpen(false);
       setPauseReason('');
       await loadDetail();
@@ -228,6 +252,7 @@ export function ContactDetailPage({
     setError(null);
     try {
       await adminApi.resumeContact(chatId);
+      setLiveTempAutonomy(null);
       await loadDetail();
     } catch (err) {
       setError(err instanceof AdminApiError ? err.message : 'Failed to resume autonomy');
@@ -257,6 +282,15 @@ export function ContactDetailPage({
   }
 
   const { contact, provenance } = detail;
+  // ADR 0022 §5: Preserve base policy_mode pill; overlay live temporary-autonomy state and earliest deadline tooltip when available.
+  const scopedLiveTempAutonomy =
+    liveTempAutonomy && liveTempAutonomy.chatId === contact.chat_id ? liveTempAutonomy : null;
+  const tempAutonomyActive = scopedLiveTempAutonomy
+    ? scopedLiveTempAutonomy.active
+    : contact.temporary_autonomy_active;
+  const tempAutonomyTitle = scopedLiveTempAutonomy?.earliestDeadlineAt
+    ? `Base mode: ${contact.policy_mode} · temporary autonomy until ${formatShortTimestamp(scopedLiveTempAutonomy.earliestDeadlineAt)}`
+    : `Base mode: ${contact.policy_mode} · temporary autonomy active`;
 
   return (
     <div className="space-y-5">
@@ -283,6 +317,11 @@ export function ContactDetailPage({
             <Badge tone={contact.policy_mode === 'autonomous' ? 'ok' : 'accent'}>
               {contact.policy_mode}
             </Badge>
+            {tempAutonomyActive ? (
+              <Badge tone="warn" title={tempAutonomyTitle}>
+                temp autonomous
+              </Badge>
+            ) : null}
             {contact.autonomy_paused ? <Badge tone="warn">Paused</Badge> : null}
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--ink-muted)]">
@@ -343,6 +382,7 @@ export function ContactDetailPage({
             chatId={contact.chat_id}
             onJumpToPrompt={() => handleTabChange('prompt')}
             onContactChanged={loadDetail}
+            onLiveTempAutonomyChange={handleLiveTempAutonomyChange}
           />
         </div>
       ) : activeTab === 'prompt' ? (

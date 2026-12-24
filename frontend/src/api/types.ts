@@ -127,6 +127,8 @@ export interface ContactSummary {
   tags: string[];
   policy_profile: string;
   policy_mode: string;
+  effective_mode: string;
+  temporary_autonomy_active: boolean;
   autonomy_paused: boolean;
   display_name?: string | null;
   username?: string | null;
@@ -570,6 +572,7 @@ export interface ActiveDirectiveSummary {
   definition_of_done?: string | null;
   one_shot: boolean;
   wrap_up_only: boolean;
+  temporary_autonomy: boolean;
   deadline_at?: string | null;
   created_at?: string | null;
 }
@@ -658,6 +661,8 @@ export interface ActiveChatSummary {
   tags: string[];
   policy_profile: string;
   policy_mode: string;
+  effective_mode: string;
+  temporary_autonomy_active: boolean;
   autonomy_paused: boolean;
   autonomy_paused_reason?: string | null;
   state: string;
@@ -702,6 +707,8 @@ export interface ContactLiveSnapshot {
   tags: string[];
   policy_profile: string;
   policy_mode: string;
+  effective_mode: string;
+  temporary_autonomy_active: boolean;
   mode_override?: string | null;
   external_peer_id?: string | null;
   autonomy_paused: boolean;
