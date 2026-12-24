@@ -152,7 +152,7 @@ It is deployed as a single container on a private container network alongside a 
 Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`docs/cadence-protocol.md`](docs/cadence-protocol.md), and [`docs/owner-control-protocol.md`](docs/owner-control-protocol.md), while slice-level work and post-MVP direction live in [`docs/backlog.md`](docs/backlog.md) and [`docs/roadmap.md`](docs/roadmap.md) (summarized for humans in [`README.md`](README.md)):
 - Canonical Cadence Protocol `v1` wire specification (Envoy owns the protocol; messenger transport connectors such as `tg-cadence` vendor and implement it):
   [`docs/cadence-protocol.md`](docs/cadence-protocol.md).
-- Canonical Owner Control Protocol `v2.0` wire specification (Envoy owns the protocol; owner control-plane consumers such as Hermes Agent implement it):
+- Canonical Owner Control Protocol `v3.0` wire specification (Envoy owns the protocol; owner control-plane consumers such as Hermes Agent implement it):
   [`docs/owner-control-protocol.md`](docs/owner-control-protocol.md).
 - Canonical harness-agnostic driving-agent skill for Envoy's Owner Control Protocol (vendored by control-plane deployments; must stay in sync with [`docs/owner-control-protocol.md`](docs/owner-control-protocol.md) and live `/mcp` / webhook behavior):
   [`skills/envoy/SKILL.md`](skills/envoy/SKILL.md).
@@ -196,7 +196,7 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
   [`docs/adr/0020-universal-ingestion-delay-and-cadence-v1-11.md`](docs/adr/0020-universal-ingestion-delay-and-cadence-v1-11.md).
 - OpenRouter `reasoning` / `reasoning_details` continuity, extended `ReasoningEffort` (`xhigh` | `max`), nullable `LlmRequest.cacheTtl` opt-out (`cacheControl: {"mode": "OFF"}` on Gemini, no `cache_control` / `prompt_cache_key` on OpenRouter/Anthropic across all one-shot utility callers), Block 1 owner-authority / consequential-truth / force-majeure guardrails, and unified cold/warm `v4` + explicit `[ONE-SHOT]` confirmation hygiene:
   [`docs/adr/0021-llm-reasoning-cache-optout-and-runtime-guardrails.md`](docs/adr/0021-llm-reasoning-cache-optout-and-runtime-guardrails.md).
-- Mission-scoped temporary autonomy (`V15`, mandatory `deadline_at`, `EffectiveModeResolver`), Owner Control Protocol `v3.0` unified mission surface (`11 -> 9` tools: `start_mission`, `execution_mode` enum, `cancel_mission(chat_id?)`), Block 2 `Recently Completed Owner Directives`, `"ro"` escalation-only tail watch on `observe_only`, Dashboard badges, and targeted confirmation guardrails:
+- Mission-scoped temporary autonomy (`V16`, mandatory `deadline_at`, `EffectiveModeResolver`), Owner Control Protocol `v3.0` unified mission surface (`11 -> 9` tools: `start_mission`, `execution_mode` enum, `cancel_mission(chat_id?)`), Block 2 `Recently Completed Owner Directives`, `"ro"` escalation-only tail watch on `observe_only`, Dashboard badges, and targeted confirmation guardrails:
   [`docs/adr/0022-mission-scoped-temporary-autonomy-and-owner-protocol-v3.md`](docs/adr/0022-mission-scoped-temporary-autonomy-and-owner-protocol-v3.md).
 - Closed-loop Alignment Evaluation Suite (`AlignmentEvalCli` driving real `DialogTurnRunner` over ephemeral SQLite, YAML scenario fixtures, beat-anchored peer roleplay engine, evidence-typed `quote | absent` binary LLM-as-Judge with `pass@k` / `pass^k`, rich single-file HTML report + `--diff`, and 6 seed scenarios):
   [`docs/adr/0023-closed-loop-alignment-eval-suite.md`](docs/adr/0023-closed-loop-alignment-eval-suite.md).

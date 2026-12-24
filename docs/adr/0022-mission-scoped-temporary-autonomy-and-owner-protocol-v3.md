@@ -1,5 +1,5 @@
 ---
-description: Defines Mission-Scoped Temporary Autonomy (Flyway V15, mandatory deadline_at, EffectiveModeResolver), Owner Control Protocol v3.0 unified mission surface (start_mission, execution_mode enum, cancel_mission per-chat targeting, 11 to 9 tools), Recently Completed Owner Directives Block 2 context across all modes, escalation-only ro tail watch on observe_only chats, Dashboard temporary-autonomy badges, and targeted driving-agent confirmation guardrails.
+description: Defines Mission-Scoped Temporary Autonomy (Flyway V16, mandatory deadline_at, EffectiveModeResolver), Owner Control Protocol v3.0 unified mission surface (start_mission, execution_mode enum, cancel_mission per-chat targeting, 11 to 9 tools), Recently Completed Owner Directives Block 2 context across all modes, escalation-only ro tail watch on observe_only chats, Dashboard temporary-autonomy badges, and targeted driving-agent confirmation guardrails.
 ---
 
 # ADR 0022: Mission-Scoped Temporary Autonomy, Owner Control Protocol `v3.0`, Recently Completed Directives Context, and Escalation-Only Tail Watch
@@ -48,7 +48,7 @@ Envoy performs a clean breaking cutover of its inbound `/mcp` surface from `v2.0
        re-granting `temporary_autonomy` requires a future effective `deadline_at` (either supplied on `continue_mission` or still in the future on the reopened mission).
   3. **`cancel_mission(mission_id, chat_id?, reason?)`** *(absorbs `clear_chat_directive`)*:
      - When `chat_id` is omitted, cancels all active directives in the mission, cancels pending wakes, finalizes the mission as `"cancelled"`, and emits `mission_completed` (`outcome: "cancelled"`).
-     - When `chat_id` (positive integer) is supplied, cancels active directive(s) for that `chat_id` under `mission_id`, cancels its pending mission wake, re-evaluates the parent mission (finalizing and emitting `mission_completed` if completion conditions trigger or zero active directives remain), and returns the updated `MissionDetails`.
+     - When `chat_id` (positive integer) is supplied, cancels active directive(s) for that `chat_id` under `mission_id`, cancels its pending mission wake, re-evaluates the parent mission (finalizing and emitting `mission_completed` if completion conditions trigger or zero active directives remain — finalizing as `"cancelled"` when every directive in the mission has status `"cancelled"`), and returns the updated `MissionDetails`.
      - Idempotent on already non-active missions without emitting duplicate webhooks.
   4. **`get_missions(mission_id?, status?)`**:
      - Unchanged envelope `{"missions": [MissionDetails, ...]}` — now covers every active and passive mission uniformly.
@@ -63,10 +63,10 @@ Envoy performs a clean breaking cutover of its inbound `/mcp` surface from `v2.0
   - `McpContactSummary`, `ContactSummary`, `ContactLiveSnapshot`, & `ActiveChatSummary`:
     `effective_mode` (`string`) and `temporary_autonomy_active` (`boolean`).
 
-### 2. Persistence (`V15`), Single `EffectiveModeResolver`, & Revocation Semantics
+### 2. Persistence (`V16`), Single `EffectiveModeResolver`, & Revocation Semantics
 
-- **Flyway `V15` migration:**
-  Adds `temporary_autonomy INTEGER NOT NULL DEFAULT 0` to `directives`.
+- **Flyway `V16` migration:**
+  Adds `temporary_autonomy INTEGER NOT NULL DEFAULT 0` to `directives` (`V16__directive_temporary_autonomy.sql`, sequenced after `V15__honcho_peer_config_fingerprint.sql`).
   Temporary autonomy **never** mutates `policy_overrides.mode` or `config/policies.yaml`, so crashes, restarts, or concurrent operator edits cannot leak permanent autonomy.
 - **Zero `tg-cadence` changes:**
   `DialogTurnRunner` already mints `"rw"` vs. `"ro"` tokens via `mint_dialog_token(chat_id, mode, ttl_sec)` and checks `requiredMode.equalsIgnoreCase(cached.mode())` on cached endpoints, while `CacheSession.SessionFingerprint` hashes `policy.mode()` and `activeDirectives`.
