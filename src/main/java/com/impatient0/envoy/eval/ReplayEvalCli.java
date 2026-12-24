@@ -360,7 +360,7 @@ public final class ReplayEvalCli {
                         reasoningEffortOverride = ReasoningEffort.fromYaml(trimmed);
                     } catch (IllegalArgumentException ex) {
                         throw new CliUsageException(
-                                "Invalid --reasoning-effort value (expected none|low|medium|high): " + val);
+                                "Invalid --reasoning-effort value (expected none|low|medium|high|xhigh|max): " + val);
                     }
                 }
                 case "--windows" -> windows = parsePositiveInt(flag, val);
@@ -528,7 +528,7 @@ public final class ReplayEvalCli {
                   --chat-id <long>                          Filter to chat_id (repeatable)
                   --tag <string>                            With --envoy-db, filter to contacts with tag; without --envoy-db, apply as eval profile tag
                   --model <string>                          Optional policy model override
-                  --reasoning-effort <none|low|medium|high> Optional policy reasoning-effort override
+                  --reasoning-effort <none|low|medium|high|xhigh|max> Optional policy reasoning-effort override
                   --windows <int>                           Max contiguous windows to sample (default: 3)
                   --turns-per-window <int>                  Turns per sampled window (default: 6)
                   --session-gap-min <int>                   Session gap threshold in minutes (default: 60)

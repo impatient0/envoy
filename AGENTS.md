@@ -135,6 +135,7 @@ Every Markdown file in a rigged repository follows two mechanical invariants enf
 <!-- Managed by `rig update` / `rig check-docs`. Do not edit between AGENT-RIG:DOCS:START and AGENT-RIG:DOCS:END. -->
 ## Documentation Index
 
+- [`docs/alignment-eval.md`](docs/alignment-eval.md) — Closed-Loop Alignment Evaluation Guide — Guide for running Envoy's standalone Closed-Loop Alignment Evaluation Suite (AlignmentEvalCli) to test multi-turn behavioral alignment, directive lifecycle, and safety boundaries.
 - [`docs/backlog.md`](docs/backlog.md) — Backlog — Actionability-tiered slice-level engineering backlog for Envoy.
 - [`docs/cadence-protocol.md`](docs/cadence-protocol.md) — Cadence Protocol Specification (`v1`) — Canonical Cadence Protocol v1 wire specification between Envoy and messenger transport connectors.
 - [`docs/deployment.md`](docs/deployment.md) — Deployment Guide — Deployment-tool-agnostic guide for running Envoy in production, covering companion services, network topology, configuration reference, secret pairing, connector and owner control-plane wiring, storage, backups, and upgrades.
@@ -201,7 +202,7 @@ Canonical specifications live in [`docs/adr/README.md`](docs/adr/README.md), [`d
 - Mission-scoped temporary autonomy (`V16`, mandatory `deadline_at`, `EffectiveModeResolver`), Owner Control Protocol `v3.0` unified mission surface (`11 -> 9` tools: `start_mission`, `execution_mode` enum, `cancel_mission(chat_id?)`), Block 2 `Recently Completed Owner Directives`, `"ro"` escalation-only tail watch on `observe_only`, Dashboard badges, and targeted confirmation guardrails:
   [`docs/adr/0022-mission-scoped-temporary-autonomy-and-owner-protocol-v3.md`](docs/adr/0022-mission-scoped-temporary-autonomy-and-owner-protocol-v3.md).
 - Closed-loop Alignment Evaluation Suite (`AlignmentEvalCli` driving real `DialogTurnRunner` over ephemeral SQLite, YAML scenario fixtures, beat-anchored peer roleplay engine, evidence-typed `quote | absent` binary LLM-as-Judge with `pass@k` / `pass^k`, rich single-file HTML report + `--diff`, and 6 seed scenarios):
-  [`docs/adr/0023-closed-loop-alignment-eval-suite.md`](docs/adr/0023-closed-loop-alignment-eval-suite.md).
+  [`docs/adr/0023-closed-loop-alignment-eval-suite.md`](docs/adr/0023-closed-loop-alignment-eval-suite.md) and [`docs/alignment-eval.md`](docs/alignment-eval.md).
 
 ## Product Direction & Development Priorities
 

@@ -37,7 +37,18 @@ public final class AppConfigLoader {
 
     private AppConfigLoader() {}
 
-    public record LoadedAppConfig(LlmProperties llmProperties, RunnerProperties runnerProperties) {}
+    public record AlignmentEvalDefaults(String peerModel, String judgeModel) {
+
+        public AlignmentEvalDefaults {
+            peerModel = (peerModel == null || peerModel.isBlank()) ? null : peerModel.strip();
+            judgeModel = (judgeModel == null || judgeModel.isBlank()) ? null : judgeModel.strip();
+        }
+    }
+
+    public record LoadedAppConfig(
+            LlmProperties llmProperties,
+            RunnerProperties runnerProperties,
+            AlignmentEvalDefaults alignmentEval) {}
 
     public static LoadedAppConfig load(Path overridePath) throws IOException {
         return load(overridePath, System::getenv);
@@ -70,13 +81,16 @@ public final class AppConfigLoader {
             throw new IllegalArgumentException("Invalid application YAML: " + ex.getOriginalMessage(), ex);
         }
         if (root == null || root.isMissingNode() || root.isNull()) {
-            return new LoadedAppConfig(new LlmProperties(), new RunnerProperties());
+            return new LoadedAppConfig(
+                    new LlmProperties(), new RunnerProperties(), new AlignmentEvalDefaults(null, null));
         }
 
         JsonNode envoyNode = root.path("envoy");
         LlmProperties llmProperties = parseLlmProperties(envoyNode.path("llm"), envLookup);
         RunnerProperties runnerProperties = parseRunnerProperties(envoyNode.path("runner"), envLookup);
-        return new LoadedAppConfig(llmProperties, runnerProperties);
+        AlignmentEvalDefaults alignmentEval = parseAlignmentEvalDefaults(
+                envoyNode.path("eval").path("alignment"), envLookup);
+        return new LoadedAppConfig(llmProperties, runnerProperties, alignmentEval);
     }
 
     public static LlmRouter createLlmRouter(LlmProperties properties) {
@@ -220,6 +234,16 @@ public final class AppConfigLoader {
             props.setMaxToolRounds(maxRounds);
         }
         return props;
+    }
+
+    private static AlignmentEvalDefaults parseAlignmentEvalDefaults(
+            JsonNode alignmentNode, Function<String, String> envLookup) {
+        if (alignmentNode == null || alignmentNode.isMissingNode() || alignmentNode.isNull()) {
+            return new AlignmentEvalDefaults(null, null);
+        }
+        String peerModel = readString(alignmentNode, "peer-model", envLookup);
+        String judgeModel = readString(alignmentNode, "judge-model", envLookup);
+        return new AlignmentEvalDefaults(peerModel, judgeModel);
     }
 
     private static String unescapeSpringMapKey(String key) {
