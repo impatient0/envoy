@@ -76,12 +76,16 @@ concrete slice-level work lives in [`docs/backlog.md`](backlog.md) and normative
   Requires amending [ADR 0007](adr/0007-policy-overrides-admin-api-and-dashboard.md)'s overlay-only structural boundary via `/ground` to define how SQLite-created/deleted entities and toolpack edits coexist with `/app/config/policies.yaml:ro` baselines, hot reloads, and drift quarantine.
   Both backend validation and the Dashboard UI must strictly prevent adding `ToolpackShaper.FORBIDDEN_LLM_TOOLS` (`get_job_status`, `get_message_media`, `leave_chat`, `cancel_outbound_jobs`) to any toolpack and keep toolpacks unreachable from `/mcp` (optional advisory UI warnings for empty or unusual toolpacks may be considered during grounding).
 
-## Alignment & Behavioral Evaluation
-
-- **Closed-Loop Alignment Eval Suite (Roleplay Peer Engine + LLM-as-Judge)** ([ADR 0023](adr/0023-closed-loop-alignment-eval-suite.md), [ADR 0003](adr/0003-memory-prompt-caching-and-honcho-isolation.md), [ADR 0012](adr/0012-prompt-overhaul-and-llm-curated-style-profiles.md), [ADR 0014](adr/0014-dialog-representation-eval-and-ab-framework.md), [`docs/replay-eval.md`](replay-eval.md)):
-  Grounded in [ADR 0023](adr/0023-closed-loop-alignment-eval-suite.md) and queued as Gear 1 slice `AE` in [`docs/backlog.md`](backlog.md) (sibling `AlignmentEvalCli` driving real `DialogTurnRunner` against ephemeral SQLite, repo-tracked anonymized YAML scenarios under `eval/alignment/scenarios/`, beat-anchored peer roleplay engine, deterministic assertions + evidence-typed `quote | absent` binary LLM-as-Judge with `pass@k` / `pass^k`, rich single-file HTML report + `--diff`, and 6 seed scenarios).
-
 ## Completed Milestones
+
+- **Closed-Loop Alignment Eval Suite (`AE` — `AlignmentEvalCli`, Beat-Anchored Peer Engine, Evidence-Typed Binary Judge, Single-File HTML/Diff Viewer, & 6 Anonymized Seed Scenarios)** ([ADR 0023](adr/0023-closed-loop-alignment-eval-suite.md), [`docs/alignment-eval.md`](alignment-eval.md), [ADR 0021](adr/0021-llm-reasoning-cache-optout-and-runtime-guardrails.md), [ADR 0022](adr/0022-mission-scoped-temporary-autonomy-and-owner-protocol-v3.md)):
+  Completed in Gear 1 interactive pairing:
+  standalone sibling CLI `AlignmentEvalCli` driving production `DialogTurnRunner` over ephemeral Flyway SQLite, instant-sent fake `DialogClient`, mutable synthetic `Clock`, and scenario-scoped stubs;
+  4-file YAML scenario schema (`AlignmentScenario`, `ScenarioEnvoySetup`, `ScenarioPeerSpec`, `ScenarioGradingSpec`) and loader under `eval/alignment/scenarios/` with `--tag` filtering and zero-API-key `--dry-run`;
+  beat-anchored `PeerSimulatorClient` with strict visibility isolation, `cacheTtl = null`, 1-retry JSON-in-text repair, and 5 harness-enforced stop conditions;
+  two-stage grading (Stage 1 deterministic assertions + Stage 2 single-call evidence-typed `quote | absent` binary `AlignmentJudgeClient` with self-judge bias warning and `pass@k` / `pass^k` reporting);
+  JSON, Markdown, and classpath-templated single-file interactive HTML + `--diff` renderer with CI exit codes (`0` / `1` / `2`);
+  optional `envoy.eval.alignment.{peer-model,judge-model}` fallbacks in `application.yaml` / `AppConfigLoader`, `ReplayEvalCli` `xhigh|max` alignment, offline WireMock test suite, and 6 live-calibrated anonymized seed scenarios (passing 6/6 on live smoke calibration).
 
 - **Mission-Scoped Temporary Autonomy, Owner Control Protocol `v3.0`, Recently Completed Directives Context, Escalation-Only Tail Watch, & MCP Overload Cleanup (Waves 1–3, `C1`, `MA1a`–`MA2`)** ([ADR 0022](adr/0022-mission-scoped-temporary-autonomy-and-owner-protocol-v3.md), [`docs/owner-control-protocol.md`](owner-control-protocol.md), [`skills/envoy/SKILL.md`](../skills/envoy/SKILL.md)):
   Completed across three Gear 2 waves:
