@@ -47,6 +47,9 @@ class HermesWebhookSpringTest {
                     assertThat(props.retryBaseDelay()).isEqualTo(Duration.ofSeconds(2));
                     assertThat(props.toString()).doesNotContain("secret-123").contains("[REDACTED]");
                     assertThat(context).hasSingleBean(HermesWebhookClient.class);
+                    assertThat(context).hasSingleBean(HermesEventSink.class);
+                    assertThat(context.getBean(HermesEventSink.class))
+                            .isSameAs(context.getBean(HermesWebhookClient.class));
                 });
     }
 

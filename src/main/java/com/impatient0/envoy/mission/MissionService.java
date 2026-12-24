@@ -20,7 +20,7 @@ import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.DirectiveRepository;
 import com.impatient0.envoy.state.Mission;
 import com.impatient0.envoy.state.MissionRepository;
-import com.impatient0.envoy.webhook.HermesWebhookClient;
+import com.impatient0.envoy.webhook.HermesEventSink;
 import com.impatient0.envoy.webhook.HermesWebhookEvent;
 import java.time.Clock;
 import java.time.Instant;
@@ -60,7 +60,7 @@ public class MissionService implements DirectiveOutcomeRecorder {
     private final PolicyResolver policyResolver;
     private final MacroAvailabilityPlanner availabilityPlanner;
     private final ScheduledWakeService wakeService;
-    private final HermesWebhookClient hermesWebhookClient;
+    private final HermesEventSink hermesEventSink;
     private final ContactSettingsService contactSettingsService;
     private final JsonMapper jsonMapper;
     private final Clock clock;
@@ -73,7 +73,7 @@ public class MissionService implements DirectiveOutcomeRecorder {
             PolicyResolver policyResolver,
             MacroAvailabilityPlanner availabilityPlanner,
             ScheduledWakeService wakeService,
-            HermesWebhookClient hermesWebhookClient,
+            HermesEventSink hermesEventSink,
             ContactSettingsService contactSettingsService,
             JsonMapper jsonMapper,
             Clock clock) {
@@ -83,7 +83,7 @@ public class MissionService implements DirectiveOutcomeRecorder {
         this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
         this.availabilityPlanner = Objects.requireNonNull(availabilityPlanner, "availabilityPlanner must not be null");
         this.wakeService = Objects.requireNonNull(wakeService, "wakeService must not be null");
-        this.hermesWebhookClient = Objects.requireNonNull(hermesWebhookClient, "hermesWebhookClient must not be null");
+        this.hermesEventSink = Objects.requireNonNull(hermesEventSink, "hermesEventSink must not be null");
         this.contactSettingsService = Objects.requireNonNull(
                 contactSettingsService, "contactSettingsService must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
@@ -559,7 +559,7 @@ public class MissionService implements DirectiveOutcomeRecorder {
                 if (current.temporaryAutonomy()) {
                     cancelPendingIncomingBurstIfTempAutonomyEnded(Set.of(current.chatId()));
                 }
-                hermesWebhookClient.emit(toDirectiveResolvedEvent(current, now));
+                hermesEventSink.emit(toDirectiveResolvedEvent(current, now));
             }
             return new DirectiveOutcomeRecorder.Result(id, null, current.status(), null, false);
         }
@@ -669,7 +669,7 @@ public class MissionService implements DirectiveOutcomeRecorder {
                         tempAutonomyChatsEnded.add(candidate.chatId());
                     }
                     Directive resolved = directiveRepository.findById(candidate.directiveId()).orElseThrow();
-                    hermesWebhookClient.emit(toDirectiveResolvedEvent(resolved, now));
+                    hermesEventSink.emit(toDirectiveResolvedEvent(resolved, now));
                 }
                 continue;
             }
@@ -851,7 +851,7 @@ public class MissionService implements DirectiveOutcomeRecorder {
 
     private void emitIfNonNull(HermesWebhookEvent event) {
         if (event != null) {
-            hermesWebhookClient.emit(event);
+            hermesEventSink.emit(event);
         }
     }
 

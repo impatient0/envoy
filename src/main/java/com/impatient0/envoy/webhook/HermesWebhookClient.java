@@ -20,7 +20,7 @@ import tools.jackson.databind.json.JsonMapper;
  * cleartext {@code http://} requests to {@link HttpClient.Version#HTTP_1_1}, and retries transient
  * 5xx/transport failures with bounded exponential backoff while never retrying 4xx responses.
  */
-public class HermesWebhookClient {
+public class HermesWebhookClient implements HermesEventSink {
 
     private static final Logger log = LoggerFactory.getLogger(HermesWebhookClient.class);
 
@@ -73,6 +73,7 @@ public class HermesWebhookClient {
      *
      * @return {@code true} if accepted with HTTP 2xx; {@code false} if unconfigured, rejected with 4xx, or retries exhausted.
      */
+    @Override
     public boolean emit(HermesWebhookEvent event) {
         Objects.requireNonNull(event, "event must not be null");
         if (targetUri == null) {

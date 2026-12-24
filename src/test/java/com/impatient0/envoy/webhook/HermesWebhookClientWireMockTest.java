@@ -263,4 +263,22 @@ class HermesWebhookClientWireMockTest {
         assertThat(recordedSleepsMs).isEmpty();
         wireMock.verify(1, postRequestedFor(urlEqualTo("/webhooks/envoy")));
     }
+
+    @Test
+    void noopSinkRejectsNullAndReturnsFalseAndClientImplementsHermesEventSink() {
+        HermesEventSink noop = HermesEventSink.noop();
+        HermesWebhookEvent.EscalationEvent event = HermesWebhookEvent.EscalationEvent.of(
+                FIXED_NOW, 1L, "Alice", "friend", "silent", "conflict", "summary", null, 1, true, null, null);
+
+        assertThat(noop.emit(event)).isFalse();
+        assertThatThrownBy(() -> noop.emit(null)).isInstanceOf(NullPointerException.class);
+
+        HermesWebhookProperties blankUrl = new HermesWebhookProperties(
+                "  ", "", Duration.ofSeconds(3), Duration.ofSeconds(10), 1, Duration.ZERO);
+        HermesWebhookClient client = StateWebhookFixtures.hermesWebhookClient(
+                blankUrl, HttpClient.newHttpClient(), JSON_MAPPER, FIXED_CLOCK);
+        assertThat(client).isInstanceOf(HermesEventSink.class);
+        HermesEventSink asSink = client;
+        assertThat(asSink.emit(event)).isFalse();
+    }
 }
