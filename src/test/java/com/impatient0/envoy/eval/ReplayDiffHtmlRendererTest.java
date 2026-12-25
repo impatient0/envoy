@@ -264,6 +264,63 @@ class ReplayDiffHtmlRendererTest {
         assertThat(turnData.path("bubbles").get(0).path("text").asString()).isEqualTo("on my way!");
     }
 
+    @Test
+    void doesNotExpandTemplatePlaceholdersEmbeddedInDataOrTitle() throws Exception {
+        String sentinel = "literal {{SHARED_CSS}} {{DATA_JSON}} {{PAGE_TITLE}} {{NAV_PREV}} {{NAV_NEXT}} {{TOKEN_MATRIX_ROWS}} $1";
+        WindowSummary win = window(101L, "Alice " + sentinel, 0);
+        TurnResult turn = EvalFixtures.turnResult(
+                101L, 0, 0,
+                List.of(new PeerMessageSummary(1L, 1_764_310_000L, "peer " + sentinel, null)),
+                List.of("owner " + sentinel),
+                List.of(new BubbleSummary("owner " + sentinel, null)),
+                null, null,
+                "send_message",
+                List.of("envoy " + sentinel),
+                List.of(new BubbleSummary("envoy " + sentinel, null)),
+                null, null, null, 0, 1, 100, 10, 0, 0, 50, 0.001, null, 150L, 95);
+
+        ReplayReport r = report("arm_" + sentinel, win, List.of(turn));
+        Path outDir = tempDir.resolve("html-placeholder-injection");
+        ReplayDiffHtmlRenderer.renderDirectory(outDir, List.of(r), List.of("arm_" + sentinel), JSON_MAPPER);
+
+        String indexHtml = Files.readString(outDir.resolve("index.html"), StandardCharsets.UTF_8);
+        assertThat(countOccurrences(indexHtml, "--bg: #0e1621;")).isEqualTo(1);
+        assertThat(indexHtml).contains("Alice " + sentinel);
+        assertThat(indexHtml).contains("arm_" + sentinel);
+
+        String win0Html = Files.readString(outDir.resolve("window-0.html"), StandardCharsets.UTF_8);
+        assertThat(countOccurrences(win0Html, "--bg: #0e1621;")).isEqualTo(1);
+        assertThat(win0Html).contains("<title>Envoy Replay Eval — Window 0 (Alice " + sentinel + ")</title>");
+
+        JsonNode win0Data = extractEmbeddedDataJson(win0Html);
+        assertThat(win0Data.path("display_name").asString()).isEqualTo("Alice " + sentinel);
+        assertThat(win0Data.path("turns").get(0).path("peer_burst").get(0).path("text").asString())
+                .isEqualTo("peer " + sentinel);
+        assertThat(win0Data.path("arms").get(0).path("turns").get(0).path("bubbles").get(0).path("text").asString())
+                .isEqualTo("envoy " + sentinel);
+    }
+
+    @Test
+    void sharedEvalHtmlSupportEscapesHtmlAndJsonForScript() {
+        assertThat(EvalHtmlSupport.escapeHtml(null)).isEmpty();
+        assertThat(EvalHtmlSupport.escapeHtml("")).isEmpty();
+        assertThat(EvalHtmlSupport.escapeHtml("<a & \"b\" 'c'>")).isEqualTo("&lt;a &amp; &quot;b&quot; &#39;c&#39;&gt;");
+
+        assertThat(EvalHtmlSupport.escapeJsonForScript(null)).isEqualTo("null");
+        assertThat(EvalHtmlSupport.escapeJsonForScript("a&b<c>d\u2028e\u2029f"))
+                .isEqualTo("a\\u0026b\\u003cc\\u003ed\\u2028e\\u2029f");
+    }
+
+    private static int countOccurrences(String haystack, String needle) {
+        int count = 0;
+        int idx = 0;
+        while ((idx = haystack.indexOf(needle, idx)) >= 0) {
+            count++;
+            idx += needle.length();
+        }
+        return count;
+    }
+
     private static JsonNode extractEmbeddedDataJson(String html) throws Exception {
         String marker = "const DATA = ";
         int start = html.indexOf(marker);
