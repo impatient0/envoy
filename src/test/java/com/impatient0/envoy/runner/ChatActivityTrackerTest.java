@@ -60,7 +60,7 @@ class ChatActivityTrackerTest {
         tracker.recordNoop(101L, "already_resolved", noopTime);
         clock.advance(Duration.ofSeconds(2));
         Instant errTime = clock.instant();
-        tracker.recordError(101L, "LLM timeout", errTime);
+        tracker.recordError(101L, "turn_error", "LLM timeout", errTime);
 
         ChatActivityTracker.ChatActivity activity101 = tracker.findByChatId(101L).orElseThrow();
         assertThat(activity101.lastNoopReason()).isEqualTo("already_resolved");

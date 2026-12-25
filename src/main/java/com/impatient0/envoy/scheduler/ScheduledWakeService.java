@@ -361,28 +361,6 @@ public class ScheduledWakeService implements IncomingBurstDispatcher, AutoClosea
     }
 
     /**
-     * Schedules a proactive wake (used by M3.2b missions and standing directives).
-     */
-    public long scheduleProactiveWake(
-            long chatId,
-            String reason,
-            Instant wakeAt,
-            String urgency,
-            String cachedDialogToken,
-            Instant tokenExpiresAt,
-            String payloadJson) {
-        return scheduleProactiveWake(
-                chatId,
-                reason,
-                wakeAt,
-                wakeAt,
-                urgency,
-                cachedDialogToken,
-                tokenExpiresAt,
-                payloadJson);
-    }
-
-    /**
      * Schedules a proactive wake persisting both materialized {@code wake_at} and unclamped
      * {@code raw_wake_at} so availability edits re-clamp accurately (ADR 0007 §3).
      */

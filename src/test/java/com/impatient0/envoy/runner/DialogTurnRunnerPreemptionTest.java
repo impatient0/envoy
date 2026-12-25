@@ -116,7 +116,7 @@ class DialogTurnRunnerPreemptionTest {
     @Test
     void rawPeerMessageCancelsPreCommitLlmTurnPreservesViewportAndSettlesUnifiedTurn() throws Exception {
         long chatId = 8101L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false, "test");
 
         RecordingDialogClient dialogClient = new RecordingDialogClient(chatId);
         dialogClient.messages.add(peerMsg(chatId, 101L, "hey", T0.minusSeconds(10)));
@@ -230,7 +230,7 @@ class DialogTurnRunnerPreemptionTest {
     @Test
     void peerTypingDoesNotCancelInFlightTurn() throws Exception {
         long chatId = 8102L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false, "test");
 
         RecordingDialogClient dialogClient = new RecordingDialogClient(chatId);
         dialogClient.messages.add(peerMsg(chatId, 201L, "ping", T0.minusSeconds(5)));
@@ -307,7 +307,7 @@ class DialogTurnRunnerPreemptionTest {
     void committedTerminalWritesAndSoftStallDrainAreNotCancelledByRawPeerMessage() throws Exception {
         // Part A: committed send_message in flight is not interrupted by raw peer_message.
         long sendChatId = 8103L;
-        contactSettingsService.updateSettings(sendChatId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(sendChatId, List.of("friend"), null, false, null, false, "test");
 
         CountDownLatch inSendMessage = new CountDownLatch(1);
         CountDownLatch allowSendFinish = new CountDownLatch(1);
@@ -419,7 +419,7 @@ class DialogTurnRunnerPreemptionTest {
 
         // Part B: Soft-Stall escalation drain (StealthEscalationHandler) is not interrupted by raw peer_message.
         long stallChatId = 8104L;
-        contactSettingsService.updateSettings(stallChatId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(stallChatId, List.of("friend"), null, false, null, false, "test");
 
         List<HermesWebhookEvent> emittedEvents = new CopyOnWriteArrayList<>();
         HermesWebhookClient recordingHermes = new HermesWebhookClient(
@@ -551,7 +551,7 @@ class DialogTurnRunnerPreemptionTest {
             throws Exception {
         for (String toolName : List.of("send_message", "send_reaction")) {
             long chatId = "send_message".equals(toolName) ? 8105L : 8106L;
-            contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
+            contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false, "test");
 
             RecordingDialogClient dialogClient = new RecordingDialogClient(chatId);
             dialogClient.messages.add(peerMsg(chatId, 501L, "hey there", T0.minusSeconds(10)));
@@ -629,9 +629,9 @@ class DialogTurnRunnerPreemptionTest {
         for (String toolName : List.of("edit_message", "delete_message", "mark_as_read", "save_shadow_draft")) {
             long chatId = 8110L + toolName.hashCode() % 100;
             if ("save_shadow_draft".equals(toolName)) {
-                contactSettingsService.updateSettings(chatId, List.of("friend", "shadow"), null, false, null, false);
+                contactSettingsService.updateSettings(chatId, List.of("friend", "shadow"), null, false, null, false, "test");
             } else {
-                contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
+                contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false, "test");
             }
 
             CountDownLatch inWrite = new CountDownLatch(1);

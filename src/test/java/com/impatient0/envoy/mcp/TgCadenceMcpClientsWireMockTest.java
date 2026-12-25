@@ -564,13 +564,13 @@ class TgCadenceMcpClientsWireMockTest {
             assertThat(cancelled.cancelledJobs()).isEqualTo(1);
             assertThat(cancelled.closedViewport()).isTrue();
 
-            InboxStatusResponse inbox = ro.getInboxStatus();
+            InboxStatusResponse inbox = ro.getInboxStatus(InboxStatusQuery.defaults());
             assertThat(inbox.ownerStatus()).isEqualTo("offline");
             assertThat(inbox.dialogs()).hasSize(1);
             assertThat(inbox.dialogs().getFirst().chatId()).isEqualTo(88L);
             assertThat(inbox.dialogs().getFirst().lastHumanMessageAt()).isEqualTo(1_732_560_100L);
 
-            ReadChatResponse roChat = ro.readChat(88L);
+            ReadChatResponse roChat = ro.readChat(88L, null, null, null, null);
             assertThat(roChat.chatId()).isEqualTo(88L);
             assertThat(roChat.displayName()).isEqualTo("Bob");
             assertThat(roChat.lastHumanMessageAt()).isEqualTo(1_732_560_100L);
@@ -649,7 +649,7 @@ class TgCadenceMcpClientsWireMockTest {
             assertThat(stickerMsg.stickerSetName()).isEqualTo("cat_memes_pack");
             assertThat(stickerMsg.stickerAnimated()).isTrue();
 
-            assertThatThrownBy(() -> ro.getStyleProfile(88L, 0))
+            assertThatThrownBy(() -> ro.getStyleProfile(88L, null, 0, null, null))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> ro.getStyleProfile(88L, 0, 6, 1800))
                     .isInstanceOf(IllegalArgumentException.class);
@@ -663,7 +663,7 @@ class TgCadenceMcpClientsWireMockTest {
             stubToolResult("/mcp/ro", roToken, "get_style_profile", """
                     { "result": null }
                     """, false);
-            assertThat(ro.getStyleProfile(99L)).isEmpty();
+            assertThat(ro.getStyleProfile(99L, null, null, null, null)).isEmpty();
         }
 
         wireMock.verify(postRequestedFor(urlEqualTo("/mcp"))
@@ -787,7 +787,7 @@ class TgCadenceMcpClientsWireMockTest {
         TgCadenceMcpProperties props = new TgCadenceMcpProperties(
                 wireMock.baseUrl(), "ctrl", roToken, Duration.ofSeconds(5), Duration.ofSeconds(5));
         try (TgCadenceReadOnlyClient ro = TgCadenceReadOnlyClient.fromProperties(props, JSON_MAPPER)) {
-            StickerEmojiContextResponse resp = ro.getStickerEmojiContext(1001L, 180, 15, 10, 3, 4);
+            StickerEmojiContextResponse resp = ro.getStickerEmojiContext(1001L, 180, 15, 10, null, 3, 4);
             assertThat(resp.chatId()).isEqualTo(1001L);
             assertThat(resp.sampleSizeStickerMsgs()).isEqualTo(18);
             assertThat(resp.latestOwnerMsgId()).isEqualTo(862710L);
@@ -807,15 +807,15 @@ class TgCadenceMcpClientsWireMockTest {
 
             assertThatThrownBy(() -> ro.getStickerEmojiContext(0L))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, 366, null, null, null, null))
+            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, 366, null, null, null, null, null))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, null, 51, null, null, null))
+            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, null, 51, null, null, null, null))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, null, null, 31, null, null))
+            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, null, null, 31, null, null, null))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, null, null, null, 11, null))
+            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, null, null, null, null, 11, null))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, null, null, null, null, 11))
+            assertThatThrownBy(() -> ro.getStickerEmojiContext(1001L, null, null, null, null, null, 11))
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
@@ -990,7 +990,7 @@ class TgCadenceMcpClientsWireMockTest {
             assertThatThrownBy(() -> control.mintDialogToken(42L, "ro", null))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("TG_CADENCE_CONTROL_TOKEN");
-            assertThatThrownBy(ro::getInboxStatus)
+            assertThatThrownBy(() -> ro.getInboxStatus(InboxStatusQuery.defaults()))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("TG_CADENCE_RO_TOKEN");
         }

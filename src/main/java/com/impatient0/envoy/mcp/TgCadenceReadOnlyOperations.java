@@ -9,25 +9,9 @@ import java.util.Optional;
  */
 public interface TgCadenceReadOnlyOperations {
 
-    default InboxStatusResponse getInboxStatus() {
-        return getInboxStatus(InboxStatusQuery.defaults());
-    }
-
     InboxStatusResponse getInboxStatus(InboxStatusQuery query);
 
-    default ReadChatResponse readChat(long chatId) {
-        return readChat(chatId, null, null, null, null);
-    }
-
     ReadChatResponse readChat(long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId);
-
-    default Optional<StyleProfile> getStyleProfile(long chatId) {
-        return Optional.empty();
-    }
-
-    default Optional<StyleProfile> getStyleProfile(long chatId, Integer maxCandidates) {
-        return getStyleProfile(chatId);
-    }
 
     /**
      * Fetches Cadence Protocol {@code v1.7} {@code get_style_profile} with optional lookback,
@@ -35,7 +19,7 @@ public interface TgCadenceReadOnlyOperations {
      */
     default Optional<StyleProfile> getStyleProfile(
             long chatId, Integer lookbackDays, Integer maxCandidates, Integer maxPromptGapSec) {
-        return getStyleProfile(chatId, maxCandidates);
+        return getStyleProfile(chatId, lookbackDays, maxCandidates, maxPromptGapSec, null);
     }
 
     /**
@@ -48,7 +32,7 @@ public interface TgCadenceReadOnlyOperations {
             Integer maxCandidates,
             Integer maxPromptGapSec,
             Integer maxExchangeTurns) {
-        return getStyleProfile(chatId, lookbackDays, maxCandidates, maxPromptGapSec);
+        return Optional.empty();
     }
 
     /**
@@ -56,28 +40,7 @@ public interface TgCadenceReadOnlyOperations {
      * authentic owner sticker and recurring inline-emoji usage occurrences (ADR 0013 §1).
      */
     default StickerEmojiContextResponse getStickerEmojiContext(long chatId) {
-        return getStickerEmojiContext(chatId, null, null, null, null, null);
-    }
-
-    /**
-     * Fetches Cadence Protocol {@code v1.8} {@code get_sticker_emoji_context} with optional sampling bounds
-     * (ADR 0013 §1).
-     */
-    default StickerEmojiContextResponse getStickerEmojiContext(
-            long chatId,
-            Integer lookbackDays,
-            Integer maxStickers,
-            Integer maxEmojis,
-            Integer samplesPerItem,
-            Integer contextMessagesBefore) {
-        return getStickerEmojiContext(
-                chatId,
-                lookbackDays,
-                maxStickers,
-                maxEmojis,
-                null,
-                samplesPerItem,
-                contextMessagesBefore);
+        return getStickerEmojiContext(chatId, null, null, null, null, null, null);
     }
 
     /**
@@ -93,10 +56,6 @@ public interface TgCadenceReadOnlyOperations {
             Integer samplesPerItem,
             Integer contextMessagesBefore) {
         return StickerEmojiContextResponse.empty(chatId);
-    }
-
-    default PacingHistoryResponse getPacingHistory() {
-        return getPacingHistory(PacingHistoryQuery.defaults());
     }
 
     default PacingHistoryResponse getPacingHistory(PacingHistoryQuery query) {

@@ -154,7 +154,7 @@ class OutboundBubbleAndPerBubbleReplyTest {
                 "job-0", "aborted_new_message", List.of("sent part"), List.of("unsent part"));
 
         String block4 = new PromptAssembler().buildBlock4VolatileSuffix(
-                NOW, ZoneOffset.UTC, 1, abort, List.of(), null, null, List.of(), true, activeJob);
+                NOW, ZoneOffset.UTC, 1, abort, List.of(), null, null, List.of(), true, activeJob, null);
         assertThat(block4)
                 .contains("  bubbles: [\"yep friday\" [reply_to=301] | \"7pm works\" [reply_to=303]]")
                 .contains("  sent_bubbles: [\"sent part\"]")

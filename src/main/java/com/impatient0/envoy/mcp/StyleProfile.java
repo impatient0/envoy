@@ -22,4 +22,8 @@ public record StyleProfile(
         topReactions = topReactions == null ? List.of() : List.copyOf(topReactions);
         candidates = candidates == null ? List.of() : List.copyOf(candidates);
     }
+
+    public static StyleProfile empty() {
+        return new StyleProfile(0, null, List.of(), List.of(), null, List.of());
+    }
 }

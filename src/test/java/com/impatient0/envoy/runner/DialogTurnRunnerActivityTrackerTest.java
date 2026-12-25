@@ -88,7 +88,7 @@ class DialogTurnRunnerActivityTrackerTest {
         policyResolver = PolicyResolver.forStaticCatalog(catalog);
         clock = Clock.fixed(T0, ZoneOffset.UTC);
         contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
-        contactSettingsService.updateSettings(701L, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(701L, List.of("friend"), null, false, null, false, "test");
         sessionStore = new CacheSessionStore();
         activityTracker = RunnerFixtures.chatActivityTracker(clock);
         promptSnapshotStore = RunnerFixtures.lastPromptSnapshotStore();

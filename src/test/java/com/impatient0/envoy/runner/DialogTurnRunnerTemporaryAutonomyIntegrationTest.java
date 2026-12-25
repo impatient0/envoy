@@ -269,7 +269,7 @@ class DialogTurnRunnerTemporaryAutonomyIntegrationTest {
         long chatId = 8101L;
         Instant t0 = clock.instant();
         contactSettingsService.updateSettings(
-                chatId, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false);
+                chatId, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false, "test");
 
         // 1. Base observe_only with no temp directive drops at settler & runner.
         burstSettler.submitPeerMessage(peerWebhook(chatId, 1L, "ignored ping"));
@@ -395,7 +395,7 @@ class DialogTurnRunnerTemporaryAutonomyIntegrationTest {
             throws Exception {
         long chatId = 8202L;
         Instant t0 = clock.instant();
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false, "test");
 
         // Insert 7 directives: 1 expired (>24h), 1 cancelled (excluded), 5 eligible recent (latest 5 returned).
         directiveRepo.insert(resolvedDirective("d-old", chatId, "confirmed", "old", t0.minus(Duration.ofHours(25))));
@@ -443,9 +443,9 @@ class DialogTurnRunnerTemporaryAutonomyIntegrationTest {
         long shadowChat = 8302L;
         Instant t0 = clock.instant();
         contactSettingsService.updateSettings(
-                observeChat, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false);
+                observeChat, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false, "test");
         contactSettingsService.updateSettings(
-                shadowChat, List.of("friend"), PolicyMode.SHADOW_DRAFT, false, null, false);
+                shadowChat, List.of("friend"), PolicyMode.SHADOW_DRAFT, false, null, false, "test");
 
         directiveRepo.insert(new Directive(
                 "d-exp", "m-exp", observeChat, "Peer", "Quick ask", "Answer", false,
@@ -481,7 +481,7 @@ class DialogTurnRunnerTemporaryAutonomyIntegrationTest {
         // Escalation during temporary_autonomy latches autonomy_paused=true, superseding temporary_autonomy.
         long pauseChat = 8303L;
         contactSettingsService.updateSettings(
-                pauseChat, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false);
+                pauseChat, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, null, false, "test");
         directiveRepo.insert(new Directive(
                 "d-esc-pause", "m-ep", pauseChat, "Peer", "Ask", "Done", false,
                 "active", null, null, null, false, true, t0.plusSeconds(1200), t0, t0, null));

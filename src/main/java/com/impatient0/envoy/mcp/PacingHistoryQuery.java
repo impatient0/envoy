@@ -66,22 +66,9 @@ public record PacingHistoryQuery(
         return new PacingHistoryQuery(null, null, null, null, null, null);
     }
 
-    public static PacingHistoryQuery forChat(long chatId) {
-        return new PacingHistoryQuery(List.of(chatId), null, null, null, null, null);
-    }
-
     public static PacingHistoryQuery forChat(
             long chatId, Long since, Long until, Integer maxMessagesPerChat) {
         return new PacingHistoryQuery(List.of(chatId), since, until, null, maxMessagesPerChat, null);
-    }
-
-    public static PacingHistoryQuery forChats(
-            List<Long> chatIds,
-            Long since,
-            Long until,
-            Integer maxMessagesPerChat,
-            Integer maxTotalMessages) {
-        return new PacingHistoryQuery(chatIds, since, until, null, maxMessagesPerChat, maxTotalMessages);
     }
 
     public static PacingHistoryQuery recentChats(
@@ -91,60 +78,5 @@ public record PacingHistoryQuery(
             Integer maxMessagesPerChat,
             Integer maxTotalMessages) {
         return new PacingHistoryQuery(null, since, until, maxChats, maxMessagesPerChat, maxTotalMessages);
-    }
-
-    public static Builder builder() {
-        return new Builder();
-    }
-
-    public static final class Builder {
-        private List<Long> chatIds;
-        private Long since;
-        private Long until;
-        private Integer maxChats;
-        private Integer maxMessagesPerChat;
-        private Integer maxTotalMessages;
-
-        private Builder() {}
-
-        public Builder chatIds(List<Long> chatIds) {
-            this.chatIds = chatIds;
-            return this;
-        }
-
-        public Builder chatId(long chatId) {
-            this.chatIds = List.of(chatId);
-            return this;
-        }
-
-        public Builder since(Long since) {
-            this.since = since;
-            return this;
-        }
-
-        public Builder until(Long until) {
-            this.until = until;
-            return this;
-        }
-
-        public Builder maxChats(Integer maxChats) {
-            this.maxChats = maxChats;
-            return this;
-        }
-
-        public Builder maxMessagesPerChat(Integer maxMessagesPerChat) {
-            this.maxMessagesPerChat = maxMessagesPerChat;
-            return this;
-        }
-
-        public Builder maxTotalMessages(Integer maxTotalMessages) {
-            this.maxTotalMessages = maxTotalMessages;
-            return this;
-        }
-
-        public PacingHistoryQuery build() {
-            return new PacingHistoryQuery(
-                    chatIds, since, until, maxChats, maxMessagesPerChat, maxTotalMessages);
-        }
     }
 }

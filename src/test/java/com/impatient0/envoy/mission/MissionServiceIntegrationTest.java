@@ -178,15 +178,15 @@ class MissionServiceIntegrationTest {
                 clock);
 
         // ADR 0006 §2, §5: Contact tags, mode overrides, external_peer_id, and pause latches live in Envoy ContactSettingsService.
-        contactSettingsService.updateSettings(101L, List.of("friend"), null, true, "peer_101", false);
-        contactSettingsService.updateSettings(102L, List.of("friend"), null, true, "peer_102", false);
-        contactSettingsService.updateSettings(103L, List.of("colleague"), null, true, "peer_103", false);
-        contactSettingsService.updateSettings(104L, List.of("friend", "shadow"), null, true, "peer_104", false);
-        contactSettingsService.updateSettings(105L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, "peer_105", false);
-        contactSettingsService.updateSettings(106L, List.of("friend"), null, true, "peer_106", false);
+        contactSettingsService.updateSettings(101L, List.of("friend"), null, true, "peer_101", false, "test");
+        contactSettingsService.updateSettings(102L, List.of("friend"), null, true, "peer_102", false, "test");
+        contactSettingsService.updateSettings(103L, List.of("colleague"), null, true, "peer_103", false, "test");
+        contactSettingsService.updateSettings(104L, List.of("friend", "shadow"), null, true, "peer_104", false, "test");
+        contactSettingsService.updateSettings(105L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, "peer_105", false, "test");
+        contactSettingsService.updateSettings(106L, List.of("friend"), null, true, "peer_106", false, "test");
         contactSettingsService.pauseChat(106L, "manual_pause");
-        contactSettingsService.updateSettings(107L, List.of("friend"), PolicyMode.IGNORE, false, "peer_107", false);
-        contactSettingsService.updateSettings(108L, List.of(), null, true, "peer_108", false);
+        contactSettingsService.updateSettings(107L, List.of("friend"), PolicyMode.IGNORE, false, "peer_107", false, "test");
+        contactSettingsService.updateSettings(108L, List.of(), null, true, "peer_108", false, "test");
 
         contactsById = new LinkedHashMap<>();
         contactsById.put(101L, dialog(101L, "Alice", null));
@@ -621,9 +621,9 @@ class MissionServiceIntegrationTest {
         PolicyResolver customResolver = PolicyResolver.forStaticCatalog(customCatalog);
         ContactSettingsService customSettings = StateWebhookFixtures.contactSettingsService(
                 jdbi, customCatalog, JSON_MAPPER, clock);
-        customSettings.updateSettings(105L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, "p105", false);
-        customSettings.updateSettings(110L, List.of("nomodel"), null, true, "p110", false);
-        customSettings.updateSettings(111L, List.of("nosend"), null, true, "p111", false);
+        customSettings.updateSettings(105L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, "p105", false, "test");
+        customSettings.updateSettings(110L, List.of("nomodel"), null, true, "p110", false, "test");
+        customSettings.updateSettings(111L, List.of("nosend"), null, true, "p111", false, "test");
         contactsById.put(110L, dialog(110L, "NoModel", null));
         contactsById.put(111L, dialog(111L, "NoSend", null));
         MissionService customMissionService = new MissionService(
@@ -685,7 +685,7 @@ class MissionServiceIntegrationTest {
 
         // 4. Quorum completion keeps wrap_up_only temp autonomy active until sweepExpiredMissions expires it,
         // and cancels pending incoming_burst wakes on observe_only once the last active temp autonomy ends.
-        contactSettingsService.updateSettings(109L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, "peer_109", false);
+        contactSettingsService.updateSettings(109L, List.of("friend"), PolicyMode.OBSERVE_ONLY, false, "peer_109", false, "test");
         contactsById.put(109L, dialog(109L, "ObserveOlivia", null));
 
         MissionService.MissionDetails quorumTemp = missionService.startMission(MissionFixtures.startMissionRequest(

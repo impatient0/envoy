@@ -22,7 +22,7 @@ class ToolpackShaperTest {
         ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
 
         ResolvedPolicy friend = resolver.resolve(101L, List.of("friend"));
-        List<String> tools = shaper.shapeTools(friend);
+        List<String> tools = shaper.shapeTools(friend, true, true, false, true, false);
 
         assertThat(tools).containsExactly(
                 "delete_message",
@@ -50,12 +50,12 @@ class ToolpackShaperTest {
         ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(withChatShadow);
 
         ResolvedPolicy overrideShadow = resolver.resolve(101L, List.of("friend"));
-        List<String> overrideShadowTools = shaper.shapeTools(overrideShadow);
+        List<String> overrideShadowTools = shaper.shapeTools(overrideShadow, true, true, false, true, false);
         assertThat(overrideShadowTools).containsExactly(
                 "escalate_to_owner", "noop", "read_chat", "recall_memory", "save_shadow_draft", "search_chat_history");
 
         ResolvedPolicy shadow = resolver.resolve(102L, List.of("friend", "shadow"));
-        List<String> shadowTools = shaper.shapeTools(shadow);
+        List<String> shadowTools = shaper.shapeTools(shadow, true, true, false, true, false);
         assertThat(shadowTools).containsExactly(
                 "escalate_to_owner", "noop", "read_chat", "recall_memory", "save_shadow_draft", "search_chat_history");
     }
@@ -71,11 +71,11 @@ class ToolpackShaperTest {
         ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(withObserve);
 
         ResolvedPolicy observeOnly = resolver.resolve(200L, List.of("friend"));
-        assertThat(shaper.shapeTools(observeOnly))
+        assertThat(shaper.shapeTools(observeOnly, true, true, false, true, false))
                 .containsExactly("read_chat", "recall_memory", "search_chat_history");
 
         ResolvedPolicy untagged = resolver.resolve(201L, List.of());
-        assertThat(shaper.shapeTools(untagged)).isEmpty();
+        assertThat(shaper.shapeTools(untagged, true, true, false, true, false)).isEmpty();
     }
 
     @Test
@@ -85,12 +85,12 @@ class ToolpackShaperTest {
         ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
 
         ResolvedPolicy noHonchoFriend = resolver.resolve(103L, List.of("friend", "no_honcho"));
-        assertThat(shaper.shapeTools(noHonchoFriend))
+        assertThat(shaper.shapeTools(noHonchoFriend, true, true, false, true, false))
                 .doesNotContain("recall_memory")
                 .contains("read_chat", "search_chat_history", "send_message");
 
         ResolvedPolicy client = resolver.resolve(104L, List.of("client"));
-        assertThat(shaper.shapeTools(client))
+        assertThat(shaper.shapeTools(client, true, true, false, true, false))
                 .contains("list_jailed_docs", "read_jailed_doc", "web_search", "recall_memory")
                 .isSorted();
     }
@@ -104,22 +104,22 @@ class ToolpackShaperTest {
         ResolvedPolicy colleague = resolver.resolve(110L, List.of("colleague"));
         ResolvedPolicy client = resolver.resolve(111L, List.of("client"));
 
-        assertThat(shaper.shapeTools(colleague, false, false))
+        assertThat(shaper.shapeTools(colleague, false, false, false, true, false))
                 .doesNotContain("list_jailed_docs", "read_jailed_doc", "web_search")
                 .contains("read_chat", "recall_memory", "send_message")
                 .isSorted();
 
-        assertThat(shaper.shapeTools(client, false, false))
+        assertThat(shaper.shapeTools(client, false, false, false, true, false))
                 .doesNotContain("list_jailed_docs", "read_jailed_doc", "web_search")
                 .contains("read_chat", "recall_memory", "send_message")
                 .isSorted();
 
-        assertThat(shaper.shapeTools(client, true, false))
+        assertThat(shaper.shapeTools(client, true, false, false, true, false))
                 .contains("list_jailed_docs", "read_jailed_doc")
                 .doesNotContain("web_search")
                 .isSorted();
 
-        assertThat(shaper.shapeTools(client, false, true))
+        assertThat(shaper.shapeTools(client, false, true, false, true, false))
                 .contains("web_search")
                 .doesNotContain("list_jailed_docs", "read_jailed_doc")
                 .isSorted();
@@ -143,10 +143,10 @@ class ToolpackShaperTest {
         ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(misconfigured);
 
         ResolvedPolicy friend = resolver.resolve(105L, List.of("friend"));
-        assertThat(shaper.shapeTools(friend))
+        assertThat(shaper.shapeTools(friend, true, true, false, true, false))
                 .containsExactly("escalate_to_owner", "noop", "read_chat", "send_message");
         ResolvedPolicy shadowFriend = resolver.resolve(105L, List.of("friend", "shadow"));
-        assertThat(shaper.shapeTools(shadowFriend))
+        assertThat(shaper.shapeTools(shadowFriend, true, true, false, true, false))
                 .containsExactly("escalate_to_owner", "noop", "read_chat", "save_shadow_draft");
     }
 
@@ -223,8 +223,8 @@ class ToolpackShaperTest {
         ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
 
         assertThat(catalog.toolpacks()).isEmpty();
-        assertThat(shaper.shapeTools(resolver.resolve(301L, List.of("friend")))).isEmpty();
-        assertThat(shaper.shapeTools(resolver.resolve(302L, List.of("shadow")))).isEmpty();
+        assertThat(shaper.shapeTools(resolver.resolve(301L, List.of("friend")), true, true, false, true, false)).isEmpty();
+        assertThat(shaper.shapeTools(resolver.resolve(302L, List.of("shadow")), true, true, false, true, false)).isEmpty();
     }
 
     @Test
@@ -234,19 +234,19 @@ class ToolpackShaperTest {
         ToolpackShaper shaper = ToolpackShaper.forStaticCatalog(catalog);
 
         ResolvedPolicy friend = resolver.resolve(401L, List.of("friend"));
-        assertThat(shaper.shapeTools(friend, false, false, false))
+        assertThat(shaper.shapeTools(friend, false, false, false, true, false))
                 .doesNotContain("record_directive_outcome");
-        assertThat(shaper.shapeTools(friend, false, false, true))
+        assertThat(shaper.shapeTools(friend, false, false, true, true, false))
                 .contains("record_directive_outcome")
                 .isSorted();
 
         ResolvedPolicy shadow = resolver.resolve(402L, List.of("friend", "shadow"));
-        assertThat(shaper.shapeTools(shadow, false, false, true))
+        assertThat(shaper.shapeTools(shadow, false, false, true, true, false))
                 .contains("record_directive_outcome", "save_shadow_draft")
                 .isSorted();
 
         ResolvedPolicy untagged = resolver.resolve(403L, List.of());
-        assertThat(shaper.shapeTools(untagged, false, false, true)).isEmpty();
+        assertThat(shaper.shapeTools(untagged, false, false, true, true, false)).isEmpty();
     }
 
     @Test
@@ -269,7 +269,7 @@ class ToolpackShaperTest {
         PolicyResolver resolver = new PolicyResolver(provider);
         ToolpackShaper shaper = new ToolpackShaper(provider);
         ResolvedPolicy friend = resolver.resolve(101L, List.of("friend"));
-        assertThat(shaper.shapeTools(friend)).doesNotContain("web_search");
+        assertThat(shaper.shapeTools(friend, true, true, false, true, false)).doesNotContain("web_search");
 
         Map<String, List<String>> updatedToolpacks = new LinkedHashMap<>(base.toolpacks());
         updatedToolpacks.put("personal", List.of("read_chat", "web_search", "send_message"));
@@ -280,7 +280,7 @@ class ToolpackShaperTest {
                 base.modifiers(),
                 base.chatOverrides()));
 
-        assertThat(shaper.shapeTools(friend)).contains("web_search").isSorted();
+        assertThat(shaper.shapeTools(friend, true, true, false, true, false)).contains("web_search").isSorted();
     }
 
     @Test
@@ -291,23 +291,23 @@ class ToolpackShaperTest {
 
         ResolvedPolicy friend = resolver.resolve(501L, List.of("friend"));
         assertThat(friend.honchoSync()).isTrue();
-        assertThat(shaper.shapeTools(friend, false, false, false, false))
+        assertThat(shaper.shapeTools(friend, false, false, false, false, false))
                 .doesNotContain("recall_memory")
                 .contains("read_chat", "search_chat_history", "send_message")
                 .isSorted();
-        assertThat(shaper.shapeTools(friend, false, false, false, true))
+        assertThat(shaper.shapeTools(friend, false, false, false, true, false))
                 .contains("recall_memory")
                 .isSorted();
 
         ResolvedPolicy noHonchoFriend = resolver.resolve(502L, List.of("friend", "no_honcho"));
         assertThat(noHonchoFriend.honchoSync()).isFalse();
-        assertThat(shaper.shapeTools(noHonchoFriend, false, false, false, true))
+        assertThat(shaper.shapeTools(noHonchoFriend, false, false, false, true, false))
                 .doesNotContain("recall_memory")
                 .isSorted();
 
         ResolvedPolicy shadow = resolver.resolve(503L, List.of("friend", "shadow"));
         assertThat(shadow.honchoSync()).isTrue();
-        assertThat(shaper.shapeTools(shadow, false, false, false, false))
+        assertThat(shaper.shapeTools(shadow, false, false, false, false, false))
                 .doesNotContain("recall_memory")
                 .contains("save_shadow_draft")
                 .isSorted();

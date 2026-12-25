@@ -161,7 +161,7 @@ public class StyleProfileExtractorService {
                     config.maxExchangeTurns());
             if (profileOpt.isEmpty()) {
                 warnings.add("Chat " + chatId + " returned no style profile in the lookback window.");
-                fetchedStyles.add(new FetchedChatStyle(i, chatId, new StyleProfile(0, null, List.of(), List.of(), null, List.of())));
+                fetchedStyles.add(new FetchedChatStyle(i, chatId, StyleProfile.empty()));
             } else {
                 fetchedStyles.add(new FetchedChatStyle(i, chatId, profileOpt.get()));
             }

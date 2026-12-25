@@ -3,6 +3,19 @@ package com.impatient0.envoy;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
+import java.lang.classfile.Attributes;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.CodeElement;
+import java.lang.classfile.CodeModel;
+import java.lang.classfile.MethodModel;
+import java.lang.classfile.attribute.RuntimeVisibleAnnotationsAttribute;
+import java.lang.classfile.constantpool.ClassEntry;
+import java.lang.classfile.instruction.InvokeDynamicInstruction;
+import java.lang.classfile.instruction.InvokeInstruction;
+import java.lang.constant.ConstantDesc;
+import java.lang.constant.DirectMethodHandleDesc;
+import java.lang.reflect.AccessFlag;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
@@ -10,10 +23,15 @@ import java.lang.reflect.Type;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -27,6 +45,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.MergedAnnotations;
 import org.springframework.stereotype.Component;
+import org.springframework.web.bind.annotation.RequestMapping;
 
 /**
  * Architectural ratchet enforcing {@code AGENTS.md} "Spring wiring & record shape discipline":
@@ -44,6 +63,14 @@ import org.springframework.stereotype.Component;
  *       explicitly allowlisted conditional bean registration ({@code @ConditionalOnProperty},
  *       {@code @Profile}, or conditional Spring Boot auto-configuration) — never an
  *       unconditionally registered or {@code @ConditionalOnMissingBean}-defaulted bean.</li>
+ *   <li>Every overloaded {@code public} method (including interface {@code default} methods and
+ *       {@code static} methods, whenever a class or interface declares {@code >= 2} {@code public}
+ *       methods with the same name) compiled into {@code target/classes} under
+ *       {@code com.impatient0.envoy..*} is reachable from a non-self {@code src/main} call site
+ *       (including {@code invokedynamic} / lambda metafactory method handles), excluding framework
+ *       entrypoints ({@code @Bean}, MVC {@code @RequestMapping} and meta-annotations,
+ *       {@code @McpTool}, {@code main(String[])}) and {@code Object} / {@code Record} / external
+ *       supertype overrides.</li>
  * </ul>
  *
  * <p>Pre-existing violators are frozen in shrink-only allowlists below: adding a new violator or
@@ -71,6 +98,13 @@ class SpringWiringAndRecordConstructorRatchetTest {
      * Shrink-only: remove entries as cleanup slices fix them; never add new entries.
      */
     private static final Set<String> ALLOWED_MULTI_CTOR_SPRING_CLASSES = Set.of();
+
+    /**
+     * Pre-existing {@code src/main} overloaded {@code public} methods with zero non-self
+     * {@code src/main} callers. Kept empty so every overloaded {@code public} method stays live in
+     * production (AGENTS.md).
+     */
+    private static final Set<String> ALLOWED_UNUSED_PUBLIC_OVERLOADS = Set.of();
 
     /**
      * Explicitly audited conditional {@code ObjectProvider.getIfAvailable(...)} sites in
@@ -170,6 +204,336 @@ class SpringWiringAndRecordConstructorRatchetTest {
         assertThat(stale)
                 .as("Remove stale entries from ALLOWED_CONDITIONAL_GET_IF_AVAILABLE_SITES (ratchet is exact-match/shrink-only)")
                 .isEmpty();
+    }
+
+    @Test
+    void overloadedPublicMethodsMustBeReachableFromMainCallers() throws Exception {
+        Path classesRoot = Path.of(EnvoyApplication.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        String basePath = BASE_PACKAGE.replace('.', '/');
+        Path baseDir = classesRoot.resolve(basePath);
+        assertThat(baseDir).as("Compiled main classes directory").isDirectory();
+
+        Map<String, ClassModel> models = new TreeMap<>();
+        ClassFile classFile = ClassFile.of();
+        try (Stream<Path> walk = Files.walk(baseDir)) {
+            for (Path file : walk.filter(p -> p.toString().endsWith(".class")).sorted().toList()) {
+                ClassModel model = classFile.parse(file);
+                String internalName = model.thisClass().asInternalName();
+                if (internalName.endsWith("/package-info") || internalName.endsWith("/module-info")) {
+                    continue;
+                }
+                models.put(internalName, model);
+            }
+        }
+
+        Map<String, Set<String>> directSupers = new HashMap<>();
+        Map<String, Set<String>> directSubs = new HashMap<>();
+        Map<MethodKey, MethodModel> declared = new HashMap<>();
+        for (ClassModel model : models.values()) {
+            String owner = model.thisClass().asInternalName();
+            Set<String> supers = new LinkedHashSet<>();
+            model.superclass().ifPresent(sc -> supers.add(sc.asInternalName()));
+            for (ClassEntry itf : model.interfaces()) {
+                supers.add(itf.asInternalName());
+            }
+            directSupers.put(owner, supers);
+            for (String sup : supers) {
+                directSubs.computeIfAbsent(sup, ignored -> new LinkedHashSet<>()).add(owner);
+            }
+            for (MethodModel method : model.methods()) {
+                declared.put(methodKeyOf(owner, method), method);
+            }
+        }
+
+        // Identify overloaded public method families (>= 2 non-synthetic, non-bridge public methods sharing a name).
+        Set<MethodKey> overloadedCandidates = new LinkedHashSet<>();
+        for (ClassModel model : models.values()) {
+            String owner = model.thisClass().asInternalName();
+            Map<String, List<MethodModel>> publicByName = new TreeMap<>();
+            for (MethodModel method : model.methods()) {
+                var flags = method.flags();
+                if (!flags.has(AccessFlag.PUBLIC)
+                        || flags.has(AccessFlag.SYNTHETIC)
+                        || flags.has(AccessFlag.BRIDGE)) {
+                    continue;
+                }
+                String name = method.methodName().stringValue();
+                if ("<init>".equals(name) || "<clinit>".equals(name)) {
+                    continue;
+                }
+                publicByName.computeIfAbsent(name, ignored -> new ArrayList<>()).add(method);
+            }
+            for (List<MethodModel> group : publicByName.values()) {
+                if (group.size() >= 2) {
+                    for (MethodModel method : group) {
+                        overloadedCandidates.add(methodKeyOf(owner, method));
+                    }
+                }
+            }
+        }
+
+        // Seed reachability from all non-overloaded src/main methods plus excluded framework/external entrypoints.
+        ClassLoader cl = EnvoyApplication.class.getClassLoader();
+        Set<MethodKey> live = new LinkedHashSet<>();
+        Deque<MethodKey> worklist = new ArrayDeque<>();
+        for (Map.Entry<MethodKey, MethodModel> entry : declared.entrySet()) {
+            MethodKey key = entry.getKey();
+            MethodModel method = entry.getValue();
+            if (!overloadedCandidates.contains(key) || isEntrypointOrExternalOverride(key, method, cl)) {
+                if (live.add(key)) {
+                    worklist.add(key);
+                }
+            }
+        }
+
+        String basePrefix = basePath + "/";
+        while (!worklist.isEmpty()) {
+            MethodKey caller = worklist.poll();
+            MethodModel callerModel = declared.get(caller);
+            if (callerModel == null) {
+                continue;
+            }
+            Optional<CodeModel> codeOpt = callerModel.code();
+            if (codeOpt.isEmpty()) {
+                continue;
+            }
+            for (CodeElement element : codeOpt.get()) {
+                if (element instanceof InvokeInstruction inv) {
+                    String owner = inv.owner().asInternalName();
+                    if (!owner.startsWith(basePrefix) && !models.containsKey(owner)) {
+                        continue;
+                    }
+                    boolean virtualDispatch = switch (inv.opcode()) {
+                        case INVOKEVIRTUAL, INVOKEINTERFACE -> true;
+                        default -> false;
+                    };
+                    MethodKey target = new MethodKey(
+                            owner, inv.name().stringValue(), inv.type().stringValue());
+                    enqueueTargets(
+                            resolveInvokeTargets(target, virtualDispatch, directSupers, directSubs, declared),
+                            live,
+                            worklist);
+                } else if (element instanceof InvokeDynamicInstruction indy) {
+                    for (ConstantDesc bArg : indy.bootstrapArgs()) {
+                        if (!(bArg instanceof DirectMethodHandleDesc dmhd)) {
+                            continue;
+                        }
+                        if (dmhd.kind() == DirectMethodHandleDesc.Kind.GETTER
+                                || dmhd.kind() == DirectMethodHandleDesc.Kind.SETTER
+                                || dmhd.kind() == DirectMethodHandleDesc.Kind.STATIC_GETTER
+                                || dmhd.kind() == DirectMethodHandleDesc.Kind.STATIC_SETTER
+                                || dmhd.kind() == DirectMethodHandleDesc.Kind.CONSTRUCTOR) {
+                            continue;
+                        }
+                        String desc = dmhd.owner().descriptorString();
+                        if (!desc.startsWith("L") || !desc.endsWith(";")) {
+                            continue;
+                        }
+                        String owner = desc.substring(1, desc.length() - 1);
+                        if (!owner.startsWith(basePrefix) && !models.containsKey(owner)) {
+                            continue;
+                        }
+                        boolean virtualDispatch = dmhd.kind() == DirectMethodHandleDesc.Kind.VIRTUAL
+                                || dmhd.kind() == DirectMethodHandleDesc.Kind.INTERFACE_VIRTUAL;
+                        MethodKey target = new MethodKey(owner, dmhd.methodName(), dmhd.lookupDescriptor());
+                        enqueueTargets(
+                                resolveInvokeTargets(target, virtualDispatch, directSupers, directSubs, declared),
+                                live,
+                                worklist);
+                    }
+                }
+            }
+        }
+
+        Set<String> actualUnused = new TreeSet<>();
+        for (MethodKey candidate : overloadedCandidates) {
+            if (!live.contains(candidate)) {
+                actualUnused.add(candidate.format());
+            }
+        }
+
+        Set<String> unexpected = new TreeSet<>(actualUnused);
+        unexpected.removeAll(ALLOWED_UNUSED_PUBLIC_OVERLOADS);
+
+        Set<String> stale = new TreeSet<>(ALLOWED_UNUSED_PUBLIC_OVERLOADS);
+        stale.removeAll(actualUnused);
+
+        assertThat(unexpected)
+                .as("Overloaded public src/main methods must have a non-self src/main caller (AGENTS.md)")
+                .isEmpty();
+        assertThat(stale)
+                .as("Remove fixed methods from ALLOWED_UNUSED_PUBLIC_OVERLOADS (ratchet is empty/shrink-only)")
+                .isEmpty();
+    }
+
+    private record MethodKey(String owner, String name, String desc) {
+        String format() {
+            return owner.replace('/', '.') + "#" + name + desc;
+        }
+    }
+
+    private static MethodKey methodKeyOf(String owner, MethodModel method) {
+        return new MethodKey(owner, method.methodName().stringValue(), method.methodType().stringValue());
+    }
+
+    private static void enqueueTargets(
+            Set<MethodKey> targets, Set<MethodKey> live, Deque<MethodKey> worklist) {
+        for (MethodKey target : targets) {
+            if (live.add(target)) {
+                worklist.add(target);
+            }
+        }
+    }
+
+    private static Set<MethodKey> resolveInvokeTargets(
+            MethodKey target,
+            boolean virtualDispatch,
+            Map<String, Set<String>> directSupers,
+            Map<String, Set<String>> directSubs,
+            Map<MethodKey, MethodModel> declared) {
+        Set<MethodKey> resolved = new LinkedHashSet<>();
+        if (declared.containsKey(target)) {
+            resolved.add(target);
+        } else {
+            Deque<String> upQueue = new ArrayDeque<>(directSupers.getOrDefault(target.owner(), Set.of()));
+            Set<String> visitedUp = new HashSet<>();
+            while (!upQueue.isEmpty()) {
+                String sup = upQueue.poll();
+                if (!visitedUp.add(sup)) {
+                    continue;
+                }
+                MethodKey upKey = new MethodKey(sup, target.name(), target.desc());
+                if (declared.containsKey(upKey)) {
+                    resolved.add(upKey);
+                    break;
+                }
+                upQueue.addAll(directSupers.getOrDefault(sup, Set.of()));
+            }
+        }
+        if (virtualDispatch) {
+            // Downward dispatch marks subtype overrides reachable when invoked via supertype.
+            Deque<String> downQueue = new ArrayDeque<>(directSubs.getOrDefault(target.owner(), Set.of()));
+            Set<String> visitedDown = new HashSet<>();
+            while (!downQueue.isEmpty()) {
+                String sub = downQueue.poll();
+                if (!visitedDown.add(sub)) {
+                    continue;
+                }
+                MethodKey downKey = new MethodKey(sub, target.name(), target.desc());
+                if (declared.containsKey(downKey)) {
+                    resolved.add(downKey);
+                }
+                downQueue.addAll(directSubs.getOrDefault(sub, Set.of()));
+            }
+            // Also mark internal supertype contract declarations satisfied when invoked via concrete subtype.
+            if (declared.containsKey(target) && !declared.get(target).flags().has(AccessFlag.STATIC)) {
+                Deque<String> superQueue = new ArrayDeque<>(directSupers.getOrDefault(target.owner(), Set.of()));
+                Set<String> visitedSuper = new HashSet<>();
+                while (!superQueue.isEmpty()) {
+                    String sup = superQueue.poll();
+                    if (!visitedSuper.add(sup)) {
+                        continue;
+                    }
+                    MethodKey supKey = new MethodKey(sup, target.name(), target.desc());
+                    MethodModel supMethod = declared.get(supKey);
+                    if (supMethod != null && !supMethod.flags().has(AccessFlag.STATIC)
+                            && !supMethod.flags().has(AccessFlag.PRIVATE)) {
+                        resolved.add(supKey);
+                    }
+                    superQueue.addAll(directSupers.getOrDefault(sup, Set.of()));
+                }
+            }
+        }
+        return resolved;
+    }
+
+    private static boolean isEntrypointOrExternalOverride(
+            MethodKey key, MethodModel method, ClassLoader cl) throws ClassNotFoundException {
+        if (method.flags().has(AccessFlag.STATIC)
+                && "main".equals(key.name())
+                && "([Ljava/lang/String;)V".equals(key.desc())) {
+            return true;
+        }
+        Optional<RuntimeVisibleAnnotationsAttribute> rva =
+                method.findAttribute(Attributes.runtimeVisibleAnnotations());
+        if (rva.isPresent()) {
+            for (var ann : rva.get().annotations()) {
+                String annDesc = ann.className().stringValue();
+                if (annDesc.endsWith("/McpTool;") || "LMcpTool;".equals(annDesc)) {
+                    return true;
+                }
+            }
+        }
+        Class<?> ownerClass = Class.forName(key.owner().replace('/', '.'), false, cl);
+        Method reflected = findMatchingDeclaredMethod(ownerClass, key.name(), key.desc());
+        if (reflected == null) {
+            return false;
+        }
+        MergedAnnotations annotations = MergedAnnotations.from(reflected);
+        if (annotations.isPresent(Bean.class) || annotations.isPresent(RequestMapping.class)) {
+            return true;
+        }
+        return !method.flags().has(AccessFlag.STATIC) && overridesExternalSupertypeMethod(ownerClass, reflected);
+    }
+
+    private static Method findMatchingDeclaredMethod(Class<?> ownerClass, String name, String descriptor) {
+        for (Method m : ownerClass.getDeclaredMethods()) {
+            if (!m.getName().equals(name)) {
+                continue;
+            }
+            if (methodDescriptor(m).equals(descriptor)) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    private static boolean overridesExternalSupertypeMethod(Class<?> ownerClass, Method candidate) {
+        String basePrefix = BASE_PACKAGE + ".";
+        Deque<Class<?>> queue = new ArrayDeque<>();
+        Set<Class<?>> visited = new HashSet<>();
+        if (ownerClass.getSuperclass() != null) {
+            queue.add(ownerClass.getSuperclass());
+        }
+        for (Class<?> itf : ownerClass.getInterfaces()) {
+            queue.add(itf);
+        }
+        while (!queue.isEmpty()) {
+            Class<?> sup = queue.poll();
+            if (!visited.add(sup)) {
+                continue;
+            }
+            if (!sup.getName().startsWith(basePrefix)) {
+                for (Method m : sup.getDeclaredMethods()) {
+                    if (Modifier.isPrivate(m.getModifiers()) || Modifier.isStatic(m.getModifiers())) {
+                        continue;
+                    }
+                    if (!m.getName().equals(candidate.getName())) {
+                        continue;
+                    }
+                    if (java.util.Arrays.equals(m.getParameterTypes(), candidate.getParameterTypes())
+                            && m.getReturnType().isAssignableFrom(candidate.getReturnType())) {
+                        return true;
+                    }
+                }
+            }
+            if (sup.getSuperclass() != null) {
+                queue.add(sup.getSuperclass());
+            }
+            for (Class<?> itf : sup.getInterfaces()) {
+                queue.add(itf);
+            }
+        }
+        return false;
+    }
+
+    private static String methodDescriptor(Method method) {
+        StringBuilder sb = new StringBuilder("(");
+        for (Class<?> param : method.getParameterTypes()) {
+            sb.append(param.descriptorString());
+        }
+        sb.append(')').append(method.getReturnType().descriptorString());
+        return sb.toString();
     }
 
     private record ProviderDecl(int offset, String targetType, String varName) {}

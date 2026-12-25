@@ -185,7 +185,12 @@ class DialogTurnRunnerIntegrationTest {
             }
 
             @Override
-            public Optional<StyleProfile> getStyleProfile(long chatId) {
+            public Optional<StyleProfile> getStyleProfile(
+                    long chatId,
+                    Integer lookbackDays,
+                    Integer maxCandidates,
+                    Integer maxPromptGapSec,
+                    Integer maxExchangeTurns) {
                 return Optional.ofNullable(stubbedStyles.get(chatId));
             }
         };
@@ -231,25 +236,25 @@ class DialogTurnRunnerIntegrationTest {
     }
 
     private void seedDefaultContacts() {
-        contactSettingsService.updateSettings(5001L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(6001L, List.of("friend", "1h_cache", "shadow"), null, true, null, true);
-        contactSettingsService.updateSettings(7001L, List.of("client"), null, true, null, true);
-        contactSettingsService.updateSettings(8001L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9001L, List.of(), null, true, null, true);
-        contactSettingsService.updateSettings(9101L, List.of("client"), null, true, null, true);
-        contactSettingsService.updateSettings(9102L, List.of("client"), null, true, null, true);
-        contactSettingsService.updateSettings(9201L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9202L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9203L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9204L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9205L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9301L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9302L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9303L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9501L, List.of("client"), null, true, null, true);
-        contactSettingsService.updateSettings(9502L, List.of("friend", "shadow"), null, true, null, true);
-        contactSettingsService.updateSettings(9601L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(9602L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(5001L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(6001L, List.of("friend", "1h_cache", "shadow"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(7001L, List.of("client"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(8001L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9001L, List.of(), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9101L, List.of("client"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9102L, List.of("client"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9201L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9202L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9203L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9204L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9205L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9301L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9302L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9303L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9501L, List.of("client"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9502L, List.of("friend", "shadow"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9601L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(9602L, List.of("friend"), null, true, null, true, "test");
     }
 
     @AfterEach
@@ -1267,7 +1272,7 @@ class DialogTurnRunnerIntegrationTest {
         assertThat(DialogTurnRunner.asLong("not-a-number")).isNull();
 
         long chatId = 6099L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
         fakeDialog.nextReadChat = readChat(chatId, 2, null, List.of(
                 msg(chatId, 100L, "peer", "earlier question", 1_764_320_000L, null, List.of()),
                 msg(chatId, 101L, "peer", "unrelated follow-up", 1_764_320_010L, null, List.of())));
@@ -1306,7 +1311,7 @@ class DialogTurnRunnerIntegrationTest {
     @Test
     void propagatesThoughtSignatureAcrossMultiRoundToolCalls() throws Exception {
         long chatId = 5009L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
         fakeDialog.nextReadChat = readChat(chatId, 1, null, List.of(
                 msg(chatId, 100L, "peer", "where is the link?", 1_764_320_000L, null, List.of())));
 

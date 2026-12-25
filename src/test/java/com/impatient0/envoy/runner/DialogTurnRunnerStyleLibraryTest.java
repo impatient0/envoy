@@ -188,9 +188,9 @@ class DialogTurnRunnerStyleLibraryTest {
         long chatLibrary = 9101L;
         long chatOff = 9102L;
         long chatMissing = 9103L;
-        contactSettingsService.updateSettings(chatLibrary, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(chatOff, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(chatMissing, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatLibrary, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(chatOff, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(chatMissing, List.of("friend"), null, true, null, true, "test");
 
         overrideService.patchScope(
                 ScopeType.CHAT, Long.toString(chatLibrary),
@@ -224,7 +224,11 @@ class DialogTurnRunnerStyleLibraryTest {
 
             @Override
             public Optional<StyleProfile> getStyleProfile(
-                    long id, Integer lookbackDays, Integer maxCandidates, Integer maxPromptGapSec) {
+                    long id,
+                    Integer lookbackDays,
+                    Integer maxCandidates,
+                    Integer maxPromptGapSec,
+                    Integer maxExchangeTurns) {
                 roStyleCalls.incrementAndGet();
                 return Optional.empty();
             }

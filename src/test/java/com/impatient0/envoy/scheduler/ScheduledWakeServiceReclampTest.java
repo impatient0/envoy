@@ -218,7 +218,7 @@ class ScheduledWakeServiceReclampTest {
         // With random=1.0, cold-start delay is 20m -> raw_wake_at = 03:50 +03:00 (00:50Z), clamped to 10:00 +03:00 (07:00Z).
         randomValue.set(1.0);
         long chatId = 8101L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
 
         Instant t0 = clock.instant(); // 00:30Z = 03:30 +03:00
         assertThat(wakeService.submitIncomingBurst(burst(chatId, 1L, "hey"))).isTrue();
@@ -274,7 +274,7 @@ class ScheduledWakeServiceReclampTest {
     void emergencyAccelerationPreservesRawWakeAtAndUnblocksWhenBypassToggledOn() {
         // friend profile starts with allow_emergency_quiet_hours_bypass: true -> override to false first.
         long chatId = 8102L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
         overrideService.patchScope(
                 ScopeType.CHAT,
                 Long.toString(chatId),
@@ -312,8 +312,8 @@ class ScheduledWakeServiceReclampTest {
     void reclampsOnTagChangesProfileChangesReloadAndDispatchTimeMtimeTightening() throws Exception {
         long friendChat = 8103L;
         long clientChat = 8104L;
-        contactSettingsService.updateSettings(friendChat, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(clientChat, List.of("client"), null, true, null, true);
+        contactSettingsService.updateSettings(friendChat, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(clientChat, List.of("client"), null, true, null, true, "test");
 
         // 1. Both chats in quiet hours at 03:30 +03:00 -> friend clamped to 10:00 +03:00 (07:00Z), client to 09:00 +03:00 (06:00Z).
         assertThat(wakeService.submitIncomingBurst(burst(friendChat, 20L, "hi"))).isTrue();
@@ -324,13 +324,13 @@ class ScheduledWakeServiceReclampTest {
         assertThat(clientWake.wakeAt()).isEqualTo(Instant.parse("2026-11-28T06:00:00Z"));
 
         // 2. Tag change on friendChat adding "vip" (00:00-23:59) re-clamps friendChat to raw_wake_at without touching clientChat.
-        contactSettingsService.updateSettings(friendChat, List.of("friend", "vip"), null, true, null, true);
+        contactSettingsService.updateSettings(friendChat, List.of("friend", "vip"), null, true, null, true, "test");
         assertThat(wakeRepo.findById(friendWake.id()).orElseThrow().wakeAt()).isEqualTo(friendWake.rawWakeAt());
         assertThat(wakeRepo.findById(clientWake.id()).orElseThrow().wakeAt())
                 .isEqualTo(Instant.parse("2026-11-28T06:00:00Z"));
 
         // 3. Removing "vip" snaps friendChat back to 07:00Z, and primary_profile edit on client re-clamps clientChat.
-        contactSettingsService.updateSettings(friendChat, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(friendChat, List.of("friend"), null, true, null, true, "test");
         assertThat(wakeRepo.findById(friendWake.id()).orElseThrow().wakeAt())
                 .isEqualTo(Instant.parse("2026-11-28T07:00:00Z"));
 
@@ -361,7 +361,7 @@ class ScheduledWakeServiceReclampTest {
     @Test
     void missionServiceProactiveWakeStoresUnclampedRawWakeAtAndReclampsOnAvailabilityEdit() {
         long chatId = 8105L;
-        contactSettingsService.updateSettings(chatId, List.of("client"), null, true, "client_ext", false);
+        contactSettingsService.updateSettings(chatId, List.of("client"), null, true, "client_ext", false, "test");
 
         MissionService missionService = createMissionService(chatId, "Client", "client");
 
@@ -399,8 +399,8 @@ class ScheduledWakeServiceReclampTest {
         // client and colleague both have allow_emergency_quiet_hours_bypass: false.
         long immediateChatId = 8106L;
         long urgentChatId = 8107L;
-        contactSettingsService.updateSettings(immediateChatId, List.of("client"), null, true, "client_ext", false);
-        contactSettingsService.updateSettings(urgentChatId, List.of("colleague"), null, true, "col_ext", false);
+        contactSettingsService.updateSettings(immediateChatId, List.of("client"), null, true, "client_ext", false, "test");
+        contactSettingsService.updateSettings(urgentChatId, List.of("colleague"), null, true, "col_ext", false, "test");
 
         Instant start = clock.instant(); // 03:30 +03:00 (quiet hours for both client 09:00-18:00 and colleague 08:30-19:30)
         MissionService clientMissionService = createMissionService(immediateChatId, "Client", "client");
@@ -468,7 +468,7 @@ class ScheduledWakeServiceReclampTest {
     void incomingBurstEmergencyStillClampsDuringReclampAndPollWhenBypassIsFalse() {
         // colleague has availability 08:30-19:30 and allow_emergency_quiet_hours_bypass: false.
         long chatId = 8108L;
-        contactSettingsService.updateSettings(chatId, List.of("colleague"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("colleague"), null, true, null, true, "test");
 
         randomValue.set(0.5);
         assertThat(wakeService.submitIncomingBurst(burst(chatId, 30L, "server is down"))).isTrue();
@@ -496,7 +496,7 @@ class ScheduledWakeServiceReclampTest {
 
         // Dispatch-time guard in pollDueWakes() also clamps a due incoming_burst EMERGENCY row during quiet hours.
         long dueChatId = 8109L;
-        contactSettingsService.updateSettings(dueChatId, List.of("colleague"), null, true, null, true);
+        contactSettingsService.updateSettings(dueChatId, List.of("colleague"), null, true, null, true, "test");
         Instant now = clock.instant();
         long dueWakeId = wakeRepo.insert(new ScheduledWake(
                 null,
@@ -524,7 +524,7 @@ class ScheduledWakeServiceReclampTest {
         // 1. Immediate proactive wake during quiet hours (03:30 +03:00, colleague window 08:30-19:30, bypass=false):
         //    on DEFERRED outcome, reschedules to now + 2m unclamped (bypassing quiet hours).
         long immediateChatId = 8110L;
-        contactSettingsService.updateSettings(immediateChatId, List.of("colleague"), null, true, null, true);
+        contactSettingsService.updateSettings(immediateChatId, List.of("colleague"), null, true, null, true, "test");
         Instant t0 = clock.instant();
         long immediateWakeId = wakeService.scheduleProactiveWake(
                 immediateChatId,
@@ -555,7 +555,7 @@ class ScheduledWakeServiceReclampTest {
         // 2. Normal proactive wake force-dispatched during quiet hours:
         //    on DEFERRED outcome, reschedules to raw_wake_at = now + 2m and clamps wake_at to 08:30 +03:00 (05:30Z).
         long normalChatId = 8111L;
-        contactSettingsService.updateSettings(normalChatId, List.of("colleague"), null, true, null, true);
+        contactSettingsService.updateSettings(normalChatId, List.of("colleague"), null, true, null, true, "test");
         long normalWakeId = wakeService.scheduleProactiveWake(
                 normalChatId,
                 "mission:m-defer-norm",

@@ -18,4 +18,8 @@ public record InboxStatusResponse(
     public InboxStatusResponse {
         dialogs = dialogs == null ? List.of() : List.copyOf(dialogs);
     }
+
+    public static InboxStatusResponse empty(String ownerStatus) {
+        return new InboxStatusResponse(ownerStatus, false, null, List.of(), null);
+    }
 }

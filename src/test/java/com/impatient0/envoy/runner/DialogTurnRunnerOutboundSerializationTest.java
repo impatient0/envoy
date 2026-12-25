@@ -135,7 +135,7 @@ class DialogTurnRunnerOutboundSerializationTest {
     @Test
     void waitsForInProgressSendMessageUntilSentAndRereadsChatOnceBeforeLlm() throws Exception {
         long chatId = 9201L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false, "test");
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"got it\"}]}")));
@@ -171,7 +171,7 @@ class DialogTurnRunnerOutboundSerializationTest {
 
         // Also verify handleScheduledWake (DelayedBurstTrigger) serializes queued send_message and re-reads once.
         long wakeChatId = 9202L;
-        contactSettingsService.updateSettings(wakeChatId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(wakeChatId, List.of("friend"), null, false, null, false, "test");
         wireMock.resetAll();
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("noop", "{\"reason\":\"already covered\"}")));
@@ -209,7 +209,7 @@ class DialogTurnRunnerOutboundSerializationTest {
     @Test
     void waitsUntilAbortedNewMessageAndSurfacesAbortedDraftOnReread() throws Exception {
         long chatId = 9203L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false, "test");
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"revised reply\"}]}")));
@@ -247,7 +247,7 @@ class DialogTurnRunnerOutboundSerializationTest {
     void silentlyAbortsAndResetsFocusOnHumanTakeoverDuringOutboundWait() throws Exception {
         // 1. Terminal status "aborted_human_takeover"
         long chatStatusAbort = 9204L;
-        contactSettingsService.updateSettings(chatStatusAbort, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatStatusAbort, List.of("friend"), null, false, null, false, "test");
         focusEngine.recordPeerMessages(
                 contactSettingsService.resolvePolicy(chatStatusAbort), chatStatusAbort, 2, false, null, T0);
         assertThat(focusEngine.currentFocus(contactSettingsService.resolvePolicy(chatStatusAbort), chatStatusAbort, T0))
@@ -275,7 +275,7 @@ class DialogTurnRunnerOutboundSerializationTest {
 
         // 2. Silent-abort TgCadenceToolException ([human_takeover_active]) from getJobStatus
         long chatExceptionAbort = 9205L;
-        contactSettingsService.updateSettings(chatExceptionAbort, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatExceptionAbort, List.of("friend"), null, false, null, false, "test");
         focusEngine.recordPeerMessages(
                 contactSettingsService.resolvePolicy(chatExceptionAbort), chatExceptionAbort, 2, false, null, T0);
         assertThat(focusEngine.currentFocus(
@@ -308,7 +308,7 @@ class DialogTurnRunnerOutboundSerializationTest {
     void abortsWaitImmediatelyOnContextCancelledOrPendingBurst() throws Exception {
         // 1. context.isCancelled() flips true during polling
         long chatCancel = 9206L;
-        contactSettingsService.updateSettings(chatCancel, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatCancel, List.of("friend"), null, false, null, false, "test");
         AtomicBoolean cancelled = new AtomicBoolean(false);
         ScriptedDialogClient cancelDialog = new ScriptedDialogClient(chatCancel);
         cancelDialog.readResponses.add(readChat(
@@ -336,7 +336,7 @@ class DialogTurnRunnerOutboundSerializationTest {
 
         // 2. pendingBurstChecker.test(chatId) flips true during polling
         long chatBurst = 9207L;
-        contactSettingsService.updateSettings(chatBurst, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatBurst, List.of("friend"), null, false, null, false, "test");
         AtomicBoolean pendingBurst = new AtomicBoolean(false);
         ScriptedDialogClient burstDialog = new ScriptedDialogClient(chatBurst);
         burstDialog.readResponses.add(readChat(
@@ -364,7 +364,7 @@ class DialogTurnRunnerOutboundSerializationTest {
     @Test
     void skipsEarlyReadBeforeLlmWhenActiveOutboundJobIsNonNullAfterWaitTimeout() throws Exception {
         long chatId = 9208L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false, "test");
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("noop", "{\"reason\":\"still delivering\"}")));
@@ -397,7 +397,7 @@ class DialogTurnRunnerOutboundSerializationTest {
     @Test
     void alreadyReadInChatBurstTriggersPreSendTypingWithShortBeatAndCreditsLlmLatency() throws Exception {
         long chatId = 9209L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, false, null, false, "test");
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("send_message", "{\"bubbles\":[{\"text\":\"on my way\"}]}")));
@@ -432,7 +432,7 @@ class DialogTurnRunnerOutboundSerializationTest {
 
         // 2. Also verify lowered min_ingestion_delay (0.2s) passes exact typingDelaySec (no 0.5s floor) after outbound wait.
         long chatLowBeat = 9210L;
-        contactSettingsService.updateSettings(chatLowBeat, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatLowBeat, List.of("friend"), null, false, null, false, "test");
         String shortBeatYaml = java.nio.file.Files.readString(Path.of("config/policies.yaml"))
                 .replace("min_ingestion_delay: 1s", "min_ingestion_delay: 200ms");
         PolicyCatalog shortBeatCatalog = new PolicyLoader().loadYaml(shortBeatYaml);
@@ -502,7 +502,7 @@ class DialogTurnRunnerOutboundSerializationTest {
     @Test
     void alreadyReadInChatNoopPreservesPositiveHoldInChatInsteadOfZero() throws Exception {
         long chatAlreadyReadNoop = 9211L;
-        contactSettingsService.updateSettings(chatAlreadyReadNoop, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatAlreadyReadNoop, List.of("friend"), null, false, null, false, "test");
 
         wireMock.stubFor(post(urlEqualTo("/v1/chat/completions"))
                 .willReturn(toolCallResponse("noop", "{\"reason\":\"no reply needed\"}")));
@@ -526,7 +526,7 @@ class DialogTurnRunnerOutboundSerializationTest {
 
         // Contrast: unread early_read_before_llm -> noop still calls leave_chat(0.0, offlineSec).
         long chatUnreadNoop = 9212L;
-        contactSettingsService.updateSettings(chatUnreadNoop, List.of("friend"), null, false, null, false);
+        contactSettingsService.updateSettings(chatUnreadNoop, List.of("friend"), null, false, null, false, "test");
         ScriptedDialogClient unreadDialog = new ScriptedDialogClient(chatUnreadNoop);
         unreadDialog.readResponses.add(readChat(chatUnreadNoop, 1, true, null, null, List.of(
                 peerMsg(chatUnreadNoop, 81L, "haha ok"))));
@@ -736,11 +736,6 @@ class DialogTurnRunnerOutboundSerializationTest {
         @Override
         public ReadChatResponse readChat(long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
             throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public Optional<StyleProfile> getStyleProfile(long chatId, Integer maxSamples) {
-            return Optional.empty();
         }
     }
 

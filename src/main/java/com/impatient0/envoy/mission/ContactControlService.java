@@ -92,20 +92,6 @@ public class ContactControlService {
     }
 
     public List<ContactSummary> listContacts(
-            Collection<String> tags, String mode, boolean pausedOnly, boolean includeUnconfigured) {
-        return listContacts(tags, mode, pausedOnly, includeUnconfigured, false, null);
-    }
-
-    public List<ContactSummary> listContacts(
-            Collection<String> tags,
-            String mode,
-            boolean pausedOnly,
-            boolean includeUnconfigured,
-            boolean enrichMetadata) {
-        return listContacts(tags, mode, pausedOnly, includeUnconfigured, enrichMetadata, null);
-    }
-
-    public List<ContactSummary> listContacts(
             Collection<String> tags,
             String mode,
             boolean pausedOnly,
@@ -365,26 +351,6 @@ public class ContactControlService {
         ResolvedPolicy resolved = policyResolver.resolve(chatId, settings.tags());
         PolicyMode activeModeOverride = policyResolver.activeChatModeOverride(chatId);
         return toSummary(settings, resolved, activeModeOverride, metadata);
-    }
-
-    public ContactSummary updateContactSettings(
-            long chatId,
-            Collection<String> tags,
-            String modeOverride,
-            boolean clearModeOverride,
-            String externalPeerId,
-            boolean clearExternalPeerId) {
-        return updateContactSettings(
-                chatId,
-                tags,
-                modeOverride,
-                clearModeOverride,
-                externalPeerId,
-                clearExternalPeerId,
-                null,
-                null,
-                null,
-                null);
     }
 
     public ContactSummary updateContactSettings(

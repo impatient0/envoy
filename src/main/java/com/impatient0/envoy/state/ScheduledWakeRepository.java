@@ -153,18 +153,6 @@ public interface ScheduledWakeRepository {
             @Bind("payloadJson") String payloadJson,
             @Bind("updatedAt") Instant updatedAt);
 
-    default int coalesceWake(
-            long id,
-            Instant wakeAt,
-            String urgency,
-            String cachedDialogToken,
-            Instant tokenExpiresAt,
-            String payloadJson,
-            Instant updatedAt) {
-        return coalesceWake(
-                id, wakeAt, wakeAt, urgency, cachedDialogToken, tokenExpiresAt, payloadJson, updatedAt);
-    }
-
     @SqlUpdate("""
             UPDATE scheduled_wakes
             SET wake_at = :wakeAt, updated_at = :updatedAt

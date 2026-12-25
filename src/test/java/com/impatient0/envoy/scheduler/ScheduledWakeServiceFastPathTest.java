@@ -125,15 +125,15 @@ class ScheduledWakeServiceFastPathTest {
         stubUrgency = new AtomicReference<>(WakeUrgency.NORMAL);
         recordingScheduler = new RecordingWakeupScheduler();
         contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, base, JSON_MAPPER, clock);
-        contactSettingsService.updateSettings(101L, List.of("friend", "instant_pickup"), null, true, null, true);
-        contactSettingsService.updateSettings(102L, List.of("friend", "instant_pickup"), null, true, null, true);
-        contactSettingsService.updateSettings(104L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(201L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(202L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(203L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(204L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(401L, List.of("friend", "instant_pickup"), null, true, null, true);
-        contactSettingsService.updateSettings(402L, List.of("friend", "instant_pickup"), null, true, null, true);
+        contactSettingsService.updateSettings(101L, List.of("friend", "instant_pickup"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(102L, List.of("friend", "instant_pickup"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(104L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(201L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(202L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(203L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(204L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(401L, List.of("friend", "instant_pickup"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(402L, List.of("friend", "instant_pickup"), null, true, null, true, "test");
 
         wakeService = createService(clock, recordingScheduler);
     }
@@ -260,15 +260,15 @@ class ScheduledWakeServiceFastPathTest {
         Instant now = clock.instant();
 
         // 1. wake_at <= now (equal and past) -> immediate kickNow.
-        wakeService.scheduleProactiveWake(301L, "mission_outreach", now, "normal", null, null, null);
-        wakeService.scheduleProactiveWake(302L, "mission_outreach", now.minusSeconds(1), "normal", null, null, null);
+        wakeService.scheduleProactiveWake(301L, "mission_outreach", now, now, "normal", null, null, null);
+        wakeService.scheduleProactiveWake(302L, "mission_outreach", now.minusSeconds(1), now.minusSeconds(1), "normal", null, null, null);
         assertThat(recordingScheduler.kicks).hasSize(2);
         assertThat(recordingScheduler.scheduled).isEmpty();
 
         // 2. 0 < wake_at - now < pollInterval -> scheduleOnce.
         recordingScheduler.clear();
         Instant soon = now.plusSeconds(3);
-        wakeService.scheduleProactiveWake(303L, "mission_outreach", soon, "normal", null, null, null);
+        wakeService.scheduleProactiveWake(303L, "mission_outreach", soon, soon, "normal", null, null, null);
         assertThat(recordingScheduler.kicks).isEmpty();
         assertThat(recordingScheduler.scheduled).hasSize(1);
         assertThat(recordingScheduler.scheduled.getFirst().wakeAt()).isEqualTo(soon);
@@ -276,8 +276,8 @@ class ScheduledWakeServiceFastPathTest {
 
         // 3. wake_at - now >= pollInterval (exact boundary 5s and longer 30s) -> no fast-path.
         recordingScheduler.clear();
-        wakeService.scheduleProactiveWake(304L, "mission_outreach", now.plusSeconds(5), "normal", null, null, null);
-        wakeService.scheduleProactiveWake(305L, "mission_outreach", now.plusSeconds(30), "normal", null, null, null);
+        wakeService.scheduleProactiveWake(304L, "mission_outreach", now.plusSeconds(5), now.plusSeconds(5), "normal", null, null, null);
+        wakeService.scheduleProactiveWake(305L, "mission_outreach", now.plusSeconds(30), now.plusSeconds(30), "normal", null, null, null);
         assertThat(recordingScheduler.kicks).isEmpty();
         assertThat(recordingScheduler.scheduled).isEmpty();
     }
@@ -304,9 +304,9 @@ class ScheduledWakeServiceFastPathTest {
 
             Instant now = systemClock.instant();
             long immediateId = liveFastService.scheduleProactiveWake(
-                    401L, "mission_outreach", now, "normal", null, null, null);
+                    401L, "mission_outreach", now, now, "normal", null, null, null);
             long timerId = liveFastService.scheduleProactiveWake(
-                    402L, "mission_outreach", now.plusMillis(30), "normal", null, null, null);
+                    402L, "mission_outreach", now.plusMillis(30), now.plusMillis(30), "normal", null, null, null);
 
             List<Long> seenChats = new ArrayList<>();
             DialogTurnContext first = dispatchedTurns.poll(2, TimeUnit.SECONDS);

@@ -117,7 +117,7 @@ class ContactSettingsServiceIntegrationTest {
                 PolicyMode.OBSERVE_ONLY,
                 false,
                 "  alice_honcho  ",
-                false);
+                false, "test");
 
         assertThat(created.configured()).isTrue();
         assertThat(created.tags()).containsExactly("friend", "shadow", "vip");
@@ -146,7 +146,7 @@ class ContactSettingsServiceIntegrationTest {
                 null,
                 true,
                 null,
-                true);
+                true, "test");
         assertThat(updated.tags()).containsExactly("friend", "shadow", "vip");
         assertThat(service.activeModeOverride(201L)).isNull();
         assertThat(overrideRepository.findOne("chat", "201", "mode")).isEmpty();
@@ -161,42 +161,42 @@ class ContactSettingsServiceIntegrationTest {
     void updateSettingsRejectsConflictsBlankExternalPeerIdAndNonRunnableModelWithoutPersisting() {
         // Conflicting mode_override + clear_mode_override
         assertThatThrownBy(() -> service.updateSettings(
-                        301L, List.of("friend"), PolicyMode.AUTONOMOUS, true, null, false))
+                        301L, List.of("friend"), PolicyMode.AUTONOMOUS, true, null, false, "test"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("clear_mode_override");
         assertThat(service.findByChatId(301L)).isEmpty();
 
         // Conflicting external_peer_id + clear_external_peer_id
         assertThatThrownBy(() -> service.updateSettings(
-                        301L, List.of("friend"), null, false, "peer_1", true))
+                        301L, List.of("friend"), null, false, "peer_1", true, "test"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("clear_external_peer_id");
         assertThat(service.findByChatId(301L)).isEmpty();
 
         // Blank external_peer_id rejected
         assertThatThrownBy(() -> service.updateSettings(
-                        301L, List.of("friend"), null, false, "   ", false))
+                        301L, List.of("friend"), null, false, "   ", false, "test"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("external_peer_id");
         assertThat(service.findByChatId(301L)).isEmpty();
 
         // Setting mode_override to SHADOW_DRAFT or AUTONOMOUS on untagged/model=none rejected without persisting
         assertThatThrownBy(() -> service.updateSettings(
-                        302L, List.of(), PolicyMode.SHADOW_DRAFT, false, null, false))
+                        302L, List.of(), PolicyMode.SHADOW_DRAFT, false, null, false, "test"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("no runnable model");
         assertThat(service.findByChatId(302L)).isEmpty();
 
         assertThatThrownBy(() -> service.updateSettings(
-                        303L, List.of("shadow"), PolicyMode.AUTONOMOUS, false, null, false))
+                        303L, List.of("shadow"), PolicyMode.AUTONOMOUS, false, null, false, "test"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("no runnable model");
         assertThat(service.findByChatId(303L)).isEmpty();
 
         // Even if a chat already has ["friend"] + mode_override=AUTONOMOUS, clearing tags to [] rejects without mutating
-        service.updateSettings(304L, List.of("friend"), PolicyMode.AUTONOMOUS, false, null, false);
+        service.updateSettings(304L, List.of("friend"), PolicyMode.AUTONOMOUS, false, null, false, "test");
         assertThatThrownBy(() -> service.updateSettings(
-                        304L, List.of(), null, false, null, false))
+                        304L, List.of(), null, false, null, false, "test"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("no runnable model");
         assertThat(service.findByChatId(304L).orElseThrow().tags()).containsExactly("friend");
@@ -262,7 +262,7 @@ class ContactSettingsServiceIntegrationTest {
         ContactSettingsService customService = StateWebhookFixtures.contactSettingsService(
                 repository, new PolicyResolver(customProvider), customOverrideService, jdbi, customMapper, clock);
         assertThatThrownBy(() -> customService.updateSettings(
-                        305L, List.of("observer"), PolicyMode.SHADOW_DRAFT, false, null, false))
+                        305L, List.of("observer"), PolicyMode.SHADOW_DRAFT, false, null, false, "test"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("no runnable model");
         assertThat(customService.findByChatId(305L)).isEmpty();

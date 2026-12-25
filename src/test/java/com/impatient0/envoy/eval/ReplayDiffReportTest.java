@@ -37,7 +37,7 @@ class ReplayDiffReportTest {
         ReplayReport baseReport = buildReport("baseline", "moonshotai/kimi-k3.1-pro", "low", baselineTurns, 101L, 0);
         ReplayReport v1Report = buildReport("v1_clean", "moonshotai/kimi-k3.1-pro", "low", v1Turns, 101L, 0);
 
-        ReplayDiffReport diff = ReplayDiffReport.compare(List.of(baseReport, v1Report));
+        ReplayDiffReport diff = ReplayDiffReport.compare(List.of(baseReport, v1Report), List.of());
 
         assertThat(diff.baselineArmId()).isEqualTo("baseline");
         assertThat(diff.alignmentWarnings()).isEmpty();

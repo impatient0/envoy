@@ -322,11 +322,11 @@ class IncomingBurstSettlerTest {
 
         try (SqliteTestContactSettings sqlite = openSqliteContactSettings(tempDir.resolve("drop-ingress.db"), clock)) {
             ContactSettingsService settingsService = sqlite.service();
-            settingsService.updateSettings(1001L, List.of("friend"), null, true, null, true);
+            settingsService.updateSettings(1001L, List.of("friend"), null, true, null, true, "test");
             settingsService.pauseChat(1001L, "manual_pause");
-            settingsService.updateSettings(1002L, List.of(), null, true, null, true); // IGNORE
-            settingsService.updateSettings(1003L, List.of("observe"), null, true, null, true); // OBSERVE_ONLY
-            settingsService.updateSettings(1004L, List.of("friend"), null, true, null, true); // active
+            settingsService.updateSettings(1002L, List.of(), null, true, null, true, "test"); // IGNORE
+            settingsService.updateSettings(1003L, List.of("observe"), null, true, null, true, "test"); // OBSERVE_ONLY
+            settingsService.updateSettings(1004L, List.of("friend"), null, true, null, true, "test"); // active
 
             try (IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
                             dispatcher, () -> cfg, clock)
@@ -462,10 +462,10 @@ class IncomingBurstSettlerTest {
         List<Boolean> pendingVisibleDuringPreempt = new ArrayList<>();
         try (SqliteTestContactSettings sqlite = openSqliteContactSettings(tempDir.resolve("preempt.db"), clock)) {
             ContactSettingsService contactSettingsService = sqlite.service();
-            contactSettingsService.updateSettings(501L, List.of("friend"), null, true, null, true);
+            contactSettingsService.updateSettings(501L, List.of("friend"), null, true, null, true, "test");
             contactSettingsService.pauseChat(501L, "manual");
-            contactSettingsService.updateSettings(502L, List.of("ignore"), null, true, null, true);
-            contactSettingsService.updateSettings(503L, List.of("friend"), null, true, null, true);
+            contactSettingsService.updateSettings(502L, List.of("ignore"), null, true, null, true, "test");
+            contactSettingsService.updateSettings(503L, List.of("friend"), null, true, null, true, "test");
 
             try (IncomingBurstSettler settler = StateWebhookFixtures.incomingBurstSettlerBuilder(
                             dispatcher, () -> cfg, clock)
@@ -632,8 +632,8 @@ class IncomingBurstSettlerTest {
                 new WebhookBurstMessage(
                         msgId,
                         mediaType == null ? "hello" : null,
-                        null,
                         mediaType,
+                        null,
                         null,
                         "2026-12-01T12:00:00Z",
                         false,

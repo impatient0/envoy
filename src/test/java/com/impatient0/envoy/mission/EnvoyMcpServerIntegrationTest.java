@@ -198,8 +198,8 @@ class EnvoyMcpServerIntegrationTest {
 
     @Test
     void enforcesBearerAuthAndServesAllNineOwnerControlV3ToolsOverStatelessStreamableHttp() throws Exception {
-        contactSettingsService.updateSettings(201L, List.of("friend"), null, true, "alice_ext", false);
-        contactSettingsService.updateSettings(202L, List.of("friend", "shadow"), null, true, "bob_ext", false);
+        contactSettingsService.updateSettings(201L, List.of("friend"), null, true, "alice_ext", false, "test");
+        contactSettingsService.updateSettings(202L, List.of("friend", "shadow"), null, true, "bob_ext", false, "test");
         String mcpUrl = "http://127.0.0.1:" + port + "/mcp";
         HttpClient rawHttp = HttpClient.newHttpClient();
 
@@ -659,7 +659,7 @@ class EnvoyMcpServerIntegrationTest {
             // 8d. set_chat_pause(paused=true) -> cancels wakes & burst, invokes tg-cadence cancel_outbound_jobs, then set_chat_pause(paused=false)
             stubControlMcpCancelOutboundJobs();
             long wakeId = scheduledWakeService.scheduleProactiveWake(
-                    201L, "mission:test", Instant.now().plusSeconds(300), "normal", null, null, "{}");
+                    201L, "mission:test", Instant.now().plusSeconds(300), Instant.now().plusSeconds(300), "normal", null, null, "{}");
             incomingBurstSettler.submitPeerMessage(new PeerMessageWebhookPayload(
                     "peer_message",
                     201L,

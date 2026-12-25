@@ -158,7 +158,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
     @Test
     void executesOrderedBatchWithSingleClassifierCallBridgeHoldsAndWriteBatchTelemetry() throws Exception {
         long chatId = 9501L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
         seedStickerCatalog(chatId, "stk_smile", "Smiling cat waving");
         directiveRepo.insert(new Directive(
                 "dir-9501", null, chatId, "Alice", "Ask about dinner", "Alice answers", false,
@@ -293,7 +293,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
     @Test
     void hybridPrefixRetryDeduplicatesAlreadyQueuedPrefixAndHandlesZeroNetNewCleanly() throws Exception {
         long chatId = 9502L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
         seedStickerCatalog(chatId, "stk_ok", "Thumbs up");
 
         RecordingDialogClient client = new RecordingDialogClient(chatId);
@@ -368,7 +368,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
 
         // Zero-net-new retry round with noop after committed partial prefix ends cleanly without leave_chat.
         long chatId2 = 9503L;
-        contactSettingsService.updateSettings(chatId2, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId2, List.of("friend"), null, true, null, true, "test");
         seedStickerCatalog(chatId2, "stk_ok", "Thumbs up");
         RecordingDialogClient client2 = new RecordingDialogClient(chatId2);
         client2.nextMessages = List.of(peerMsg(chatId2, 300L, "yo", NOW.minusSeconds(5).getEpochSecond()));
@@ -399,7 +399,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
     @Test
     void rejectsExclusiveMixingBeforeCommitAllowsRetryEscalationAndEnforcesCapOfTen() throws Exception {
         long chatId = 9504L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
         RecordingDialogClient client = new RecordingDialogClient(chatId);
         client.nextMessages = List.of(peerMsg(chatId, 400L, "hey", NOW.minusSeconds(5).getEpochSecond()));
 
@@ -444,7 +444,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
 
         // Cap of 10 writes per turn: emit 12 writes -> executes 10, rejects 11th, skips 12th; retry noop completes.
         long capChat = 9505L;
-        contactSettingsService.updateSettings(capChat, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(capChat, List.of("friend"), null, true, null, true, "test");
         RecordingDialogClient capClient = new RecordingDialogClient(capChat);
         capClient.nextMessages = List.of(peerMsg(capChat, 500L, "spam test", NOW.minusSeconds(5).getEpochSecond()));
         AtomicInteger capRound = new AtomicInteger();
@@ -473,7 +473,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
     @Test
     void drainsMultiJobActiveWriteBatchAndHaltsMidBatchOnTakeover() throws Exception {
         long chatId = 9506L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
         seedStickerCatalog(chatId, "stk_ok", "Thumbs up");
 
         RecordingDialogClient client = new RecordingDialogClient(chatId);
@@ -538,7 +538,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
     @Test
     void injectsTypingCreditOnlyWhenSendMessageIsFirstWriteOfTurn() throws Exception {
         long chatId = 9507L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
         seedStickerCatalog(chatId, "stk_ok", "Thumbs up");
 
         // Advance clock by 5s during LLM call so early-read typing credit > 0.
@@ -582,7 +582,7 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
                 new CuratedStickerEntry(stickerId, "pack_a", "😊", false, 5, "Friendly", "warm", false)));
         visualRepo.upsert(new StickerVisualEntry(
                 stickerId, "pack_a", "😊", false, visualSummary, "vision-model", NOW, NOW));
-        pragmaticsRepo.saveReady(chatId, stickersJson, "[]", 5, 100L, "curator-model", NOW, NOW);
+        pragmaticsRepo.saveReady(chatId, stickersJson, "[]", null, 5, 100L, "curator-model", NOW, NOW);
     }
 
     private DialogTurnRunner createRunner(

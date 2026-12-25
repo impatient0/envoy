@@ -167,9 +167,9 @@ public final class AlignmentFakeDialogClient implements DialogClient {
             burst.add(new WebhookBurstMessage(
                     m.msgId(),
                     m.text(),
-                    m.replyToMsgId(),
                     m.mediaType(),
                     m.mediaMeta(),
+                    m.replyToMsgId(),
                     Instant.ofEpochSecond(m.timestamp()).toString(),
                     false,
                     null));

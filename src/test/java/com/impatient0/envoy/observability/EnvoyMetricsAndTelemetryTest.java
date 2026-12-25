@@ -131,9 +131,9 @@ class EnvoyMetricsAndTelemetryTest {
         catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         PolicyResolver policyResolver = PolicyResolver.forStaticCatalog(catalog);
         contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
-        contactSettingsService.updateSettings(7701L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(7702L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(7703L, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(7701L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(7702L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(7703L, List.of("friend"), null, true, null, true, "test");
 
         meterRegistry = new SimpleMeterRegistry();
         envoyMetrics = new EnvoyMetrics(meterRegistry);
@@ -279,7 +279,7 @@ class EnvoyMetricsAndTelemetryTest {
                 false, null, null, false, null);
         IncomingBurstWebhookPayload mediaBurst = StateWebhookFixtures.incomingBurst(
                 "peer_message", 7703L, "Pat", "pat", 1,
-                List.of(new WebhookBurstMessage(12L, "", null, "video", bigVideo, "2026-12-02T14:00:00Z", false, null)),
+                List.of(new WebhookBurstMessage(12L, "", "video", bigVideo, null, "2026-12-02T14:00:00Z", false, null)),
                 null, false, null);
         runner.handle(RunnerFixtures.dialogTurnContext(7703L, mediaBurst, List.of(mediaBurst), () -> false));
 
@@ -415,9 +415,9 @@ class EnvoyMetricsAndTelemetryTest {
                 .contactSettingsService(contactSettingsService)
                 .metrics(envoyMetrics)
                 .build()) {
-            wakeService.scheduleProactiveWake(7701L, "mission:m1", clock.instant().minusSeconds(5), "normal", null, null, "{}");
+            wakeService.scheduleProactiveWake(7701L, "mission:m1", clock.instant().minusSeconds(5), clock.instant().minusSeconds(5), "normal", null, null, "{}");
             assertThat(wakeService.pollDueWakes()).isEqualTo(1);
-            wakeService.scheduleProactiveWake(7701L, "mission:m2", clock.instant().plusSeconds(300), "normal", null, null, "{}");
+            wakeService.scheduleProactiveWake(7701L, "mission:m2", clock.instant().plusSeconds(300), clock.instant().plusSeconds(300), "normal", null, null, "{}");
             assertThat(wakeService.cancelPendingProactiveWakes(7701L)).isEqualTo(1);
         } finally {
             coordinator.close();

@@ -26,9 +26,4 @@ public class DialogMcpClientFactory {
                 properties.requestTimeout());
         return new DialogMcpClient(client, jsonMapper);
     }
-
-    public DialogMcpClient open(MintedDialogTokenResponse mintedToken) {
-        Objects.requireNonNull(mintedToken, "mintedToken must not be null");
-        return open(mintedToken.dialogMcpUrl(), mintedToken.dialogMcpToken());
-    }
 }

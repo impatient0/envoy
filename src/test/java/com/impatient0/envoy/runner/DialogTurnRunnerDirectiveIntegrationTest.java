@@ -173,13 +173,13 @@ class DialogTurnRunnerDirectiveIntegrationTest {
 
         coordinator = RunnerFixtures.dialogActorCoordinator(ctx -> {});
         contactSettingsService = StateWebhookFixtures.contactSettingsService(jdbi, catalog, JSON_MAPPER, clock);
-        contactSettingsService.updateSettings(6001L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(6002L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(6003L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(6004L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(6005L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(6006L, List.of("friend"), null, true, null, true);
-        contactSettingsService.updateSettings(6007L, List.of("friend", "shadow"), null, true, null, true);
+        contactSettingsService.updateSettings(6001L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(6002L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(6003L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(6004L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(6005L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(6006L, List.of("friend"), null, true, null, true, "test");
+        contactSettingsService.updateSettings(6007L, List.of("friend", "shadow"), null, true, null, true, "test");
         SchedulerProperties schedProps = new SchedulerProperties();
         ScheduledWakeService wakeService = SchedulerFixtures.scheduledWakeServiceBuilder(
                         schedProps,
@@ -692,7 +692,7 @@ class DialogTurnRunnerDirectiveIntegrationTest {
     @Test
     void proactiveWakeDefersOnHumanActiveWhenDirectiveActiveAndCancelsOtherwise() throws Exception {
         long chatId = 6010L;
-        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true);
+        contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");
         Instant t0 = clock.instant();
         directiveRepo.insert(new Directive(
                 "dir-defer-1",

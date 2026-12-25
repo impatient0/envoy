@@ -30,11 +30,6 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
     }
 
     @Override
-    public InboxStatusResponse getInboxStatus() {
-        return getInboxStatus(InboxStatusQuery.defaults());
-    }
-
-    @Override
     public InboxStatusResponse getInboxStatus(InboxStatusQuery query) {
         InboxStatusQuery effective = query == null ? InboxStatusQuery.defaults() : query;
         InboxStatusQuery.validateVolumeWindowDays(effective.volumeWindowDays());
@@ -55,11 +50,6 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
     }
 
     @Override
-    public ReadChatResponse readChat(long chatId) {
-        return readChat(chatId, null, null, null, null);
-    }
-
-    @Override
     public ReadChatResponse readChat(
             long chatId, Integer limit, Long beforeMsgId, Long aroundMsgId, Long afterMsgId) {
         if (chatId <= 0) {
@@ -75,16 +65,6 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
                 "read_chat",
                 client -> McpTransportSupport.callTool(
                         client, jsonMapper, "read_chat", args, ReadChatResponse.class));
-    }
-
-    @Override
-    public Optional<StyleProfile> getStyleProfile(long chatId) {
-        return getStyleProfile(chatId, null, null, null, null);
-    }
-
-    @Override
-    public Optional<StyleProfile> getStyleProfile(long chatId, Integer maxCandidates) {
-        return getStyleProfile(chatId, null, maxCandidates, null, null);
     }
 
     @Override
@@ -139,24 +119,6 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
             Integer lookbackDays,
             Integer maxStickers,
             Integer maxEmojis,
-            Integer samplesPerItem,
-            Integer contextMessagesBefore) {
-        return getStickerEmojiContext(
-                chatId,
-                lookbackDays,
-                maxStickers,
-                maxEmojis,
-                null,
-                samplesPerItem,
-                contextMessagesBefore);
-    }
-
-    @Override
-    public StickerEmojiContextResponse getStickerEmojiContext(
-            long chatId,
-            Integer lookbackDays,
-            Integer maxStickers,
-            Integer maxEmojis,
             Integer maxReactions,
             Integer samplesPerItem,
             Integer contextMessagesBefore) {
@@ -194,11 +156,6 @@ public class TgCadenceReadOnlyClient implements TgCadenceReadOnlyOperations, Aut
                 "get_sticker_emoji_context",
                 client -> McpTransportSupport.callTool(
                         client, jsonMapper, "get_sticker_emoji_context", args, StickerEmojiContextResponse.class));
-    }
-
-    @Override
-    public PacingHistoryResponse getPacingHistory() {
-        return getPacingHistory(PacingHistoryQuery.defaults());
     }
 
     @Override
