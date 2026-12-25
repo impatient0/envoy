@@ -27,6 +27,7 @@ import com.impatient0.envoy.mcp.WritePolicyReason;
 import com.impatient0.envoy.media.InboundMediaPipeline;
 import com.impatient0.envoy.media.JailedDocumentException;
 import com.impatient0.envoy.media.JailedDocumentStore;
+import com.impatient0.envoy.media.TurnMediaProcessor;
 import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.media.WebSearchException;
 import com.impatient0.envoy.mission.EffectiveModeResolver;
@@ -130,7 +131,7 @@ public final class DialogTurnRunner implements TurnHandler {
     private final Duration tokenRefreshMargin;
     private final int tokenTtlSec;
     private final DirectiveOutcomeRecorder directiveOutcomeRecorder;
-    private final InboundMediaPipeline inboundMediaPipeline;
+    private final TurnMediaProcessor inboundMediaPipeline;
     private final MediaArtifactRepository mediaArtifactRepository;
     private final FocusPacingEngine focusPacingEngine;
     private final TurnPacingClassifier turnPacingClassifier;
@@ -141,8 +142,8 @@ public final class DialogTurnRunner implements TurnHandler {
     private final PolicyOverrideService policyOverrideService;
     private final ChatActivityTracker activityTracker;
     private final LongPredicate pendingBurstChecker;
-    private final StyleProfileCuratorService styleCuratorService;
-    private final StickerEmojiPragmaticsService pragmaticsService;
+    private final StyleCurationPort styleCuratorService;
+    private final PragmaticsPort pragmaticsService;
     private final StyleLibraryService styleLibraryService;
     private final ConcurrentHashMap<Long, Instant> lastVisibleActionByChat = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, CachedDialogEndpoint> cachedEndpointsByChat = new ConcurrentHashMap<>();
@@ -159,100 +160,61 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     public DialogTurnRunner(
-            PolicyResolver policyResolver,
-            ToolpackShaper toolpackShaper,
-            DialogToolCatalog toolCatalog,
-            DialogClientOpener dialogClientOpener,
-            LlmRouter llmRouter,
-            PromptAssembler promptAssembler,
-            PromptResourceLoader promptResources,
-            CacheSessionStore sessionStore,
-            ContactMemoryProvider memoryProvider,
-            EscalationHandler escalationHandler,
-            ShadowDraftNotifier shadowDraftNotifier,
-            DirectiveRepository directiveRepository,
-            SurfacedAbortRepository surfacedAbortRepository,
-            ShadowDraftRepository shadowDraftRepository,
-            TurnTelemetryRepository turnTelemetryRepository,
-            RunnerProperties runnerProperties,
-            JailedDocumentStore jailedDocumentStore,
-            WebSearchClient webSearchClient,
-            DialogTokenMinter tokenMinter,
-            TgCadenceReadOnlyOperations tgCadenceReadOnly,
-            String defaultDialogMcpBaseUrl,
-            Duration tokenRefreshMargin,
-            int tokenTtlSec,
-            DirectiveOutcomeRecorder directiveOutcomeRecorder,
-            InboundMediaPipeline inboundMediaPipeline,
-            MediaArtifactRepository mediaArtifactRepository,
-            FocusPacingEngine focusPacingEngine,
-            TurnPacingClassifier turnPacingClassifier,
-            ContactSettingsService contactSettingsService,
-            EffectiveModeResolver effectiveModeResolver,
-            EnvoyMetrics metrics,
-            LastPromptSnapshotStore promptSnapshotStore,
-            PolicyOverrideService policyOverrideService,
-            ChatActivityTracker activityTracker,
-            LongPredicate pendingBurstChecker,
-            StyleProfileCuratorService styleCuratorService,
-            StickerEmojiPragmaticsService pragmaticsService,
-            StyleLibraryService styleLibraryService,
-            JsonMapper jsonMapper,
-            Clock clock) {
-        this.policyResolver = Objects.requireNonNull(policyResolver, "policyResolver must not be null");
-        this.toolpackShaper = Objects.requireNonNull(toolpackShaper, "toolpackShaper must not be null");
-        this.toolCatalog = Objects.requireNonNull(toolCatalog, "toolCatalog must not be null");
-        this.dialogClientOpener = Objects.requireNonNull(dialogClientOpener, "dialogClientOpener must not be null");
-        this.llmRouter = Objects.requireNonNull(llmRouter, "llmRouter must not be null");
-        this.promptAssembler = Objects.requireNonNull(promptAssembler, "promptAssembler must not be null");
-        this.promptResources = Objects.requireNonNull(promptResources, "promptResources must not be null");
-        this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore must not be null");
-        this.memoryProvider = Objects.requireNonNull(memoryProvider, "memoryProvider must not be null");
-        this.escalationHandler = Objects.requireNonNull(escalationHandler, "escalationHandler must not be null");
-        this.shadowDraftNotifier = Objects.requireNonNull(shadowDraftNotifier, "shadowDraftNotifier must not be null");
-        this.directiveRepository = Objects.requireNonNull(directiveRepository, "directiveRepository must not be null");
-        this.surfacedAbortRepository = Objects.requireNonNull(surfacedAbortRepository, "surfacedAbortRepository must not be null");
-        this.shadowDraftRepository = Objects.requireNonNull(shadowDraftRepository, "shadowDraftRepository must not be null");
-        this.turnTelemetryRepository = Objects.requireNonNull(turnTelemetryRepository, "turnTelemetryRepository must not be null");
-        this.runnerProperties = Objects.requireNonNull(runnerProperties, "runnerProperties must not be null");
-        this.jailedDocumentStore = Objects.requireNonNull(jailedDocumentStore, "jailedDocumentStore must not be null");
-        this.webSearchClient = Objects.requireNonNull(webSearchClient, "webSearchClient must not be null");
-        this.tokenMinter = Objects.requireNonNull(tokenMinter, "tokenMinter must not be null");
-        this.tgCadenceReadOnly = Objects.requireNonNull(tgCadenceReadOnly, "tgCadenceReadOnly must not be null");
-        this.defaultDialogMcpBaseUrl = (defaultDialogMcpBaseUrl == null || defaultDialogMcpBaseUrl.isBlank())
-                ? "http://127.0.0.1:8765"
-                : defaultDialogMcpBaseUrl.strip();
-        this.tokenRefreshMargin = (tokenRefreshMargin == null || tokenRefreshMargin.isNegative())
-                ? Duration.ofSeconds(60)
-                : tokenRefreshMargin;
-        this.tokenTtlSec = tokenTtlSec > 0 ? tokenTtlSec : 900;
-        this.inboundMediaPipeline = Objects.requireNonNull(
-                inboundMediaPipeline, "inboundMediaPipeline must not be null");
-        this.mediaArtifactRepository =
-                Objects.requireNonNull(mediaArtifactRepository, "mediaArtifactRepository must not be null");
-        this.focusPacingEngine = Objects.requireNonNull(focusPacingEngine, "focusPacingEngine must not be null");
-        this.turnPacingClassifier =
-                Objects.requireNonNull(turnPacingClassifier, "turnPacingClassifier must not be null");
-        this.contactSettingsService =
-                Objects.requireNonNull(contactSettingsService, "contactSettingsService must not be null");
-        this.effectiveModeResolver =
-                Objects.requireNonNull(effectiveModeResolver, "effectiveModeResolver must not be null");
-        this.metrics = Objects.requireNonNull(metrics, "metrics must not be null");
-        this.promptSnapshotStore =
-                Objects.requireNonNull(promptSnapshotStore, "promptSnapshotStore must not be null");
-        this.policyOverrideService =
-                Objects.requireNonNull(policyOverrideService, "policyOverrideService must not be null");
-        this.activityTracker = Objects.requireNonNull(activityTracker, "activityTracker must not be null");
-        this.pendingBurstChecker =
-                Objects.requireNonNull(pendingBurstChecker, "pendingBurstChecker must not be null");
-        this.styleCuratorService =
-                Objects.requireNonNull(styleCuratorService, "styleCuratorService must not be null");
-        this.pragmaticsService = Objects.requireNonNull(pragmaticsService, "pragmaticsService must not be null");
-        this.styleLibraryService = Objects.requireNonNull(styleLibraryService, "styleLibraryService must not be null");
-        this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
-        this.clock = Objects.requireNonNull(clock, "clock must not be null");
-        this.directiveOutcomeRecorder =
-                Objects.requireNonNull(directiveOutcomeRecorder, "directiveOutcomeRecorder must not be null");
+            DialogRunnerPrompting prompting,
+            DialogRunnerCapabilities capabilities,
+            DialogRunnerTransport transport,
+            DialogRunnerState state,
+            DialogRunnerRuntime runtime) {
+        Objects.requireNonNull(prompting, "prompting must not be null");
+        Objects.requireNonNull(capabilities, "capabilities must not be null");
+        Objects.requireNonNull(transport, "transport must not be null");
+        Objects.requireNonNull(state, "state must not be null");
+        Objects.requireNonNull(runtime, "runtime must not be null");
+
+        this.policyResolver = prompting.policyResolver();
+        this.policyOverrideService = prompting.policyOverrideService();
+        this.toolpackShaper = prompting.toolpackShaper();
+        this.toolCatalog = prompting.toolCatalog();
+        this.llmRouter = prompting.llmRouter();
+        this.promptAssembler = prompting.promptAssembler();
+        this.promptResources = prompting.promptResources();
+        this.sessionStore = prompting.sessionStore();
+
+        this.memoryProvider = capabilities.memoryProvider();
+        this.inboundMediaPipeline = capabilities.turnMediaProcessor();
+        this.jailedDocumentStore = capabilities.jailedDocumentStore();
+        this.webSearchClient = capabilities.webSearchClient();
+        this.styleCuratorService = capabilities.styleCurationPort();
+        this.pragmaticsService = capabilities.pragmaticsPort();
+        this.styleLibraryService = capabilities.styleLibraryService();
+
+        this.dialogClientOpener = transport.dialogClientOpener();
+        this.tokenMinter = transport.tokenMinter();
+        this.tgCadenceReadOnly = transport.tgCadenceReadOnly();
+        this.defaultDialogMcpBaseUrl = transport.defaultDialogMcpBaseUrl();
+        this.tokenRefreshMargin = transport.tokenRefreshMargin();
+        this.tokenTtlSec = transport.tokenTtlSec();
+
+        this.directiveRepository = state.directiveRepository();
+        this.directiveOutcomeRecorder = state.directiveOutcomeRecorder();
+        this.surfacedAbortRepository = state.surfacedAbortRepository();
+        this.shadowDraftRepository = state.shadowDraftRepository();
+        this.turnTelemetryRepository = state.turnTelemetryRepository();
+        this.mediaArtifactRepository = state.mediaArtifactRepository();
+        this.contactSettingsService = state.contactSettingsService();
+        this.effectiveModeResolver = state.effectiveModeResolver();
+        this.escalationHandler = state.escalationHandler();
+        this.shadowDraftNotifier = state.shadowDraftNotifier();
+
+        this.runnerProperties = runtime.runnerProperties();
+        this.focusPacingEngine = runtime.focusPacingEngine();
+        this.turnPacingClassifier = runtime.turnPacingClassifier();
+        this.pendingBurstChecker = runtime.pendingBurstChecker();
+        this.metrics = runtime.metrics();
+        this.promptSnapshotStore = runtime.promptSnapshotStore();
+        this.activityTracker = runtime.activityTracker();
+        this.jsonMapper = runtime.jsonMapper();
+        this.clock = runtime.clock();
     }
 
     @Override

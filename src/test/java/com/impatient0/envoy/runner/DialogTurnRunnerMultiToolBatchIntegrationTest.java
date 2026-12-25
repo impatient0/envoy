@@ -2,6 +2,7 @@ package com.impatient0.envoy.runner;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
+import static org.mockito.Mockito.mock;
 
 import com.impatient0.envoy.llm.LlmContentPart;
 import com.impatient0.envoy.llm.LlmMessage;
@@ -23,11 +24,14 @@ import com.impatient0.envoy.mcp.OutboundJobQueuedResponse;
 import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.SearchChatHistoryResponse;
+import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
 import com.impatient0.envoy.mcp.TgCadenceToolException;
 import com.impatient0.envoy.mcp.WritePolicyReason;
 import com.impatient0.envoy.media.InboundMediaPipeline;
 import com.impatient0.envoy.media.JailedDocumentStore;
 import com.impatient0.envoy.media.MediaProperties;
+import com.impatient0.envoy.media.TgCadenceMediaClient;
+import com.impatient0.envoy.media.VideoMediaProcessor;
 import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.MediaPolicyEvaluator;
@@ -596,7 +600,12 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         runnerProps.setOutboundSendWaitPollInterval(Duration.ofMillis(1));
         runnerProps.setOutboundSendWaitTimeout(Duration.ofSeconds(2));
         StickerEmojiPragmaticsService pragmaticsService = RunnerFixtures.stickerEmojiPragmaticsService(
-                visualRepo, pragmaticsRepo, null, null, null, null,
+                visualRepo,
+                pragmaticsRepo,
+                mock(TgCadenceReadOnlyOperations.class),
+                mock(DialogTurnRunner.DialogTokenMinter.class),
+                mock(TgCadenceMediaClient.class),
+                mock(VideoMediaProcessor.class),
                 llmRouter, policyResolver.catalogProvider(), sessionStore, JSON_MAPPER, clock);
         return RunnerFixtures.dialogTurnRunnerBuilder(
                         policyResolver,

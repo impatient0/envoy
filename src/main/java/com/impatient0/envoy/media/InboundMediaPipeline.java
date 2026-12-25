@@ -35,7 +35,7 @@ import org.slf4j.LoggerFactory;
  * processing, SQLite {@code media_artifacts} cache lookup/population, async context-aware vision
  * summaries, and pre-LLM / Soft-Stall escalation pre-flight (ADR 0003 §1, ADR 0004 §2, §4).
  */
-public class InboundMediaPipeline {
+public class InboundMediaPipeline implements TurnMediaProcessor {
 
     private static final Logger log = LoggerFactory.getLogger(InboundMediaPipeline.class);
 
@@ -73,6 +73,7 @@ public class InboundMediaPipeline {
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
 
+    @Override
     public TurnMediaPlan processTurnMedia(TurnMediaInput input) throws InterruptedException {
         Objects.requireNonNull(input, "input must not be null");
         if (input.activePeerMessages().isEmpty()) {

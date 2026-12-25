@@ -38,6 +38,7 @@ import com.impatient0.envoy.policy.ToolpackShaper;
 import com.impatient0.envoy.runner.CacheSessionStore;
 import com.impatient0.envoy.runner.ContactMemoryProvider;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.MediaFixtures;
 import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.runner.DialogToolCatalog;
@@ -203,6 +204,7 @@ class EnvoyMetricsAndTelemetryTest {
                 .focusPacingEngine(focusEngine)
                 .turnPacingClassifier(pacingClassifier)
                 .contactSettingsService(contactSettingsService)
+                .inboundMediaPipeline(MediaFixtures.stubInboundMediaPipeline(clock))
                 .metrics(envoyMetrics)
                 .build();
 

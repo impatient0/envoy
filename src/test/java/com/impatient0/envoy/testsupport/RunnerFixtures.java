@@ -12,9 +12,9 @@ import com.impatient0.envoy.llm.LlmUsage;
 import com.impatient0.envoy.mcp.AbortedDraftSummary;
 import com.impatient0.envoy.mcp.StyleProfile;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
-import com.impatient0.envoy.media.InboundMediaPipeline;
 import com.impatient0.envoy.media.JailedDocumentStore;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
+import com.impatient0.envoy.media.TurnMediaProcessor;
 import com.impatient0.envoy.media.VideoMediaProcessor;
 import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.mission.EffectiveModeResolver;
@@ -30,6 +30,11 @@ import com.impatient0.envoy.runner.ChatActivityTracker;
 import com.impatient0.envoy.runner.ContactMemoryProvider;
 import com.impatient0.envoy.runner.DialogActorCoordinator;
 import com.impatient0.envoy.runner.DialogClientOpener;
+import com.impatient0.envoy.runner.DialogRunnerCapabilities;
+import com.impatient0.envoy.runner.DialogRunnerPrompting;
+import com.impatient0.envoy.runner.DialogRunnerRuntime;
+import com.impatient0.envoy.runner.DialogRunnerState;
+import com.impatient0.envoy.runner.DialogRunnerTransport;
 import com.impatient0.envoy.runner.DialogToolCatalog;
 import com.impatient0.envoy.runner.DialogTurnContext;
 import com.impatient0.envoy.runner.DialogTurnRunner;
@@ -38,6 +43,7 @@ import com.impatient0.envoy.runner.DirectiveOutcomeRecorder;
 import com.impatient0.envoy.runner.EscalationHandler;
 import com.impatient0.envoy.runner.EscalationRequest;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
+import com.impatient0.envoy.runner.PragmaticsPort;
 import com.impatient0.envoy.runner.PromptAssembler;
 import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.runner.ResolvedPragmaticsProfile;
@@ -45,6 +51,7 @@ import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.runner.ShadowDraftNotifier;
 import com.impatient0.envoy.runner.StealthEscalationHandler;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService;
+import com.impatient0.envoy.runner.StyleCurationPort;
 import com.impatient0.envoy.runner.StyleLibraryService;
 import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.runner.TurnHandler;
@@ -542,7 +549,7 @@ public final class RunnerFixtures {
         private Duration tokenRefreshMargin = Duration.ofSeconds(60);
         private int tokenTtlSec = 900;
         private DirectiveOutcomeRecorder directiveOutcomeRecorder;
-        private InboundMediaPipeline inboundMediaPipeline;
+        private TurnMediaProcessor inboundMediaPipeline;
         private MediaArtifactRepository mediaArtifactRepository;
         private FocusPacingEngine focusPacingEngine;
         private TurnPacingClassifier turnPacingClassifier;
@@ -553,8 +560,8 @@ public final class RunnerFixtures {
         private PolicyOverrideService policyOverrideService;
         private ChatActivityTracker activityTracker;
         private LongPredicate pendingBurstChecker = ignored -> false;
-        private StyleProfileCuratorService styleCuratorService;
-        private StickerEmojiPragmaticsService pragmaticsService;
+        private StyleCurationPort styleCuratorService;
+        private PragmaticsPort pragmaticsService;
         private StyleLibraryService styleLibraryService;
 
         private DialogTurnRunnerBuilder(
@@ -639,7 +646,7 @@ public final class RunnerFixtures {
             return this;
         }
 
-        public DialogTurnRunnerBuilder inboundMediaPipeline(InboundMediaPipeline inboundMediaPipeline) {
+        public DialogTurnRunnerBuilder inboundMediaPipeline(TurnMediaProcessor inboundMediaPipeline) {
             this.inboundMediaPipeline = inboundMediaPipeline;
             return this;
         }
@@ -694,12 +701,12 @@ public final class RunnerFixtures {
             return this;
         }
 
-        public DialogTurnRunnerBuilder styleCuratorService(StyleProfileCuratorService styleCuratorService) {
+        public DialogTurnRunnerBuilder styleCuratorService(StyleCurationPort styleCuratorService) {
             this.styleCuratorService = styleCuratorService;
             return this;
         }
 
-        public DialogTurnRunnerBuilder pragmaticsService(StickerEmojiPragmaticsService pragmaticsService) {
+        public DialogTurnRunnerBuilder pragmaticsService(PragmaticsPort pragmaticsService) {
             this.pragmaticsService = pragmaticsService;
             return this;
         }
@@ -738,58 +745,61 @@ public final class RunnerFixtures {
                         .thenReturn(new PolicyOverrideService.PromptPolicyOrigins(Map.of(), List.of()));
             }
             return new DialogTurnRunner(
-                    policyResolver,
-                    toolpackShaper,
-                    toolCatalog,
-                    dialogClientOpener,
-                    llmRouter,
-                    promptAssembler,
-                    promptResources,
-                    sessionStore,
-                    memoryProvider,
-                    escalationHandler,
-                    shadowDraftNotifier,
-                    directiveRepository,
-                    surfacedAbortRepository,
-                    shadowDraftRepository,
-                    turnTelemetryRepository,
-                    runnerProperties,
-                    jailedDocumentStore != null ? jailedDocumentStore : JailedDocumentStore.disabled(),
-                    webSearchClient != null ? webSearchClient : WebSearchClient.disabled(),
-                    effectiveMinter,
-                    tgCadenceReadOnly != null ? tgCadenceReadOnly : mock(TgCadenceReadOnlyOperations.class),
-                    defaultDialogMcpBaseUrl,
-                    tokenRefreshMargin,
-                    tokenTtlSec,
-                    effectiveRecorder,
-                    inboundMediaPipeline != null
-                            ? inboundMediaPipeline
-                            : MediaFixtures.stubInboundMediaPipeline(clock),
-                    mediaArtifactRepository != null
-                            ? mediaArtifactRepository
-                            : mock(MediaArtifactRepository.class),
-                    focusPacingEngine != null
-                            ? focusPacingEngine
-                            : SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()),
-                    turnPacingClassifier != null
-                            ? turnPacingClassifier
-                            : TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
-                    contactSettingsService != null
-                            ? contactSettingsService
-                            : StateWebhookFixtures.permissiveContactSettingsService(),
-                    effectiveModeResolver != null
-                            ? effectiveModeResolver
-                            : new EffectiveModeResolver(directiveRepository, clock, Duration.ofMinutes(30)),
-                    metrics != null ? metrics : EnvoyMetrics.noop(),
-                    promptSnapshotStore != null ? promptSnapshotStore : lastPromptSnapshotStore(),
-                    effectiveOverrideService,
-                    activityTracker != null ? activityTracker : chatActivityTracker(clock),
-                    pendingBurstChecker != null ? pendingBurstChecker : ignored -> false,
-                    styleCuratorService != null ? styleCuratorService : mock(StyleProfileCuratorService.class),
-                    pragmaticsService != null ? pragmaticsService : mock(StickerEmojiPragmaticsService.class),
-                    styleLibraryService != null ? styleLibraryService : mock(StyleLibraryService.class),
-                    jsonMapper,
-                    clock);
+                    new DialogRunnerPrompting(
+                            policyResolver,
+                            effectiveOverrideService,
+                            toolpackShaper,
+                            toolCatalog,
+                            llmRouter,
+                            promptAssembler,
+                            promptResources,
+                            sessionStore),
+                    new DialogRunnerCapabilities(
+                            memoryProvider,
+                            inboundMediaPipeline != null ? inboundMediaPipeline : TurnMediaProcessor.noop(),
+                            jailedDocumentStore != null ? jailedDocumentStore : JailedDocumentStore.disabled(),
+                            webSearchClient != null ? webSearchClient : WebSearchClient.disabled(),
+                            styleCuratorService != null ? styleCuratorService : StyleCurationPort.noop(),
+                            pragmaticsService != null ? pragmaticsService : PragmaticsPort.noop(),
+                            styleLibraryService != null ? styleLibraryService : mock(StyleLibraryService.class)),
+                    new DialogRunnerTransport(
+                            dialogClientOpener,
+                            effectiveMinter,
+                            tgCadenceReadOnly != null ? tgCadenceReadOnly : mock(TgCadenceReadOnlyOperations.class),
+                            defaultDialogMcpBaseUrl,
+                            tokenRefreshMargin,
+                            tokenTtlSec),
+                    new DialogRunnerState(
+                            directiveRepository,
+                            effectiveRecorder,
+                            surfacedAbortRepository,
+                            shadowDraftRepository,
+                            turnTelemetryRepository,
+                            mediaArtifactRepository != null
+                                    ? mediaArtifactRepository
+                                    : mock(MediaArtifactRepository.class),
+                            contactSettingsService != null
+                                    ? contactSettingsService
+                                    : StateWebhookFixtures.permissiveContactSettingsService(),
+                            effectiveModeResolver != null
+                                    ? effectiveModeResolver
+                                    : new EffectiveModeResolver(directiveRepository, clock, Duration.ofMinutes(30)),
+                            escalationHandler,
+                            shadowDraftNotifier),
+                    new DialogRunnerRuntime(
+                            runnerProperties,
+                            focusPacingEngine != null
+                                    ? focusPacingEngine
+                                    : SchedulerFixtures.focusPacingEngine(policyResolver.catalogProvider()),
+                            turnPacingClassifier != null
+                                    ? turnPacingClassifier
+                                    : TurnPacingClassifier.deterministicOnly(policyResolver.catalogProvider()),
+                            pendingBurstChecker != null ? pendingBurstChecker : ignored -> false,
+                            metrics != null ? metrics : EnvoyMetrics.noop(),
+                            promptSnapshotStore != null ? promptSnapshotStore : lastPromptSnapshotStore(),
+                            activityTracker != null ? activityTracker : chatActivityTracker(clock),
+                            jsonMapper,
+                            clock));
         }
     }
 }

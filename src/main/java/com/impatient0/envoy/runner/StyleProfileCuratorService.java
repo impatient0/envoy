@@ -58,7 +58,7 @@ import tools.jackson.databind.json.JsonMapper;
  * connector rows, fails open without overwriting prior {@code ready} profiles, and performs
  * targeted {@link CacheSession} eviction only on fallback upgrades or manual refreshes.
  */
-public class StyleProfileCuratorService {
+public class StyleProfileCuratorService implements StyleCurationPort {
 
     private static final Logger log = LoggerFactory.getLogger(StyleProfileCuratorService.class);
     public static final int DEFAULT_MAX_OUTPUT_TOKENS = StyleCuratorProperties.DEFAULT_MAX_OUTPUT_TOKENS;
@@ -127,14 +127,16 @@ public class StyleProfileCuratorService {
             String contractPrompt,
             String defaultInstructionsPrompt) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
-        this.tgCadenceReadOnly = tgCadenceReadOnly;
-        this.llmRouter = llmRouter;
+        this.tgCadenceReadOnly =
+                Objects.requireNonNull(tgCadenceReadOnly, "tgCadenceReadOnly must not be null");
+        this.llmRouter = Objects.requireNonNull(llmRouter, "llmRouter must not be null");
         this.policyCatalogProvider =
                 Objects.requireNonNull(policyCatalogProvider, "policyCatalogProvider must not be null");
-        this.sessionStore = sessionStore;
+        this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
-        Duration resolvedTimeout = requestTimeout == null ? DEFAULT_REQUEST_TIMEOUT : requestTimeout;
+        Duration resolvedTimeout =
+                Objects.requireNonNull(requestTimeout, "requestTimeout must not be null");
         if (resolvedTimeout.isNegative() || resolvedTimeout.isZero()) {
             throw new IllegalArgumentException("envoy.style-curator.timeout must be positive");
         }
@@ -156,6 +158,7 @@ public class StyleProfileCuratorService {
         return loadClasspathResource(DEFAULT_INSTRUCTIONS_RESOURCE);
     }
 
+    @Override
     public boolean isEnabledFor(ResolvedPolicy policy) {
         return resolveTargetModel(currentConfig(), policy) != null;
     }
@@ -169,6 +172,7 @@ public class StyleProfileCuratorService {
      * Returns empty when curation is disabled ({@code defaults.style_curator.model} blank) or when
      * no usable curated profile exists yet (ADR 0012 §3.4).
      */
+    @Override
     public Optional<ResolvedStyleProfile> resolveCuratedForBlock2(long chatId) {
         PolicyCatalog.Defaults.StyleCurator config = currentConfig();
         if (config.model() == null || config.model().isBlank()) {
@@ -211,6 +215,7 @@ public class StyleProfileCuratorService {
      * Non-blocking cold-wake hook (ADR 0012 §3.5): triggers async curation when enabled and
      * {@code !pinned} if either no usable curated row exists yet or {@code now - curated_at >= refresh_interval}.
      */
+    @Override
     public Optional<CompletableFuture<CurationResult>> maybeTriggerBackgroundCurationOnColdWake(
             long chatId, ResolvedPolicy policy, StyleProfile initialProfileOrNull) {
         if (chatId <= 0) {
@@ -218,10 +223,7 @@ public class StyleProfileCuratorService {
         }
         PolicyCatalog.Defaults.StyleCurator config = currentConfig();
         String targetModel = resolveTargetModel(config, policy);
-        if (targetModel == null || llmRouter == null) {
-            return Optional.empty();
-        }
-        if (initialProfileOrNull == null && tgCadenceReadOnly == null) {
+        if (targetModel == null) {
             return Optional.empty();
         }
         Optional<ChatStyleProfile> existingOpt = repository.findByChatId(chatId);
@@ -256,12 +258,6 @@ public class StyleProfileCuratorService {
             throw new IllegalStateException(
                     "Style curator is disabled (defaults.style_curator.model is blank or contact model is none)");
         }
-        if (tgCadenceReadOnly == null) {
-            throw new IllegalStateException("tg-cadence /mcp/ro client is not configured");
-        }
-        if (llmRouter == null) {
-            throw new IllegalStateException("LlmRouter is not configured");
-        }
         repository.markRefreshing(chatId, clock.instant());
         return launchCoalesced(chatId, policy, null, true);
     }
@@ -281,9 +277,7 @@ public class StyleProfileCuratorService {
                             return launchCoalesced(chatId, policy, null, true);
                         }
                         if (res.outcome() == CurationOutcome.READY && !res.sessionEvicted()) {
-                            if (sessionStore != null) {
-                                sessionStore.evict(chatId);
-                            }
+                            sessionStore.evict(chatId);
                             return CompletableFuture.completedFuture(
                                     new CurationResult(res.chatId(), res.outcome(), true, res.detail()));
                         }
@@ -341,7 +335,7 @@ public class StyleProfileCuratorService {
             InFlightRun run) {
         PolicyCatalog.Defaults.StyleCurator config = currentConfig();
         String targetModel = resolveTargetModel(config, policy);
-        if (targetModel == null || llmRouter == null) {
+        if (targetModel == null) {
             return new CurationResult(chatId, CurationOutcome.FAILED, false, "style_curator disabled");
         }
 
@@ -354,7 +348,7 @@ public class StyleProfileCuratorService {
         try {
             if (initialProfileOrNull != null) {
                 rawProfile = initialProfileOrNull;
-            } else if (tgCadenceReadOnly != null) {
+            } else {
                 // ADR 0013 §1–§2 / Cadence Protocol v1.8: request multi-turn exchange windows up to max_exchange_turns.
                 rawProfile = tgCadenceReadOnly
                         .getStyleProfile(
@@ -364,8 +358,6 @@ public class StyleProfileCuratorService {
                                 config.maxPromptGapSec(),
                                 config.maxExchangeTurns())
                         .orElse(null);
-            } else {
-                rawProfile = null;
             }
         } catch (RuntimeException ex) {
             log.warn("Style curator failed to fetch get_style_profile for chat_id={}: {}", chatId, ex.getMessage());
@@ -475,7 +467,7 @@ public class StyleProfileCuratorService {
         // ADR 0012 §3.5: Evict active CacheSession immediately only on fallback -> first curated upgrade
         // or explicit manual refresh; routine staleness refreshes (curated_v1 -> curated_v2) take effect on next cold wake.
         boolean shouldEvict = run.evictOnSuccess().get() || wasOnFallback;
-        if (shouldEvict && sessionStore != null) {
+        if (shouldEvict) {
             sessionStore.evict(chatId);
         }
         log.info(
@@ -617,7 +609,7 @@ public class StyleProfileCuratorService {
                 nextPinned,
                 now);
         repository.upsert(updated);
-        if (contentChanged && sessionStore != null) {
+        if (contentChanged) {
             sessionStore.evict(chatId);
         }
         return updated;
@@ -632,7 +624,7 @@ public class StyleProfileCuratorService {
             throw new IllegalArgumentException("chat_id must be a positive integer");
         }
         int deleted = repository.deleteByChatId(chatId);
-        if (deleted > 0 && sessionStore != null) {
+        if (deleted > 0) {
             sessionStore.evict(chatId);
         }
         return deleted > 0;
