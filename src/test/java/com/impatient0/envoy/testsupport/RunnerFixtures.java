@@ -62,7 +62,7 @@ import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.StickerVisualCacheRepository;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
-import com.impatient0.envoy.webhook.HermesWebhookClient;
+import com.impatient0.envoy.webhook.HermesEventSink;
 import com.impatient0.envoy.webhook.HermesWebhookEvent;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
 import com.impatient0.envoy.webhook.WebhookBurstMessage;
@@ -142,12 +142,12 @@ public final class RunnerFixtures {
     }
 
     public static StealthEscalationHandler stealthEscalationHandler(
-            HermesWebhookClient hermesWebhookClient,
+            HermesEventSink hermesEventSink,
             RunnerProperties runnerProperties,
             Clock clock,
             StealthEscalationHandler.Sleeper sleeper) {
         return new StealthEscalationHandler(
-                hermesWebhookClient,
+                hermesEventSink,
                 runnerProperties,
                 StateWebhookFixtures.permissiveContactSettingsService(),
                 chatId -> {},
@@ -156,13 +156,13 @@ public final class RunnerFixtures {
     }
 
     public static StealthEscalationHandler stealthEscalationHandler(
-            HermesWebhookClient hermesWebhookClient,
+            HermesEventSink hermesEventSink,
             RunnerProperties runnerProperties,
             ContactSettingsService contactSettingsService,
             LongConsumer pendingTimerCanceller,
             Clock clock) {
         return new StealthEscalationHandler(
-                hermesWebhookClient,
+                hermesEventSink,
                 runnerProperties,
                 contactSettingsService,
                 pendingTimerCanceller,

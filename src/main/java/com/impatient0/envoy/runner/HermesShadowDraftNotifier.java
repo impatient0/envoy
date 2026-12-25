@@ -2,7 +2,7 @@ package com.impatient0.envoy.runner;
 
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.state.ShadowDraft;
-import com.impatient0.envoy.webhook.HermesWebhookClient;
+import com.impatient0.envoy.webhook.HermesEventSink;
 import com.impatient0.envoy.webhook.HermesWebhookEvent;
 import java.time.Clock;
 import java.time.Instant;
@@ -23,16 +23,16 @@ public final class HermesShadowDraftNotifier implements ShadowDraftNotifier {
     private static final Logger log = LoggerFactory.getLogger(HermesShadowDraftNotifier.class);
     private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() {};
 
-    private final HermesWebhookClient hermesWebhookClient;
+    private final HermesEventSink hermesEventSink;
     private final JsonMapper jsonMapper;
     private final Clock clock;
 
     public HermesShadowDraftNotifier(
-            HermesWebhookClient hermesWebhookClient,
+            HermesEventSink hermesEventSink,
             JsonMapper jsonMapper,
             Clock clock) {
-        this.hermesWebhookClient =
-                Objects.requireNonNull(hermesWebhookClient, "hermesWebhookClient must not be null");
+        this.hermesEventSink =
+                Objects.requireNonNull(hermesEventSink, "hermesEventSink must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
@@ -53,7 +53,7 @@ public final class HermesShadowDraftNotifier implements ShadowDraftNotifier {
                 bubbles,
                 draft.notes(),
                 draft.triggerMsgId());
-        hermesWebhookClient.emit(event);
+        hermesEventSink.emit(event);
     }
 
     private List<String> parseBubbles(ShadowDraft draft) {

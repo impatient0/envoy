@@ -7,7 +7,7 @@ import com.impatient0.envoy.mcp.OutboundJobRecord;
 import com.impatient0.envoy.mcp.TgCadenceToolException;
 import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.state.ContactSettingsService;
-import com.impatient0.envoy.webhook.HermesWebhookClient;
+import com.impatient0.envoy.webhook.HermesEventSink;
 import com.impatient0.envoy.webhook.HermesWebhookEvent;
 import java.time.Clock;
 import java.time.Duration;
@@ -49,7 +49,7 @@ public final class StealthEscalationHandler implements EscalationHandler {
         void sleep(long millis) throws InterruptedException;
     }
 
-    private final HermesWebhookClient hermesWebhookClient;
+    private final HermesEventSink hermesEventSink;
     private final RunnerProperties runnerProperties;
     private final ContactSettingsService contactSettingsService;
     private final LongConsumer pendingTimerCanceller;
@@ -57,14 +57,14 @@ public final class StealthEscalationHandler implements EscalationHandler {
     private final Sleeper sleeper;
 
     public StealthEscalationHandler(
-            HermesWebhookClient hermesWebhookClient,
+            HermesEventSink hermesEventSink,
             RunnerProperties runnerProperties,
             ContactSettingsService contactSettingsService,
             LongConsumer pendingTimerCanceller,
             Clock clock,
             Sleeper sleeper) {
-        this.hermesWebhookClient =
-                Objects.requireNonNull(hermesWebhookClient, "hermesWebhookClient must not be null");
+        this.hermesEventSink =
+                Objects.requireNonNull(hermesEventSink, "hermesEventSink must not be null");
         this.runnerProperties =
                 Objects.requireNonNull(runnerProperties, "runnerProperties must not be null");
         this.contactSettingsService =
@@ -327,7 +327,7 @@ public final class StealthEscalationHandler implements EscalationHandler {
                 autonomyPaused,
                 softStallStatus,
                 request.mediaThumbnail());
-        hermesWebhookClient.emit(event);
+        hermesEventSink.emit(event);
     }
 
     private static boolean isTerminalStatus(String status) {

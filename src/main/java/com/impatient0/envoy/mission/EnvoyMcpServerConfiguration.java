@@ -18,7 +18,7 @@ import com.impatient0.envoy.state.MissionRepository;
 import com.impatient0.envoy.state.ScheduledWakeRepository;
 import com.impatient0.envoy.state.ShadowDraftRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
-import com.impatient0.envoy.webhook.HermesWebhookClient;
+import com.impatient0.envoy.webhook.HermesEventSink;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
@@ -94,7 +94,7 @@ public class EnvoyMcpServerConfiguration {
             PolicyResolver policyResolver,
             MacroAvailabilityPlanner availabilityPlanner,
             ScheduledWakeService wakeService,
-            HermesWebhookClient hermesWebhookClient,
+            HermesEventSink hermesEventSink,
             ContactSettingsService contactSettingsService,
             JsonMapper jsonMapper,
             Clock clock) {
@@ -105,7 +105,7 @@ public class EnvoyMcpServerConfiguration {
                 policyResolver,
                 availabilityPlanner,
                 wakeService,
-                hermesWebhookClient,
+                hermesEventSink,
                 contactSettingsService,
                 jsonMapper,
                 clock);

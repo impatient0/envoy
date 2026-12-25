@@ -36,7 +36,7 @@ import com.impatient0.envoy.state.StickerVisualCacheRepository;
 import com.impatient0.envoy.state.StyleLibraryRepository;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
-import com.impatient0.envoy.webhook.HermesWebhookClient;
+import com.impatient0.envoy.webhook.HermesEventSink;
 import com.impatient0.envoy.webhook.IncomingBurstSettler;
 import java.time.Clock;
 import java.time.Duration;
@@ -260,7 +260,7 @@ public class RunnerConfiguration {
     @Bean
     @ConditionalOnMissingBean(EscalationHandler.class)
     public EscalationHandler stealthEscalationHandler(
-            HermesWebhookClient hermesWebhookClient,
+            HermesEventSink hermesEventSink,
             RunnerProperties runnerProperties,
             ContactSettingsService contactSettingsService,
             ObjectProvider<IncomingBurstSettler> burstSettlerProvider,
@@ -268,7 +268,7 @@ public class RunnerConfiguration {
             Clock clock) {
         // Resolve settler & wake service lazily at escalation time to avoid Spring constructor cycles.
         return new StealthEscalationHandler(
-                hermesWebhookClient,
+                hermesEventSink,
                 runnerProperties,
                 contactSettingsService,
                 chatId -> {
@@ -282,10 +282,10 @@ public class RunnerConfiguration {
     @Bean
     @ConditionalOnMissingBean(ShadowDraftNotifier.class)
     public ShadowDraftNotifier hermesShadowDraftNotifier(
-            HermesWebhookClient hermesWebhookClient,
+            HermesEventSink hermesEventSink,
             JsonMapper jsonMapper,
             Clock clock) {
-        return new HermesShadowDraftNotifier(hermesWebhookClient, jsonMapper, clock);
+        return new HermesShadowDraftNotifier(hermesEventSink, jsonMapper, clock);
     }
 
     @Bean

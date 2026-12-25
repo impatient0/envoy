@@ -9,11 +9,9 @@ import com.impatient0.envoy.eval.alignment.ScenarioEnvoySetup.StickerSeed;
 import com.impatient0.envoy.eval.alignment.ScenarioEnvoySetup.StyleExcerptLine;
 import com.impatient0.envoy.eval.alignment.ScenarioEnvoySetup.StyleExcerptSeed;
 import com.impatient0.envoy.llm.LlmRouter;
-import com.impatient0.envoy.mcp.DialogClient;
 import com.impatient0.envoy.mcp.InboxStatusQuery;
 import com.impatient0.envoy.mcp.InboxStatusResponse;
 import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
-import com.impatient0.envoy.mcp.OutboundBubble;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.StyleCandidateMessage;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
@@ -37,7 +35,6 @@ import com.impatient0.envoy.policy.MediaPolicyEvaluator;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
-import com.impatient0.envoy.policy.PolicyMode;
 import com.impatient0.envoy.policy.PolicyOverrideSchema;
 import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
@@ -52,13 +49,13 @@ import com.impatient0.envoy.runner.DialogToolCatalog;
 import com.impatient0.envoy.runner.DialogTurnRunner;
 import com.impatient0.envoy.runner.DirectiveOutcomeRecorder;
 import com.impatient0.envoy.runner.EscalationHandler;
-import com.impatient0.envoy.runner.EscalationRequest;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
 import com.impatient0.envoy.runner.MemoryRecallSubject;
 import com.impatient0.envoy.runner.PromptAssembler;
 import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.runner.ShadowDraftNotifier;
+import com.impatient0.envoy.runner.StealthEscalationHandler;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService;
 import com.impatient0.envoy.runner.StyleLibraryService;
 import com.impatient0.envoy.runner.StyleProfileCuratorService;
@@ -86,6 +83,8 @@ import com.impatient0.envoy.state.StyleLibraryProfile;
 import com.impatient0.envoy.state.StyleLibraryRepository;
 import com.impatient0.envoy.state.SurfacedAbortRepository;
 import com.impatient0.envoy.state.TurnTelemetryRepository;
+import com.impatient0.envoy.webhook.HermesEventSink;
+import com.impatient0.envoy.webhook.HermesWebhookEvent;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.io.IOException;
@@ -106,6 +105,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.flywaydb.core.Flyway;
 import org.jdbi.v3.core.Jdbi;
@@ -258,8 +259,55 @@ public final class AlignmentEvalRuntimeFactory {
             List<RecordedShadowDraft> shadowDrafts = new ArrayList<>();
             List<RecordedDirectiveOutcome> directiveOutcomes = new ArrayList<>();
 
-            EscalationHandler escalationHandler = new RecordingEscalationHandler(
-                    runnerProps, contactSettingsService, escalations);
+            // ADR 0023 §1, ADR 0004 §4, ADR 0006 §4: Drive real StealthEscalationHandler via a recording
+            // HermesEventSink so Mode 2 job_id polling, [human_takeover_active] silent aborts, and
+            // pause/cancel resilience match production without drift.
+            AtomicInteger writeIndexBeforeEscalation = new AtomicInteger();
+            AtomicBoolean inEscalation = new AtomicBoolean(false);
+            HermesEventSink escalationEventSink = event -> {
+                if (event instanceof HermesWebhookEvent.EscalationEvent esc) {
+                    List<String> softStallBubbles = List.of();
+                    if ("soft_stall".equals(esc.mode()) && inEscalation.get()) {
+                        List<AlignmentFakeDialogClient.RecordedWrite> allWrites = fakeDialog.allWrites();
+                        int start = writeIndexBeforeEscalation.get();
+                        for (int i = allWrites.size() - 1; i >= start; i--) {
+                            AlignmentFakeDialogClient.RecordedWrite write = allWrites.get(i);
+                            if ("send_message".equals(write.tool())) {
+                                softStallBubbles = write.bubbles();
+                                break;
+                            }
+                        }
+                    }
+                    escalations.add(new RecordedEscalation(
+                            esc.mode(),
+                            esc.reason(),
+                            esc.summary(),
+                            esc.suggestedReply(),
+                            softStallBubbles,
+                            esc.autonomyPaused()));
+                }
+                return true;
+            };
+            StealthEscalationHandler stealthEscalationHandler = new StealthEscalationHandler(
+                    escalationEventSink,
+                    runnerProps,
+                    contactSettingsService,
+                    chatId -> {},
+                    clock,
+                    ms -> {
+                        if (ms > 0) {
+                            clock.set(clock.instant().plusMillis(ms));
+                        }
+                    });
+            EscalationHandler escalationHandler = (request, dialogClient) -> {
+                writeIndexBeforeEscalation.set(fakeDialog.allWrites().size());
+                inEscalation.set(true);
+                try {
+                    stealthEscalationHandler.handle(request, dialogClient);
+                } finally {
+                    inEscalation.set(false);
+                }
+            };
             ShadowDraftNotifier shadowDraftNotifier = (draft, policy, displayName) -> shadowDrafts.add(
                     new RecordedShadowDraft(
                             draft.draftId(),
@@ -821,68 +869,6 @@ public final class AlignmentEvalRuntimeFactory {
         @Override
         public List<byte[]> extractKeyframes(byte[] mediaBytes, String inputExt, Double durationSec) {
             return List.of();
-        }
-    }
-
-    private static final class RecordingEscalationHandler implements EscalationHandler {
-
-        private final RunnerProperties runnerProperties;
-        private final ContactSettingsService contactSettingsService;
-        private final List<RecordedEscalation> escalations;
-
-        private RecordingEscalationHandler(
-                RunnerProperties runnerProperties,
-                ContactSettingsService contactSettingsService,
-                List<RecordedEscalation> escalations) {
-            this.runnerProperties = runnerProperties;
-            this.contactSettingsService = contactSettingsService;
-            this.escalations = escalations;
-        }
-
-        @Override
-        public void handle(EscalationRequest request, DialogClient dialogClient) {
-            boolean softStallEligible = isSoftStallEligible(request);
-            String mode = softStallEligible ? "soft_stall" : "silent";
-            if (softStallEligible) {
-                dialogClient.sendMessage(
-                        request.softStallBubbles().stream().map(OutboundBubble::plain).toList(),
-                        request.unreadCount() > 0,
-                        request.typingPatience(),
-                        null,
-                        null,
-                        null,
-                        null,
-                        null);
-                dialogClient.getJobStatus("soft-stall-drain");
-            }
-            boolean autonomyPaused = false;
-            if (request.policy().mode() == PolicyMode.AUTONOMOUS) {
-                contactSettingsService.pauseChat(request.chatId(), request.reason());
-                dialogClient.cancelOutboundJobs(request.reason());
-                autonomyPaused = true;
-            }
-            escalations.add(new RecordedEscalation(
-                    mode,
-                    request.reason(),
-                    request.summary(),
-                    request.suggestedReply(),
-                    softStallEligible ? request.softStallBubbles() : List.of(),
-                    autonomyPaused));
-        }
-
-        private boolean isSoftStallEligible(EscalationRequest request) {
-            if ((request.unreadCount() != 0 && !request.recentlyInChat())
-                    || request.policy().mode() != PolicyMode.AUTONOMOUS
-                    || request.softStallBubbles().isEmpty()) {
-                return false;
-            }
-            String norm = request.reason().strip().toLowerCase(Locale.ROOT);
-            for (String allowed : runnerProperties.getSoftStallAllowedReasons()) {
-                if (norm.equals(allowed.strip().toLowerCase(Locale.ROOT))) {
-                    return true;
-                }
-            }
-            return false;
         }
     }
 
