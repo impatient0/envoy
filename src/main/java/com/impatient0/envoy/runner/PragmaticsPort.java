@@ -16,7 +16,7 @@ public interface PragmaticsPort {
 
     Optional<ResolvedPragmaticsProfile> resolvePragmaticsForBlock2(long chatId);
 
-    Optional<CompletableFuture<StickerEmojiPragmaticsService.PragmaticsCurationResult>>
+    Optional<CompletableFuture<PragmaticsCurationResult>>
             maybeTriggerBackgroundCurationOnColdWake(long chatId, ResolvedPolicy policy);
 
     Map<String, String> findVisualSummaries(Collection<String> stickerIds);
@@ -42,7 +42,7 @@ public interface PragmaticsPort {
         }
 
         @Override
-        public Optional<CompletableFuture<StickerEmojiPragmaticsService.PragmaticsCurationResult>>
+        public Optional<CompletableFuture<PragmaticsCurationResult>>
                 maybeTriggerBackgroundCurationOnColdWake(long chatId, ResolvedPolicy policy) {
             return Optional.empty();
         }

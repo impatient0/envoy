@@ -1,7 +1,6 @@
 package com.impatient0.envoy.eval.alignment;
 
 import com.impatient0.envoy.eval.AppConfigLoader;
-import com.impatient0.envoy.eval.alignment.AlignmentEvalReport.AlignmentDiffReport;
 import com.impatient0.envoy.eval.alignment.AlignmentEvalRunner.RunOptions;
 import com.impatient0.envoy.llm.LlmConfiguration;
 import com.impatient0.envoy.llm.LlmException;

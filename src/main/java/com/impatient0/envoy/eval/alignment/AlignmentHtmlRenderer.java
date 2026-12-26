@@ -1,7 +1,6 @@
 package com.impatient0.envoy.eval.alignment;
 
 import com.impatient0.envoy.eval.EvalHtmlSupport;
-import com.impatient0.envoy.eval.alignment.AlignmentEvalReport.AlignmentDiffReport;
 import com.impatient0.envoy.runner.PromptResourceLoader;
 import java.util.LinkedHashMap;
 import java.util.Map;

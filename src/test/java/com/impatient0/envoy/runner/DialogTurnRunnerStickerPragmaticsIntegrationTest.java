@@ -141,7 +141,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
     private volatile CountDownLatch curatorReleaseLatch;
     private final AtomicReference<CompletableFuture<StyleProfileCuratorService.CurationResult>> lastStyleCurationFuture =
             new AtomicReference<>();
-    private final AtomicReference<CompletableFuture<StickerEmojiPragmaticsService.PragmaticsCurationResult>>
+    private final AtomicReference<CompletableFuture<PragmaticsCurationResult>>
             lastPragmaticsCurationFuture = new AtomicReference<>();
     private final AtomicBoolean sessionPresentWhenPragmaticsTriggered = new AtomicBoolean(false);
 
@@ -362,7 +362,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         assertThat(sessionPresentWhenPragmaticsTriggered.get()).isTrue();
         assertThat(sessionStore.peek(chatId)).isPresent();
         CompletableFuture<StyleProfileCuratorService.CurationResult> styleFuture = lastStyleCurationFuture.get();
-        CompletableFuture<StickerEmojiPragmaticsService.PragmaticsCurationResult> pragmaticsFuture =
+        CompletableFuture<PragmaticsCurationResult> pragmaticsFuture =
                 lastPragmaticsCurationFuture.get();
         assertThat(styleFuture).isNotNull();
         assertThat(pragmaticsFuture).isNotNull();
@@ -371,7 +371,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
         curatorReleaseLatch.countDown();
         assertThat(styleFuture.get(15, TimeUnit.SECONDS).outcome())
                 .isEqualTo(StyleProfileCuratorService.CurationOutcome.READY);
-        StickerEmojiPragmaticsService.PragmaticsCurationResult pragmaticsResult =
+        PragmaticsCurationResult pragmaticsResult =
                 pragmaticsFuture.get(15, TimeUnit.SECONDS);
         assertThat(pragmaticsResult.outcome())
                 .isEqualTo(StyleProfileCuratorService.CurationOutcome.READY);

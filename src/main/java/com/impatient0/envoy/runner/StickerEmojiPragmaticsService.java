@@ -1202,29 +1202,6 @@ public class StickerEmojiPragmaticsService implements PragmaticsPort {
         public static final PriorDisabledFlags EMPTY = new PriorDisabledFlags(Set.of(), Set.of(), Set.of());
     }
 
-    public record StickerHintUpdate(
-            @JsonProperty("sticker_id") String stickerId,
-            @JsonProperty("when_to_use") String whenToUse,
-            @JsonProperty("tone") String tone,
-            @JsonProperty("disabled") Boolean disabled) {}
-
-    public record EmojiHintUpdate(
-            @JsonProperty("emoji") String emoji,
-            @JsonProperty("meaning_and_register") String meaningAndRegister,
-            @JsonProperty("disabled") Boolean disabled) {}
-
-    public record ReactionHintUpdate(
-            @JsonProperty("emoji") String emoji,
-            @JsonProperty("when_to_use") String whenToUse,
-            @JsonProperty("disabled") Boolean disabled) {}
-
-    public record PragmaticsCurationResult(
-            long chatId,
-            CurationOutcome outcome,
-            boolean sessionEvicted,
-            int visionSummariesAdded,
-            String detail) {}
-
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record PragmaticsLlmOutput(
             @JsonProperty("stickers") List<PragmaticsLlmSticker> stickers,
