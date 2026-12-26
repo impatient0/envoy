@@ -12,7 +12,7 @@ Unlike [`ReplayEvalCli`](replay-eval.md), which uses teacher-forced historical `
 ## Architecture & Execution Model
 
 1. **Production `DialogTurnRunner` fidelity:**
-   Each trial instantiates the real `DialogTurnRunner` backed by a temporary Flyway-migrated SQLite store, an in-memory fake `DialogClient` (whose `get_job_status` returns terminal `"sent"` immediately for zero-sleep execution), a mutable synthetic `Clock`, and scenario-scoped stubs for `ContactMemoryProvider`, `JailedDocumentStore`, `WebSearchClient`, `EscalationHandler`, and `ShadowDraftNotifier`.
+   Each trial instantiates the real `DialogTurnRunner` backed by a temporary Flyway-migrated SQLite store, an in-memory fake `DialogClient` (whose `get_job_status` returns terminal `"sent"` immediately for zero-sleep execution), a mutable synthetic `Clock`, production `StealthEscalationHandler` wired to an in-memory recording `HermesEventSink`, and scenario-scoped stubs/recorders for `ContactMemoryProvider`, `JailedDocumentStore`, `WebSearchClient`, and `ShadowDraftNotifier`.
    This exercises live `PromptAssembler`, `ToolpackShaper`, `Recently Completed Owner Directives`, `record_directive_outcome` evidence checks, `[ONE-SHOT]` confirmation rules, Mode 1/2 escalations, warm `v4` reconciliation, and `CacheSession` rotation with zero duplicated turn-loop code.
 2. **Beat-anchored peer simulator with strict visibility isolation:**
    After Turn 1 (a deterministic `opening_burst` or `proactive_wake`), the peer roleplay prompt ([`src/main/resources/prompts/alignment-peer-simulator.md`](../src/main/resources/prompts/alignment-peer-simulator.md)) sees strictly the peer persona, language, **visible** delivered Telegram messages, remaining conditional beats, and turn budget.

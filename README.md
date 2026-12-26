@@ -93,6 +93,8 @@ envoy/
 ├── config/
 │   ├── owner-profile.example.md         # Template for optional gitignored Block 1 owner-profile.md
 │   └── policies.yaml                    # Seeded defaults, primary profiles, modifiers, media & pacing rules
+├── eval/
+│   └── alignment/scenarios/             # Anonymized YAML closed-loop alignment evaluation scenarios
 ├── frontend/                            # Embedded React + TypeScript + Vite + Tailwind v4 Control Dashboard SPA
 ├── scripts/
 │   ├── plot_pacing_trace.py             # Interactive HTML dashboard builder for simulator trace JSON
@@ -116,18 +118,20 @@ envoy/
 │   │   │   ├── pacing/                  # Session-cleaned pacing ECDF math, macro mapping, Auto-Fit & workbench service
 │   │   │   ├── scheduler/               # Persistent scheduled_wakes, probabilistic focus pacing & semantic classifiers
 │   │   │   ├── simulator/               # Pure-Java offline pacing simulator & messages.db trace reader
-│   │   │   ├── eval/                    # Standalone teacher-forced offline historical replay evaluator (ReplayEvalCli)
+│   │   │   ├── eval/                    # Standalone offline replay (ReplayEvalCli) & closed-loop alignment (AlignmentEvalCli) evaluators
 │   │   │   └── mission/                 # Stateless Hermes /mcp server, contact control, missions, directives & drafts
 │   │   └── resources/
 │   │       ├── application.yaml
 │   │       ├── application-aot-train.yaml
 │   │       ├── db/migration/            # Flyway SQLite migrations
+│   │       ├── eval/                    # Classpath HTML/CSS report templates for ReplayEvalCli & AlignmentEvalCli
 │   │       ├── prompts/                 # Classpath LLM system prompts (DM rules, curators, classifiers, media)
 │   │       └── tools/                   # Static classpath YAML LLM tool catalog (dialog-tools.yaml)
 │   └── test/java/com/impatient0/envoy/  # JUnit 5, AssertJ, WireMock & loopback suites
 ├── data/                                # Git-ignored runtime state: envoy.db (SQLite WAL)
 └── docs/
     ├── adr/                             # Architecture Decision Records
+    ├── alignment-eval.md                # Closed-loop alignment evaluation guide (AlignmentEvalCli)
     ├── backlog.md                       # Actionability-tiered slice-level engineering backlog
     ├── cadence-protocol.md              # Canonical Cadence Protocol wire specification
     ├── deployment.md                    # Deployment-tool-agnostic production deployment guide
@@ -146,5 +150,6 @@ envoy/
 - [`docs/owner-control-protocol.md`](docs/owner-control-protocol.md) — Canonical Owner Control Protocol wire specification between Envoy and owner control-plane consumers.
 - [`docs/deployment.md`](docs/deployment.md) — Production deployment guide covering companion services, configuration, secret pairing, wiring, storage, and upgrades.
 - [`docs/replay-eval.md`](docs/replay-eval.md) — Guide for running `ReplayEvalCli` offline historical replay benchmarks.
+- [`docs/alignment-eval.md`](docs/alignment-eval.md) — Guide for running `AlignmentEvalCli` multi-turn closed-loop behavioral alignment evaluations.
 - [`docs/backlog.md`](docs/backlog.md) — Actionability-tiered slice-level engineering backlog.
 - [`docs/roadmap.md`](docs/roadmap.md) — Directional post-MVP roadmap and multi-slice epics.

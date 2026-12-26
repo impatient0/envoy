@@ -113,7 +113,7 @@ Envoy performs a clean breaking cutover of its inbound `/mcp` surface from `v2.0
   - When `temporary_autonomy_active` is `true`, render an adjacent `Badge tone="warn"` labeled `temp autonomous` (tooltip noting base mode and earliest active temporary-autonomy deadline) in `frontend/src/features/contacts/ContactsPage.tsx` and `frontend/src/features/contacts/ContactDetailPage.tsx`.
   - Inside `frontend/src/features/contacts/LiveMonitorTab.tsx` active directive cards, render `Badge tone="warn"` labeled `temp_autonomy` alongside `one_shot` and `wrap_up_only`.
   - Use `effective_mode` for `LiveContactQueryService.deriveState` and `Force Wake` enablement (`LiveContactControlService` + `LiveMonitorTab.tsx`), and update `scripts/preview-dashboard.sh` fixtures with a sample elevated directive.
-  - A full dedicated **Mission Control** page (backend `/admin/api/missions/**` + frontend UI) is intentionally out of scope here and tracked separately in [`docs/backlog.md`](../backlog.md).
+  - A full dedicated **Mission Control** page (backend `/admin/api/missions/**` + frontend UI) is intentionally out of scope for this ADR and tracked separately as a follow-up item.
 - **Driving-agent guardrails ([`skills/envoy/SKILL.md`](../../skills/envoy/SKILL.md)):**
   - Direct owner commands that **explicitly name** a target contact (for example, *"Message Kathy..."* or *"Message all clients including Kathy"*) dispatch directly with `execution_mode: "temporary_autonomy"` and a tight task-bounded `deadline_at` regardless of that contact's base `policy_mode`, reporting the temporary elevation and deadline in the reply.
   - Require explicit owner confirmation **only** when:
