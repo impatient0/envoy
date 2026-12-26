@@ -40,6 +40,7 @@ import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.PolicyValidationException;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
+import com.impatient0.envoy.testsupport.LlmFixtures;
 import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.state.ContactSettings;
 import com.impatient0.envoy.state.ContactSettingsService;
@@ -501,28 +502,49 @@ class AdminRestApiMockMvcTest {
         // Populate bounded in-memory snapshot and verify all 4 blocks & sanitized media placeholder
         PolicyCatalog catalog = new PolicyLoader().load(Path.of("config/policies.yaml"));
         var policy = PolicyResolver.forStaticCatalog(catalog).resolve(1001L, List.of("friend"));
-        lastPromptSnapshotStore.put(RunnerFixtures.promptSnapshot(
-                1001L,
-                START,
-                "sess-1001",
-                policy,
-                List.of(new LlmToolDefinition("send_message", "Send", LlmParameterSchema.ObjectSchema.EMPTY)),
-                "Block 1 rules",
-                "Block 2 profile",
-                List.of(new LlmMessage(
-                        LlmMessage.Role.USER,
+        lastPromptSnapshotStore.put(
+                RunnerFixtures.promptSnapshot(
+                        1001L,
+                        START,
+                        "sess-1001",
+                        policy,
+                        List.of(new LlmToolDefinition("send_message", "Send", LlmParameterSchema.ObjectSchema.EMPTY)),
+                        "Block 1 rules",
+                        "Block 2 profile",
+                        List.of(new LlmMessage(
+                                LlmMessage.Role.USER,
+                                List.of(
+                                        new LlmContentPart.TextPart("<conversation_history>hi</conversation_history>"),
+                                        new LlmContentPart.ImagePart("image/png", "AAAA")),
+                                true,
+                                null, List.of())),
+                        "<turn_state>now</turn_state>",
+                        1,
+                        "send_message",
+                        new LlmUsage(500, 60, 100, 400, null, 0.0015, 0),
+                        null),
+                LastPromptSnapshotStore.sanitizeMessages(
                         List.of(
-                                new LlmContentPart.TextPart("<conversation_history>hi</conversation_history>"),
-                                new LlmContentPart.ImagePart("image/png", "AAAA")),
-                        true,
-                        null, List.of())),
-                "<turn_state>now</turn_state>",
-                1,
-                "send_message",
-                new LlmUsage(500, 60, 100, 400, null, 0.0015, 0),
-                null));
+                                new LlmMessage(
+                                        LlmMessage.Role.ASSISTANT,
+                                        List.of(LlmFixtures.toolUse(
+                                                "SENTINEL_TOOL_USE_ID", "send_message", Map.of("text", "hi"))),
+                                        false,
+                                        "SENTINEL_REASONING_OFF_REST",
+                                        List.of()),
+                                new LlmMessage(
+                                        LlmMessage.Role.TOOL_RESULT,
+                                        List.of(new LlmContentPart.ToolResultPart(
+                                                "SENTINEL_TOOL_USE_ID",
+                                                "send_message",
+                                                "SENTINEL_TOOL_RESULT",
+                                                false)),
+                                        false,
+                                        null,
+                                        List.of())),
+                        null));
 
-        mockMvc.perform(get("/admin/api/contacts/1001/prompt")
+        MvcResult promptResult = mockMvc.perform(get("/admin/api/contacts/1001/prompt")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.chat_id").value(1001))
@@ -539,7 +561,15 @@ class AdminRestApiMockMvcTest {
                 .andExpect(jsonPath("$.snapshot.block3.messages[0].parts[1].type").value("image"))
                 .andExpect(jsonPath("$.snapshot.block3.messages[0].parts[1].mime_type").value("image/png"))
                 .andExpect(jsonPath("$.snapshot.block4.text").value("<turn_state>now</turn_state>"))
-                .andExpect(jsonPath("$.snapshot.block4.cached").value(false));
+                .andExpect(jsonPath("$.snapshot.block4.cached").value(false))
+                .andExpect(jsonPath("$.snapshot.post_round_messages").doesNotExist())
+                .andReturn();
+
+        assertThat(promptResult.getResponse().getContentAsString())
+                .doesNotContain("SENTINEL_TOOL_USE_ID")
+                .doesNotContain("SENTINEL_REASONING_OFF_REST")
+                .doesNotContain("SENTINEL_TOOL_RESULT")
+                .doesNotContain("post_round");
     }
 
     @Test
