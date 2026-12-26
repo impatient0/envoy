@@ -83,26 +83,26 @@ class OutboundBubbleAndPerBubbleReplyTest {
     @Test
     void parseSendMessageBubblesEnforcesSchemaAndSupportsPerBubbleQuoteReplies() {
         // Reject missing, non-list, or empty bubbles
-        assertThatThrownBy(() -> DialogTurnRunner.parseSendMessageBubbles(null))
+        assertThatThrownBy(() -> DialogWriteBatchEngine.parseSendMessageBubbles(null))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> DialogTurnRunner.parseSendMessageBubbles("plain string"))
+        assertThatThrownBy(() -> DialogWriteBatchEngine.parseSendMessageBubbles("plain string"))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> DialogTurnRunner.parseSendMessageBubbles(List.of()))
+        assertThatThrownBy(() -> DialogWriteBatchEngine.parseSendMessageBubbles(List.of()))
                 .isInstanceOf(IllegalArgumentException.class);
 
         // Reject non-map elements or blank text in any bubble
-        assertThatThrownBy(() -> DialogTurnRunner.parseSendMessageBubbles(List.of("plain")))
+        assertThatThrownBy(() -> DialogWriteBatchEngine.parseSendMessageBubbles(List.of("plain")))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> DialogTurnRunner.parseSendMessageBubbles(
+        assertThatThrownBy(() -> DialogWriteBatchEngine.parseSendMessageBubbles(
                 List.of(Map.of("text", "valid"), Map.of("text", "   "))))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> DialogTurnRunner.parseSendMessageBubbles(
+        assertThatThrownBy(() -> DialogWriteBatchEngine.parseSendMessageBubbles(
                 List.of(Map.of("reply_to_msg_id", 10L))))
                 .isInstanceOf(IllegalArgumentException.class);
 
         // Reject non-positive or malformed reply_to_msg_id
         for (Object badId : List.of(0, -1, 0L, -42L, "0", "-7", "abc", 12.5)) {
-            assertThatThrownBy(() -> DialogTurnRunner.parseSendMessageBubbles(
+            assertThatThrownBy(() -> DialogWriteBatchEngine.parseSendMessageBubbles(
                     List.of(Map.of("text", "valid", "reply_to_msg_id", badId))))
                     .isInstanceOf(IllegalArgumentException.class);
         }
@@ -122,7 +122,7 @@ class OutboundBubbleAndPerBubbleReplyTest {
         validPayload.add(b2);
         validPayload.add(b3);
 
-        List<OutboundBubble> parsed = DialogTurnRunner.parseSendMessageBubbles(validPayload);
+        List<OutboundBubble> parsed = DialogWriteBatchEngine.parseSendMessageBubbles(validPayload);
         assertThat(parsed).containsExactly(
                 new OutboundBubble("re: earlier question", 101L),
                 new OutboundBubble("re: second topic", 104L),

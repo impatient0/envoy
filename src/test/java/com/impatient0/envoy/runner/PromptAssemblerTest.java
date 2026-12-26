@@ -1723,4 +1723,63 @@ class PromptAssemblerTest {
                 .contains("## Recently Completed Owner Directives (Context Only — Already Completed, Do Not Re-Execute)")
                 .doesNotContain("[POST-MISSION ESCALATION WATCH]");
     }
+
+    @Test
+    void renderColdStartHistoryWithinBudgetTrimsOlderHistoryWhilePreservingActiveTurn() {
+        long t0 = 1_764_320_000L;
+        String padding = "alpha beta gamma delta epsilon zeta eta theta ".repeat(6);
+        List<MessageRecord> messages = List.of(
+                new MessageRecord(101L, 1L, 2L, false, "peer", "old-1 " + padding, null, null, null, t0, null, null, List.of(), t0),
+                new MessageRecord(101L, 2L, 1L, true, "human", "old-2 " + padding, null, null, null, t0 + 10, null, null, List.of(), t0 + 10),
+                new MessageRecord(101L, 3L, 2L, false, "peer", "mid-3 " + padding, null, null, null, t0 + 20, null, null, List.of(), t0 + 20),
+                new MessageRecord(101L, 4L, 2L, false, "peer", "active-4 " + padding, null, null, null, t0 + 30, null, null, List.of(), t0 + 30),
+                new MessageRecord(101L, 5L, 2L, false, "peer", "active-5 " + padding, null, null, null, t0 + 40, null, null, List.of(), t0 + 40));
+
+        // 1. Empty input returns empty window.
+        PromptAssembler.ColdStartHistoryWindow empty = assembler.renderColdStartHistoryWithinBudget(
+                List.of(), Set.of(), 100, ZoneOffset.UTC, Map.of(), Set.of(), Map.of(), List.of("send_message"), Set.of(), 0);
+        assertThat(empty.keptMessages()).isEmpty();
+        assertThat(empty.history()).isEmpty();
+        assertThat(empty.windowStartMsgId()).isNull();
+        assertThat(empty.estimatedTokens()).isZero();
+
+        // 2. Tight budget trims older messages (1..3) but preserves active messages (4..5) even if over budget.
+        PromptAssembler.ColdStartHistoryWindow tight = assembler.renderColdStartHistoryWithinBudget(
+                messages, Set.of(4L, 5L), 10, ZoneOffset.UTC, Map.of(), Set.of(), Map.of(), List.of("send_message"), Set.of(), 0);
+        assertThat(tight.keptMessages()).extracting(MessageRecord::msgId).containsExactly(4L, 5L);
+        assertThat(tight.windowStartMsgId()).isEqualTo(4L);
+        assertThat(tight.snapshots().keySet()).containsExactly(4L, 5L);
+        assertThat(tight.estimatedTokens()).isEqualTo(CacheSession.estimateMessages(tight.history()));
+
+        // 3. Intermediate budget keeps the longest fitting suffix ending at msg 5 (e.g. msgs 3..5).
+        PromptAssembler.ColdStartHistoryWindow threeMsgs = assembler.renderColdStartHistoryWithinBudget(
+                messages.subList(2, 5), Set.of(4L, 5L), 100_000, ZoneOffset.UTC, Map.of(), Set.of(), Map.of(), List.of("send_message"), Set.of(), 0);
+        PromptAssembler.ColdStartHistoryWindow exactFit = assembler.renderColdStartHistoryWithinBudget(
+                messages, Set.of(4L, 5L), threeMsgs.estimatedTokens(), ZoneOffset.UTC, Map.of(), Set.of(), Map.of(), List.of("send_message"), Set.of(), 0);
+        assertThat(exactFit.keptMessages()).extracting(MessageRecord::msgId).containsExactly(3L, 4L, 5L);
+        assertThat(exactFit.windowStartMsgId()).isEqualTo(3L);
+
+        // 4. assembleRequestMessages sets cacheBreakpoint on trailing Block 3 message only and appends Block 4.
+        List<LlmMessage> reqMsgs = PromptAssembler.assembleRequestMessages(
+                List.of(LlmMessage.userText("b3-first"), LlmMessage.userText("b3-last")), "<turn_state/>");
+        assertThat(reqMsgs).hasSize(3);
+        assertThat(reqMsgs.get(0).cacheBreakpoint()).isFalse();
+        assertThat(reqMsgs.get(1).cacheBreakpoint()).isTrue();
+        assertThat(reqMsgs.get(2).cacheBreakpoint()).isFalse();
+
+        // 5. ResolvedPragmaticsProfile.extractGroundedStickerIds trims, deduplicates, and ignores blanks/null.
+        assertThat(ResolvedPragmaticsProfile.extractGroundedStickerIds(null)).isEmpty();
+        ResolvedPragmaticsProfile pragmatics = new ResolvedPragmaticsProfile(
+                List.of(
+                        new ResolvedPragmaticsProfile.ResolvedSticker(" stk_1 ", "p", "😊", false, 3, null, null, null),
+                        new ResolvedPragmaticsProfile.ResolvedSticker("   ", "p", "😊", false, 1, null, null, null),
+                        new ResolvedPragmaticsProfile.ResolvedSticker("stk_1", "p", "😊", false, 2, null, null, null),
+                        new ResolvedPragmaticsProfile.ResolvedSticker("stk_2", "p", "🔥", false, 1, null, null, null)),
+                List.of(),
+                List.of(),
+                false,
+                null);
+        assertThat(ResolvedPragmaticsProfile.extractGroundedStickerIds(pragmatics))
+                .containsExactly("stk_1", "stk_2");
+    }
 }

@@ -72,14 +72,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongPredicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -88,14 +86,11 @@ import tools.jackson.databind.json.JsonMapper;
  */
 public final class DialogTurnRunner implements TurnHandler {
 
-    public static final int MAX_WRITES_PER_TURN = 10;
     public static final int MAX_RECENT_COMPLETED_DIRECTIVES = 5;
     static final Double BRIDGE_HOLD_IN_CHAT_SEC = 5.0;
     private static final Logger log = LoggerFactory.getLogger(DialogTurnRunner.class);
     private static final Set<String> VALID_DIRECTIVE_STATUSES =
             Set.of("confirmed", "declined", "tentative", "needs_owner_input");
-    private static final Set<String> EXCLUSIVE_CONTROL_TERMINALS =
-            Set.of("escalate_to_owner", "noop", "save_shadow_draft");
     private static final Set<String> ACTIVE_OUTBOUND_WRITE_JOB_TYPES =
             Set.of("send_message", "send_sticker", "send_reaction", "edit_message", "delete_message");
     private static final String HUMAN_TAKEOVER_JOB_STATUS = "aborted_human_takeover";
@@ -148,6 +143,7 @@ public final class DialogTurnRunner implements TurnHandler {
     private final ConcurrentHashMap<Long, Instant> lastVisibleActionByChat = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, CachedDialogEndpoint> cachedEndpointsByChat = new ConcurrentHashMap<>();
     private final JsonMapper jsonMapper;
+    private final DialogWriteBatchEngine writeBatchEngine;
     private final Clock clock;
 
     /**
@@ -214,6 +210,7 @@ public final class DialogTurnRunner implements TurnHandler {
         this.promptSnapshotStore = runtime.promptSnapshotStore();
         this.activityTracker = runtime.activityTracker();
         this.jsonMapper = runtime.jsonMapper();
+        this.writeBatchEngine = new DialogWriteBatchEngine(this.jsonMapper);
         this.clock = runtime.clock();
     }
 
@@ -376,87 +373,9 @@ public final class DialogTurnRunner implements TurnHandler {
                     ? readResponse.daemonInChat()
                     : (readResponse.daemonInChat() || latest.daemonInChat());
             Long authoritativeLastInChat = maxNullable(readResponse.lastDaemonInChatAt(), latest.lastDaemonInChatAt());
-            focusPacingEngine.reconcileViewport(policy, chatId, daemonInChat, authoritativeLastInChat, turnStart);
-            boolean recentlyInChat = computeRecentlyInChat(chatId, latest, readResponse, session, turnStart);
-            List<MessageRecord> activePeerMessages = selectActivePeerMessages(
-                    readResponse, session, allBurstMessages, false, effectiveUnreadCount);
 
-            startPhaseProcessingMedia(chatId);
-            InboundMediaPipeline.TurnMediaPlan mediaPlan = inboundMediaPipeline.processTurnMedia(
-                    new InboundMediaPipeline.TurnMediaInput(
-                            chatId,
-                            policy,
-                            endpoint.url(),
-                            endpoint.token(),
-                            readResponse.messages(),
-                            activePeerMessages,
-                            supportsVision(policy.model()),
-                            recentlyInChat,
-                            effectiveUnreadCount));
-
-            if (context.isCancelled()) {
-                recordContextCancellation(context, clock.instant(), "Turn cancelled");
-                return;
-            }
-
-            if (mediaPlan.shouldShortCircuitPreLlm()) {
-                handlePreLlmEscalationShortCircuit(
-                        context,
-                        chatId,
-                        latest.displayName(),
-                        policy,
-                        effectiveUnreadCount,
-                        policy.typingPatience(),
-                        recentlyInChat,
-                        tailWatch,
-                        session,
-                        mediaPlan.preLlmSilentEscalation(),
-                        dialogClient);
-                return;
-            }
-
-            Map<Long, MediaArtifact> mergedArtifacts = loadHistoricalAndTurnArtifacts(
-                    chatId, readResponse.messages(), mediaPlan.turnArtifacts());
-            double ingestionSec = computeBurstIngestionDelaySec(
-                    policy, activePeerMessages, allBurstMessages, mergedArtifacts, effectiveUnreadCount);
-
-            boolean earlyReadSent = false;
-            boolean earlyReadAlreadyReadInChat = false;
-            Instant earlyTypingStartedAt = null;
-            Double earlyTypingDelaySec = null;
-            EarlyReadResult earlyReadResult = tryEarlyReadBeforeLlm(
-                    chatId,
-                    policy,
-                    effectiveUnreadCount,
-                    daemonInChat,
-                    latest.settleElapsedSec(),
-                    ingestionSec,
-                    readResponse,
-                    activePeerMessages,
-                    allBurstMessages,
-                    dialogClient);
-            if (earlyReadResult.outcome() == EarlyReadOutcome.TAKEOVER_ABORT) {
-                recordTurnInterruption(
-                        chatId,
-                        "human_takeover",
-                        "Aborted: owner active in chat (human takeover)",
-                        clock.instant());
-                return;
-            }
-            if (earlyReadResult.outcome() == EarlyReadOutcome.SENT) {
-                earlyReadSent = true;
-                earlyReadAlreadyReadInChat = earlyReadResult.alreadyReadInChat();
-                earlyTypingStartedAt = clock.instant();
-                earlyTypingDelaySec = earlyReadResult.typingDelaySec();
-                effectiveUnreadCount = 0;
-                recentlyInChat = true;
-                lastVisibleActionByChat.put(chatId, clock.instant());
-            }
-
-            Map<String, String> stickerVisualSummaries = loadStickerVisualSummaries(readResponse.messages());
-            List<LlmContentPart.ImagePart> activeImages = collectActiveImages(mediaPlan.activeImagePartsByMsgId());
-
-            PreparedTurnSession prepared = prepareTurnSession(
+            executePostReadTurn(new PostReadTurnInput(
+                    context,
                     chatId,
                     latest.displayName(),
                     latest.username(),
@@ -465,74 +384,21 @@ public final class DialogTurnRunner implements TurnHandler {
                     activeDirectives,
                     tailWatch,
                     session,
+                    endpoint,
+                    dialogClient,
                     readResponse,
-                    activePeerMessages,
-                    zoneId,
-                    turnStart,
-                    mergedArtifacts,
-                    mediaPlan.activeVisualMsgIds(),
-                    stickerVisualSummaries,
-                    activeImages);
-            session = prepared.session();
-            List<String> shapedToolNames = prepared.shapedToolNames();
-            List<LlmToolDefinition> toolDefs = toolCatalog.resolve(shapedToolNames);
-
-            if (context.isCancelled()) {
-                recordContextCancellation(context, clock.instant(), "Turn cancelled");
-                return;
-            }
-
-            // ADR 0003 §1: Deduplicate aborted_draft surfacing at most once per job_id in data/envoy.db.
-            AbortedDraftSummary newlySurfacedAbort = resolveNewlySurfacedAbort(
-                    chatId, latest.abortedDraft(), readResponse.lastAbortedDraft(), turnStart);
-
-            Long timeSinceLastMessageSec = resolveBlock4TimeSinceLastMessageSec(
-                    prepared.effectiveLastTimestampSec(),
-                    prepared.effectiveBlock3History(),
-                    turnStart,
                     allBurstMessages,
-                    activePeerMessages);
-            String block4Suffix = promptAssembler.buildBlock4VolatileSuffix(
-                    turnStart,
-                    zoneId,
                     effectiveUnreadCount,
-                    newlySurfacedAbort,
-                    allBurstMessages,
+                    daemonInChat,
+                    authoritativeLastInChat,
+                    latest.settleElapsedSec(),
+                    latest.abortedDraft(),
+                    latest,
+                    false,
                     null,
                     null,
-                    mediaPlan.mediaGateNotices(),
-                    recentlyInChat,
-                    readResponse.activeOutboundJob(),
-                    timeSinceLastMessageSec);
-
-            TurnTarget target = new TurnTarget(
-                    chatId,
-                    latest.displayName(),
-                    latest.username(),
-                    settings.externalPeerId(),
-                    policy.typingPatience(),
-                    recentlyInChat,
-                    tailWatch,
-                    mediaPlan.pendingSoftStallEscalation());
-
-            executeTurnLoop(
-                    context,
-                    session,
-                    prepared.isNewSession(),
-                    prepared.pendingColdWakeStyle(),
-                    prepared.warmDelta(),
-                    policy,
-                    target,
-                    effectiveUnreadCount,
-                    allBurstMessages,
-                    toolDefs,
-                    block4Suffix,
-                    earlyReadSent,
-                    earlyReadAlreadyReadInChat,
-                    earlyTypingStartedAt,
-                    earlyTypingDelaySec,
-                    ingestionSec,
-                    dialogClient);
+                    zoneId,
+                    turnStart));
         }
     }
 
@@ -731,178 +597,33 @@ public final class DialogTurnRunner implements TurnHandler {
             String displayName = (readResponse.displayName() == null || readResponse.displayName().isBlank())
                     ? "Peer " + chatId
                     : readResponse.displayName();
-            String username = readResponse.username();
-            String externalPeerId = settings.externalPeerId();
-            int effectiveUnreadCount = readResponse.unreadCount();
-            double patience = policy.typingPatience();
 
-            boolean daemonInChat = readResponse.daemonInChat();
-            focusPacingEngine.reconcileViewport(policy, chatId, daemonInChat, readResponse.lastDaemonInChatAt(), turnStart);
-            boolean recentlyInChat = computeRecentlyInChat(chatId, null, readResponse, session, turnStart);
-            List<MessageRecord> activePeerMessages = selectActivePeerMessages(
-                    readResponse, session, burstMessages, proactive, effectiveUnreadCount);
-
-            startPhaseProcessingMedia(chatId);
-            InboundMediaPipeline.TurnMediaPlan mediaPlan = inboundMediaPipeline.processTurnMedia(
-                    new InboundMediaPipeline.TurnMediaInput(
-                            chatId,
-                            policy,
-                            endpoint.url(),
-                            endpoint.token(),
-                            readResponse.messages(),
-                            activePeerMessages,
-                            supportsVision(policy.model()),
-                            recentlyInChat,
-                            effectiveUnreadCount));
-
-            if (context.isCancelled()) {
-                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                recordContextCancellation(context, clock.instant(), "Turn cancelled");
-                return;
-            }
-
-            if (mediaPlan.shouldShortCircuitPreLlm()) {
-                boolean escalated = handlePreLlmEscalationShortCircuit(
-                        context,
-                        chatId,
-                        displayName,
-                        policy,
-                        effectiveUnreadCount,
-                        patience,
-                        recentlyInChat,
-                        tailWatch,
-                        session,
-                        mediaPlan.preLlmSilentEscalation(),
-                        activeClient);
-                context.markWakeOutcome(
-                        escalated
-                                ? DialogTurnTrigger.WakeTerminalStatus.COMPLETED
-                                : DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                return;
-            }
-
-            Map<Long, MediaArtifact> mergedArtifacts = loadHistoricalAndTurnArtifacts(
-                    chatId, readResponse.messages(), mediaPlan.turnArtifacts());
-            double ingestionSec = computeBurstIngestionDelaySec(
-                    policy, activePeerMessages, burstMessages, mergedArtifacts, effectiveUnreadCount);
-
-            boolean earlyReadSent = false;
-            boolean earlyReadAlreadyReadInChat = false;
-            Instant earlyTypingStartedAt = null;
-            Double earlyTypingDelaySec = null;
-            EarlyReadResult earlyReadResult = tryEarlyReadBeforeLlm(
-                    chatId,
-                    policy,
-                    effectiveUnreadCount,
-                    daemonInChat,
-                    null,
-                    ingestionSec,
-                    readResponse,
-                    activePeerMessages,
-                    burstMessages,
-                    activeClient);
-            if (earlyReadResult.outcome() == EarlyReadOutcome.TAKEOVER_ABORT) {
-                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                recordTurnInterruption(
-                        chatId,
-                        "human_takeover",
-                        "Aborted: owner active in chat (human takeover)",
-                        clock.instant());
-                return;
-            }
-            if (earlyReadResult.outcome() == EarlyReadOutcome.SENT) {
-                earlyReadSent = true;
-                earlyReadAlreadyReadInChat = earlyReadResult.alreadyReadInChat();
-                earlyTypingStartedAt = clock.instant();
-                earlyTypingDelaySec = earlyReadResult.typingDelaySec();
-                effectiveUnreadCount = 0;
-                recentlyInChat = true;
-                lastVisibleActionByChat.put(chatId, clock.instant());
-            }
-
-            Map<String, String> stickerVisualSummaries = loadStickerVisualSummaries(readResponse.messages());
-            List<LlmContentPart.ImagePart> activeImages = collectActiveImages(mediaPlan.activeImagePartsByMsgId());
-
-            PreparedTurnSession prepared = prepareTurnSession(
+            DialogTurnTrigger.WakeTerminalStatus wakeStatus = executePostReadTurn(new PostReadTurnInput(
+                    context,
                     chatId,
                     displayName,
-                    username,
-                    externalPeerId,
+                    readResponse.username(),
+                    settings.externalPeerId(),
                     policy,
                     activeDirectives,
                     tailWatch,
                     session,
+                    endpoint,
+                    activeClient,
                     readResponse,
-                    activePeerMessages,
-                    zoneId,
-                    turnStart,
-                    mergedArtifacts,
-                    mediaPlan.activeVisualMsgIds(),
-                    stickerVisualSummaries,
-                    activeImages);
-            session = prepared.session();
-            List<String> shapedToolNames = prepared.shapedToolNames();
-            List<LlmToolDefinition> toolDefs = toolCatalog.resolve(shapedToolNames);
-
-            if (context.isCancelled()) {
-                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                recordContextCancellation(context, clock.instant(), "Turn cancelled");
-                return;
-            }
-
-            AbortedDraftSummary newlySurfacedAbort = resolveNewlySurfacedAbort(
-                    chatId, wakeAbortedDraft, readResponse.lastAbortedDraft(), turnStart);
-            Long timeSinceLastMessageSec = resolveBlock4TimeSinceLastMessageSec(
-                    prepared.effectiveLastTimestampSec(),
-                    prepared.effectiveBlock3History(),
-                    turnStart,
                     burstMessages,
-                    activePeerMessages);
-            String block4Suffix = promptAssembler.buildBlock4VolatileSuffix(
-                    turnStart,
-                    zoneId,
-                    effectiveUnreadCount,
-                    newlySurfacedAbort,
-                    burstMessages,
+                    readResponse.unreadCount(),
+                    readResponse.daemonInChat(),
+                    readResponse.lastDaemonInChatAt(),
+                    null,
+                    wakeAbortedDraft,
+                    null,
+                    proactive,
                     wakeReason,
                     proactivePayloadJson,
-                    mediaPlan.mediaGateNotices(),
-                    recentlyInChat,
-                    readResponse.activeOutboundJob(),
-                    timeSinceLastMessageSec);
-
-            TurnTarget target = new TurnTarget(
-                    chatId,
-                    displayName,
-                    username,
-                    externalPeerId,
-                    patience,
-                    recentlyInChat,
-                    tailWatch,
-                    mediaPlan.pendingSoftStallEscalation());
-
-            executeTurnLoop(
-                    context,
-                    session,
-                    prepared.isNewSession(),
-                    prepared.pendingColdWakeStyle(),
-                    prepared.warmDelta(),
-                    policy,
-                    target,
-                    effectiveUnreadCount,
-                    burstMessages,
-                    toolDefs,
-                    block4Suffix,
-                    earlyReadSent,
-                    earlyReadAlreadyReadInChat,
-                    earlyTypingStartedAt,
-                    earlyTypingDelaySec,
-                    ingestionSec,
-                    activeClient);
-            context.markWakeOutcome(
-                    context.isCancelled()
-                            ? DialogTurnTrigger.WakeTerminalStatus.CANCELLED
-                            : DialogTurnTrigger.WakeTerminalStatus.COMPLETED);
+                    zoneId,
+                    turnStart));
+            context.markWakeOutcome(wakeStatus);
         } finally {
             if (upgradedClient != null) {
                 // Close any upgraded client opened separately from preCheckClient.
@@ -914,6 +635,214 @@ public final class DialogTurnRunner implements TurnHandler {
             }
         }
     }
+
+    /**
+     * Unified post-read turn preflight and loop entry shared by {@link #handleIncomingBurst} and
+     * {@link #handleScheduledWake}: viewport reconciliation, media pipeline + pre-LLM escalation
+     * short-circuit, ingestion delay + uniform in-chat early read, session preparation, Block 4
+     * assembly, and {@link #executeTurnLoop}.
+     */
+    private DialogTurnTrigger.WakeTerminalStatus executePostReadTurn(PostReadTurnInput input)
+            throws InterruptedException {
+        DialogTurnContext context = input.context();
+        long chatId = input.chatId();
+        ResolvedPolicy policy = input.policy();
+        ReadChatResponse readResponse = input.readResponse();
+        List<WebhookBurstMessage> burstMessages = input.burstMessages();
+        int effectiveUnreadCount = input.effectiveUnreadCount();
+        boolean daemonInChat = input.daemonInChat();
+        Instant turnStart = input.turnStart();
+
+        focusPacingEngine.reconcileViewport(
+                policy, chatId, daemonInChat, input.authoritativeLastInChat(), turnStart);
+        boolean recentlyInChat = computeRecentlyInChat(
+                chatId, input.incomingWebhook(), readResponse, input.session(), turnStart);
+        List<MessageRecord> activePeerMessages = selectActivePeerMessages(
+                readResponse, input.session(), burstMessages, input.proactive(), effectiveUnreadCount);
+
+        startPhaseProcessingMedia(chatId);
+        InboundMediaPipeline.TurnMediaPlan mediaPlan = inboundMediaPipeline.processTurnMedia(
+                new InboundMediaPipeline.TurnMediaInput(
+                        chatId,
+                        policy,
+                        input.endpoint().url(),
+                        input.endpoint().token(),
+                        readResponse.messages(),
+                        activePeerMessages,
+                        supportsVision(policy.model()),
+                        recentlyInChat,
+                        effectiveUnreadCount));
+
+        if (context.isCancelled()) {
+            recordContextCancellation(context, clock.instant(), "Turn cancelled");
+            return DialogTurnTrigger.WakeTerminalStatus.CANCELLED;
+        }
+
+        double patience = policy.typingPatience();
+        if (mediaPlan.shouldShortCircuitPreLlm()) {
+            boolean escalated = handlePreLlmEscalationShortCircuit(
+                    context,
+                    chatId,
+                    input.displayName(),
+                    policy,
+                    effectiveUnreadCount,
+                    patience,
+                    recentlyInChat,
+                    input.tailWatch(),
+                    input.session(),
+                    mediaPlan.preLlmSilentEscalation(),
+                    input.dialogClient());
+            return escalated
+                    ? DialogTurnTrigger.WakeTerminalStatus.COMPLETED
+                    : DialogTurnTrigger.WakeTerminalStatus.CANCELLED;
+        }
+
+        Map<Long, MediaArtifact> mergedArtifacts = loadHistoricalAndTurnArtifacts(
+                chatId, readResponse.messages(), mediaPlan.turnArtifacts());
+        double ingestionSec = computeBurstIngestionDelaySec(
+                policy, activePeerMessages, burstMessages, mergedArtifacts, effectiveUnreadCount);
+
+        boolean earlyReadSent = false;
+        boolean earlyReadAlreadyReadInChat = false;
+        Instant earlyTypingStartedAt = null;
+        Double earlyTypingDelaySec = null;
+        EarlyReadResult earlyReadResult = tryEarlyReadBeforeLlm(
+                chatId,
+                policy,
+                effectiveUnreadCount,
+                daemonInChat,
+                input.settleElapsedSec(),
+                ingestionSec,
+                readResponse,
+                activePeerMessages,
+                burstMessages,
+                input.dialogClient());
+        if (earlyReadResult.outcome() == EarlyReadOutcome.TAKEOVER_ABORT) {
+            recordTurnInterruption(
+                    chatId,
+                    "human_takeover",
+                    "Aborted: owner active in chat (human takeover)",
+                    clock.instant());
+            return DialogTurnTrigger.WakeTerminalStatus.CANCELLED;
+        }
+        if (earlyReadResult.outcome() == EarlyReadOutcome.SENT) {
+            earlyReadSent = true;
+            earlyReadAlreadyReadInChat = earlyReadResult.alreadyReadInChat();
+            earlyTypingStartedAt = clock.instant();
+            earlyTypingDelaySec = earlyReadResult.typingDelaySec();
+            effectiveUnreadCount = 0;
+            recentlyInChat = true;
+            lastVisibleActionByChat.put(chatId, clock.instant());
+        }
+
+        Map<String, String> stickerVisualSummaries = loadStickerVisualSummaries(readResponse.messages());
+        List<LlmContentPart.ImagePart> activeImages = collectActiveImages(mediaPlan.activeImagePartsByMsgId());
+
+        PreparedTurnSession prepared = prepareTurnSession(
+                chatId,
+                input.displayName(),
+                input.username(),
+                input.externalPeerId(),
+                policy,
+                input.activeDirectives(),
+                input.tailWatch(),
+                input.session(),
+                readResponse,
+                activePeerMessages,
+                input.zoneId(),
+                turnStart,
+                mergedArtifacts,
+                mediaPlan.activeVisualMsgIds(),
+                stickerVisualSummaries,
+                activeImages);
+        CacheSession session = prepared.session();
+        List<LlmToolDefinition> toolDefs = toolCatalog.resolve(prepared.shapedToolNames());
+
+        if (context.isCancelled()) {
+            recordContextCancellation(context, clock.instant(), "Turn cancelled");
+            return DialogTurnTrigger.WakeTerminalStatus.CANCELLED;
+        }
+
+        // ADR 0003 §1: Deduplicate aborted_draft surfacing at most once per job_id in data/envoy.db.
+        AbortedDraftSummary newlySurfacedAbort = resolveNewlySurfacedAbort(
+                chatId, input.triggerAbortedDraft(), readResponse.lastAbortedDraft(), turnStart);
+        Long timeSinceLastMessageSec = resolveBlock4TimeSinceLastMessageSec(
+                prepared.effectiveLastTimestampSec(),
+                prepared.effectiveBlock3History(),
+                turnStart,
+                burstMessages,
+                activePeerMessages);
+        String block4Suffix = promptAssembler.buildBlock4VolatileSuffix(
+                turnStart,
+                input.zoneId(),
+                effectiveUnreadCount,
+                newlySurfacedAbort,
+                burstMessages,
+                input.wakeReason(),
+                input.proactivePayloadJson(),
+                mediaPlan.mediaGateNotices(),
+                recentlyInChat,
+                readResponse.activeOutboundJob(),
+                timeSinceLastMessageSec);
+
+        TurnTarget target = new TurnTarget(
+                chatId,
+                input.displayName(),
+                input.username(),
+                input.externalPeerId(),
+                patience,
+                recentlyInChat,
+                input.tailWatch(),
+                mediaPlan.pendingSoftStallEscalation());
+
+        executeTurnLoop(
+                context,
+                session,
+                prepared.isNewSession(),
+                prepared.pendingColdWakeStyle(),
+                prepared.warmDelta(),
+                policy,
+                target,
+                effectiveUnreadCount,
+                burstMessages,
+                toolDefs,
+                block4Suffix,
+                earlyReadSent,
+                earlyReadAlreadyReadInChat,
+                earlyTypingStartedAt,
+                earlyTypingDelaySec,
+                ingestionSec,
+                input.dialogClient());
+        return context.isCancelled()
+                ? DialogTurnTrigger.WakeTerminalStatus.CANCELLED
+                : DialogTurnTrigger.WakeTerminalStatus.COMPLETED;
+    }
+
+    private record PostReadTurnInput(
+            DialogTurnContext context,
+            long chatId,
+            String displayName,
+            String username,
+            String externalPeerId,
+            ResolvedPolicy policy,
+            List<Directive> activeDirectives,
+            boolean tailWatch,
+            CacheSession session,
+            DialogEndpoint endpoint,
+            DialogClient dialogClient,
+            ReadChatResponse readResponse,
+            List<WebhookBurstMessage> burstMessages,
+            int effectiveUnreadCount,
+            boolean daemonInChat,
+            Long authoritativeLastInChat,
+            Double settleElapsedSec,
+            AbortedDraftSummary triggerAbortedDraft,
+            IncomingBurstWebhookPayload incomingWebhook,
+            boolean proactive,
+            String wakeReason,
+            String proactivePayloadJson,
+            ZoneId zoneId,
+            Instant turnStart) {}
 
     private ContactSettings resolveSettings(long chatId) {
         return contactSettingsService.getOrDefault(chatId);
@@ -1083,19 +1012,6 @@ public final class DialogTurnRunner implements TurnHandler {
     private boolean isPragmaticsCurationActive(ResolvedPolicy policy) {
         return PolicyCatalog.STYLE_PROFILE_CURATOR.equals(policy.styleProfile())
                 && pragmaticsService.isEnabledFor(policy);
-    }
-
-    private static Set<String> extractGroundedStickerIds(ResolvedPragmaticsProfile pragmatics) {
-        if (pragmatics == null || pragmatics.stickers().isEmpty()) {
-            return Set.of();
-        }
-        Set<String> ids = new LinkedHashSet<>();
-        for (ResolvedPragmaticsProfile.ResolvedSticker sticker : pragmatics.stickers()) {
-            if (sticker != null && sticker.stickerId() != null && !sticker.stickerId().isBlank()) {
-                ids.add(sticker.stickerId().strip());
-            }
-        }
-        return Set.copyOf(ids);
     }
 
     private Map<String, String> loadStickerVisualSummaries(List<MessageRecord> messages) {
@@ -2014,91 +1930,28 @@ public final class DialogTurnRunner implements TurnHandler {
         int coldStartMultiturnOwnerTurns =
                 policyResolver.catalogProvider().current().defaults().coldStartMultiturnOwnerTurns();
 
-        Map<Long, CacheSession.MessageSnapshot> snapshots = new LinkedHashMap<>();
-        List<LlmMessage> initialMessages = new ArrayList<>();
-        Long windowStartMsgId = null;
-
-        if (!sortedMessages.isEmpty()) {
-            // ADR 0003 §1, ADR 0014 §6: render bounded-tail multi-turn cold-start history and trim older messages
-            // to fit initial_history_budget_tokens while preserving active-turn/unread messages.
-            int maxStartIndex = sortedMessages.size() - 1;
-            if (activePeerMessages != null && !activePeerMessages.isEmpty()) {
-                Set<Long> activeIds = new LinkedHashSet<>();
-                for (MessageRecord active : activePeerMessages) {
-                    if (active != null) {
-                        activeIds.add(active.msgId());
-                    }
-                }
-                for (int i = 0; i < sortedMessages.size(); i++) {
-                    if (activeIds.contains(sortedMessages.get(i).msgId())) {
-                        maxStartIndex = i;
-                        break;
-                    }
+        Set<Long> preservedActiveIds = new LinkedHashSet<>();
+        if (activePeerMessages != null) {
+            for (MessageRecord active : activePeerMessages) {
+                if (active != null) {
+                    preservedActiveIds.add(active.msgId());
                 }
             }
-
-            List<MessageRecord> keptMessages = sortedMessages;
-            List<LlmMessage> candidateHistory = promptAssembler.renderColdStartHistory(
-                    sortedMessages,
-                    snapshots,
-                    zoneId,
-                    mediaArtifacts,
-                    activeVisualMsgIds,
-                    stickerVisualSummaries,
-                    shapedToolNames,
-                    sessionStickers,
-                    coldStartMultiturnOwnerTurns);
-
-            int budget = policy.initialHistoryBudgetTokens();
-            if (CacheSession.estimateMessages(candidateHistory) > budget && maxStartIndex > 0) {
-                int low = 1;
-                int high = maxStartIndex;
-                int bestIdx = maxStartIndex;
-                List<LlmMessage> bestHistory = null;
-                Map<Long, CacheSession.MessageSnapshot> bestSnapshots = null;
-                while (low <= high) {
-                    int mid = (low + high) >>> 1;
-                    List<MessageRecord> candidate = sortedMessages.subList(mid, sortedMessages.size());
-                    Map<Long, CacheSession.MessageSnapshot> candidateSnaps = new LinkedHashMap<>();
-                    List<LlmMessage> sliceHistory = promptAssembler.renderColdStartHistory(
-                            candidate,
-                            candidateSnaps,
-                            zoneId,
-                            mediaArtifacts,
-                            activeVisualMsgIds,
-                            stickerVisualSummaries,
-                            shapedToolNames,
-                            sessionStickers,
-                            coldStartMultiturnOwnerTurns);
-                    if (CacheSession.estimateMessages(sliceHistory) <= budget) {
-                        bestIdx = mid;
-                        bestHistory = sliceHistory;
-                        bestSnapshots = candidateSnaps;
-                        high = mid - 1;
-                    } else {
-                        low = mid + 1;
-                    }
-                }
-                keptMessages = sortedMessages.subList(bestIdx, sortedMessages.size());
-                if (bestHistory == null) {
-                    bestSnapshots = new LinkedHashMap<>();
-                    bestHistory = promptAssembler.renderColdStartHistory(
-                            keptMessages,
-                            bestSnapshots,
-                            zoneId,
-                            mediaArtifacts,
-                            activeVisualMsgIds,
-                            stickerVisualSummaries,
-                            shapedToolNames,
-                            sessionStickers,
-                            coldStartMultiturnOwnerTurns);
-                }
-                candidateHistory = bestHistory;
-                snapshots = bestSnapshots;
-            }
-            initialMessages.addAll(candidateHistory);
-            windowStartMsgId = keptMessages.getFirst().msgId();
         }
+        PromptAssembler.ColdStartHistoryWindow coldWindow = promptAssembler.renderColdStartHistoryWithinBudget(
+                sortedMessages,
+                preservedActiveIds,
+                policy.initialHistoryBudgetTokens(),
+                zoneId,
+                mediaArtifacts,
+                activeVisualMsgIds,
+                stickerVisualSummaries,
+                shapedToolNames,
+                sessionStickers,
+                coldStartMultiturnOwnerTurns);
+        List<LlmMessage> initialMessages = new ArrayList<>(coldWindow.history());
+        Long windowStartMsgId = coldWindow.windowStartMsgId();
+        Map<Long, CacheSession.MessageSnapshot> snapshots = coldWindow.snapshots();
 
         appendActiveImages(initialMessages, activeImages);
 
@@ -2157,7 +2010,7 @@ public final class DialogTurnRunner implements TurnHandler {
             WakeStyleResolution effectiveStyle = resolveStyleForColdWake(chatId, policy);
             ResolvedPragmaticsProfile resolvedPragmatics = resolvePragmaticsForColdWake(chatId, policy);
             boolean pragmaticsCurationActive = isPragmaticsCurationActive(policy);
-            Set<String> groundedStickerIds = extractGroundedStickerIds(resolvedPragmatics);
+            Set<String> groundedStickerIds = ResolvedPragmaticsProfile.extractGroundedStickerIds(resolvedPragmatics);
             List<String> shapedToolNames = shapeTools(
                     policy, activeDirectives, !groundedStickerIds.isEmpty(), tailWatch);
             List<Directive> recentlyCompletedDirectives = loadRecentlyCompletedDirectives(chatId, turnStart);
@@ -2331,7 +2184,7 @@ public final class DialogTurnRunner implements TurnHandler {
         Map<String, StagedOneShotConfirmation> stagedOneShotConfirmations = new LinkedHashMap<>();
         String committedShadowDraftId = null;
         List<LlmMessage> committedDelta = new ArrayList<>();
-        List<CommittedWrite> committedWritesInTurn = new ArrayList<>();
+        List<DialogWriteBatchEngine.CommittedWrite> committedWritesInTurn = new ArrayList<>();
         LlmUsage totalUsage = LlmUsage.ZERO;
         long totalLatencyMs = 0L;
         int toolRounds = 0;
@@ -2357,7 +2210,7 @@ public final class DialogTurnRunner implements TurnHandler {
             }
             lastRoundBlock3History = List.copyOf(workingHistory);
             lastRoundPostMessages = List.of();
-            List<LlmMessage> requestMessages = assembleRequestMessages(workingHistory, block4Suffix);
+            List<LlmMessage> requestMessages = PromptAssembler.assembleRequestMessages(workingHistory, block4Suffix);
             LlmRequest request = new LlmRequest(
                     context.chatId(),
                     session.stickySessionId(),
@@ -2398,7 +2251,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 }
                 if (!committedWritesInTurn.isEmpty()) {
                     // ADR 0016 §2: Never degrade already-committed writes to noop on a trailing text-only round.
-                    terminalAction = resolveCommittedTerminalAction(committedWritesInTurn);
+                    terminalAction = DialogWriteBatchEngine.resolveCommittedTerminalAction(committedWritesInTurn);
                 } else {
                     // Safe fail-closed default: plain assistant prose is never auto-sent to Telegram.
                     terminalAction = "noop";
@@ -2425,15 +2278,7 @@ public final class DialogTurnRunner implements TurnHandler {
 
             LlmContentPart.ToolResultPart[] resultSlots = new LlmContentPart.ToolResultPart[calls.size()];
             boolean turnFinished = false;
-
-            int firstActionIdx = 0;
-            while (firstActionIdx < calls.size()) {
-                String name = calls.get(firstActionIdx).name();
-                if (isWriteTool(name) || isExclusiveControlTerminal(name)) {
-                    break;
-                }
-                firstActionIdx++;
-            }
+            int firstActionIdx = DialogWriteBatchEngine.findFirstActionIndex(calls);
 
             // 1. Execute any leading non-terminal tool calls sequentially before write/terminal actions.
             for (int i = 0; i < firstActionIdx; i++) {
@@ -2451,37 +2296,16 @@ public final class DialogTurnRunner implements TurnHandler {
             }
 
             if (firstActionIdx < calls.size()) {
-                LlmToolCall firstAction = calls.get(firstActionIdx);
-                int tailSize = calls.size() - firstActionIdx;
-
-                if (isExclusiveControlTerminal(firstAction.name())) {
-                    if (tailSize > 1) {
-                        // ADR 0016 §2: Exclusive control terminals cannot be mixed with other terminal/write tools.
-                        String mixError = buildExclusiveMixingError(
-                                firstAction.name(), !committedWritesInTurn.isEmpty());
-                        for (int i = firstActionIdx; i < calls.size(); i++) {
-                            LlmToolCall c = calls.get(i);
-                            resultSlots[i] = new LlmContentPart.ToolResultPart(c.id(), c.name(), mixError, true);
-                        }
-                    } else if ("noop".equals(firstAction.name()) && !committedWritesInTurn.isEmpty()) {
-                        // ADR 0016 §2: Retry round yielding noop after committed writes ends cleanly on those writes.
-                        String reason = Objects.requireNonNullElse(asString(firstAction.arguments().get("reason")), "");
-                        resultSlots[firstActionIdx] = new LlmContentPart.ToolResultPart(
-                                firstAction.id(),
-                                firstAction.name(),
-                                toJson(orderedMap("status", "noop", "reason", reason)),
-                                false);
-                        terminalAction = resolveCommittedTerminalAction(committedWritesInTurn);
+                DialogWriteBatchEngine.ActionTailPlan tailPlan = writeBatchEngine.planActionTail(
+                        calls, firstActionIdx, committedWritesInTurn, session.groundedStickerIds(), resultSlots);
+                switch (tailPlan) {
+                    case DialogWriteBatchEngine.ActionTailPlan.RetryRound ignored -> {}
+                    case DialogWriteBatchEngine.ActionTailPlan.CompletedOnCommittedWrites completed -> {
+                        terminalAction = completed.terminalAction();
                         turnFinished = true;
-                    } else if ("save_shadow_draft".equals(firstAction.name()) && !committedWritesInTurn.isEmpty()) {
-                        resultSlots[firstActionIdx] = new LlmContentPart.ToolResultPart(
-                                firstAction.id(),
-                                firstAction.name(),
-                                buildEarlierQueuedError(
-                                        "save_shadow_draft cannot be called after write tools were already committed in this turn",
-                                        committedWritesInTurn.size()),
-                                true);
-                    } else {
+                    }
+                    case DialogWriteBatchEngine.ActionTailPlan.ExecuteExclusiveControl exclusive -> {
+                        LlmToolCall firstAction = exclusive.call();
                         startPhaseExecutingTool(context.chatId(), firstAction.name());
                         ToolExecutionOutcome outcome = executeExclusiveControlCall(
                                 context, firstAction, policy, target, unreadCount, burstMessages, dialogClient);
@@ -2490,7 +2314,7 @@ public final class DialogTurnRunner implements TurnHandler {
                             recordContextCancellation(context, clock.instant(), "Turn cancelled");
                             return;
                         }
-                        resultSlots[firstActionIdx] = new LlmContentPart.ToolResultPart(
+                        resultSlots[exclusive.callIndex()] = new LlmContentPart.ToolResultPart(
                                 firstAction.id(), firstAction.name(), outcome.resultJson(), outcome.isError());
                         if ("escalate_to_owner".equals(outcome.terminalAction())) {
                             escalationCalled = true;
@@ -2510,286 +2334,175 @@ public final class DialogTurnRunner implements TurnHandler {
                             turnFinished = true;
                         }
                     }
-                } else {
-                    // 2. Composable write batch (ADR 0016 §2–§3).
-                    String mixedExclusive = findMixedExclusiveTerminal(calls, firstActionIdx);
-                    if (mixedExclusive != null) {
-                        // Reject mixing writes with escalate_to_owner or save_shadow_draft before committing anything.
-                        String mixError = buildExclusiveMixingError(
-                                mixedExclusive, !committedWritesInTurn.isEmpty());
-                        for (int i = firstActionIdx; i < calls.size(); i++) {
-                            LlmToolCall c = calls.get(i);
-                            resultSlots[i] = new LlmContentPart.ToolResultPart(c.id(), c.name(), mixError, true);
-                        }
-                    } else {
-                        // Strip trailing noop calls cleanly without cancelling or blocking writes (ADR 0016 §2).
-                        int writeEndIdx = calls.size();
-                        while (writeEndIdx > firstActionIdx && "noop".equals(calls.get(writeEndIdx - 1).name())) {
-                            writeEndIdx--;
-                        }
+                    case DialogWriteBatchEngine.ActionTailPlan.ExecuteWritePrefix prefix -> {
+                        List<ValidatedWriteSpec> validSpecs = prefix.validSpecs();
+                        int prefixCount = validSpecs.size();
+                        int netStartIdx = prefix.netStartIdx();
+                        int writeEndIdx = prefix.writeEndIdx();
 
-                        // Strict-prefix deduplication against committedWritesInTurn (ADR 0016 §2).
-                        int maxDedup = Math.min(writeEndIdx - firstActionIdx, committedWritesInTurn.size());
-                        int dedupCount = 0;
-                        while (dedupCount < maxDedup) {
-                            LlmToolCall dupCandidate = calls.get(firstActionIdx + dedupCount);
-                            WriteValidationResult validated = validateWriteCall(dupCandidate, session);
-                            CommittedWrite prior = committedWritesInTurn.get(dedupCount);
-                            if (validated.spec() == null
-                                    || !prior.toolName().equals(validated.spec().toolName())
-                                    || !prior.canonicalArgsKey().equals(validated.spec().canonicalArgsKey())) {
-                                break;
+                        // Pre-commit freshness check only before first write commitment in the turn (ADR 0016 §2).
+                        if (!context.isCommitted()) {
+                            if (context.isCancelled() || hasPendingBurst(target.chatId())) {
+                                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                                recordContextCancellation(context, clock.instant(), "Turn cancelled");
+                                return;
                             }
-                            dedupCount++;
-                        }
-                        for (int d = 0; d < dedupCount; d++) {
-                            LlmToolCall dupCall = calls.get(firstActionIdx + d);
-                            CommittedWrite prior = committedWritesInTurn.get(d);
-                            resultSlots[firstActionIdx + d] = new LlmContentPart.ToolResultPart(
-                                    dupCall.id(),
-                                    dupCall.name(),
-                                    toJson(orderedMap(
-                                            "status", "already_queued",
-                                            "origin", "envoy (proxy)",
-                                            "deduplicated", true,
-                                            "job_id", prior.jobId())),
-                                    false);
+                        } else if (context.isCancelled()) {
+                            context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                            recordContextCancellation(context, clock.instant(), "Turn cancelled");
+                            return;
                         }
 
-                        int netStartIdx = firstActionIdx + dedupCount;
-                        int netCount = writeEndIdx - netStartIdx;
-                        if (netCount == 0) {
-                            // All writes were deduplicated (plus optional trailing noop): end cleanly on committed writes.
-                            fillTrailingNoopResults(calls, writeEndIdx, resultSlots);
-                            terminalAction = resolveCommittedTerminalAction(committedWritesInTurn);
-                            turnFinished = true;
-                        } else {
-                            // Hybrid prefix pre-validation across 0..netCount-1 (ADR 0016 §2).
-                            List<ValidatedWriteSpec> validSpecs = new ArrayList<>(netCount);
-                            String firstValidationError = null;
-                            for (int j = 0; j < netCount; j++) {
-                                LlmToolCall writeCall = calls.get(netStartIdx + j);
-                                if (!isWriteTool(writeCall.name())) {
-                                    firstValidationError = "Tool '" + writeCall.name()
-                                            + "' cannot follow write tools in the same batch";
-                                    break;
-                                }
-                                if (committedWritesInTurn.size() + j >= MAX_WRITES_PER_TURN) {
-                                    firstValidationError = "Per-turn write limit (" + MAX_WRITES_PER_TURN
-                                            + ") reached; do not emit more than " + MAX_WRITES_PER_TURN
-                                            + " writes in a single turn";
-                                    break;
-                                }
-                                WriteValidationResult validated = validateWriteCall(writeCall, session);
-                                if (validated.errorMessage() != null) {
-                                    firstValidationError = validated.errorMessage();
-                                    break;
-                                }
-                                validSpecs.add(validated.spec());
+                        // Single turn-level cumulative pacing & TurnPacingClassifier (ADR 0016 §3).
+                        BatchPacingPlan pacingPlan = planBatchPacing(
+                                validSpecs, workingSnapshots, policy, target, turnClassifiedPatience);
+                        if (pacingPlan.classifiedPatience() != null) {
+                            turnClassifiedPatience = pacingPlan.classifiedPatience();
+                        }
+
+                        // Acquire commit lock once before the first write of the turn; never preempt on burst once committed.
+                        if (!context.isCommitted()) {
+                            if (context.isCancelled()
+                                    || hasPendingBurst(target.chatId())
+                                    || !context.markCommitted()
+                                    || hasPendingBurst(target.chatId())) {
+                                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                                recordContextCancellation(context, clock.instant(), "Turn cancelled");
+                                return;
                             }
+                        } else if (context.isCancelled()) {
+                            context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                            recordContextCancellation(context, clock.instant(), "Turn cancelled");
+                            return;
+                        }
 
-                            int prefixCount = validSpecs.size();
-                            if (prefixCount == 0) {
-                                String errorJson = !committedWritesInTurn.isEmpty()
-                                        ? buildEarlierQueuedError(firstValidationError, committedWritesInTurn.size())
-                                        : toJson(Map.of("error", firstValidationError));
-                                LlmToolCall failedCall = calls.get(netStartIdx);
-                                resultSlots[netStartIdx] = new LlmContentPart.ToolResultPart(
-                                        failedCall.id(), failedCall.name(), errorJson, true);
-                                fillSkippedErrors(
-                                        calls,
-                                        netStartIdx + 1,
-                                        writeEndIdx,
-                                        !committedWritesInTurn.isEmpty(),
-                                        resultSlots);
-                                fillTrailingNoopResults(calls, writeEndIdx, resultSlots);
-                            } else {
-                                boolean completeBatch = (prefixCount == netCount);
+                        Double batchHoldInChatSec = null;
+                        Double batchOfflineDelaySec = null;
+                        if (pacingPlan.hasFocusUpdates()) {
+                            double nextFocus = focusPacingEngine.recordOutboundBatch(
+                                    policy,
+                                    target.chatId(),
+                                    pacingPlan.hasSendMessage(),
+                                    pacingPlan.dwellBoost(),
+                                    pacingPlan.stickerCount(),
+                                    pacingPlan.ackCount(),
+                                    clock.instant());
+                            batchHoldInChatSec = focusPacingEngine.sampleHoldInChatSec(policy, nextFocus);
+                            batchOfflineDelaySec = focusPacingEngine.sampleOfflineDelaySec(policy, nextFocus);
+                        }
 
-                                // Pre-commit freshness check only before first write commitment in the turn (ADR 0016 §2).
-                                if (!context.isCommitted()) {
-                                    if (context.isCancelled() || hasPendingBurst(target.chatId())) {
-                                        context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                                        recordContextCancellation(context, clock.instant(), "Turn cancelled");
-                                        return;
-                                    }
-                                } else if (context.isCancelled()) {
-                                    context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                                    recordContextCancellation(context, clock.instant(), "Turn cancelled");
-                                    return;
-                                }
+                        boolean midBatchRpcError = false;
+                        for (int j = 0; j < prefixCount; j++) {
+                            if (context.isCancelled()) {
+                                context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
+                                recordContextCancellation(context, clock.instant(), "Turn cancelled");
+                                return;
+                            }
+                            LlmToolCall writeCall = calls.get(netStartIdx + j);
+                            ValidatedWriteSpec spec = validSpecs.get(j);
+                            startPhaseExecutingTool(context.chatId(), writeCall.name());
 
-                                // Single turn-level cumulative pacing & TurnPacingClassifier (ADR 0016 §3).
-                                BatchPacingPlan pacingPlan = planBatchPacing(
-                                        validSpecs, workingSnapshots, policy, target, turnClassifiedPatience);
-                                if (pacingPlan.classifiedPatience() != null) {
-                                    turnClassifiedPatience = pacingPlan.classifiedPatience();
-                                }
-
-                                // Acquire commit lock once before the first write of the turn; never preempt on burst once committed.
-                                if (!context.isCommitted()) {
-                                    if (context.isCancelled()
-                                            || hasPendingBurst(target.chatId())
-                                            || !context.markCommitted()
-                                            || hasPendingBurst(target.chatId())) {
-                                        context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                                        recordContextCancellation(context, clock.instant(), "Turn cancelled");
-                                        return;
-                                    }
-                                } else if (context.isCancelled()) {
-                                    context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                                    recordContextCancellation(context, clock.instant(), "Turn cancelled");
-                                    return;
-                                }
-
-                                Double batchHoldInChatSec = null;
-                                Double batchOfflineDelaySec = null;
-                                if (pacingPlan.hasFocusUpdates()) {
-                                    double nextFocus = focusPacingEngine.recordOutboundBatch(
-                                            policy,
-                                            target.chatId(),
-                                            pacingPlan.hasSendMessage(),
-                                            pacingPlan.dwellBoost(),
-                                            pacingPlan.stickerCount(),
-                                            pacingPlan.ackCount(),
-                                            clock.instant());
-                                    batchHoldInChatSec = focusPacingEngine.sampleHoldInChatSec(policy, nextFocus);
-                                    batchOfflineDelaySec = focusPacingEngine.sampleOfflineDelaySec(policy, nextFocus);
-                                }
-
-                                boolean midBatchRpcError = false;
-                                for (int j = 0; j < prefixCount; j++) {
-                                    if (context.isCancelled()) {
-                                        context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
-                                        recordContextCancellation(context, clock.instant(), "Turn cancelled");
-                                        return;
-                                    }
-                                    LlmToolCall writeCall = calls.get(netStartIdx + j);
-                                    ValidatedWriteSpec spec = validSpecs.get(j);
-                                    startPhaseExecutingTool(context.chatId(), writeCall.name());
-
-                                    boolean isFirstWriteOfTurn = committedWritesInTurn.isEmpty();
-                                    boolean isFinalWriteOfCompleteBatch = completeBatch && (j == prefixCount - 1);
-                                    // ADR 0016 §3: 5.0s bridge hold on intermediate writes and retry-entering tail;
-                                    // survival-sampled hold & offline delay exclusively on the final write of a complete batch.
-                                    Double jobHoldSec = isFinalWriteOfCompleteBatch
-                                            ? batchHoldInChatSec
-                                            : BRIDGE_HOLD_IN_CHAT_SEC;
-                                    Double jobOfflineSec = isFinalWriteOfCompleteBatch ? batchOfflineDelaySec : null;
-                                    Instant dispatchNow = clock.instant();
-                                    Double jobTypingCreditSec = (isFirstWriteOfTurn
-                                                    && earlyReadSent
-                                                    && spec instanceof ValidatedWriteSpec.SendMessage)
-                                            ? computeInChatTypingCreditSec(
-                                                    earlyTypingStartedAt,
-                                                    earlyTypingDelaySec,
-                                                    dispatchNow)
-                                            : null;
-                                    Double jobReadingPauseSec = computeJobReadingPauseSec(
-                                            isFirstWriteOfTurn,
-                                            earlyReadSent,
+                            boolean isFirstWriteOfTurn = committedWritesInTurn.isEmpty();
+                            boolean isFinalWriteOfCompleteBatch = prefix.completeBatch() && (j == prefixCount - 1);
+                            // ADR 0016 §3: 5.0s bridge hold on intermediate writes and retry-entering tail;
+                            // survival-sampled hold & offline delay exclusively on the final write of a complete batch.
+                            Double jobHoldSec = isFinalWriteOfCompleteBatch
+                                    ? batchHoldInChatSec
+                                    : BRIDGE_HOLD_IN_CHAT_SEC;
+                            Double jobOfflineSec = isFinalWriteOfCompleteBatch ? batchOfflineDelaySec : null;
+                            Instant dispatchNow = clock.instant();
+                            Double jobTypingCreditSec = (isFirstWriteOfTurn
+                                            && earlyReadSent
+                                            && spec instanceof ValidatedWriteSpec.SendMessage)
+                                    ? computeInChatTypingCreditSec(
                                             earlyTypingStartedAt,
                                             earlyTypingDelaySec,
-                                            ingestionSec,
-                                            dispatchNow);
-                                    double mediaIngestionSpeed = policy.focus().mediaIngestionSpeed();
+                                            dispatchNow)
+                                    : null;
+                            Double jobReadingPauseSec = computeJobReadingPauseSec(
+                                    isFirstWriteOfTurn,
+                                    earlyReadSent,
+                                    earlyTypingStartedAt,
+                                    earlyTypingDelaySec,
+                                    ingestionSec,
+                                    dispatchNow);
+                            double mediaIngestionSpeed = policy.focus().mediaIngestionSpeed();
 
-                                    try {
-                                        OutboundJobQueuedResponse queued = executeValidatedWrite(
-                                                spec,
-                                                target.chatId(),
-                                                isFirstWriteOfTurn,
-                                                pacingPlan.effectivePatience(),
-                                                jobHoldSec,
-                                                jobOfflineSec,
-                                                jobTypingCreditSec,
-                                                jobReadingPauseSec,
-                                                mediaIngestionSpeed,
-                                                dialogClient);
-                                        lastVisibleActionByChat.put(target.chatId(), clock.instant());
-                                        String jobId = (queued != null && queued.jobId() != null) ? queued.jobId() : "";
-                                        committedWritesInTurn.add(new CommittedWrite(
-                                                spec.toolName(), spec.canonicalArgsKey(), jobId));
-                                        resultSlots[netStartIdx + j] = new LlmContentPart.ToolResultPart(
-                                                writeCall.id(),
-                                                writeCall.name(),
-                                                formatEnvoyWriteToolResult(queued),
-                                                false);
+                            try {
+                                OutboundJobQueuedResponse queued = executeValidatedWrite(
+                                        spec,
+                                        target.chatId(),
+                                        isFirstWriteOfTurn,
+                                        pacingPlan.effectivePatience(),
+                                        jobHoldSec,
+                                        jobOfflineSec,
+                                        jobTypingCreditSec,
+                                        jobReadingPauseSec,
+                                        mediaIngestionSpeed,
+                                        dialogClient);
+                                lastVisibleActionByChat.put(target.chatId(), clock.instant());
+                                String jobId = (queued != null && queued.jobId() != null) ? queued.jobId() : "";
+                                committedWritesInTurn.add(new DialogWriteBatchEngine.CommittedWrite(
+                                        spec.toolName(), spec.canonicalArgsKey(), jobId));
+                                resultSlots[netStartIdx + j] = new LlmContentPart.ToolResultPart(
+                                        writeCall.id(),
+                                        writeCall.name(),
+                                        formatEnvoyWriteToolResult(queued),
+                                        false);
 
-                                        if (supportsHoldParams(spec)) {
-                                            holdInChatSec = jobHoldSec;
-                                        }
-                                        if (pacingPlan.pacingDwell() != null) {
-                                            pacingDwell = pacingPlan.pacingDwell();
-                                        }
-                                        if (pacingPlan.effectivePatience() != null && supportsPatienceParam(spec)) {
-                                            pacingPatience = pacingPlan.effectivePatience();
-                                        }
-                                        if (pacingPlan.pacingLlmClassified() != null) {
-                                            pacingLlmClassified = pacingPlan.pacingLlmClassified();
-                                        }
-                                    } catch (TgCadenceToolException ex) {
-                                        if (ex.isSilentAbort()) {
-                                            focusPacingEngine.resetOnTakeover(target.chatId());
-                                            log.info(
-                                                    "Cleanly aborting turn for chat_id={} due to [{}]",
-                                                    target.chatId(),
-                                                    ex.reason().code());
-                                            terminalAction = "aborted_human_takeover";
-                                            abortedByTakeover = true;
-                                            turnFinished = true;
-                                            break;
-                                        }
-                                        if (ex.reason() != WritePolicyReason.UNKNOWN) {
-                                            String action = "aborted_" + ex.reason().code();
-                                            log.info(
-                                                    "Stopping turn for chat_id={} due to write policy reason={}",
-                                                    target.chatId(),
-                                                    ex.reason().code());
-                                            terminalAction = action;
-                                            abortedByTakeover = true;
-                                            turnFinished = true;
-                                            break;
-                                        }
-                                        String rpcErrorJson = !committedWritesInTurn.isEmpty()
-                                                ? buildEarlierQueuedError(ex.getMessage(), committedWritesInTurn.size())
-                                                : toJson(Map.of("error", Objects.requireNonNullElse(ex.getMessage(), "Tool execution failed")));
-                                        resultSlots[netStartIdx + j] = new LlmContentPart.ToolResultPart(
-                                                writeCall.id(), writeCall.name(), rpcErrorJson, true);
-                                        fillSkippedErrors(
-                                                calls,
-                                                netStartIdx + j + 1,
-                                                writeEndIdx,
-                                                !committedWritesInTurn.isEmpty(),
-                                                resultSlots);
-                                        fillTrailingNoopResults(calls, writeEndIdx, resultSlots);
-                                        midBatchRpcError = true;
-                                        break;
-                                    }
+                                if (supportsHoldParams(spec)) {
+                                    holdInChatSec = jobHoldSec;
                                 }
-
-                                if (!abortedByTakeover && !midBatchRpcError) {
-                                    fillTrailingNoopResults(calls, writeEndIdx, resultSlots);
-                                    if (completeBatch) {
-                                        terminalAction = resolveCommittedTerminalAction(committedWritesInTurn);
-                                        turnFinished = true;
-                                    } else {
-                                        // 1 <= P < M: tell the model earlier writes are queued and allow round r+1 retry.
-                                        LlmToolCall failedCall = calls.get(netStartIdx + prefixCount);
-                                        resultSlots[netStartIdx + prefixCount] = new LlmContentPart.ToolResultPart(
-                                                failedCall.id(),
-                                                failedCall.name(),
-                                                buildEarlierQueuedError(
-                                                        firstValidationError, committedWritesInTurn.size()),
-                                                true);
-                                        fillSkippedErrors(
-                                                calls,
-                                                netStartIdx + prefixCount + 1,
-                                                writeEndIdx,
-                                                true,
-                                                resultSlots);
-                                    }
+                                if (pacingPlan.pacingDwell() != null) {
+                                    pacingDwell = pacingPlan.pacingDwell();
                                 }
+                                if (pacingPlan.effectivePatience() != null && supportsPatienceParam(spec)) {
+                                    pacingPatience = pacingPlan.effectivePatience();
+                                }
+                                if (pacingPlan.pacingLlmClassified() != null) {
+                                    pacingLlmClassified = pacingPlan.pacingLlmClassified();
+                                }
+                            } catch (TgCadenceToolException ex) {
+                                if (ex.isSilentAbort()) {
+                                    focusPacingEngine.resetOnTakeover(target.chatId());
+                                    log.info(
+                                            "Cleanly aborting turn for chat_id={} due to [{}]",
+                                            target.chatId(),
+                                            ex.reason().code());
+                                    terminalAction = "aborted_human_takeover";
+                                    abortedByTakeover = true;
+                                    turnFinished = true;
+                                    break;
+                                }
+                                if (ex.reason() != WritePolicyReason.UNKNOWN) {
+                                    String action = "aborted_" + ex.reason().code();
+                                    log.info(
+                                            "Stopping turn for chat_id={} due to write policy reason={}",
+                                            target.chatId(),
+                                            ex.reason().code());
+                                    terminalAction = action;
+                                    abortedByTakeover = true;
+                                    turnFinished = true;
+                                    break;
+                                }
+                                writeBatchEngine.fillMidBatchRpcError(
+                                        calls,
+                                        netStartIdx + j,
+                                        writeEndIdx,
+                                        ex.getMessage(),
+                                        committedWritesInTurn.size(),
+                                        resultSlots);
+                                midBatchRpcError = true;
+                                break;
+                            }
+                        }
+
+                        if (!abortedByTakeover && !midBatchRpcError) {
+                            DialogWriteBatchEngine.PrefixCompletion completion = writeBatchEngine.completeWritePrefix(
+                                    calls, prefix, committedWritesInTurn, resultSlots);
+                            if (completion.turnFinished()) {
+                                terminalAction = completion.terminalAction();
+                                turnFinished = true;
                             }
                         }
                     }
@@ -2863,7 +2576,7 @@ public final class DialogTurnRunner implements TurnHandler {
             terminalAction = "escalate_to_owner";
         } else if (!abortedByTakeover && !escalationCalled && !committedWritesInTurn.isEmpty()) {
             // ADR 0016 §2: Ensure exhausted retry rounds never downgrade committed writes to noop.
-            terminalAction = resolveCommittedTerminalAction(committedWritesInTurn);
+            terminalAction = DialogWriteBatchEngine.resolveCommittedTerminalAction(committedWritesInTurn);
         }
 
         if (!context.isCommitted()
@@ -2910,19 +2623,8 @@ public final class DialogTurnRunner implements TurnHandler {
             }
         }
 
-        List<String> executedActions;
-        if (!committedWritesInTurn.isEmpty()) {
-            List<String> list = new ArrayList<>(committedWritesInTurn.size() + 1);
-            for (CommittedWrite cw : committedWritesInTurn) {
-                list.add(cw.toolName());
-            }
-            if (escalationCalled || abortedByTakeover) {
-                list.add(terminalAction);
-            }
-            executedActions = List.copyOf(list);
-        } else {
-            executedActions = List.of(terminalAction);
-        }
+        List<String> executedActions = DialogWriteBatchEngine.buildExecutedActions(
+                committedWritesInTurn, terminalAction, escalationCalled || abortedByTakeover);
         String executedActionsJson = toJson(executedActions);
 
         Instant completedAt = clock.instant();
@@ -3060,20 +2762,6 @@ public final class DialogTurnRunner implements TurnHandler {
                 holdInChatSec != null ? String.format(Locale.ROOT, "%.2f", holdInChatSec) : "null");
     }
 
-    /**
-     * Marks the trailing stable Block 3 entry with {@code cacheBreakpoint = true} (Breakpoint 3) and appends
-     * Block 4 as a separate uncached trailing user entry so Block 3 stays byte-identical across turns (ADR 0003 §1).
-     */
-    private static List<LlmMessage> assembleRequestMessages(List<LlmMessage> block3History, String block4Suffix) {
-        List<LlmMessage> result = new ArrayList<>(block3History.size() + 1);
-        for (int i = 0; i < block3History.size(); i++) {
-            boolean isBreakpoint = (i == block3History.size() - 1);
-            result.add(block3History.get(i).withCacheBreakpoint(isBreakpoint));
-        }
-        result.add(LlmMessage.userText(block4Suffix));
-        return result;
-    }
-
     private ToolExecutionOutcome executeNonTerminalToolCall(
             LlmToolCall call,
             Map<Long, CacheSession.MessageSnapshot> workingSnapshots,
@@ -3086,9 +2774,9 @@ public final class DialogTurnRunner implements TurnHandler {
                 case "read_chat" -> {
                     ReadChatResponse resp = dialogClient.readChat(
                             asInteger(args.get("limit")),
-                            asLong(args.get("before_msg_id")),
-                            asLong(args.get("around_msg_id")),
-                            asLong(args.get("after_msg_id")));
+                            DialogWriteBatchEngine.asLong(args.get("before_msg_id")),
+                            DialogWriteBatchEngine.asLong(args.get("around_msg_id")),
+                            DialogWriteBatchEngine.asLong(args.get("after_msg_id")));
                     // ADR 0014 §6: render mid-turn read_chat in Block 3's compact enriched line format.
                     Map<Long, MediaArtifact> readArtifacts =
                             loadHistoricalAndTurnArtifacts(target.chatId(), resp.messages(), Map.of());
@@ -3282,103 +2970,6 @@ public final class DialogTurnRunner implements TurnHandler {
             }
             return ToolExecutionOutcome.error(toJson(Map.of("error", ex.getMessage())));
         }
-    }
-
-    private WriteValidationResult validateWriteCall(LlmToolCall call, CacheSession session) {
-        return validateWriteCall(call, session == null ? Set.of() : session.groundedStickerIds(), jsonMapper);
-    }
-
-    /**
-     * Validates and canonicalizes a single outbound write tool call for hybrid prefix pre-validation
-     * and strict-prefix deduplication (ADR 0016 §2, §5.4).
-     */
-    public static WriteValidationResult validateWriteCall(
-            LlmToolCall call, Set<String> groundedStickerIds, JsonMapper mapper) {
-        Map<String, Object> args = call.arguments() == null ? Map.of() : call.arguments();
-        Set<String> effectiveStickers = groundedStickerIds == null ? Set.of() : groundedStickerIds;
-        return switch (call.name()) {
-            case "send_message" -> {
-                // ADR 0011 §4: validate structured bubbles: [{text, reply_to_msg_id?}].
-                List<OutboundBubble> bubbles;
-                try {
-                    bubbles = parseSendMessageBubbles(args.get("bubbles"));
-                } catch (IllegalArgumentException ex) {
-                    yield WriteValidationResult.error(ex.getMessage());
-                }
-                Boolean markRead = asBoolean(args.get("mark_read"));
-                String canonicalKey = canonicalSendMessageKey(bubbles, markRead, mapper);
-                yield WriteValidationResult.valid(
-                        new ValidatedWriteSpec.SendMessage(canonicalKey, bubbles, markRead));
-            }
-            case "send_reaction" -> {
-                Long msgId = asLong(args.get("msg_id"));
-                if (msgId == null) {
-                    yield WriteValidationResult.error("msg_id is required");
-                }
-                String emoji = asString(args.get("emoji"));
-                Boolean markRead = asBoolean(args.get("mark_read"));
-                String canonicalKey = canonicalSendReactionKey(msgId, emoji, markRead, mapper);
-                yield WriteValidationResult.valid(
-                        new ValidatedWriteSpec.SendReaction(canonicalKey, msgId, emoji, markRead));
-            }
-            case "send_sticker" -> {
-                String rawStickerId = asString(args.get("sticker_id"));
-                if (rawStickerId == null || rawStickerId.isBlank()) {
-                    yield WriteValidationResult.invalidSticker("sticker_id is required");
-                }
-                String stickerId = rawStickerId.strip();
-                // ADR 0013 §3: Fail-closed anti-hallucination guard — never invoke /mcp/dialog send_sticker
-                // for a sticker_id absent from the chat's active grounded Sticker library.
-                if (!effectiveStickers.contains(stickerId)) {
-                    yield WriteValidationResult.invalidSticker(
-                            "sticker_id is not in this chat's active grounded Sticker library");
-                }
-                Object rawReplyTo = args.get("reply_to_msg_id");
-                Long replyToMsgId = asLong(rawReplyTo);
-                if (rawReplyTo != null
-                        && (replyToMsgId == null
-                                || replyToMsgId <= 0L
-                                || (rawReplyTo instanceof Double d && (!Double.isFinite(d) || Math.rint(d) != d))
-                                || (rawReplyTo instanceof Float f && (!Float.isFinite(f) || Math.rint(f) != f)))) {
-                    yield WriteValidationResult.error("reply_to_msg_id must be a positive integer message ID");
-                }
-                Boolean markRead = args.get("mark_read") == null
-                        ? Boolean.TRUE
-                        : asBoolean(args.get("mark_read"));
-                String canonicalKey = canonicalSendStickerKey(stickerId, replyToMsgId, markRead, mapper);
-                yield WriteValidationResult.valid(
-                        new ValidatedWriteSpec.SendSticker(canonicalKey, stickerId, replyToMsgId, markRead));
-            }
-            case "edit_message" -> {
-                Long msgId = asLong(args.get("msg_id"));
-                String text = asString(args.get("text"));
-                if (msgId == null || text == null || text.isBlank()) {
-                    yield WriteValidationResult.error("msg_id and text are required");
-                }
-                String canonicalKey = canonicalEditMessageKey(msgId, text, mapper);
-                yield WriteValidationResult.valid(
-                        new ValidatedWriteSpec.EditMessage(canonicalKey, msgId, text));
-            }
-            case "delete_message" -> {
-                Long msgId = asLong(args.get("msg_id"));
-                if (msgId == null) {
-                    yield WriteValidationResult.error("msg_id is required");
-                }
-                String canonicalKey = canonicalDeleteMessageKey(msgId, mapper);
-                yield WriteValidationResult.valid(
-                        new ValidatedWriteSpec.DeleteMessage(canonicalKey, msgId));
-            }
-            case "mark_as_read" -> {
-                Long upTo = asLong(args.get("up_to_msg_id"));
-                if (upTo == null) {
-                    yield WriteValidationResult.error("up_to_msg_id is required");
-                }
-                String canonicalKey = canonicalMarkAsReadKey(upTo, mapper);
-                yield WriteValidationResult.valid(
-                        new ValidatedWriteSpec.MarkAsRead(canonicalKey, upTo));
-            }
-            default -> WriteValidationResult.error("Unknown write tool: " + call.name());
-        };
     }
 
     private BatchPacingPlan planBatchPacing(
@@ -3585,31 +3176,6 @@ public final class DialogTurnRunner implements TurnHandler {
         return (noNewMessages || endsOnSyntheticTurn) ? elapsedSec : null;
     }
 
-    public static boolean isWriteTool(String toolName) {
-        return toolName != null && ToolpackShaper.DIALOG_WRITE_TOOLS.contains(toolName);
-    }
-
-    public static boolean isExclusiveControlTerminal(String toolName) {
-        return toolName != null && EXCLUSIVE_CONTROL_TERMINALS.contains(toolName);
-    }
-
-    public static String findMixedExclusiveTerminal(List<LlmToolCall> calls, int startIdx) {
-        for (int i = startIdx; i < calls.size(); i++) {
-            String name = calls.get(i).name();
-            if ("escalate_to_owner".equals(name) || "save_shadow_draft".equals(name)) {
-                return name;
-            }
-        }
-        return null;
-    }
-
-    private static String resolveCommittedTerminalAction(List<CommittedWrite> committedWritesInTurn) {
-        if (committedWritesInTurn.size() >= 2) {
-            return "write_batch";
-        }
-        return committedWritesInTurn.getFirst().toolName();
-    }
-
     private static boolean supportsHoldParams(ValidatedWriteSpec spec) {
         return switch (spec) {
             case ValidatedWriteSpec.SendMessage ignored -> true;
@@ -3632,162 +3198,6 @@ public final class DialogTurnRunner implements TurnHandler {
         };
     }
 
-    private void fillTrailingNoopResults(
-            List<LlmToolCall> calls, int writeEndIdx, LlmContentPart.ToolResultPart[] resultSlots) {
-        fillTrailingNoopResults(calls, writeEndIdx, resultSlots, jsonMapper);
-    }
-
-    public static void fillTrailingNoopResults(
-            List<LlmToolCall> calls, int writeEndIdx, LlmContentPart.ToolResultPart[] resultSlots, JsonMapper mapper) {
-        for (int i = writeEndIdx; i < calls.size(); i++) {
-            LlmToolCall noopCall = calls.get(i);
-            resultSlots[i] = new LlmContentPart.ToolResultPart(
-                    noopCall.id(),
-                    noopCall.name(),
-                    toJsonStatic(mapper, orderedMap("status", "ignored", "reason", "trailing_noop_after_writes")),
-                    false);
-        }
-    }
-
-    private void fillSkippedErrors(
-            List<LlmToolCall> calls,
-            int fromIdx,
-            int toIdxExclusive,
-            boolean earlierCallsAlreadyQueued,
-            LlmContentPart.ToolResultPart[] resultSlots) {
-        fillSkippedErrors(calls, fromIdx, toIdxExclusive, earlierCallsAlreadyQueued, resultSlots, jsonMapper);
-    }
-
-    public static void fillSkippedErrors(
-            List<LlmToolCall> calls,
-            int fromIdx,
-            int toIdxExclusive,
-            boolean earlierCallsAlreadyQueued,
-            LlmContentPart.ToolResultPart[] resultSlots,
-            JsonMapper mapper) {
-        for (int i = fromIdx; i < toIdxExclusive; i++) {
-            LlmToolCall skippedCall = calls.get(i);
-            Map<String, Object> payload = new LinkedHashMap<>();
-            payload.put("error", "Skipped because an earlier write call in this batch failed");
-            payload.put("skipped", true);
-            if (earlierCallsAlreadyQueued) {
-                payload.put("earlier_calls_already_queued", true);
-            }
-            resultSlots[i] = new LlmContentPart.ToolResultPart(
-                    skippedCall.id(), skippedCall.name(), toJsonStatic(mapper, payload), true);
-        }
-    }
-
-    private String buildEarlierQueuedError(String message, int alreadyQueuedCount) {
-        return buildEarlierQueuedError(message, alreadyQueuedCount, jsonMapper);
-    }
-
-    public static String buildEarlierQueuedError(String message, int alreadyQueuedCount, JsonMapper mapper) {
-        return toJsonStatic(mapper, orderedMap(
-                "error", Objects.requireNonNullElse(message, "Validation failed"),
-                "earlier_calls_already_queued", true,
-                "already_queued_count", alreadyQueuedCount,
-                "instruction", "Earlier write calls in this turn were already queued on Telegram. "
-                        + "Do NOT repeat already-queued writes; emit only the corrected follow-up write(s), "
-                        + "escalate_to_owner, or noop."));
-    }
-
-    private String buildExclusiveMixingError(String exclusiveTool, boolean earlierCallsAlreadyQueued) {
-        return buildExclusiveMixingError(exclusiveTool, earlierCallsAlreadyQueued, jsonMapper);
-    }
-
-    public static String buildExclusiveMixingError(
-            String exclusiveTool, boolean earlierCallsAlreadyQueued, JsonMapper mapper) {
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("error", "Exclusive control tool '" + exclusiveTool
-                + "' cannot be mixed with write or other terminal tools in the same response. "
-                + "Either emit only write tools, or call '" + exclusiveTool + "' alone.");
-        if (earlierCallsAlreadyQueued) {
-            payload.put("earlier_calls_already_queued", true);
-        }
-        return toJsonStatic(mapper, payload);
-    }
-
-    private static String canonicalSendMessageKey(
-            List<OutboundBubble> bubbles, Boolean requestedMarkRead, JsonMapper mapper) {
-        List<Map<String, Object>> normalizedBubbles = new ArrayList<>(bubbles.size());
-        for (OutboundBubble bubble : bubbles) {
-            Map<String, Object> entry = new TreeMap<>();
-            if (bubble.replyToMsgId() != null) {
-                entry.put("reply_to_msg_id", bubble.replyToMsgId());
-            }
-            entry.put("text", bubble.text().strip());
-            normalizedBubbles.add(entry);
-        }
-        Map<String, Object> root = new TreeMap<>();
-        root.put("bubbles", normalizedBubbles);
-        root.put("mark_read", requestedMarkRead == null ? Boolean.TRUE : requestedMarkRead);
-        return toJsonStatic(mapper, root);
-    }
-
-    private static String canonicalSendReactionKey(
-            long msgId, String emoji, Boolean requestedMarkRead, JsonMapper mapper) {
-        Map<String, Object> root = new TreeMap<>();
-        root.put("emoji", emoji == null ? null : emoji.strip());
-        root.put("mark_read", requestedMarkRead == null ? Boolean.TRUE : requestedMarkRead);
-        root.put("msg_id", msgId);
-        return toJsonStatic(mapper, root);
-    }
-
-    private static String canonicalSendStickerKey(
-            String stickerId, Long replyToMsgId, Boolean requestedMarkRead, JsonMapper mapper) {
-        Map<String, Object> root = new TreeMap<>();
-        root.put("mark_read", requestedMarkRead == null ? Boolean.TRUE : requestedMarkRead);
-        if (replyToMsgId != null) {
-            root.put("reply_to_msg_id", replyToMsgId);
-        }
-        root.put("sticker_id", stickerId.strip());
-        return toJsonStatic(mapper, root);
-    }
-
-    private static String canonicalEditMessageKey(long msgId, String text, JsonMapper mapper) {
-        Map<String, Object> root = new TreeMap<>();
-        root.put("msg_id", msgId);
-        root.put("text", text.strip());
-        return toJsonStatic(mapper, root);
-    }
-
-    private static String canonicalDeleteMessageKey(long msgId, JsonMapper mapper) {
-        Map<String, Object> root = new TreeMap<>();
-        root.put("msg_id", msgId);
-        return toJsonStatic(mapper, root);
-    }
-
-    private static String canonicalMarkAsReadKey(long upToMsgId, JsonMapper mapper) {
-        Map<String, Object> root = new TreeMap<>();
-        root.put("up_to_msg_id", upToMsgId);
-        return toJsonStatic(mapper, root);
-    }
-
-    public static Map<String, Object> orderedMap(Object... keysAndValues) {
-        Map<String, Object> map = new LinkedHashMap<>();
-        for (int i = 0; i + 1 < keysAndValues.length; i += 2) {
-            map.put(String.valueOf(keysAndValues[i]), keysAndValues[i + 1]);
-        }
-        return map;
-    }
-
-    private record CommittedWrite(String toolName, String canonicalArgsKey, String jobId) {}
-
-    public record WriteValidationResult(ValidatedWriteSpec spec, String errorMessage, boolean invalidStickerId) {
-        static WriteValidationResult valid(ValidatedWriteSpec spec) {
-            return new WriteValidationResult(spec, null, false);
-        }
-
-        static WriteValidationResult error(String errorMessage) {
-            return new WriteValidationResult(null, errorMessage, false);
-        }
-
-        static WriteValidationResult invalidSticker(String errorMessage) {
-            return new WriteValidationResult(null, errorMessage, true);
-        }
-    }
-
     private record BatchPacingPlan(
             boolean hasSendMessage,
             double dwellBoost,
@@ -3798,57 +3208,6 @@ public final class DialogTurnRunner implements TurnHandler {
             Double classifiedPatience,
             String pacingDwell,
             Boolean pacingLlmClassified) {}
-
-    public sealed interface ValidatedWriteSpec {
-        String toolName();
-
-        String canonicalArgsKey();
-
-        record SendMessage(String canonicalArgsKey, List<OutboundBubble> bubbles, Boolean requestedMarkRead)
-                implements ValidatedWriteSpec {
-            @Override
-            public String toolName() {
-                return "send_message";
-            }
-        }
-
-        record SendReaction(String canonicalArgsKey, long msgId, String emoji, Boolean requestedMarkRead)
-                implements ValidatedWriteSpec {
-            @Override
-            public String toolName() {
-                return "send_reaction";
-            }
-        }
-
-        record SendSticker(String canonicalArgsKey, String stickerId, Long replyToMsgId, Boolean requestedMarkRead)
-                implements ValidatedWriteSpec {
-            @Override
-            public String toolName() {
-                return "send_sticker";
-            }
-        }
-
-        record EditMessage(String canonicalArgsKey, long msgId, String text) implements ValidatedWriteSpec {
-            @Override
-            public String toolName() {
-                return "edit_message";
-            }
-        }
-
-        record DeleteMessage(String canonicalArgsKey, long msgId) implements ValidatedWriteSpec {
-            @Override
-            public String toolName() {
-                return "delete_message";
-            }
-        }
-
-        record MarkAsRead(String canonicalArgsKey, long upToMsgId) implements ValidatedWriteSpec {
-            @Override
-            public String toolName() {
-                return "mark_as_read";
-            }
-        }
-    }
 
     private ToolExecutionOutcome handleRecordDirectiveOutcome(
             Map<String, Object> args,
@@ -3896,7 +3255,7 @@ public final class DialogTurnRunner implements TurnHandler {
             }
         }
 
-        Long evidenceMsgId = asLong(args.get("evidence_msg_id"));
+        Long evidenceMsgId = DialogWriteBatchEngine.asLong(args.get("evidence_msg_id"));
         String evidenceQuote = asString(args.get("evidence_quote"));
         String cleanQuote = (evidenceQuote == null || evidenceQuote.isBlank()) ? null : evidenceQuote.strip();
         boolean oneShotConfirmed = "confirmed".equals(status) && targetDirective.oneShot();
@@ -3931,7 +3290,7 @@ public final class DialogTurnRunner implements TurnHandler {
                     targetDirective.directiveId(),
                     new StagedOneShotConfirmation(
                             targetDirective.directiveId(), summary.strip(), evidenceMsgId, cleanQuote));
-            return ToolExecutionOutcome.nonTerminal(toJson(orderedMap(
+            return ToolExecutionOutcome.nonTerminal(toJson(DialogWriteBatchEngine.orderedMap(
                     "directive_id", targetDirective.directiveId(),
                     "status", "staged_pending_action",
                     "one_shot", true,
@@ -3964,7 +3323,7 @@ public final class DialogTurnRunner implements TurnHandler {
         String status = (queued != null && queued.status() != null && !queued.status().isBlank())
                 ? queued.status()
                 : "queued";
-        Map<String, Object> payload = orderedMap("status", status, "origin", "envoy (proxy)");
+        Map<String, Object> payload = DialogWriteBatchEngine.orderedMap("status", status, "origin", "envoy (proxy)");
         if (queued != null) {
             if (queued.jobId() != null) {
                 payload.put("job_id", queued.jobId());
@@ -3975,50 +3334,11 @@ public final class DialogTurnRunner implements TurnHandler {
     }
 
     private String toJson(Object value) {
-        return toJsonStatic(jsonMapper, value);
-    }
-
-    private static String toJsonStatic(JsonMapper mapper, Object value) {
         try {
-            return mapper.writeValueAsString(value);
+            return jsonMapper.writeValueAsString(value);
         } catch (JacksonException ex) {
             return "{}";
         }
-    }
-
-    /**
-     * Parses and validates structured {@code send_message.bubbles} payloads
-     * ({@code [{text, reply_to_msg_id?}]}, ADR 0011 §4).
-     */
-    public static List<OutboundBubble> parseSendMessageBubbles(Object raw) {
-        if (!(raw instanceof Collection<?> col) || col.isEmpty()) {
-            throw new IllegalArgumentException(
-                    "bubbles must be a non-empty array of {text, reply_to_msg_id?} objects");
-        }
-        List<OutboundBubble> result = new ArrayList<>(col.size());
-        for (Object item : col) {
-            if (!(item instanceof Map<?, ?> map)) {
-                throw new IllegalArgumentException(
-                        "each bubble in bubbles must be an object with non-blank text");
-            }
-            Object rawText = map.get("text");
-            if (!(rawText instanceof String text) || text.isBlank()) {
-                throw new IllegalArgumentException(
-                        "each bubble in bubbles must include a non-blank text string");
-            }
-            Object rawReplyTo = map.get("reply_to_msg_id");
-            Long replyTo = asLong(rawReplyTo);
-            if (rawReplyTo != null
-                    && (replyTo == null
-                            || replyTo <= 0L
-                            || (rawReplyTo instanceof Double d && (!Double.isFinite(d) || Math.rint(d) != d))
-                            || (rawReplyTo instanceof Float f && (!Float.isFinite(f) || Math.rint(f) != f)))) {
-                throw new IllegalArgumentException(
-                        "reply_to_msg_id must be a positive integer message ID");
-            }
-            result.add(new OutboundBubble(text, replyTo));
-        }
-        return List.copyOf(result);
     }
 
     private static List<String> extractBubbles(Object raw) {
@@ -4059,37 +3379,6 @@ public final class DialogTurnRunner implements TurnHandler {
         } catch (NumberFormatException ex) {
             return null;
         }
-    }
-
-    static Long asLong(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Number n) {
-            return n.longValue();
-        }
-        String text = value.toString().trim();
-        if (text.startsWith("#")) {
-            text = text.substring(1).trim();
-        }
-        if (text.isEmpty()) {
-            return null;
-        }
-        try {
-            return Long.parseLong(text);
-        } catch (NumberFormatException ex) {
-            return null;
-        }
-    }
-
-    private static Boolean asBoolean(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Boolean b) {
-            return b;
-        }
-        return Boolean.parseBoolean(value.toString().trim());
     }
 
     private void startPhaseReadingChat(long chatId) {

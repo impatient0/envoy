@@ -1262,14 +1262,14 @@ class DialogTurnRunnerIntegrationTest {
 
     @Test
     void sendMessageForwardsReplyToMsgIdHardensHashPrefixAndRejectsMalformedReplyId() throws Exception {
-        assertThat(DialogTurnRunner.asLong(null)).isNull();
-        assertThat(DialogTurnRunner.asLong(862297L)).isEqualTo(862297L);
-        assertThat(DialogTurnRunner.asLong(862297)).isEqualTo(862297L);
-        assertThat(DialogTurnRunner.asLong("862297")).isEqualTo(862297L);
-        assertThat(DialogTurnRunner.asLong("#862297")).isEqualTo(862297L);
-        assertThat(DialogTurnRunner.asLong(" # 862297 ")).isEqualTo(862297L);
-        assertThat(DialogTurnRunner.asLong("#")).isNull();
-        assertThat(DialogTurnRunner.asLong("not-a-number")).isNull();
+        assertThat(DialogWriteBatchEngine.asLong(null)).isNull();
+        assertThat(DialogWriteBatchEngine.asLong(862297L)).isEqualTo(862297L);
+        assertThat(DialogWriteBatchEngine.asLong(862297)).isEqualTo(862297L);
+        assertThat(DialogWriteBatchEngine.asLong("862297")).isEqualTo(862297L);
+        assertThat(DialogWriteBatchEngine.asLong("#862297")).isEqualTo(862297L);
+        assertThat(DialogWriteBatchEngine.asLong(" # 862297 ")).isEqualTo(862297L);
+        assertThat(DialogWriteBatchEngine.asLong("#")).isNull();
+        assertThat(DialogWriteBatchEngine.asLong("not-a-number")).isNull();
 
         long chatId = 6099L;
         contactSettingsService.updateSettings(chatId, List.of("friend"), null, true, null, true, "test");

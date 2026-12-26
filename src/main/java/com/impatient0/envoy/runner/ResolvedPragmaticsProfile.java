@@ -2,7 +2,9 @@ package com.impatient0.envoy.runner;
 
 import com.impatient0.envoy.state.CuratedEmojiEntry;
 import com.impatient0.envoy.state.CuratedReactionEntry;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Non-blocking Block 2 / runtime pragmatics view combining enabled per-chat curated stickers
@@ -29,6 +31,23 @@ public record ResolvedPragmaticsProfile(
 
     public boolean isEmpty() {
         return stickers.isEmpty() && emojis.isEmpty() && reactions.isEmpty();
+    }
+
+    /**
+     * Extracts the stripped, non-blank grounded {@code sticker_id} set from a resolved pragmatics
+     * profile (ADR 0013 §3, ADR 0014 §2).
+     */
+    public static Set<String> extractGroundedStickerIds(ResolvedPragmaticsProfile pragmatics) {
+        if (pragmatics == null || pragmatics.stickers().isEmpty()) {
+            return Set.of();
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        for (ResolvedSticker sticker : pragmatics.stickers()) {
+            if (sticker != null && sticker.stickerId() != null && !sticker.stickerId().isBlank()) {
+                ids.add(sticker.stickerId().strip());
+            }
+        }
+        return Set.copyOf(ids);
     }
 
     /**
