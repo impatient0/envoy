@@ -1,6 +1,7 @@
 package com.impatient0.envoy.runner;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.impatient0.envoy.llm.LlmContentPart;
 import com.impatient0.envoy.llm.LlmMessage;
@@ -1767,19 +1768,30 @@ class PromptAssemblerTest {
         assertThat(reqMsgs.get(1).cacheBreakpoint()).isTrue();
         assertThat(reqMsgs.get(2).cacheBreakpoint()).isFalse();
 
-        // 5. ResolvedPragmaticsProfile.extractGroundedStickerIds trims, deduplicates, and ignores blanks/null.
+        // 5. ResolvedPragmaticsProfile.extractGroundedStickerIds trims, deduplicates, preserves order,
+        // ignores blanks/null, and returns an unmodifiable set.
         assertThat(ResolvedPragmaticsProfile.extractGroundedStickerIds(null)).isEmpty();
+        ResolvedPragmaticsProfile blankOnly = new ResolvedPragmaticsProfile(
+                List.of(new ResolvedPragmaticsProfile.ResolvedSticker("   ", "p", "😊", false, 1, null, null, null)),
+                List.of(),
+                List.of(),
+                false,
+                null);
+        assertThat(ResolvedPragmaticsProfile.extractGroundedStickerIds(blankOnly)).isEmpty();
         ResolvedPragmaticsProfile pragmatics = new ResolvedPragmaticsProfile(
                 List.of(
                         new ResolvedPragmaticsProfile.ResolvedSticker(" stk_1 ", "p", "😊", false, 3, null, null, null),
                         new ResolvedPragmaticsProfile.ResolvedSticker("   ", "p", "😊", false, 1, null, null, null),
                         new ResolvedPragmaticsProfile.ResolvedSticker("stk_1", "p", "😊", false, 2, null, null, null),
-                        new ResolvedPragmaticsProfile.ResolvedSticker("stk_2", "p", "🔥", false, 1, null, null, null)),
+                        new ResolvedPragmaticsProfile.ResolvedSticker("stk_2", "p", "🔥", false, 1, null, null, null),
+                        new ResolvedPragmaticsProfile.ResolvedSticker("stk_3", "p", "👍", false, 1, null, null, null)),
                 List.of(),
                 List.of(),
                 false,
                 null);
-        assertThat(ResolvedPragmaticsProfile.extractGroundedStickerIds(pragmatics))
-                .containsExactly("stk_1", "stk_2");
+        Set<String> groundedIds = ResolvedPragmaticsProfile.extractGroundedStickerIds(pragmatics);
+        assertThat(groundedIds).containsExactly("stk_1", "stk_2", "stk_3");
+        assertThatThrownBy(() -> groundedIds.add("stk_4"))
+                .isInstanceOf(UnsupportedOperationException.class);
     }
 }

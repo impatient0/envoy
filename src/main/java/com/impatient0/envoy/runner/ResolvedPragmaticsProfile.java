@@ -2,6 +2,7 @@ package com.impatient0.envoy.runner;
 
 import com.impatient0.envoy.state.CuratedEmojiEntry;
 import com.impatient0.envoy.state.CuratedReactionEntry;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -47,7 +48,7 @@ public record ResolvedPragmaticsProfile(
                 ids.add(sticker.stickerId().strip());
             }
         }
-        return Set.copyOf(ids);
+        return ids.isEmpty() ? Set.of() : Collections.unmodifiableSet(ids);
     }
 
     /**
