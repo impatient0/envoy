@@ -30,6 +30,7 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -454,6 +455,28 @@ public final class PromptAssembler {
     }
 
     /**
+     * Budget-trimmed cold-start Block 3 window returned by {@link #renderColdStartHistoryWithinBudget}.
+     */
+    public record ColdStartHistoryWindow(
+            List<MessageRecord> keptMessages,
+            List<LlmMessage> history,
+            Map<Long, CacheSession.MessageSnapshot> snapshots,
+            int estimatedTokens) {
+
+        public ColdStartHistoryWindow {
+            keptMessages = keptMessages == null ? List.of() : List.copyOf(keptMessages);
+            history = history == null ? List.of() : List.copyOf(history);
+            snapshots = snapshots == null
+                    ? Map.of()
+                    : Collections.unmodifiableMap(new LinkedHashMap<>(snapshots));
+        }
+
+        public Long windowStartMsgId() {
+            return keptMessages.isEmpty() ? null : keptMessages.getFirst().msgId();
+        }
+    }
+
+    /**
      * Renders cold-start Tier 1 history into Block 3 {@link LlmMessage} entries using bounded-tail multi-turn
      * tool-call synthesis (ADR 0014 §6, ADR 0016 §5.1, ADR 0021 §2.2).
      */
@@ -480,6 +503,120 @@ public final class PromptAssembler {
                 groundedStickerIds,
                 maxMultiturnOwnerTurns,
                 "hist_init");
+    }
+
+    /**
+     * Renders cold-start Tier 1 history and binary-search trims older messages to fit
+     * {@code initialHistoryBudgetTokens} while preserving every message from the earliest
+     * {@code preservedMsgIds} entry onward (ADR 0003 §1, ADR 0014 §6).
+     */
+    public ColdStartHistoryWindow renderColdStartHistoryWithinBudget(
+            List<MessageRecord> sortedMessages,
+            Set<Long> preservedMsgIds,
+            int initialHistoryBudgetTokens,
+            ZoneId zoneId,
+            Map<Long, MediaArtifact> mediaArtifacts,
+            Set<Long> activeVisualMsgIds,
+            Map<String, String> stickerVisualSummariesByStickerId,
+            Collection<String> activeToolNames,
+            Set<String> groundedStickerIds,
+            int maxMultiturnOwnerTurns) {
+        if (sortedMessages == null || sortedMessages.isEmpty()) {
+            return new ColdStartHistoryWindow(List.of(), List.of(), Map.of(), 0);
+        }
+
+        int maxStartIndex = sortedMessages.size() - 1;
+        if (preservedMsgIds != null && !preservedMsgIds.isEmpty()) {
+            for (int i = 0; i < sortedMessages.size(); i++) {
+                if (preservedMsgIds.contains(sortedMessages.get(i).msgId())) {
+                    maxStartIndex = i;
+                    break;
+                }
+            }
+        }
+
+        Map<Long, CacheSession.MessageSnapshot> snapshots = new LinkedHashMap<>();
+        List<MessageRecord> keptMessages = sortedMessages;
+        List<LlmMessage> history = renderColdStartHistory(
+                sortedMessages,
+                snapshots,
+                zoneId,
+                mediaArtifacts,
+                activeVisualMsgIds,
+                stickerVisualSummariesByStickerId,
+                activeToolNames,
+                groundedStickerIds,
+                maxMultiturnOwnerTurns);
+        int estimatedTokens = CacheSession.estimateMessages(history);
+
+        if (estimatedTokens > initialHistoryBudgetTokens && maxStartIndex > 0) {
+            int low = 1;
+            int high = maxStartIndex;
+            int bestIdx = maxStartIndex;
+            List<LlmMessage> bestHistory = null;
+            Map<Long, CacheSession.MessageSnapshot> bestSnapshots = null;
+            int bestTokens = 0;
+            while (low <= high) {
+                int mid = (low + high) >>> 1;
+                List<MessageRecord> candidate = sortedMessages.subList(mid, sortedMessages.size());
+                Map<Long, CacheSession.MessageSnapshot> candidateSnaps = new LinkedHashMap<>();
+                List<LlmMessage> sliceHistory = renderColdStartHistory(
+                        candidate,
+                        candidateSnaps,
+                        zoneId,
+                        mediaArtifacts,
+                        activeVisualMsgIds,
+                        stickerVisualSummariesByStickerId,
+                        activeToolNames,
+                        groundedStickerIds,
+                        maxMultiturnOwnerTurns);
+                int sliceTokens = CacheSession.estimateMessages(sliceHistory);
+                if (sliceTokens <= initialHistoryBudgetTokens) {
+                    bestIdx = mid;
+                    bestHistory = sliceHistory;
+                    bestSnapshots = candidateSnaps;
+                    bestTokens = sliceTokens;
+                    high = mid - 1;
+                } else {
+                    low = mid + 1;
+                }
+            }
+            keptMessages = sortedMessages.subList(bestIdx, sortedMessages.size());
+            if (bestHistory == null) {
+                bestSnapshots = new LinkedHashMap<>();
+                bestHistory = renderColdStartHistory(
+                        keptMessages,
+                        bestSnapshots,
+                        zoneId,
+                        mediaArtifacts,
+                        activeVisualMsgIds,
+                        stickerVisualSummariesByStickerId,
+                        activeToolNames,
+                        groundedStickerIds,
+                        maxMultiturnOwnerTurns);
+                bestTokens = CacheSession.estimateMessages(bestHistory);
+            }
+            history = bestHistory;
+            snapshots = bestSnapshots;
+            estimatedTokens = bestTokens;
+        }
+
+        return new ColdStartHistoryWindow(keptMessages, history, snapshots, estimatedTokens);
+    }
+
+    /**
+     * Marks the trailing stable Block 3 entry with {@code cacheBreakpoint = true} (Breakpoint 3)
+     * and appends Block 4 as a separate uncached trailing user entry so Block 3 stays byte-identical
+     * across turns (ADR 0003 §1).
+     */
+    public static List<LlmMessage> assembleRequestMessages(List<LlmMessage> block3History, String block4Suffix) {
+        List<LlmMessage> result = new ArrayList<>(block3History.size() + 1);
+        for (int i = 0; i < block3History.size(); i++) {
+            boolean isBreakpoint = (i == block3History.size() - 1);
+            result.add(block3History.get(i).withCacheBreakpoint(isBreakpoint));
+        }
+        result.add(LlmMessage.userText(block4Suffix));
+        return result;
     }
 
     /**

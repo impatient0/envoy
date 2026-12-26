@@ -31,9 +31,12 @@ import com.impatient0.envoy.mcp.StyleProfile;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.runner.DialogToolCatalog;
+import com.impatient0.envoy.runner.DialogWriteBatchEngine;
 import com.impatient0.envoy.runner.PromptAssembler;
 import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.runner.RunnerProperties;
+import com.impatient0.envoy.runner.ValidatedWriteSpec;
+import com.impatient0.envoy.runner.WriteValidationResult;
 import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.MediaArtifact;
 import com.impatient0.envoy.testsupport.EvalFixtures;
@@ -619,7 +622,41 @@ class HistoricalReplayEvaluatorWireMockTest {
     }
 
     @Test
-    void executeInMemoryToolHandlesSendStickerAndValidatesArguments() {
+    void sharedWriteBatchEngineValidatesSendStickerAndInMemoryToolsHandleNonWriteControls() {
+        DialogWriteBatchEngine engine = new DialogWriteBatchEngine(JSON_MAPPER);
+        WriteValidationResult ok = engine.validateWriteCall(
+                LlmFixtures.toolCall(
+                        "call_s1", "send_sticker", Map.of("sticker_id", "AgAD_cat_1", "reply_to_msg_id", 10L)),
+                Set.of("AgAD_cat_1"));
+        assertThat(ok.errorMessage()).isNull();
+        assertThat(ok.invalidStickerId()).isFalse();
+        assertThat(ok.spec()).isInstanceOfSatisfying(ValidatedWriteSpec.SendSticker.class, st -> {
+            assertThat(st.stickerId()).isEqualTo("AgAD_cat_1");
+            assertThat(st.replyToMsgId()).isEqualTo(10L);
+        });
+
+        WriteValidationResult ungrounded = engine.validateWriteCall(
+                LlmFixtures.toolCall("call_s_bad", "send_sticker", Map.of("sticker_id", "hallucinated_id")),
+                Set.of("AgAD_cat_1"));
+        assertThat(ungrounded.spec()).isNull();
+        assertThat(ungrounded.invalidStickerId()).isTrue();
+        assertThat(ungrounded.errorMessage()).contains("active grounded Sticker library");
+
+        WriteValidationResult missingId = engine.validateWriteCall(
+                LlmFixtures.toolCall("call_s2", "send_sticker", Map.of("sticker_id", "  ")),
+                Set.of("AgAD_cat_1"));
+        assertThat(missingId.spec()).isNull();
+        assertThat(missingId.invalidStickerId()).isTrue();
+        assertThat(missingId.errorMessage()).contains("sticker_id is required");
+
+        WriteValidationResult badReply = engine.validateWriteCall(
+                LlmFixtures.toolCall(
+                        "call_s3", "send_sticker", Map.of("sticker_id", "AgAD_cat_1", "reply_to_msg_id", 0)),
+                Set.of("AgAD_cat_1"));
+        assertThat(badReply.spec()).isNull();
+        assertThat(badReply.invalidStickerId()).isFalse();
+        assertThat(badReply.errorMessage()).contains("reply_to_msg_id must be a positive");
+
         HistoricalReplayEvaluator evaluator = new HistoricalReplayEvaluator(
                 catalog,
                 toolCatalog,
@@ -636,68 +673,20 @@ class HistoricalReplayEvaluatorWireMockTest {
                 com.impatient0.envoy.policy.PolicyMode.AUTONOMOUS,
                 List.of(msg(42L, 10L, false, "peer", "lol", null, null, 1_764_310_000L)),
                 Map.of());
-
-        var ok = evaluator.executeInMemoryTool(
+        var escalated = evaluator.executeInMemoryTool(
                 LlmFixtures.toolCall(
-                        "call_s1", "send_sticker", Map.of("sticker_id", "AgAD_cat_1", "reply_to_msg_id", 10L)),
+                        "call_esc",
+                        "escalate_to_owner",
+                        Map.of("reason", "needs_owner", "soft_stall_bubbles", List.of("sec"))),
                 contact,
                 10L,
                 Set.of(10L),
-                Set.of("AgAD_cat_1"),
-                PromptFormatVariant.BASELINE,
                 ZoneId.of("+03:00"),
                 Map.of());
-        assertThat(ok.terminal()).isTrue();
-        assertThat(ok.isError()).isFalse();
-        assertThat(ok.invalidStickerId()).isFalse();
-        assertThat(ok.terminalAction()).isEqualTo("send_sticker");
-        assertThat(ok.stickerId()).isEqualTo("AgAD_cat_1");
-        assertThat(ok.replyToMsgId()).isEqualTo(10L);
-        assertThat(ok.resultJson()).contains("\"status\":\"queued\"").contains("eval-sticker");
-
-        var ungrounded = evaluator.executeInMemoryTool(
-                LlmFixtures.toolCall(
-                        "call_s_bad", "send_sticker", Map.of("sticker_id", "hallucinated_id")),
-                contact,
-                10L,
-                Set.of(10L),
-                Set.of("AgAD_cat_1"),
-                PromptFormatVariant.BASELINE,
-                ZoneId.of("+03:00"),
-                Map.of());
-        assertThat(ungrounded.terminal()).isFalse();
-        assertThat(ungrounded.isError()).isTrue();
-        assertThat(ungrounded.invalidStickerId()).isTrue();
-        assertThat(ungrounded.resultJson()).contains("active grounded Sticker library");
-
-        var missingId = evaluator.executeInMemoryTool(
-                LlmFixtures.toolCall("call_s2", "send_sticker", Map.of("sticker_id", "  ")),
-                contact,
-                10L,
-                Set.of(10L),
-                Set.of("AgAD_cat_1"),
-                PromptFormatVariant.BASELINE,
-                ZoneId.of("+03:00"),
-                Map.of());
-        assertThat(missingId.terminal()).isFalse();
-        assertThat(missingId.isError()).isTrue();
-        assertThat(missingId.invalidStickerId()).isTrue();
-        assertThat(missingId.resultJson()).contains("sticker_id is required");
-
-        var badReply = evaluator.executeInMemoryTool(
-                LlmFixtures.toolCall(
-                        "call_s3", "send_sticker", Map.of("sticker_id", "AgAD_cat_1", "reply_to_msg_id", 0)),
-                contact,
-                10L,
-                Set.of(10L),
-                Set.of("AgAD_cat_1"),
-                PromptFormatVariant.BASELINE,
-                ZoneId.of("+03:00"),
-                Map.of());
-        assertThat(badReply.terminal()).isFalse();
-        assertThat(badReply.isError()).isTrue();
-        assertThat(badReply.invalidStickerId()).isFalse();
-        assertThat(badReply.resultJson()).contains("reply_to_msg_id must be a positive");
+        assertThat(escalated.terminal()).isTrue();
+        assertThat(escalated.isError()).isFalse();
+        assertThat(escalated.terminalAction()).isEqualTo("escalate_to_owner");
+        assertThat(escalated.bubbles()).containsExactly("sec");
     }
 
     @Test
