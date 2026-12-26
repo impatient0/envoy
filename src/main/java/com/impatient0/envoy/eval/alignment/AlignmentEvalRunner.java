@@ -670,17 +670,32 @@ public final class AlignmentEvalRunner {
         if (sessionOpt.isPresent()) {
             CacheSession session = sessionOpt.get();
             List<LlmMessage> history = session.appendOnlyHistory();
-            int startIdx;
-            if (session.sessionKey().equals(previousState.lastSessionKey())
-                    && history.size() >= previousState.lastBlock3Count()) {
-                startIdx = previousState.lastBlock3Count();
-            } else {
-                startIdx = findLastUserLlmMessageIndex(history);
-            }
+            boolean sameSession = session.sessionKey().equals(previousState.lastSessionKey())
+                    && history.size() >= previousState.lastBlock3Count();
+            int startIdx = sameSession
+                    ? previousState.lastBlock3Count()
+                    : findLastUserLlmMessageIndex(history);
             if (startIdx < history.size()) {
                 ExtractedTurnTrace extracted = extractTraceFromLlmSlice(history, startIdx, jsonMapper);
                 toolCalls = extracted.toolCalls();
                 reasoning = extracted.reasoning();
+                if (sameSession && hasFreshSnapshot) {
+                    // docs/adr/0023-closed-loop-alignment-eval-suite.md §3: On an advancing warm
+                    // turn whose final round had no tool calls, DialogTurnRunner records that
+                    // trailing assistant text/reasoning only in
+                    // LastPromptSnapshotStore.postRoundMessages() (not
+                    // CacheSession.appendOnlyHistory()). Merge only trailing text-only/reasoning
+                    // messages from a matching fresh multi-round snapshot so committed rounds are
+                    // never duplicated and stale snapshots never leak.
+                    List<String> trailingReasoning = extractTrailingTextOnlyReasoning(
+                            session, history.size(), turnTraceOpt.get());
+                    if (!trailingReasoning.isEmpty()) {
+                        List<String> merged = new ArrayList<>(reasoning.size() + trailingReasoning.size());
+                        merged.addAll(reasoning);
+                        merged.addAll(trailingReasoning);
+                        reasoning = List.copyOf(merged);
+                    }
+                }
             } else if (hasFreshSnapshot) {
                 ExtractedTurnTrace extracted = extractFallbackTrace(turnTraceOpt.get());
                 toolCalls = extracted.toolCalls();
@@ -741,6 +756,36 @@ public final class AlignmentEvalRunner {
             }
         }
         return new ExtractedTurnTrace(List.copyOf(orderedCalls), List.copyOf(reasoning));
+    }
+
+    private static List<String> extractTrailingTextOnlyReasoning(
+            CacheSession session, int historySize, TurnPromptTrace trace) {
+        LastPromptSnapshot snapshot = trace.snapshot();
+        if (!Objects.equals(snapshot.sessionKey(), session.sessionKey())
+                || snapshot.toolRounds() < 2
+                || snapshot.block3() == null
+                || snapshot.block3().messageCount() != historySize) {
+            return List.of();
+        }
+        List<SanitizedMessage> postRound = trace.postRoundMessages();
+        if (postRound.isEmpty()) {
+            return List.of();
+        }
+        List<String> trailingReasoning = new ArrayList<>();
+        for (SanitizedMessage msg : postRound) {
+            if (!"assistant".equalsIgnoreCase(msg.role())) {
+                return List.of();
+            }
+            for (SanitizedPart part : msg.parts()) {
+                if (!"text".equals(part.type())) {
+                    return List.of();
+                }
+            }
+            if (msg.reasoningContent() != null && !msg.reasoningContent().isBlank()) {
+                trailingReasoning.add(msg.reasoningContent().strip());
+            }
+        }
+        return List.copyOf(trailingReasoning);
     }
 
     static ExtractedTurnTrace extractFallbackTrace(TurnPromptTrace trace) {

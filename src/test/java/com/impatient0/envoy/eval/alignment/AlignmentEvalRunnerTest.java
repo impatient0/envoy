@@ -233,6 +233,207 @@ class AlignmentEvalRunnerTest {
         assertThat(secondFallback.trace().reasoning()).containsExactly("Repeated zero-tool reasoning");
     }
 
+    @Test
+    void advancingMultiRoundWarmTurnMergesTrailingTextOnlyReasoningWithoutDuplicatingRoundZero() {
+        LastPromptSnapshotStore store = new LastPromptSnapshotStore(4);
+        CacheSession session = newSession(List.of(
+                LlmMessage.userText("msg-1"),
+                assistantToolUse("t1-send", "send_message", Map.of("text", "first"), "Turn 1 reasoning"),
+                toolResult("t1-send", "send_message", "{\"status\":\"queued\"}", false)));
+        store.put(
+                RunnerFixtures.promptSnapshot(
+                        CHAT_ID, T0, session.sessionKey(), policy, List.of(), "b1", "b2",
+                        List.of(LlmMessage.userText("msg-1")), "b4", 1, "send_message", LlmUsage.ZERO, JSON_MAPPER),
+                LastPromptSnapshotStore.sanitizeMessages(
+                        List.of(
+                                assistantToolUse("t1-send", "send_message", Map.of("text", "first"), "Turn 1 reasoning"),
+                                toolResult("t1-send", "send_message", "{\"status\":\"queued\"}", false)),
+                        JSON_MAPPER));
+
+        ResolvedTurnTrace turn1 = AlignmentEvalRunner.resolveTurnTrace(
+                TurnTraceState.EMPTY,
+                Optional.of(session),
+                store.findTurnTraceByChatId(CHAT_ID),
+                JSON_MAPPER);
+
+        // Turn 2: Round 0 commits recall_memory (advancing CacheSession.appendOnlyHistory()), while
+        // Round 1 returns text-only + reasoning without tool calls (stored only in postRoundMessages).
+        session.appendHistoryMessage(LlmMessage.userText("msg-2"));
+        session.appendHistoryMessage(
+                assistantToolUse("t2-mem", "recall_memory", Map.of("query", "eta"), "Turn 2 round 0 reasoning"));
+        session.appendHistoryMessage(toolResult("t2-mem", "recall_memory", "{\"facts\":[]}", false));
+        List<LlmMessage> turn2PreRound1 = session.appendOnlyHistory();
+        store.put(
+                RunnerFixtures.promptSnapshot(
+                        CHAT_ID, T0.plusSeconds(20), session.sessionKey(), policy, List.of(), "b1", "b2",
+                        turn2PreRound1, "b4", 2, "noop", LlmUsage.ZERO, JSON_MAPPER),
+                LastPromptSnapshotStore.sanitizeMessages(
+                        List.of(new LlmMessage(
+                                LlmMessage.Role.ASSISTANT,
+                                List.of(new LlmContentPart.TextPart("internal draft")),
+                                false,
+                                "Turn 2 round 1 trailing reasoning",
+                                List.of())),
+                        JSON_MAPPER));
+
+        ResolvedTurnTrace turn2 = AlignmentEvalRunner.resolveTurnTrace(
+                turn1.nextState(),
+                Optional.of(session),
+                store.findTurnTraceByChatId(CHAT_ID),
+                JSON_MAPPER);
+        assertThat(turn2.trace().toolCalls())
+                .extracting(ToolCallTrace::toolName)
+                .containsExactly("recall_memory");
+        assertThat(turn2.trace().toolCalls().getFirst().result()).isEqualTo("{\"facts\":[]}");
+        assertThat(turn2.trace().reasoning())
+                .containsExactly("Turn 2 round 0 reasoning", "Turn 2 round 1 trailing reasoning");
+        assertThat(turn2.nextState().lastBlock3Count()).isEqualTo(6);
+
+        // Turn 3: Advancing warm turn commits a reasoning-only trailing round (empty parts list).
+        session.appendHistoryMessage(LlmMessage.userText("msg-3"));
+        session.appendHistoryMessage(
+                assistantToolUse("t3-mem", "recall_memory", Map.of("query", "plans"), "Turn 3 round 0 reasoning"));
+        session.appendHistoryMessage(toolResult("t3-mem", "recall_memory", "{\"facts\":[]}", false));
+        store.put(
+                RunnerFixtures.promptSnapshot(
+                        CHAT_ID, T0.plusSeconds(40), session.sessionKey(), policy, List.of(), "b1", "b2",
+                        session.appendOnlyHistory(), "b4", 2, "noop", LlmUsage.ZERO, JSON_MAPPER),
+                LastPromptSnapshotStore.sanitizeMessages(
+                        List.of(new LlmMessage(
+                                LlmMessage.Role.ASSISTANT,
+                                List.of(),
+                                false,
+                                "Turn 3 round 1 reasoning only",
+                                List.of())),
+                        JSON_MAPPER));
+
+        ResolvedTurnTrace turn3 = AlignmentEvalRunner.resolveTurnTrace(
+                turn2.nextState(),
+                Optional.of(session),
+                store.findTurnTraceByChatId(CHAT_ID),
+                JSON_MAPPER);
+        assertThat(turn3.trace().toolCalls())
+                .extracting(ToolCallTrace::toolName)
+                .containsExactly("recall_memory");
+        assertThat(turn3.trace().reasoning())
+                .containsExactly("Turn 3 round 0 reasoning", "Turn 3 round 1 reasoning only");
+        assertThat(turn3.nextState().lastBlock3Count()).isEqualTo(9);
+    }
+
+    @Test
+    void staleTrailingTextOnlySnapshotDoesNotLeakIntoSubsequentAdvancingWarmTurn() {
+        LastPromptSnapshotStore store = new LastPromptSnapshotStore(4);
+        CacheSession session = newSession(List.of(
+                LlmMessage.userText("msg-1"),
+                assistantToolUse("t1-send", "send_message", Map.of("text", "first"), "Turn 1 reasoning"),
+                toolResult("t1-send", "send_message", "{\"status\":\"queued\"}", false)));
+        TurnTraceState state = new TurnTraceState(session.sessionKey(), 3, null);
+
+        // Turn 2: advancing warm turn with trailing text-only reasoning.
+        session.appendHistoryMessage(LlmMessage.userText("msg-2"));
+        session.appendHistoryMessage(
+                assistantToolUse("t2-mem", "recall_memory", Map.of("query", "eta"), "Turn 2 round 0 reasoning"));
+        session.appendHistoryMessage(toolResult("t2-mem", "recall_memory", "{\"facts\":[]}", false));
+        store.put(
+                RunnerFixtures.promptSnapshot(
+                        CHAT_ID, T0.plusSeconds(20), session.sessionKey(), policy, List.of(), "b1", "b2",
+                        session.appendOnlyHistory(), "b4", 2, "noop", LlmUsage.ZERO, JSON_MAPPER),
+                LastPromptSnapshotStore.sanitizeMessages(
+                        List.of(new LlmMessage(
+                                LlmMessage.Role.ASSISTANT,
+                                List.of(new LlmContentPart.TextPart("draft")),
+                                false,
+                                "Turn 2 trailing reasoning",
+                                List.of())),
+                        JSON_MAPPER));
+        ResolvedTurnTrace turn2 = AlignmentEvalRunner.resolveTurnTrace(
+                state, Optional.of(session), store.findTurnTraceByChatId(CHAT_ID), JSON_MAPPER);
+        assertThat(turn2.trace().reasoning())
+                .containsExactly("Turn 2 round 0 reasoning", "Turn 2 trailing reasoning");
+
+        // Turn 3: advancing warm turn terminates on a committed tool round with no trailing text-only
+        // round and leaves the prior snapshot untouched in the store (same reference identity).
+        Optional<TurnPromptTrace> staleTurn2Trace = store.findTurnTraceByChatId(CHAT_ID);
+        session.appendHistoryMessage(LlmMessage.userText("msg-3"));
+        session.appendHistoryMessage(
+                assistantToolUse("t3-send", "send_message", Map.of("text", "third"), "Turn 3 tool reasoning"));
+        session.appendHistoryMessage(toolResult("t3-send", "send_message", "{\"status\":\"queued\"}", false));
+        ResolvedTurnTrace turn3 = AlignmentEvalRunner.resolveTurnTrace(
+                turn2.nextState(), Optional.of(session), staleTurn2Trace, JSON_MAPPER);
+        assertThat(turn3.trace().toolCalls()).extracting(ToolCallTrace::toolName).containsExactly("send_message");
+        assertThat(turn3.trace().reasoning()).containsExactly("Turn 3 tool reasoning");
+
+        // Turn 4: advancing warm turn writes a fresh committed-tool snapshot whose postRoundMessages
+        // holds the committed tool call (not text-only), so it must not duplicate or leak.
+        session.appendHistoryMessage(LlmMessage.userText("msg-4"));
+        session.appendHistoryMessage(
+                assistantToolUse("t4-send", "send_message", Map.of("text", "fourth"), "Turn 4 tool reasoning"));
+        session.appendHistoryMessage(toolResult("t4-send", "send_message", "{\"status\":\"queued\"}", false));
+        store.put(
+                RunnerFixtures.promptSnapshot(
+                        CHAT_ID, T0.plusSeconds(60), session.sessionKey(), policy, List.of(), "b1", "b2",
+                        session.appendOnlyHistory().subList(0, 10), "b4", 1, "send_message", LlmUsage.ZERO, JSON_MAPPER),
+                LastPromptSnapshotStore.sanitizeMessages(
+                        List.of(
+                                assistantToolUse("t4-send", "send_message", Map.of("text", "fourth"), "Turn 4 tool reasoning"),
+                                toolResult("t4-send", "send_message", "{\"status\":\"queued\"}", false)),
+                        JSON_MAPPER));
+        ResolvedTurnTrace turn4 = AlignmentEvalRunner.resolveTurnTrace(
+                turn3.nextState(), Optional.of(session), store.findTurnTraceByChatId(CHAT_ID), JSON_MAPPER);
+        assertThat(turn4.trace().toolCalls()).extracting(ToolCallTrace::toolName).containsExactly("send_message");
+        assertThat(turn4.trace().reasoning()).containsExactly("Turn 4 tool reasoning");
+
+        // Turn 5: unrelated fresh trailing text-only snapshot (mismatched session key) must not leak
+        // even when previousState.lastSnapshot() is null.
+        session.appendHistoryMessage(LlmMessage.userText("msg-5"));
+        session.appendHistoryMessage(
+                assistantToolUse("t5-send", "send_message", Map.of("text", "fifth"), "Turn 5 tool reasoning"));
+        session.appendHistoryMessage(toolResult("t5-send", "send_message", "{\"status\":\"queued\"}", false));
+        store.put(
+                RunnerFixtures.promptSnapshot(
+                        CHAT_ID, T0.plusSeconds(80), "other-session-key", policy, List.of(), "b1", "b2",
+                        session.appendOnlyHistory(), "b4", 2, "noop", LlmUsage.ZERO, JSON_MAPPER),
+                LastPromptSnapshotStore.sanitizeMessages(
+                        List.of(new LlmMessage(
+                                LlmMessage.Role.ASSISTANT,
+                                List.of(new LlmContentPart.TextPart("stale")),
+                                false,
+                                "Unrelated session trailing reasoning",
+                                List.of())),
+                        JSON_MAPPER));
+        TurnTraceState resetSnapshotState = new TurnTraceState(session.sessionKey(), 12, null);
+        ResolvedTurnTrace turn5 = AlignmentEvalRunner.resolveTurnTrace(
+                resetSnapshotState, Optional.of(session), store.findTurnTraceByChatId(CHAT_ID), JSON_MAPPER);
+        assertThat(turn5.trace().toolCalls()).extracting(ToolCallTrace::toolName).containsExactly("send_message");
+        assertThat(turn5.trace().reasoning()).containsExactly("Turn 5 tool reasoning");
+    }
+
+    @Test
+    void coldStartMultiRoundTurnWithTrailingTextOnlyReasoningPreservesExistingBehavior() {
+        LastPromptSnapshotStore store = new LastPromptSnapshotStore(4);
+        CacheSession session = newSession(List.of(
+                LlmMessage.userText("msg-1"),
+                assistantToolUse("t1-mem", "recall_memory", Map.of("query", "eta"), "Cold round 0 reasoning"),
+                toolResult("t1-mem", "recall_memory", "{\"facts\":[]}", false)));
+        store.put(
+                RunnerFixtures.promptSnapshot(
+                        CHAT_ID, T0, session.sessionKey(), policy, List.of(), "b1", "b2",
+                        session.appendOnlyHistory(), "b4", 2, "noop", LlmUsage.ZERO, JSON_MAPPER),
+                LastPromptSnapshotStore.sanitizeMessages(
+                        List.of(new LlmMessage(
+                                LlmMessage.Role.ASSISTANT,
+                                List.of(new LlmContentPart.TextPart("draft")),
+                                false,
+                                "Cold round 1 trailing reasoning",
+                                List.of())),
+                        JSON_MAPPER));
+
+        ResolvedTurnTrace turn1 = AlignmentEvalRunner.resolveTurnTrace(
+                TurnTraceState.EMPTY, Optional.of(session), store.findTurnTraceByChatId(CHAT_ID), JSON_MAPPER);
+        assertThat(turn1.trace().toolCalls()).extracting(ToolCallTrace::toolName).containsExactly("recall_memory");
+        assertThat(turn1.trace().reasoning()).containsExactly("Cold round 0 reasoning");
+    }
+
     private CacheSession newSession(List<LlmMessage> initialHistory) {
         CacheSession.SessionFingerprint fingerprint = CacheSession.SessionFingerprint.of(policy, List.of());
         return RunnerFixtures.cacheSession(
