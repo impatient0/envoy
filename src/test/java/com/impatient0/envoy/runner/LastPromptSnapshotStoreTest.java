@@ -17,6 +17,8 @@ import com.impatient0.envoy.policy.PolicyOverrideService;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.LastPromptSnapshot;
+import com.impatient0.envoy.runner.LastPromptSnapshotStore.SanitizedMessage;
+import com.impatient0.envoy.runner.LastPromptSnapshotStore.TurnPromptTrace;
 import com.impatient0.envoy.state.PolicyOverrideRepository;
 import com.impatient0.envoy.state.StateConfiguration;
 import com.impatient0.envoy.testsupport.LlmFixtures;
@@ -48,13 +50,13 @@ class LastPromptSnapshotStoreTest {
         LastPromptSnapshotStore store = new LastPromptSnapshotStore(2);
         ResolvedPolicy policy = sampleFriendPolicy(101L);
 
-        store.put(sampleSnapshot(101L, policy, "b1", "b2-101", "b4-101"));
-        store.put(sampleSnapshot(102L, policy, "b1", "b2-102", "b4-102"));
+        store.put(sampleSnapshot(101L, policy, "b1", "b2-101", "b4-101"), List.of());
+        store.put(sampleSnapshot(102L, policy, "b1", "b2-102", "b4-102"), List.of());
         assertThat(store.size()).isEqualTo(2);
 
         // Accessing 101 refreshes its recency so 102 becomes least recently used.
         assertThat(store.findByChatId(101L)).isPresent();
-        store.put(sampleSnapshot(103L, policy, "b1", "b2-103", "b4-103"));
+        store.put(sampleSnapshot(103L, policy, "b1", "b2-103", "b4-103"), List.of());
 
         assertThat(store.size()).isEqualTo(2);
         assertThat(store.findByChatId(101L)).isPresent();
@@ -62,8 +64,83 @@ class LastPromptSnapshotStoreTest {
         assertThat(store.findByChatId(103L)).isPresent();
         assertThat(store.findByChatId(0L)).isEmpty();
         assertThat(store.findByChatId(-5L)).isEmpty();
+        assertThat(store.findTurnTraceByChatId(0L)).isEmpty();
+        assertThat(store.findTurnTraceByChatId(-5L)).isEmpty();
         assertThatThrownBy(() -> new LastPromptSnapshotStore(0))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void storesSanitizedPostRoundTurnTraceSeparatelyWithAtomicReplacementAndEviction() {
+        LastPromptSnapshotStore store = new LastPromptSnapshotStore(2);
+        ResolvedPolicy policy = sampleFriendPolicy(303L);
+        String rawImageB64 = Base64.getEncoder().encodeToString(new byte[512]);
+
+        LastPromptSnapshot preRoundSnapshot = sampleSnapshot(303L, policy, "b1", "b2-303", "b4-303");
+        List<SanitizedMessage> postRound = LastPromptSnapshotStore.sanitizeMessages(
+                List.of(
+                        new LlmMessage(
+                                LlmMessage.Role.ASSISTANT,
+                                List.of(
+                                        LlmFixtures.toolUse("call_final", "send_message", Map.of("text", "omw")),
+                                        new LlmContentPart.ImagePart("image/png", rawImageB64)),
+                                false,
+                                "Final round reasoning off REST",
+                                List.of()),
+                        new LlmMessage(
+                                LlmMessage.Role.TOOL_RESULT,
+                                List.of(new LlmContentPart.ToolResultPart(
+                                        "call_final", "send_message", "{\"status\":\"queued\"}", false)),
+                                false,
+                                null,
+                                List.of())),
+                JSON_MAPPER);
+
+        store.put(preRoundSnapshot, postRound);
+
+        // REST DTO remains strictly pre-final-round input with zero post-round fields or contents.
+        LastPromptSnapshot restSnapshot = store.findByChatId(303L).orElseThrow();
+        assertThat(restSnapshot.block3().messageCount()).isEqualTo(1);
+        assertThat(restSnapshot.block3().messages().getFirst().role()).isEqualTo("user");
+        String restJson = JSON_MAPPER.writeValueAsString(restSnapshot);
+        assertThat(restJson)
+                .doesNotContain("Final round reasoning off REST")
+                .doesNotContain("call_final")
+                .doesNotContain("post_round")
+                .doesNotContain(rawImageB64);
+
+        // Internal non-REST trace pairs snapshot + sanitized post-round delta atomically.
+        TurnPromptTrace trace = store.findTurnTraceByChatId(303L).orElseThrow();
+        assertThat(trace.snapshot().block3().messageCount()).isEqualTo(1);
+        assertThat(trace.postRoundMessages()).hasSize(2);
+        SanitizedMessage assistant = trace.postRoundMessages().getFirst();
+        assertThat(assistant.role()).isEqualTo("assistant");
+        assertThat(assistant.reasoningContent()).isEqualTo("Final round reasoning off REST");
+        assertThat(assistant.parts().get(0).type()).isEqualTo("tool_use");
+        assertThat(assistant.parts().get(0).toolUseId()).isEqualTo("call_final");
+        assertThat(assistant.parts().get(0).toolName()).isEqualTo("send_message");
+        assertThat(assistant.parts().get(0).argumentsJson()).contains("\"text\":\"omw\"");
+        assertThat(assistant.parts().get(1).type()).isEqualTo("image");
+        assertThat(assistant.parts().get(1).mimeType()).isEqualTo("image/png");
+        assertThat(assistant.parts().get(1).approxBytes()).isEqualTo(512L);
+        assertThat(JSON_MAPPER.writeValueAsString(trace)).doesNotContain(rawImageB64);
+        SanitizedMessage toolResult = trace.postRoundMessages().get(1);
+        assertThat(toolResult.role()).isEqualTo("tool_result");
+        assertThat(toolResult.parts().getFirst().toolUseId()).isEqualTo("call_final");
+        assertThat(toolResult.parts().getFirst().text()).contains("\"status\":\"queued\"");
+        assertThat(toolResult.parts().getFirst().isError()).isFalse();
+
+        // Overwriting a chat atomically clears stale post-round messages.
+        store.put(sampleSnapshot(303L, policy, "b1", "b2-updated", "b4-updated"), List.of());
+        assertThat(store.findTurnTraceByChatId(303L).orElseThrow().postRoundMessages()).isEmpty();
+
+        // Bounded LRU eviction evicts snapshot and post-round trace together.
+        store.put(sampleSnapshot(304L, policy, "b1", "b2-304", "b4-304"), postRound);
+        store.put(sampleSnapshot(305L, policy, "b1", "b2-305", "b4-305"), postRound);
+        assertThat(store.findByChatId(303L)).isEmpty();
+        assertThat(store.findTurnTraceByChatId(303L)).isEmpty();
+        assertThat(store.findTurnTraceByChatId(304L)).isPresent();
+        assertThat(store.findTurnTraceByChatId(305L)).isPresent();
     }
 
     @Test

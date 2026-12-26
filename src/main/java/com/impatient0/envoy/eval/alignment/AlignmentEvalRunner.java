@@ -33,7 +33,7 @@ import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.CacheSession;
 import com.impatient0.envoy.runner.DialogTurnContext;
 import com.impatient0.envoy.runner.DialogTurnTrigger;
-import com.impatient0.envoy.runner.LastPromptSnapshotStore.LastPromptSnapshot;
+import com.impatient0.envoy.runner.LastPromptSnapshotStore;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.SanitizedMessage;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.SanitizedPart;
 import com.impatient0.envoy.state.Directive;
@@ -312,8 +312,10 @@ public final class AlignmentEvalRunner {
                     lastTelemetryId = telemetry.id();
                 }
 
-                // Extract full turn tool calls and reasoning from CacheSession (includes final-round assistant tool_use),
-                // falling back to LastPromptSnapshotStore if the session was evicted (e.g. on escalation).
+                // Extract full turn tool calls and reasoning from CacheSession (includes final-round assistant tool_use).
+                // When no CacheSession is present (e.g., zero-tool cold wake, cold-wake mid-turn abort, or session
+                // eviction by style/pragmatics refresh or operator reset), fall back to LastPromptSnapshotStore's
+                // pre-final-round block3 input concatenated with its non-REST post-round delta.
                 List<ToolCallTrace> toolCalls = List.of();
                 List<String> reasoning = List.of();
                 Optional<CacheSession> sessionOpt = runtime.sessionStore().peek(scenario.chatId());
@@ -332,12 +334,10 @@ public final class AlignmentEvalRunner {
                     lastSessionKey = session.sessionKey();
                     lastBlock3Count = history.size();
                 } else {
-                    Optional<LastPromptSnapshot> snapOpt = runtime.promptSnapshotStore().findByChatId(scenario.chatId());
-                    if (snapOpt.isPresent()) {
-                        LastPromptSnapshot snap = snapOpt.get();
-                        List<SanitizedMessage> b3 = snap.block3().messages();
-                        int startIdx = findLastUserMessageIndex(b3);
-                        ExtractedTurnTrace extracted = extractTraceFromSlice(b3, startIdx);
+                    Optional<ExtractedTurnTrace> fallbackOpt =
+                            extractFallbackTrace(runtime.promptSnapshotStore(), scenario.chatId());
+                    if (fallbackOpt.isPresent()) {
+                        ExtractedTurnTrace extracted = fallbackOpt.get();
                         toolCalls = extracted.toolCalls();
                         reasoning = extracted.reasoning();
                         lastSessionKey = null;
@@ -711,6 +711,19 @@ public final class AlignmentEvalRunner {
         return new ExtractedTurnTrace(List.copyOf(orderedCalls), List.copyOf(reasoning));
     }
 
+    static Optional<ExtractedTurnTrace> extractFallbackTrace(
+            LastPromptSnapshotStore promptSnapshotStore, long chatId) {
+        return promptSnapshotStore.findTurnTraceByChatId(chatId).map(trace -> {
+            List<SanitizedMessage> preRound = trace.snapshot().block3().messages();
+            List<SanitizedMessage> postRound = trace.postRoundMessages();
+            List<SanitizedMessage> combined = new ArrayList<>(preRound.size() + postRound.size());
+            combined.addAll(preRound);
+            combined.addAll(postRound);
+            int startIdx = findLastUserMessageIndex(combined);
+            return extractTraceFromSlice(combined, startIdx);
+        });
+    }
+
     private static int findLastUserMessageIndex(List<SanitizedMessage> messages) {
         for (int i = messages.size() - 1; i >= 0; i--) {
             SanitizedMessage m = messages.get(i);
@@ -795,7 +808,7 @@ public final class AlignmentEvalRunner {
         return model == null ? "" : model.strip().toLowerCase(Locale.ROOT);
     }
 
-    private record ExtractedTurnTrace(
+    record ExtractedTurnTrace(
             List<ToolCallTrace> toolCalls,
             List<String> reasoning) {}
 }

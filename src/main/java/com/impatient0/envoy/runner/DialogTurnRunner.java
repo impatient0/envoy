@@ -2348,6 +2348,7 @@ public final class DialogTurnRunner implements TurnHandler {
         int maxRounds = Math.max(1, runnerProperties.getMaxToolRounds());
 
         List<LlmMessage> lastRoundBlock3History = null;
+        List<LlmMessage> lastRoundPostMessages = List.of();
         for (int round = 0; round < maxRounds; round++) {
             if (context.isCancelled()) {
                 context.markWakeOutcome(DialogTurnTrigger.WakeTerminalStatus.CANCELLED);
@@ -2355,6 +2356,7 @@ public final class DialogTurnRunner implements TurnHandler {
                 return;
             }
             lastRoundBlock3History = List.copyOf(workingHistory);
+            lastRoundPostMessages = List.of();
             List<LlmMessage> requestMessages = assembleRequestMessages(workingHistory, block4Suffix);
             LlmRequest request = new LlmRequest(
                     context.chatId(),
@@ -2382,6 +2384,18 @@ public final class DialogTurnRunner implements TurnHandler {
             }
 
             if (!response.hasToolCalls()) {
+                List<LlmContentPart> textOnlyParts = (response.textContent() != null && !response.textContent().isBlank())
+                        ? List.of(new LlmContentPart.TextPart(response.textContent()))
+                        : List.of();
+                boolean hasReasoning = response.reasoningContent() != null && !response.reasoningContent().isBlank();
+                if (!textOnlyParts.isEmpty() || hasReasoning) {
+                    lastRoundPostMessages = List.of(new LlmMessage(
+                            LlmMessage.Role.ASSISTANT,
+                            textOnlyParts,
+                            false,
+                            response.reasoningContent(),
+                            response.reasoningDetails()));
+                }
                 if (!committedWritesInTurn.isEmpty()) {
                     // ADR 0016 §2: Never degrade already-committed writes to noop on a trailing text-only round.
                     terminalAction = resolveCommittedTerminalAction(committedWritesInTurn);
@@ -2793,6 +2807,24 @@ public final class DialogTurnRunner implements TurnHandler {
                 workingHistory.add(toolResultMsg);
                 committedDelta.add(assistantMsg);
                 committedDelta.add(toolResultMsg);
+                lastRoundPostMessages = List.of(assistantMsg, toolResultMsg);
+            } else {
+                List<LlmContentPart> completedResults = new ArrayList<>(resultSlots.length);
+                for (LlmContentPart.ToolResultPart slot : resultSlots) {
+                    if (slot != null) {
+                        completedResults.add(slot);
+                    }
+                }
+                lastRoundPostMessages = completedResults.isEmpty()
+                        ? List.of(assistantMsg)
+                        : List.of(
+                                assistantMsg,
+                                new LlmMessage(
+                                        LlmMessage.Role.TOOL_RESULT,
+                                        List.copyOf(completedResults),
+                                        false,
+                                        null,
+                                        List.of()));
             }
 
             if (turnFinished) {
@@ -2914,26 +2946,30 @@ public final class DialogTurnRunner implements TurnHandler {
             }
         }
         if (lastRoundBlock3History != null && toolRounds > 0) {
-            // ADR 0007 §7, ADR 0016 §4: Record bounded in-memory final-round 4-block snapshot with executed_actions.
-            promptSnapshotStore.put(LastPromptSnapshotStore.capture(
-                    context.chatId(),
-                    completedAt,
-                    session.sessionKey(),
-                    policy,
-                    toolDefs,
-                    session.block1Text(),
-                    session.block1Spans(),
-                    session.block2Text(),
-                    session.block2Spans(),
-                    lastRoundBlock3History,
-                    block4Suffix,
-                    session.originSources(),
-                    session.fieldOrigins(),
-                    toolRounds,
-                    terminalAction,
-                    executedActions,
-                    totalUsage,
-                    jsonMapper));
+            // ADR 0007 §7, ADR 0016 §4, ADR 0023 §3: Store the pre-final-round 4-block input
+            // snapshot (REST contract) atomically alongside the sanitized post-round turn-message
+            // delta held strictly off the REST DTO.
+            promptSnapshotStore.put(
+                    LastPromptSnapshotStore.capture(
+                            context.chatId(),
+                            completedAt,
+                            session.sessionKey(),
+                            policy,
+                            toolDefs,
+                            session.block1Text(),
+                            session.block1Spans(),
+                            session.block2Text(),
+                            session.block2Spans(),
+                            lastRoundBlock3History,
+                            block4Suffix,
+                            session.originSources(),
+                            session.fieldOrigins(),
+                            toolRounds,
+                            terminalAction,
+                            executedActions,
+                            totalUsage,
+                            jsonMapper),
+                    LastPromptSnapshotStore.sanitizeMessages(lastRoundPostMessages, jsonMapper));
         }
         if (abortedByTakeover) {
             if ("aborted_human_takeover".equals(terminalAction)) {

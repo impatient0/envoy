@@ -283,6 +283,13 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         LastPromptSnapshotStore.LastPromptSnapshot snap = snapshotStore.findByChatId(chatId).orElseThrow();
         assertThat(snap.terminalAction()).isEqualTo("write_batch");
         assertThat(snap.executedActions()).containsExactly("send_reaction", "send_message", "send_sticker");
+        assertThat(snap.block3().messages())
+                .extracting(LastPromptSnapshotStore.SanitizedMessage::role)
+                .noneMatch(r -> r.equals("assistant") || r.equals("tool_result"));
+        var trace = snapshotStore.findTurnTraceByChatId(chatId).orElseThrow();
+        assertThat(trace.postRoundMessages()).hasSize(2);
+        assertThat(trace.postRoundMessages().get(0).role()).isEqualTo("assistant");
+        assertThat(trace.postRoundMessages().get(1).role()).isEqualTo("tool_result");
 
         // 8. Directive resolved and CacheSession persisted 1 assistant + 1 tool_result with 1:1 parity.
         assertThat(directiveRepo.findById("dir-9501").orElseThrow().status()).isEqualTo("confirmed");
@@ -537,6 +544,23 @@ class DialogTurnRunnerMultiToolBatchIntegrationTest {
         TurnTelemetry row = telemetryRepo.findRecentByChatId(chatId, 5).getFirst();
         assertThat(row.terminalAction()).isEqualTo("aborted_human_takeover");
         assertThat(row.executedActionsJson()).isEqualTo("[\"send_reaction\",\"aborted_human_takeover\"]");
+
+        // Cold-wake mid-turn abort skips sessionStore.put, preserves pre-final-round block3, and
+        // captures assistant tool_use plus strictly completed (non-null) tool_result slots off REST DTO.
+        assertThat(sessionStore.peek(chatId)).isEmpty();
+        var abortTrace = snapshotStore.findTurnTraceByChatId(chatId).orElseThrow();
+        assertThat(abortTrace.snapshot().block3().messages())
+                .extracting(LastPromptSnapshotStore.SanitizedMessage::role)
+                .containsExactly("user");
+        assertThat(abortTrace.postRoundMessages()).hasSize(2);
+        assertThat(abortTrace.postRoundMessages().get(0).role()).isEqualTo("assistant");
+        assertThat(abortTrace.postRoundMessages().get(0).parts())
+                .extracting(LastPromptSnapshotStore.SanitizedPart::toolName)
+                .containsExactly("send_reaction", "send_sticker", "send_message");
+        assertThat(abortTrace.postRoundMessages().get(1).role()).isEqualTo("tool_result");
+        assertThat(abortTrace.postRoundMessages().get(1).parts())
+                .extracting(LastPromptSnapshotStore.SanitizedPart::toolName)
+                .containsExactly("send_reaction");
     }
 
     @Test

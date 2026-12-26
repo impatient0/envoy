@@ -22,44 +22,70 @@ import tools.jackson.databind.json.JsonMapper;
  * Thread-safe bounded in-memory LRU store holding the last live-assembled 4-block prompt snapshot
  * per {@code chat_id} for read-only Dashboard inspection (ADR 0003 §1, ADR 0007 §7).
  *
- * <p>Snapshots are never persisted to {@code data/envoy.db}, survive {@link CacheSession} idle
- * eviction, and strip raw base64 media payloads at capture time into lightweight metadata
- * placeholders so binary blobs never accumulate in heap or cross {@code /admin/api/**}.
+ * <p>{@link LastPromptSnapshot#block3()} intentionally captures the exact <em>pre-final-round</em>
+ * LLM input history (including any prior rounds' tool calls/results from the same turn, excluding
+ * the final round's assistant/tool_result output) and is locked as the REST DTO for
+ * {@code /admin/api/contacts/{chatId}/prompt} (ADR 0007 §7, ADR 0016 §4). A separate bounded
+ * non-REST post-round turn-message delta ({@link TurnPromptTrace#postRoundMessages()}) is stored
+ * atomically alongside each snapshot inside the same LRU entry for internal evaluation tracing
+ * (ADR 0023 §3) and is never serialized onto {@code /admin/api/**}.
+ *
+ * <p>Snapshots and post-round traces are never persisted to {@code data/envoy.db}, survive
+ * {@link CacheSession} idle eviction, and strip raw base64 media payloads at capture time into
+ * lightweight metadata placeholders so binary blobs never accumulate in heap or cross
+ * {@code /admin/api/**}.
  */
 public final class LastPromptSnapshotStore {
 
     public static final int DEFAULT_MAX_ENTRIES = 200;
 
     private final int maxEntries;
-    private final LinkedHashMap<Long, LastPromptSnapshot> snapshots;
+    private final LinkedHashMap<Long, StoredEntry> entries;
 
     public LastPromptSnapshotStore(int maxEntries) {
         if (maxEntries <= 0) {
             throw new IllegalArgumentException("maxEntries must be positive");
         }
         this.maxEntries = maxEntries;
-        this.snapshots = new LinkedHashMap<>(16, 0.75f, true) {
+        this.entries = new LinkedHashMap<>(16, 0.75f, true) {
             @Override
-            protected boolean removeEldestEntry(Map.Entry<Long, LastPromptSnapshot> eldest) {
+            protected boolean removeEldestEntry(Map.Entry<Long, StoredEntry> eldest) {
                 return size() > LastPromptSnapshotStore.this.maxEntries;
             }
         };
     }
 
-    public synchronized void put(LastPromptSnapshot snapshot) {
+    /**
+     * Atomically stores the pre-final-round REST snapshot together with its sanitized post-round
+     * turn-message delta (held strictly off {@link LastPromptSnapshot}; ADR 0007 §7, ADR 0023 §3).
+     */
+    public synchronized void put(LastPromptSnapshot snapshot, List<SanitizedMessage> postRoundMessages) {
         Objects.requireNonNull(snapshot, "snapshot must not be null");
-        snapshots.put(snapshot.chatId(), snapshot);
+        entries.put(snapshot.chatId(), new StoredEntry(snapshot, postRoundMessages));
     }
 
     public synchronized Optional<LastPromptSnapshot> findByChatId(long chatId) {
         if (chatId <= 0) {
             return Optional.empty();
         }
-        return Optional.ofNullable(snapshots.get(chatId));
+        StoredEntry entry = entries.get(chatId);
+        return entry == null ? Optional.empty() : Optional.of(entry.snapshot());
+    }
+
+    /**
+     * Atomically returns the pre-final-round snapshot paired with its non-REST post-round
+     * turn-message delta for internal consumers such as closed-loop evaluation (ADR 0023 §3).
+     */
+    public synchronized Optional<TurnPromptTrace> findTurnTraceByChatId(long chatId) {
+        if (chatId <= 0) {
+            return Optional.empty();
+        }
+        StoredEntry entry = entries.get(chatId);
+        return entry == null ? Optional.empty() : Optional.of(new TurnPromptTrace(entry.snapshot(), entry.postRoundMessages()));
     }
 
     public synchronized int size() {
-        return snapshots.size();
+        return entries.size();
     }
 
     public int maxEntries() {
@@ -67,8 +93,8 @@ public final class LastPromptSnapshotStore {
     }
 
     /**
-     * Captures a sanitized final-round snapshot with parallel turn-time origin-trace metadata and
-     * ordered executed actions (ADR 0007 §7, ADR 0016 §4).
+     * Captures a sanitized pre-final-round LLM input snapshot with parallel turn-time origin-trace
+     * metadata and ordered executed actions (ADR 0007 §7, ADR 0016 §4).
      */
     public static LastPromptSnapshot capture(
             long chatId,
@@ -99,56 +125,10 @@ public final class LastPromptSnapshotStore {
         int block2Tokens = TokenEstimator.estimateTokens(safeBlock2);
         int block4Tokens = TokenEstimator.estimateTokens(safeBlock4);
 
-        List<SanitizedMessage> sanitizedMessages = new ArrayList<>();
-        int block3Tokens = 0;
-        boolean hasBinaryPlaceholders = false;
-        if (block3History != null) {
-            for (LlmMessage msg : block3History) {
-                if (msg == null) {
-                    continue;
-                }
-                List<SanitizedPart> sanitizedParts = new ArrayList<>(msg.parts().size());
-                block3Tokens += 4;
-                for (LlmContentPart part : msg.parts()) {
-                    switch (part) {
-                        case LlmContentPart.TextPart tp -> {
-                            sanitizedParts.add(SanitizedPart.text(tp.text()));
-                            block3Tokens += TokenEstimator.estimateTokens(tp.text());
-                        }
-                        case LlmContentPart.ImagePart ip -> {
-                            hasBinaryPlaceholders = true;
-                            long approxBytes = approxDecodedBytes(ip.base64Data());
-                            sanitizedParts.add(SanitizedPart.image(ip.mimeType(), approxBytes));
-                            block3Tokens += 1200;
-                        }
-                        case LlmContentPart.AudioPart ap -> {
-                            hasBinaryPlaceholders = true;
-                            long approxBytes = approxDecodedBytes(ap.base64Data());
-                            sanitizedParts.add(SanitizedPart.audio("audio/" + ap.format(), approxBytes));
-                            block3Tokens += (int) Math.clamp(ap.base64Data().length() / 256L, 256, 8192);
-                        }
-                        case LlmContentPart.ToolUsePart tu -> {
-                            String argsJson = serializeArgs(tu.input(), jsonMapper);
-                            sanitizedParts.add(SanitizedPart.toolUse(tu.id(), tu.name(), argsJson));
-                            block3Tokens += TokenEstimator.estimateTokens(tu.name())
-                                    + TokenEstimator.estimateTokens(argsJson);
-                        }
-                        case LlmContentPart.ToolResultPart tr -> {
-                            sanitizedParts.add(SanitizedPart.toolResult(
-                                    tr.toolUseId(), tr.toolName(), tr.content(), tr.isError()));
-                            block3Tokens += TokenEstimator.estimateTokens(tr.content());
-                        }
-                    }
-                }
-                String reasoning = (msg.reasoningContent() == null || msg.reasoningContent().isBlank())
-                        ? null
-                        : msg.reasoningContent();
-                sanitizedMessages.add(new SanitizedMessage(
-                        msg.role().name().toLowerCase(Locale.ROOT),
-                        List.copyOf(sanitizedParts),
-                        reasoning));
-            }
-        }
+        SanitizedHistory sanitizedBlock3 = sanitizeHistory(block3History, jsonMapper);
+        List<SanitizedMessage> sanitizedMessages = sanitizedBlock3.messages();
+        int block3Tokens = sanitizedBlock3.estimatedTokens();
+        boolean hasBinaryPlaceholders = sanitizedBlock3.hasBinaryMediaPlaceholders();
 
         List<String> toolNames = toolDefs == null
                 ? List.of()
@@ -204,6 +184,68 @@ public final class LastPromptSnapshotStore {
                 safeFieldOrigins);
     }
 
+    /**
+     * Sanitizes raw LLM messages into {@link SanitizedMessage} records, stripping binary base64
+     * payloads into lightweight metadata placeholders (ADR 0007 §7).
+     */
+    public static List<SanitizedMessage> sanitizeMessages(List<LlmMessage> messages, JsonMapper jsonMapper) {
+        return sanitizeHistory(messages, jsonMapper).messages();
+    }
+
+    private static SanitizedHistory sanitizeHistory(List<LlmMessage> messages, JsonMapper jsonMapper) {
+        List<SanitizedMessage> sanitizedMessages = new ArrayList<>();
+        int block3Tokens = 0;
+        boolean hasBinaryPlaceholders = false;
+        if (messages != null) {
+            for (LlmMessage msg : messages) {
+                if (msg == null) {
+                    continue;
+                }
+                List<SanitizedPart> sanitizedParts = new ArrayList<>(msg.parts().size());
+                block3Tokens += 4;
+                for (LlmContentPart part : msg.parts()) {
+                    switch (part) {
+                        case LlmContentPart.TextPart tp -> {
+                            sanitizedParts.add(SanitizedPart.text(tp.text()));
+                            block3Tokens += TokenEstimator.estimateTokens(tp.text());
+                        }
+                        case LlmContentPart.ImagePart ip -> {
+                            hasBinaryPlaceholders = true;
+                            long approxBytes = approxDecodedBytes(ip.base64Data());
+                            sanitizedParts.add(SanitizedPart.image(ip.mimeType(), approxBytes));
+                            block3Tokens += 1200;
+                        }
+                        case LlmContentPart.AudioPart ap -> {
+                            hasBinaryPlaceholders = true;
+                            long approxBytes = approxDecodedBytes(ap.base64Data());
+                            sanitizedParts.add(SanitizedPart.audio("audio/" + ap.format(), approxBytes));
+                            block3Tokens += (int) Math.clamp(ap.base64Data().length() / 256L, 256, 8192);
+                        }
+                        case LlmContentPart.ToolUsePart tu -> {
+                            String argsJson = serializeArgs(tu.input(), jsonMapper);
+                            sanitizedParts.add(SanitizedPart.toolUse(tu.id(), tu.name(), argsJson));
+                            block3Tokens += TokenEstimator.estimateTokens(tu.name())
+                                    + TokenEstimator.estimateTokens(argsJson);
+                        }
+                        case LlmContentPart.ToolResultPart tr -> {
+                            sanitizedParts.add(SanitizedPart.toolResult(
+                                    tr.toolUseId(), tr.toolName(), tr.content(), tr.isError()));
+                            block3Tokens += TokenEstimator.estimateTokens(tr.content());
+                        }
+                    }
+                }
+                String reasoning = (msg.reasoningContent() == null || msg.reasoningContent().isBlank())
+                        ? null
+                        : msg.reasoningContent();
+                sanitizedMessages.add(new SanitizedMessage(
+                        msg.role().name().toLowerCase(Locale.ROOT),
+                        List.copyOf(sanitizedParts),
+                        reasoning));
+            }
+        }
+        return new SanitizedHistory(List.copyOf(sanitizedMessages), block3Tokens, hasBinaryPlaceholders);
+    }
+
     static long approxDecodedBytes(String base64) {
         if (base64 == null || base64.isEmpty()) {
             return 0L;
@@ -232,6 +274,39 @@ public final class LastPromptSnapshotStore {
         return input.toString();
     }
 
+    private record StoredEntry(
+            LastPromptSnapshot snapshot,
+            List<SanitizedMessage> postRoundMessages) {
+
+        private StoredEntry {
+            Objects.requireNonNull(snapshot, "snapshot must not be null");
+            postRoundMessages = postRoundMessages == null ? List.of() : List.copyOf(postRoundMessages);
+        }
+    }
+
+    private record SanitizedHistory(
+            List<SanitizedMessage> messages,
+            int estimatedTokens,
+            boolean hasBinaryMediaPlaceholders) {}
+
+    /**
+     * Internal non-REST pairing of the pre-final-round {@link LastPromptSnapshot} with the
+     * sanitized final-round assistant/{@code tool_result} delta (ADR 0007 §7, ADR 0023 §3).
+     */
+    public record TurnPromptTrace(
+            LastPromptSnapshot snapshot,
+            List<SanitizedMessage> postRoundMessages) {
+
+        public TurnPromptTrace {
+            Objects.requireNonNull(snapshot, "snapshot must not be null");
+            postRoundMessages = postRoundMessages == null ? List.of() : List.copyOf(postRoundMessages);
+        }
+    }
+
+    /**
+     * REST snapshot DTO for {@code /admin/api/contacts/{chatId}/prompt}; {@link #block3()}
+     * strictly holds the pre-final-round LLM input history (ADR 0007 §7, ADR 0016 §4).
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record LastPromptSnapshot(
             @JsonProperty("chat_id") long chatId,
