@@ -1,7 +1,6 @@
 package com.impatient0.envoy.runner;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.llm.LlmRequest;
@@ -1211,40 +1210,6 @@ public class StyleProfileExtractorService {
         }
         return List.copyOf(out);
     }
-
-    public record ExtractRequest(
-            @JsonProperty("source_chat_ids") List<Long> sourceChatIds,
-            @JsonProperty("lookback_days") Integer lookbackDays,
-            @JsonProperty("include_excerpts") Boolean includeExcerpts,
-            @JsonProperty("include_pragmatics") Boolean includePragmatics,
-            @JsonProperty("include_stickers") Boolean includeStickers,
-            @JsonProperty("instructions") String instructions) {}
-
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record ExtractionPreview(
-            @JsonProperty("curated") CuratedStyleProfile curated,
-            @JsonProperty("metrics") StyleMetrics metrics,
-            @JsonProperty("pragmatics") CuratedPragmaticsProfile pragmatics,
-            @JsonProperty("source_meta") JsonNode sourceMeta,
-            @JsonProperty("curated_model") String curatedModel,
-            @JsonProperty("redactions") List<RedactionHighlight> redactions,
-            @JsonProperty("warnings") List<String> warnings) {
-
-        public ExtractionPreview {
-            redactions = redactions == null ? List.of() : List.copyOf(redactions);
-            warnings = warnings == null ? List.of() : List.copyOf(warnings);
-        }
-    }
-
-    public record RedactionHighlight(
-            @JsonProperty("snippet_id") String snippetId,
-            @JsonProperty("msg_id") long msgId,
-            @JsonProperty("start") int start,
-            @JsonProperty("end") int end,
-            @JsonProperty("original_start") int originalStart,
-            @JsonProperty("original_end") int originalEnd,
-            @JsonProperty("original_text") String originalText,
-            @JsonProperty("replacement") String replacement) {}
 
     public static final class StyleExtractionException extends RuntimeException {
         private final String code;

@@ -40,7 +40,6 @@ import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ReasoningEffort;
 import com.impatient0.envoy.policy.ResolvedPolicy;
-import com.impatient0.envoy.runner.StickerEmojiPragmaticsService.PragmaticsCurationResult;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationOutcome;
 import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
@@ -586,7 +585,7 @@ class StickerEmojiPragmaticsServiceTest {
         sessionStore.put(dummySession(chatId, friendPolicy));
         ChatPragmaticsProfile disabledA = service.updatePersistedProfile(
                 chatId,
-                List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("stk_a", null, null, true)),
+                List.of(new StickerHintUpdate("stk_a", null, null, true)),
                 null,
                 null,
                 null);
@@ -600,7 +599,7 @@ class StickerEmojiPragmaticsServiceTest {
         sessionStore.put(dummySession(chatId, friendPolicy));
         service.updatePersistedProfile(
                 chatId,
-                List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("stk_a", null, null, true)),
+                List.of(new StickerHintUpdate("stk_a", null, null, true)),
                 null,
                 null,
                 null);
@@ -609,7 +608,7 @@ class StickerEmojiPragmaticsServiceTest {
         // Disabling remaining sticker leaves emojis in Block 2 but hasGroundedStickerCatalog == false.
         service.updatePersistedProfile(
                 chatId,
-                List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("stk_b", null, null, true)),
+                List.of(new StickerHintUpdate("stk_b", null, null, true)),
                 null,
                 null,
                 null);
@@ -619,7 +618,7 @@ class StickerEmojiPragmaticsServiceTest {
         // Re-enable stk_a before testing manual refresh preserving stk_b disabled flag.
         service.updatePersistedProfile(
                 chatId,
-                List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("stk_a", null, null, false)),
+                List.of(new StickerHintUpdate("stk_a", null, null, false)),
                 null,
                 null,
                 null);
@@ -669,7 +668,7 @@ class StickerEmojiPragmaticsServiceTest {
         assertThat(service.deletePersistedProfile(chatId)).isFalse();
         assertThatThrownBy(() -> service.updatePersistedProfile(
                         chatId,
-                        List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("stk_a", null, null, true)),
+                        List.of(new StickerHintUpdate("stk_a", null, null, true)),
                         null,
                         null,
                         null))
@@ -753,8 +752,8 @@ class StickerEmojiPragmaticsServiceTest {
 
         ChatPragmaticsProfile updated = service.updatePersistedProfile(
                 chatId,
-                List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("stk-1", "updated trigger", "warm", null)),
-                List.of(new StickerEmojiPragmaticsService.EmojiHintUpdate("✨", "updated deadpan irony", null)),
+                List.of(new StickerHintUpdate("stk-1", "updated trigger", "warm", null)),
+                List.of(new EmojiHintUpdate("✨", "updated deadpan irony", null)),
                 null,
                 null);
 
@@ -768,7 +767,7 @@ class StickerEmojiPragmaticsServiceTest {
         // Rejects unknown sticker_id, unknown emoji, blank text, and empty entries fail-closed.
         assertThatThrownBy(() -> service.updatePersistedProfile(
                         chatId,
-                        List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("unknown-stk", "x", null, null)),
+                        List.of(new StickerHintUpdate("unknown-stk", "x", null, null)),
                         null,
                         null,
                         null))
@@ -777,14 +776,14 @@ class StickerEmojiPragmaticsServiceTest {
         assertThatThrownBy(() -> service.updatePersistedProfile(
                         chatId,
                         null,
-                        List.of(new StickerEmojiPragmaticsService.EmojiHintUpdate("🎉", "x", null)),
+                        List.of(new EmojiHintUpdate("🎉", "x", null)),
                         null,
                         null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Unknown emoji");
         assertThatThrownBy(() -> service.updatePersistedProfile(
                         chatId,
-                        List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("stk-1", "   ", null, null)),
+                        List.of(new StickerHintUpdate("stk-1", "   ", null, null)),
                         null,
                         null,
                         null))
@@ -1015,7 +1014,7 @@ class StickerEmojiPragmaticsServiceTest {
                 chatId,
                 null,
                 null,
-                List.of(new StickerEmojiPragmaticsService.ReactionHintUpdate("🔥", "Sincere hype for plans", null)),
+                List.of(new ReactionHintUpdate("🔥", "Sincere hype for plans", null)),
                 null);
         assertThat(edited.pinned()).isTrue();
         assertThat(sessionStore.peek(chatId)).isEmpty();
@@ -1025,7 +1024,7 @@ class StickerEmojiPragmaticsServiceTest {
         // Toggling sticker disabled via updatePersistedProfile must preserve reactions_json losslessly.
         ChatPragmaticsProfile toggled = service.updatePersistedProfile(
                 chatId,
-                List.of(new StickerEmojiPragmaticsService.StickerHintUpdate("stk-1", null, null, true)),
+                List.of(new StickerHintUpdate("stk-1", null, null, true)),
                 null,
                 null,
                 null);
@@ -1036,7 +1035,7 @@ class StickerEmojiPragmaticsServiceTest {
                         chatId,
                         null,
                         null,
-                        List.of(new StickerEmojiPragmaticsService.ReactionHintUpdate("🥳", "unknown", null)),
+                        List.of(new ReactionHintUpdate("🥳", "unknown", null)),
                         null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Unknown reaction emoji");
@@ -1044,7 +1043,7 @@ class StickerEmojiPragmaticsServiceTest {
                         chatId,
                         null,
                         null,
-                        List.of(new StickerEmojiPragmaticsService.ReactionHintUpdate("🔥", "   ", null)),
+                        List.of(new ReactionHintUpdate("🔥", "   ", null)),
                         null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("when_to_use must not be blank");
@@ -1112,8 +1111,8 @@ class StickerEmojiPragmaticsServiceTest {
         ChatPragmaticsProfile toggleOnly = svc.updatePersistedProfile(
                 chatId,
                 null,
-                List.of(new StickerEmojiPragmaticsService.EmojiHintUpdate("😭", null, true)),
-                List.of(new StickerEmojiPragmaticsService.ReactionHintUpdate("👍", null, true)),
+                List.of(new EmojiHintUpdate("😭", null, true)),
+                List.of(new ReactionHintUpdate("👍", null, true)),
                 null);
         assertThat(toggleOnly.pinned()).isFalse();
         assertThat(sessionStore.peek(chatId)).isEmpty();
@@ -1128,7 +1127,7 @@ class StickerEmojiPragmaticsServiceTest {
         assertThatThrownBy(() -> svc.updatePersistedProfile(
                         chatId,
                         null,
-                        List.of(new StickerEmojiPragmaticsService.EmojiHintUpdate("😭", null, null)),
+                        List.of(new EmojiHintUpdate("😭", null, null)),
                         null,
                         null))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -1137,14 +1136,14 @@ class StickerEmojiPragmaticsServiceTest {
                         chatId,
                         null,
                         null,
-                        List.of(new StickerEmojiPragmaticsService.ReactionHintUpdate("👍", null, null)),
+                        List.of(new ReactionHintUpdate("👍", null, null)),
                         null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("when_to_use or disabled");
         assertThatThrownBy(() -> svc.updatePersistedProfile(
                         chatId,
                         null,
-                        List.of(new StickerEmojiPragmaticsService.EmojiHintUpdate("😭", "   ", false)),
+                        List.of(new EmojiHintUpdate("😭", "   ", false)),
                         null,
                         null))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -1185,8 +1184,8 @@ class StickerEmojiPragmaticsServiceTest {
         ChatPragmaticsProfile batchEdited = svc.updatePersistedProfile(
                 chatId,
                 null,
-                List.of(new StickerEmojiPragmaticsService.EmojiHintUpdate("✨", "batch irony", false)),
-                List.of(new StickerEmojiPragmaticsService.ReactionHintUpdate("🔥", null, false)),
+                List.of(new EmojiHintUpdate("✨", "batch irony", false)),
+                List.of(new ReactionHintUpdate("🔥", null, false)),
                 null);
         assertThat(batchEdited.pinned()).isTrue();
         assertThat(sessionStore.peek(chatId)).isEmpty();

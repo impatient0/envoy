@@ -1,7 +1,17 @@
 package com.impatient0.envoy.admin;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.annotation.JsonProperty;
+import com.impatient0.envoy.admin.dto.ContactDetailResponse;
+import com.impatient0.envoy.admin.dto.ContactListResponse;
+import com.impatient0.envoy.admin.dto.ContactPatchRequest;
+import com.impatient0.envoy.admin.dto.ContactPragmaticsResponse;
+import com.impatient0.envoy.admin.dto.ContactPromptResponse;
+import com.impatient0.envoy.admin.dto.ContactStyleProfileResponse;
+import com.impatient0.envoy.admin.dto.FavoriteContactsRequest;
+import com.impatient0.envoy.admin.dto.FavoriteContactsResponse;
+import com.impatient0.envoy.admin.dto.PauseRequest;
+import com.impatient0.envoy.admin.dto.PragmaticsStickerView;
+import com.impatient0.envoy.admin.dto.PragmaticsUpdateRequest;
+import com.impatient0.envoy.admin.dto.StyleProfileUpdateRequest;
 import com.impatient0.envoy.admin.livemonitor.LiveContactControlService;
 import com.impatient0.envoy.admin.livemonitor.dto.ClearTakeoverBlackoutResult;
 import com.impatient0.envoy.honcho.HonchoPeerIdResolver;
@@ -27,7 +37,6 @@ import com.impatient0.envoy.state.CuratedReactionEntry;
 import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.CuratedStyleProfile;
 import java.time.Clock;
-import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -494,85 +503,4 @@ public class AdminContactsController {
         String effectivePeerId = honchoPeerIdResolver.resolveContactPeerId(chatId, summary.externalPeerId());
         return new ContactDetailResponse(summary, provenance, effectivePeerId, defaultPeerId);
     }
-
-    public record ContactListResponse(
-            @JsonProperty("contacts") List<ContactControlService.ContactSummary> contacts,
-            @JsonProperty("favorite_chat_ids") List<Long> favoriteChatIds) {}
-
-    public record FavoriteContactsRequest(@JsonProperty("chat_ids") List<Long> chatIds) {}
-
-    public record FavoriteContactsResponse(@JsonProperty("chat_ids") List<Long> chatIds) {}
-
-    public record ContactDetailResponse(
-            @JsonProperty("contact") ContactControlService.ContactSummary contact,
-            @JsonProperty("provenance") PolicyOverrideService.ResolvedChatProvenance provenance,
-            @JsonProperty("effective_honcho_peer_id") String effectiveHonchoPeerId,
-            @JsonProperty("default_honcho_peer_id") String defaultHonchoPeerId) {}
-
-    public record ContactPatchRequest(
-            @JsonProperty("tags") List<String> tags,
-            @JsonProperty("external_peer_id") String externalPeerId,
-            @JsonProperty("clear_external_peer_id") Boolean clearExternalPeerId,
-            @JsonProperty("mode_override") String modeOverride,
-            @JsonProperty("clear_mode_override") Boolean clearModeOverride) {}
-
-    public record PauseRequest(@JsonProperty("reason") String reason) {}
-
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record ContactPromptResponse(
-            @JsonProperty("chat_id") long chatId,
-            @JsonProperty("available") boolean available,
-            @JsonProperty("snapshot") LastPromptSnapshot snapshot) {}
-
-    public record StyleProfileUpdateRequest(
-            @JsonProperty("pragmatic_notes") List<String> pragmaticNotes,
-            @JsonProperty("excerpts") List<StyleProfileCuratorService.ExcerptSelection> excerpts,
-            @JsonProperty("pinned") Boolean pinned) {}
-
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record ContactStyleProfileResponse(
-            @JsonProperty("chat_id") long chatId,
-            @JsonProperty("available") boolean available,
-            @JsonProperty("status") String status,
-            @JsonProperty("curated") CuratedStyleProfile curated,
-            @JsonProperty("metrics") StyleMetrics metrics,
-            @JsonProperty("source_sample_turns") int sourceSampleTurns,
-            @JsonProperty("source_latest_msg_id") Long sourceLatestMsgId,
-            @JsonProperty("curated_model") String curatedModel,
-            @JsonProperty("curated_at") Instant curatedAt,
-            @JsonProperty("pinned") boolean pinned,
-            @JsonProperty("updated_at") Instant updatedAt) {}
-
-    public record PragmaticsUpdateRequest(
-            @JsonProperty("stickers") List<StickerEmojiPragmaticsService.StickerHintUpdate> stickers,
-            @JsonProperty("emojis") List<StickerEmojiPragmaticsService.EmojiHintUpdate> emojis,
-            @JsonProperty("reactions") List<StickerEmojiPragmaticsService.ReactionHintUpdate> reactions,
-            @JsonProperty("pinned") Boolean pinned) {}
-
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record PragmaticsStickerView(
-            @JsonProperty("sticker_id") String stickerId,
-            @JsonProperty("sticker_set_name") String stickerSetName,
-            @JsonProperty("sticker_emoji") String stickerEmoji,
-            @JsonProperty("animated") boolean animated,
-            @JsonProperty("owner_send_count") int ownerSendCount,
-            @JsonProperty("visual_summary") String visualSummary,
-            @JsonProperty("when_to_use") String whenToUse,
-            @JsonProperty("tone") String tone,
-            @JsonProperty("disabled") boolean disabled) {}
-
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record ContactPragmaticsResponse(
-            @JsonProperty("chat_id") long chatId,
-            @JsonProperty("available") boolean available,
-            @JsonProperty("status") String status,
-            @JsonProperty("stickers") List<PragmaticsStickerView> stickers,
-            @JsonProperty("emojis") List<CuratedEmojiEntry> emojis,
-            @JsonProperty("reactions") List<CuratedReactionEntry> reactions,
-            @JsonProperty("source_sample_msgs") int sourceSampleMsgs,
-            @JsonProperty("source_latest_msg_id") Long sourceLatestMsgId,
-            @JsonProperty("curated_model") String curatedModel,
-            @JsonProperty("curated_at") Instant curatedAt,
-            @JsonProperty("pinned") boolean pinned,
-            @JsonProperty("updated_at") Instant updatedAt) {}
 }
