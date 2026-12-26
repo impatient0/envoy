@@ -2,27 +2,23 @@ package com.impatient0.envoy.runner;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.impatient0.envoy.llm.LlmContentPart;
 import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.llm.LlmRequest;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.llm.PromptBlock;
-import com.impatient0.envoy.llm.ResolvedLlmRoute;
-import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse;
-import com.impatient0.envoy.mcp.StickerEmojiContextResponse.ContextWindow;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse.EmojiContextEntry;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse.ReactionContextEntry;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse.StickerContextEntry;
-import com.impatient0.envoy.mcp.StyleCandidateMessage;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
-import com.impatient0.envoy.media.ImageSummaryService;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.VideoMediaProcessor;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
-import com.impatient0.envoy.policy.ReasoningEffort;
 import com.impatient0.envoy.policy.ResolvedPolicy;
+import com.impatient0.envoy.runner.PerChatCurationCoordinator.InFlightRun;
+import com.impatient0.envoy.runner.StickerVisionSummarizer.StickerVisionCandidate;
+import com.impatient0.envoy.runner.StickerVisionSummarizer.VisionPopulationResult;
 import com.impatient0.envoy.runner.StyleProfileCuratorService.CurationOutcome;
 import com.impatient0.envoy.state.ChatPragmaticsProfile;
 import com.impatient0.envoy.state.ChatPragmaticsProfileRepository;
@@ -31,24 +27,21 @@ import com.impatient0.envoy.state.CuratedPragmaticsProfile;
 import com.impatient0.envoy.state.CuratedReactionEntry;
 import com.impatient0.envoy.state.CuratedStickerEntry;
 import com.impatient0.envoy.state.StickerVisualCacheRepository;
-import com.impatient0.envoy.state.StickerVisualEntry;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -72,9 +65,6 @@ public class StickerEmojiPragmaticsService implements PragmaticsPort {
 
     private static final Logger log = LoggerFactory.getLogger(StickerEmojiPragmaticsService.class);
     private static final String CONTRACT_RESOURCE = "prompts/pragmatics-curator-contract.md";
-    private static final String VISION_SYSTEM_RESOURCE = "prompts/sticker-vision-summary.md";
-    private static final int MAX_WEBM_KEYFRAMES = 3;
-    private static final int VISION_MAX_OUTPUT_TOKENS = 256;
     private static final int RO_DEFAULT_MAX_STICKERS = 15;
     private static final int RO_DEFAULT_MAX_EMOJIS = 10;
     private static final int RO_DEFAULT_MAX_REACTIONS = 10;
@@ -90,12 +80,118 @@ public class StickerEmojiPragmaticsService implements PragmaticsPort {
     private static final TypeReference<List<CuratedEmojiEntry>> EMOJI_LIST_TYPE = new TypeReference<>() {};
     private static final TypeReference<List<CuratedReactionEntry>> REACTION_LIST_TYPE = new TypeReference<>() {};
 
-    private final StickerVisualCacheRepository visualCacheRepository;
+    private static final HintMergeSpec<CuratedStickerEntry, StickerHintUpdate> STICKER_HINT_SPEC =
+            new HintMergeSpec<>(
+                    "sticker_id",
+                    "stickers",
+                    StickerHintUpdate::stickerId,
+                    (sid, upd) -> {
+                        if (upd.whenToUse() == null && upd.tone() == null && upd.disabled() == null) {
+                            throw new IllegalArgumentException(
+                                    "At least one of when_to_use, tone, or disabled must be provided for sticker_id '"
+                                            + sid + "'");
+                        }
+                        if (upd.whenToUse() != null && upd.whenToUse().isBlank()) {
+                            throw new IllegalArgumentException(
+                                    "when_to_use must not be blank for sticker_id '" + sid + "'");
+                        }
+                    },
+                    CuratedStickerEntry::stickerId,
+                    (entry, upd) -> {
+                        String nextWhen = upd.whenToUse() != null
+                                ? upd.whenToUse().strip()
+                                : entry.whenToUse();
+                        String nextTone = upd.tone() != null
+                                ? (upd.tone().isBlank() ? null : upd.tone().strip())
+                                : entry.tone();
+                        boolean nextDisabled = upd.disabled() != null
+                                ? upd.disabled()
+                                : entry.disabled();
+                        boolean textChanged = !Objects.equals(nextWhen, entry.whenToUse())
+                                || !Objects.equals(nextTone, entry.tone());
+                        boolean disabledChanged = nextDisabled != entry.disabled();
+                        return new HintEntryUpdate<>(
+                                new CuratedStickerEntry(
+                                        entry.stickerId(),
+                                        entry.stickerSetName(),
+                                        entry.stickerEmoji(),
+                                        entry.animated(),
+                                        entry.ownerSendCount(),
+                                        nextWhen,
+                                        nextTone,
+                                        nextDisabled),
+                                textChanged,
+                                disabledChanged);
+                    });
+
+    private static final HintMergeSpec<CuratedEmojiEntry, EmojiHintUpdate> EMOJI_HINT_SPEC =
+            new HintMergeSpec<>(
+                    "emoji",
+                    "emojis",
+                    EmojiHintUpdate::emoji,
+                    (em, upd) -> {
+                        if (upd.meaningAndRegister() == null && upd.disabled() == null) {
+                            throw new IllegalArgumentException(
+                                    "At least one of meaning_and_register or disabled must be provided for emoji '"
+                                            + em + "'");
+                        }
+                        if (upd.meaningAndRegister() != null && upd.meaningAndRegister().isBlank()) {
+                            throw new IllegalArgumentException(
+                                    "meaning_and_register must not be blank for emoji '" + em + "'");
+                        }
+                    },
+                    CuratedEmojiEntry::emoji,
+                    (entry, upd) -> {
+                        String nextMeaning = upd.meaningAndRegister() != null
+                                ? upd.meaningAndRegister().strip()
+                                : entry.meaningAndRegister();
+                        boolean nextDisabled = upd.disabled() != null
+                                ? upd.disabled()
+                                : entry.disabled();
+                        boolean textChanged = !Objects.equals(nextMeaning, entry.meaningAndRegister());
+                        boolean disabledChanged = nextDisabled != entry.disabled();
+                        return new HintEntryUpdate<>(
+                                new CuratedEmojiEntry(
+                                        entry.emoji(), entry.ownerSendCount(), nextMeaning, nextDisabled),
+                                textChanged,
+                                disabledChanged);
+                    });
+
+    private static final HintMergeSpec<CuratedReactionEntry, ReactionHintUpdate> REACTION_HINT_SPEC =
+            new HintMergeSpec<>(
+                    "reaction emoji",
+                    "reactions",
+                    ReactionHintUpdate::emoji,
+                    (em, upd) -> {
+                        if (upd.whenToUse() == null && upd.disabled() == null) {
+                            throw new IllegalArgumentException(
+                                    "At least one of when_to_use or disabled must be provided for reaction emoji '"
+                                            + em + "'");
+                        }
+                        if (upd.whenToUse() != null && upd.whenToUse().isBlank()) {
+                            throw new IllegalArgumentException(
+                                    "when_to_use must not be blank for reaction emoji '" + em + "'");
+                        }
+                    },
+                    CuratedReactionEntry::emoji,
+                    (entry, upd) -> {
+                        String nextWhen = upd.whenToUse() != null
+                                ? upd.whenToUse().strip()
+                                : entry.whenToUse();
+                        boolean nextDisabled = upd.disabled() != null
+                                ? upd.disabled()
+                                : entry.disabled();
+                        boolean textChanged = !Objects.equals(nextWhen, entry.whenToUse());
+                        boolean disabledChanged = nextDisabled != entry.disabled();
+                        return new HintEntryUpdate<>(
+                                new CuratedReactionEntry(
+                                        entry.emoji(), entry.ownerReactionCount(), nextWhen, nextDisabled),
+                                textChanged,
+                                disabledChanged);
+                    });
+
     private final ChatPragmaticsProfileRepository pragmaticsRepository;
     private final TgCadenceReadOnlyOperations tgCadenceReadOnly;
-    private final DialogTurnRunner.DialogTokenMinter tokenMinter;
-    private final TgCadenceMediaClient mediaClient;
-    private final VideoMediaProcessor videoMediaProcessor;
     private final LlmRouter llmRouter;
     private final PolicyCatalogProvider policyCatalogProvider;
     private final CacheSessionStore sessionStore;
@@ -103,12 +199,9 @@ public class StickerEmojiPragmaticsService implements PragmaticsPort {
     private final Clock clock;
     private final Duration requestTimeout;
     private final int maxOutputTokens;
-    private final int maxVisionSummariesPerRun;
-    private final Duration visionSummaryTimeout;
-    private final int tokenTtlSec;
     private final String contractPrompt;
-    private final String visionSystemPrompt;
-    private final ConcurrentHashMap<Long, InFlightRun> inFlightByChat = new ConcurrentHashMap<>();
+    private final StickerVisionSummarizer visionSummarizer;
+    private final PerChatCurationCoordinator<PragmaticsCurationResult> curationCoordinator;
 
     public StickerEmojiPragmaticsService(
             StickerVisualCacheRepository visualCacheRepository,
@@ -129,16 +222,10 @@ public class StickerEmojiPragmaticsService implements PragmaticsPort {
             int tokenTtlSec,
             String contractPrompt,
             String visionSystemPrompt) {
-        this.visualCacheRepository = Objects.requireNonNull(
-                visualCacheRepository, "visualCacheRepository must not be null");
         this.pragmaticsRepository = Objects.requireNonNull(
                 pragmaticsRepository, "pragmaticsRepository must not be null");
         this.tgCadenceReadOnly =
                 Objects.requireNonNull(tgCadenceReadOnly, "tgCadenceReadOnly must not be null");
-        this.tokenMinter = Objects.requireNonNull(tokenMinter, "tokenMinter must not be null");
-        this.mediaClient = Objects.requireNonNull(mediaClient, "mediaClient must not be null");
-        this.videoMediaProcessor =
-                Objects.requireNonNull(videoMediaProcessor, "videoMediaProcessor must not be null");
         this.llmRouter = Objects.requireNonNull(llmRouter, "llmRouter must not be null");
         this.policyCatalogProvider = Objects.requireNonNull(
                 policyCatalogProvider, "policyCatalogProvider must not be null");
@@ -154,24 +241,32 @@ public class StickerEmojiPragmaticsService implements PragmaticsPort {
         if (maxOutputTokens <= 0) {
             throw new IllegalArgumentException("envoy.style-curator.max-output-tokens must be positive");
         }
-        if (maxVisionSummariesPerRun < 0) {
-            throw new IllegalArgumentException(
-                    "envoy.style-curator.max-vision-summaries-per-run must not be negative");
-        }
-        Duration resolvedVisionTimeout =
-                Objects.requireNonNull(visionSummaryTimeout, "visionSummaryTimeout must not be null");
-        if (resolvedVisionTimeout.isNegative() || resolvedVisionTimeout.isZero()) {
-            throw new IllegalArgumentException("visionSummaryTimeout must be positive");
-        }
 
         this.requestTimeout = resolvedTimeout;
         this.maxOutputTokens = maxOutputTokens;
-        this.maxVisionSummariesPerRun = maxVisionSummariesPerRun;
-        this.visionSummaryTimeout = resolvedVisionTimeout;
-        this.tokenTtlSec = tokenTtlSec > 0 ? tokenTtlSec : DEFAULT_TOKEN_TTL_SEC;
         this.contractPrompt = Objects.requireNonNull(contractPrompt, "contractPrompt must not be null").trim();
-        this.visionSystemPrompt =
-                Objects.requireNonNull(visionSystemPrompt, "visionSystemPrompt must not be null").trim();
+        this.visionSummarizer = new StickerVisionSummarizer(
+                visualCacheRepository,
+                tokenMinter,
+                mediaClient,
+                videoMediaProcessor,
+                llmRouter,
+                clock,
+                maxVisionSummariesPerRun,
+                visionSummaryTimeout,
+                tokenTtlSec,
+                visionSystemPrompt);
+        this.curationCoordinator = new PerChatCurationCoordinator<>(
+                log,
+                "pragmatics",
+                "envoy-pragmatics-curator-",
+                sessionStore,
+                PragmaticsCurationResult::outcome,
+                PragmaticsCurationResult::sessionEvicted,
+                res -> new PragmaticsCurationResult(
+                        res.chatId(), res.outcome(), true, res.visionSummariesAdded(), res.detail()),
+                (id, detail) -> new PragmaticsCurationResult(id, CurationOutcome.FAILED, false, 0, detail),
+                id -> pragmaticsRepository.markFailed(id, clock.instant()));
     }
 
     public static String defaultContractPrompt() {
@@ -179,7 +274,7 @@ public class StickerEmojiPragmaticsService implements PragmaticsPort {
     }
 
     public static String defaultVisionSystemPrompt() {
-        return PromptResourceLoader.loadClasspathResource(VISION_SYSTEM_RESOURCE);
+        return StickerVisionSummarizer.defaultVisionSystemPrompt();
     }
 
     public PolicyCatalog.Defaults.StyleCurator currentConfig() {
@@ -343,23 +438,7 @@ public class StickerEmojiPragmaticsService implements PragmaticsPort {
      */
     @Override
     public Map<String, String> findVisualSummaries(Collection<String> stickerIds) {
-        if (stickerIds == null || stickerIds.isEmpty()) {
-            return Map.of();
-        }
-        List<StickerVisualEntry> entries = visualCacheRepository.findByStickerIds(stickerIds);
-        if (entries.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, String> out = new LinkedHashMap<>(entries.size());
-        for (StickerVisualEntry entry : entries) {
-            if (entry != null
-                    && entry.stickerId() != null
-                    && entry.visualSummary() != null
-                    && !entry.visualSummary().isBlank()) {
-                out.put(entry.stickerId(), entry.visualSummary().strip());
-            }
-        }
-        return out;
+        return visionSummarizer.findVisualSummaries(stickerIds);
     }
 
     /**
@@ -505,200 +584,23 @@ public class StickerEmojiPragmaticsService implements PragmaticsPort {
                     .orElseThrow(() -> new IllegalArgumentException(
                             "No curated pragmatics profile exists for chat_id=" + chatId));
 
-            if (stickerUpdates != null && !stickerUpdates.isEmpty()) {
-                Map<String, StickerHintUpdate> updatesById = new LinkedHashMap<>();
-                for (StickerHintUpdate upd : stickerUpdates) {
-                    if (upd == null || upd.stickerId() == null || upd.stickerId().isBlank()) {
-                        throw new IllegalArgumentException("sticker_id must not be blank");
-                    }
-                    String sid = upd.stickerId().strip();
-                    if (upd.whenToUse() == null && upd.tone() == null && upd.disabled() == null) {
-                        throw new IllegalArgumentException(
-                                "At least one of when_to_use, tone, or disabled must be provided for sticker_id '"
-                                        + sid + "'");
-                    }
-                    if (upd.whenToUse() != null && upd.whenToUse().isBlank()) {
-                        throw new IllegalArgumentException(
-                                "when_to_use must not be blank for sticker_id '" + sid + "'");
-                    }
-                    updatesById.put(sid, upd);
-                }
-                Set<String> matchedIds = new HashSet<>();
-                List<CuratedStickerEntry> updatedStickers = new ArrayList<>(parsed.stickers().size());
-                for (CuratedStickerEntry entry : parsed.stickers()) {
-                    if (entry != null && updatesById.containsKey(entry.stickerId())) {
-                        matchedIds.add(entry.stickerId());
-                        StickerHintUpdate upd = updatesById.get(entry.stickerId());
-                        String nextWhen = upd.whenToUse() != null
-                                ? upd.whenToUse().strip()
-                                : entry.whenToUse();
-                        String nextTone = upd.tone() != null
-                                ? (upd.tone().isBlank() ? null : upd.tone().strip())
-                                : entry.tone();
-                        boolean nextDisabled = upd.disabled() != null
-                                ? upd.disabled()
-                                : entry.disabled();
-                        boolean entryTextChanged = !Objects.equals(nextWhen, entry.whenToUse())
-                                || !Objects.equals(nextTone, entry.tone());
-                        boolean entryDisabledChanged = nextDisabled != entry.disabled();
-                        if (entryTextChanged) {
-                            textEdited = true;
-                        }
-                        if (entryTextChanged || entryDisabledChanged) {
-                            stickersChanged = true;
-                            updatedStickers.add(new CuratedStickerEntry(
-                                    entry.stickerId(),
-                                    entry.stickerSetName(),
-                                    entry.stickerEmoji(),
-                                    entry.animated(),
-                                    entry.ownerSendCount(),
-                                    nextWhen,
-                                    nextTone,
-                                    nextDisabled));
-                        } else {
-                            updatedStickers.add(entry);
-                        }
-                    } else {
-                        updatedStickers.add(entry);
-                    }
-                }
-                for (String requestedId : updatesById.keySet()) {
-                    if (!matchedIds.contains(requestedId)) {
-                        throw new IllegalArgumentException(
-                                "Unknown sticker_id '" + requestedId + "' for chat_id=" + chatId);
-                    }
-                }
-                if (stickersChanged) {
-                    try {
-                        nextStickersJson = jsonMapper.writeValueAsString(updatedStickers);
-                    } catch (JacksonException ex) {
-                        throw new IllegalStateException("Failed to serialize updated pragmatics stickers", ex);
-                    }
-                }
-            }
+            HintMergeResult stickerResult = mergeHintUpdates(
+                    chatId, nextStickersJson, parsed.stickers(), stickerUpdates, STICKER_HINT_SPEC);
+            nextStickersJson = stickerResult.json();
+            stickersChanged = stickerResult.changed();
+            textEdited |= stickerResult.textEdited();
 
-            if (emojiUpdates != null && !emojiUpdates.isEmpty()) {
-                Map<String, EmojiHintUpdate> updatesByEmoji = new LinkedHashMap<>();
-                for (EmojiHintUpdate upd : emojiUpdates) {
-                    if (upd == null || upd.emoji() == null || upd.emoji().isBlank()) {
-                        throw new IllegalArgumentException("emoji must not be blank");
-                    }
-                    String em = upd.emoji().strip();
-                    if (upd.meaningAndRegister() == null && upd.disabled() == null) {
-                        throw new IllegalArgumentException(
-                                "At least one of meaning_and_register or disabled must be provided for emoji '"
-                                        + em + "'");
-                    }
-                    if (upd.meaningAndRegister() != null && upd.meaningAndRegister().isBlank()) {
-                        throw new IllegalArgumentException(
-                                "meaning_and_register must not be blank for emoji '" + em + "'");
-                    }
-                    updatesByEmoji.put(em, upd);
-                }
-                Set<String> matchedEmojis = new HashSet<>();
-                List<CuratedEmojiEntry> updatedEmojis = new ArrayList<>(parsed.emojis().size());
-                for (CuratedEmojiEntry entry : parsed.emojis()) {
-                    if (entry != null && updatesByEmoji.containsKey(entry.emoji())) {
-                        matchedEmojis.add(entry.emoji());
-                        EmojiHintUpdate upd = updatesByEmoji.get(entry.emoji());
-                        String nextMeaning = upd.meaningAndRegister() != null
-                                ? upd.meaningAndRegister().strip()
-                                : entry.meaningAndRegister();
-                        boolean nextDisabled = upd.disabled() != null
-                                ? upd.disabled()
-                                : entry.disabled();
-                        boolean entryTextChanged = !Objects.equals(nextMeaning, entry.meaningAndRegister());
-                        boolean entryDisabledChanged = nextDisabled != entry.disabled();
-                        if (entryTextChanged) {
-                            textEdited = true;
-                        }
-                        if (entryTextChanged || entryDisabledChanged) {
-                            emojisChanged = true;
-                            updatedEmojis.add(new CuratedEmojiEntry(
-                                    entry.emoji(), entry.ownerSendCount(), nextMeaning, nextDisabled));
-                        } else {
-                            updatedEmojis.add(entry);
-                        }
-                    } else {
-                        updatedEmojis.add(entry);
-                    }
-                }
-                for (String requestedEmoji : updatesByEmoji.keySet()) {
-                    if (!matchedEmojis.contains(requestedEmoji)) {
-                        throw new IllegalArgumentException(
-                                "Unknown emoji '" + requestedEmoji + "' for chat_id=" + chatId);
-                    }
-                }
-                if (emojisChanged) {
-                    try {
-                        nextEmojisJson = jsonMapper.writeValueAsString(updatedEmojis);
-                    } catch (JacksonException ex) {
-                        throw new IllegalStateException("Failed to serialize updated pragmatics emojis", ex);
-                    }
-                }
-            }
+            HintMergeResult emojiResult = mergeHintUpdates(
+                    chatId, nextEmojisJson, parsed.emojis(), emojiUpdates, EMOJI_HINT_SPEC);
+            nextEmojisJson = emojiResult.json();
+            emojisChanged = emojiResult.changed();
+            textEdited |= emojiResult.textEdited();
 
-            if (reactionUpdates != null && !reactionUpdates.isEmpty()) {
-                Map<String, ReactionHintUpdate> updatesByReaction = new LinkedHashMap<>();
-                for (ReactionHintUpdate upd : reactionUpdates) {
-                    if (upd == null || upd.emoji() == null || upd.emoji().isBlank()) {
-                        throw new IllegalArgumentException("reaction emoji must not be blank");
-                    }
-                    String em = upd.emoji().strip();
-                    if (upd.whenToUse() == null && upd.disabled() == null) {
-                        throw new IllegalArgumentException(
-                                "At least one of when_to_use or disabled must be provided for reaction emoji '"
-                                        + em + "'");
-                    }
-                    if (upd.whenToUse() != null && upd.whenToUse().isBlank()) {
-                        throw new IllegalArgumentException(
-                                "when_to_use must not be blank for reaction emoji '" + em + "'");
-                    }
-                    updatesByReaction.put(em, upd);
-                }
-                Set<String> matchedReactions = new HashSet<>();
-                List<CuratedReactionEntry> updatedReactions = new ArrayList<>(parsed.reactions().size());
-                for (CuratedReactionEntry entry : parsed.reactions()) {
-                    if (entry != null && updatesByReaction.containsKey(entry.emoji())) {
-                        matchedReactions.add(entry.emoji());
-                        ReactionHintUpdate upd = updatesByReaction.get(entry.emoji());
-                        String nextWhen = upd.whenToUse() != null
-                                ? upd.whenToUse().strip()
-                                : entry.whenToUse();
-                        boolean nextDisabled = upd.disabled() != null
-                                ? upd.disabled()
-                                : entry.disabled();
-                        boolean entryTextChanged = !Objects.equals(nextWhen, entry.whenToUse());
-                        boolean entryDisabledChanged = nextDisabled != entry.disabled();
-                        if (entryTextChanged) {
-                            textEdited = true;
-                        }
-                        if (entryTextChanged || entryDisabledChanged) {
-                            reactionsChanged = true;
-                            updatedReactions.add(new CuratedReactionEntry(
-                                    entry.emoji(), entry.ownerReactionCount(), nextWhen, nextDisabled));
-                        } else {
-                            updatedReactions.add(entry);
-                        }
-                    } else {
-                        updatedReactions.add(entry);
-                    }
-                }
-                for (String requestedEmoji : updatesByReaction.keySet()) {
-                    if (!matchedReactions.contains(requestedEmoji)) {
-                        throw new IllegalArgumentException(
-                                "Unknown reaction emoji '" + requestedEmoji + "' for chat_id=" + chatId);
-                    }
-                }
-                if (reactionsChanged) {
-                    try {
-                        nextReactionsJson = jsonMapper.writeValueAsString(updatedReactions);
-                    } catch (JacksonException ex) {
-                        throw new IllegalStateException(
-                                "Failed to serialize updated pragmatics reactions", ex);
-                    }
-                }
-            }
+            HintMergeResult reactionResult = mergeHintUpdates(
+                    chatId, nextReactionsJson, parsed.reactions(), reactionUpdates, REACTION_HINT_SPEC);
+            nextReactionsJson = reactionResult.json();
+            reactionsChanged = reactionResult.changed();
+            textEdited |= reactionResult.textEdited();
         }
 
         boolean contentEdited = stickersChanged || emojisChanged || reactionsChanged;
@@ -741,71 +643,73 @@ public class StickerEmojiPragmaticsService implements PragmaticsPort {
         return deleted > 0;
     }
 
-    private CompletableFuture<PragmaticsCurationResult> launchCoalesced(
-            long chatId, ResolvedPolicy policy, boolean manual) {
-        while (true) {
-            InFlightRun existing = inFlightByChat.get(chatId);
-            if (existing != null) {
-                if (manual) {
-                    existing.evictOnSuccess().set(true);
-                    existing.forceBypassMinTurns().set(true);
-                    // Existing background run may have already passed the skip or eviction check;
-                    // enforce both invariants once it completes (after it has been removed from inFlightByChat).
-                    return existing.future().thenCompose(res -> {
-                        if (res.outcome() == CurationOutcome.SKIPPED) {
-                            return launchCoalesced(chatId, policy, true);
-                        }
-                        if (res.outcome() == CurationOutcome.READY && !res.sessionEvicted()) {
-                            sessionStore.evict(chatId);
-                            return CompletableFuture.completedFuture(new PragmaticsCurationResult(
-                                    res.chatId(), res.outcome(), true, res.visionSummariesAdded(), res.detail()));
-                        }
-                        return CompletableFuture.completedFuture(res);
-                    });
+    private <E, U> HintMergeResult mergeHintUpdates(
+            long chatId,
+            String existingJson,
+            List<E> existingEntries,
+            List<U> updates,
+            HintMergeSpec<E, U> spec) {
+        if (updates == null || updates.isEmpty()) {
+            return new HintMergeResult(existingJson, false, false);
+        }
+        Map<String, U> updatesByKey = new LinkedHashMap<>();
+        for (U upd : updates) {
+            String rawKey = upd == null ? null : spec.updateKey().apply(upd);
+            if (rawKey == null || rawKey.isBlank()) {
+                throw new IllegalArgumentException(spec.itemLabel() + " must not be blank");
+            }
+            String key = rawKey.strip();
+            spec.updateValidator().accept(key, upd);
+            updatesByKey.put(key, upd);
+        }
+        Set<String> matchedKeys = new HashSet<>();
+        boolean changed = false;
+        boolean textEdited = false;
+        List<E> updatedEntries = new ArrayList<>(existingEntries.size());
+        for (E entry : existingEntries) {
+            String key = entry == null ? null : spec.entryKey().apply(entry);
+            if (entry != null && updatesByKey.containsKey(key)) {
+                matchedKeys.add(key);
+                HintEntryUpdate<E> merged = spec.entryMerger().apply(entry, updatesByKey.get(key));
+                if (merged.textChanged()) {
+                    textEdited = true;
                 }
-                return existing.future();
+                if (merged.textChanged() || merged.disabledChanged()) {
+                    changed = true;
+                    updatedEntries.add(merged.entry());
+                } else {
+                    updatedEntries.add(entry);
+                }
+            } else {
+                updatedEntries.add(entry);
             }
-
-            CompletableFuture<PragmaticsCurationResult> future = new CompletableFuture<>();
-            InFlightRun created = new InFlightRun(
-                    future,
-                    new AtomicBoolean(manual),
-                    new AtomicBoolean(manual));
-            if (inFlightByChat.putIfAbsent(chatId, created) == null) {
-                Thread.ofVirtual()
-                        .name("envoy-pragmatics-curator-" + chatId)
-                        .start(() -> executeAndComplete(chatId, policy, created));
-                return future;
+        }
+        for (String requestedKey : updatesByKey.keySet()) {
+            if (!matchedKeys.contains(requestedKey)) {
+                throw new IllegalArgumentException(
+                        "Unknown " + spec.itemLabel() + " '" + requestedKey + "' for chat_id=" + chatId);
             }
+        }
+        if (!changed) {
+            return new HintMergeResult(existingJson, false, false);
+        }
+        try {
+            return new HintMergeResult(
+                    jsonMapper.writeValueAsString(updatedEntries), true, textEdited);
+        } catch (JacksonException ex) {
+            throw new IllegalStateException(
+                    "Failed to serialize updated pragmatics " + spec.fieldLabel(), ex);
         }
     }
 
-    private void executeAndComplete(long chatId, ResolvedPolicy policy, InFlightRun run) {
-        PragmaticsCurationResult result = null;
-        try {
-            result = executeCuration(chatId, policy, run);
-        } catch (Throwable ex) {
-            log.warn("Unexpected error during pragmatics curation for chat_id={}: {}", chatId, ex.getMessage(), ex);
-            try {
-                pragmaticsRepository.markFailed(chatId, clock.instant());
-            } catch (RuntimeException dbEx) {
-                log.debug("Failed to record pragmatics failure for chat_id={}: {}", chatId, dbEx.getMessage());
-            }
-            result = new PragmaticsCurationResult(chatId, CurationOutcome.FAILED, false, 0, ex.getMessage());
-        } finally {
-            // Remove from inFlightByChat strictly before completing the future so waiters and
-            // synchronous thenCompose follow-ups never coalesce onto an already-finished run.
-            inFlightByChat.remove(chatId, run);
-            run.future().complete(
-                    result != null
-                            ? result
-                            : new PragmaticsCurationResult(
-                                    chatId, CurationOutcome.FAILED, false, 0, "unexpected termination"));
-        }
+    private CompletableFuture<PragmaticsCurationResult> launchCoalesced(
+            long chatId, ResolvedPolicy policy, boolean manual) {
+        return curationCoordinator.launchCoalesced(
+                chatId, manual, run -> executeCuration(chatId, policy, run));
     }
 
     private PragmaticsCurationResult executeCuration(
-            long chatId, ResolvedPolicy policy, InFlightRun run) {
+            long chatId, ResolvedPolicy policy, InFlightRun<PragmaticsCurationResult> run) {
         PolicyCatalog.Defaults.StyleCurator config = currentConfig();
         if (!config.pragmaticsEnabled()) {
             return new PragmaticsCurationResult(
@@ -875,7 +779,8 @@ public class StickerEmojiPragmaticsService implements PragmaticsPort {
 
         pragmaticsRepository.markRefreshing(chatId, clock.instant());
 
-        VisionPopulationResult visionResult = populateMissingStickerVisionSummaries(chatId, policy, rawContext);
+        VisionPopulationResult visionResult =
+                visionSummarizer.populateForChat(chatId, policy, rawContext.stickers());
 
         String userPayload;
         try {
@@ -1003,394 +908,9 @@ public class StickerEmojiPragmaticsService implements PragmaticsPort {
      * for {@link StyleProfileExtractorService} (ADR 0017 §4).
      */
     Map<String, String> populateMissingStickerVisionSummariesForPool(
-            List<PooledStickerVisionCandidate> candidates,
+            List<StickerVisionCandidate> candidates,
             Function<Long, String> visionModelByChatId) {
-        if (candidates == null || candidates.isEmpty()) {
-            return Map.of();
-        }
-        List<String> allIds = candidates.stream()
-                .map(c -> c == null || c.entry() == null ? null : c.entry().stickerId())
-                .filter(id -> id != null && !id.isBlank())
-                .map(String::strip)
-                .distinct()
-                .toList();
-        Map<String, String> summariesById = new LinkedHashMap<>(findVisualSummaries(allIds));
-
-        if (maxVisionSummariesPerRun == 0) {
-            return summariesById;
-        }
-
-        List<PooledStickerVisionCandidate> missing = new ArrayList<>();
-        Set<String> queuedIds = new HashSet<>();
-        for (PooledStickerVisionCandidate candidate : candidates) {
-            if (candidate == null || candidate.entry() == null || candidate.sourceChatId() <= 0) {
-                continue;
-            }
-            StickerContextEntry entry = candidate.entry();
-            if (entry.stickerId() == null || entry.stickerId().isBlank()) {
-                continue;
-            }
-            String stickerId = entry.stickerId().strip();
-            if (summariesById.containsKey(stickerId) || !queuedIds.add(stickerId)) {
-                continue;
-            }
-            if (entry.sampleMsgId() == null || entry.sampleMsgId() <= 0) {
-                continue;
-            }
-            missing.add(candidate);
-            if (missing.size() >= maxVisionSummariesPerRun) {
-                break;
-            }
-        }
-        if (missing.isEmpty()) {
-            return summariesById;
-        }
-
-        Map<Long, List<StickerContextEntry>> byChat = new LinkedHashMap<>();
-        for (PooledStickerVisionCandidate candidate : missing) {
-            byChat.computeIfAbsent(candidate.sourceChatId(), ignored -> new ArrayList<>())
-                    .add(candidate.entry());
-        }
-
-        for (Map.Entry<Long, List<StickerContextEntry>> chatGroup : byChat.entrySet()) {
-            long sourceChatId = chatGroup.getKey();
-            String visionModel = visionModelByChatId == null ? null : visionModelByChatId.apply(sourceChatId);
-            if (visionModel == null || visionModel.isBlank() || "none".equalsIgnoreCase(visionModel)) {
-                continue;
-            }
-            try {
-                ResolvedLlmRoute route = llmRouter.resolveRoute(visionModel);
-                if (route != null && !route.supportsVision()) {
-                    continue;
-                }
-            } catch (RuntimeException ex) {
-                log.warn("Skipping pooled sticker vision summarization for chat_id={}: could not resolve model '{}': {}",
-                        sourceChatId, visionModel, ex.getMessage());
-                continue;
-            }
-
-            MintedDialogTokenResponse token;
-            try {
-                token = tokenMinter.mintDialogToken(sourceChatId, "ro", tokenTtlSec);
-            } catch (RuntimeException ex) {
-                log.warn("Failed to mint 'ro' dialog token for pooled sticker vision summary on chat_id={}: {}",
-                        sourceChatId, ex.getMessage());
-                continue;
-            }
-            if (token == null || token.dialogMcpToken() == null || token.dialogMcpToken().isBlank()) {
-                continue;
-            }
-
-            for (StickerContextEntry entry : chatGroup.getValue()) {
-                String stickerId = entry.stickerId().strip();
-                try {
-                    List<LlmContentPart.ImagePart> imageParts = downloadAndExtractStickerFrames(token, entry);
-                    if (imageParts.isEmpty()) {
-                        continue;
-                    }
-                    Optional<String> summaryOpt = summarizeStickerImages(sourceChatId, visionModel, entry, imageParts);
-                    if (summaryOpt.isEmpty()) {
-                        continue;
-                    }
-                    String summary = summaryOpt.get();
-                    Instant now = clock.instant();
-                    visualCacheRepository.upsert(new StickerVisualEntry(
-                            stickerId,
-                            entry.stickerSetName(),
-                            entry.stickerEmoji(),
-                            entry.animated(),
-                            summary,
-                            visionModel,
-                            now,
-                            now));
-                    summariesById.put(stickerId, summary);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    log.debug("Pooled sticker vision summarization interrupted for chat_id={}", sourceChatId);
-                    return summariesById;
-                } catch (RuntimeException ex) {
-                    log.debug("Gracefully skipping pooled sticker vision summary for chat_id={} sticker_id={}: {}",
-                            sourceChatId, stickerId, ex.getMessage());
-                }
-            }
-        }
-        return summariesById;
-    }
-
-    private VisionPopulationResult populateMissingStickerVisionSummaries(
-            long chatId, ResolvedPolicy policy, StickerEmojiContextResponse rawContext) {
-        List<StickerContextEntry> stickers = rawContext.stickers();
-        if (stickers.isEmpty()) {
-            return new VisionPopulationResult(Map.of(), 0);
-        }
-
-        List<String> allIds = stickers.stream()
-                .map(StickerContextEntry::stickerId)
-                .filter(id -> id != null && !id.isBlank())
-                .map(String::strip)
-                .distinct()
-                .toList();
-        Map<String, String> summariesById = new LinkedHashMap<>(findVisualSummaries(allIds));
-
-        if (maxVisionSummariesPerRun == 0 || policy == null) {
-            return new VisionPopulationResult(summariesById, 0);
-        }
-
-        List<StickerContextEntry> missing = new ArrayList<>();
-        Set<String> queuedIds = new HashSet<>();
-        for (StickerContextEntry entry : stickers) {
-            if (entry == null || entry.stickerId() == null || entry.stickerId().isBlank()) {
-                continue;
-            }
-            String stickerId = entry.stickerId().strip();
-            if (summariesById.containsKey(stickerId) || !queuedIds.add(stickerId)) {
-                continue;
-            }
-            if (entry.sampleMsgId() == null || entry.sampleMsgId() <= 0) {
-                continue;
-            }
-            missing.add(entry);
-            if (missing.size() >= maxVisionSummariesPerRun) {
-                break;
-            }
-        }
-
-        if (missing.isEmpty()) {
-            return new VisionPopulationResult(summariesById, 0);
-        }
-
-        String visionModel = ImageSummaryService.resolveSummaryModel(policy);
-        if (visionModel == null || visionModel.isBlank() || "none".equalsIgnoreCase(visionModel)) {
-            return new VisionPopulationResult(summariesById, 0);
-        }
-        try {
-            ResolvedLlmRoute route = llmRouter.resolveRoute(visionModel);
-            if (route != null && !route.supportsVision()) {
-                log.debug(
-                        "Skipping sticker vision summarization for chat_id={}: vision_summary_model '{}' has supportsVision=false",
-                        chatId,
-                        visionModel);
-                return new VisionPopulationResult(summariesById, 0);
-            }
-        } catch (RuntimeException ex) {
-            log.warn("Skipping sticker vision summarization for chat_id={}: could not resolve model '{}': {}",
-                    chatId, visionModel, ex.getMessage());
-            return new VisionPopulationResult(summariesById, 0);
-        }
-
-        MintedDialogTokenResponse token;
-        try {
-            token = tokenMinter.mintDialogToken(chatId, "ro", tokenTtlSec);
-        } catch (RuntimeException ex) {
-            log.warn("Failed to mint 'ro' dialog token for sticker vision summary on chat_id={}: {}",
-                    chatId, ex.getMessage());
-            return new VisionPopulationResult(summariesById, 0);
-        }
-        if (token == null || token.dialogMcpToken() == null || token.dialogMcpToken().isBlank()) {
-            return new VisionPopulationResult(summariesById, 0);
-        }
-
-        int addedCount = 0;
-        for (StickerContextEntry entry : missing) {
-            String stickerId = entry.stickerId().strip();
-            try {
-                List<LlmContentPart.ImagePart> imageParts = downloadAndExtractStickerFrames(token, entry);
-                if (imageParts.isEmpty()) {
-                    continue;
-                }
-                Optional<String> summaryOpt = summarizeStickerImages(chatId, visionModel, entry, imageParts);
-                if (summaryOpt.isEmpty()) {
-                    continue;
-                }
-                String summary = summaryOpt.get();
-                Instant now = clock.instant();
-                visualCacheRepository.upsert(new StickerVisualEntry(
-                        stickerId,
-                        entry.stickerSetName(),
-                        entry.stickerEmoji(),
-                        entry.animated(),
-                        summary,
-                        visionModel,
-                        now,
-                        now));
-                summariesById.put(stickerId, summary);
-                addedCount++;
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                log.debug("Sticker vision summarization interrupted for chat_id={}", chatId);
-                break;
-            } catch (RuntimeException ex) {
-                log.debug("Gracefully skipping sticker vision summary for chat_id={} sticker_id={}: {}",
-                        chatId, stickerId, ex.getMessage());
-            }
-        }
-
-        return new VisionPopulationResult(summariesById, addedCount);
-    }
-
-    /**
-     * Hybrid 3-format sticker visual extraction (ADR 0013 §2):
-     * <ul>
-     *   <li>Static {@code .webp}: full download ({@code thumbOnly=false}).</li>
-     *   <li>Video {@code .webm}: full download ({@code thumbOnly=false}) &rarr; 2–3 JPEG keyframes via
-     *       {@link VideoMediaProcessor#extractKeyframes}, falling back to {@code thumbOnly=true} on failure.</li>
-     *   <li>Animated {@code .tgs} (or unsupported full-download format): {@code thumbOnly=true} JPEG thumbnail,
-     *       degrading gracefully to empty when unavailable ({@code 404}/{@code 415}/error).</li>
-     * </ul>
-     */
-    private List<LlmContentPart.ImagePart> downloadAndExtractStickerFrames(
-            MintedDialogTokenResponse token, StickerContextEntry entry) throws InterruptedException {
-        long msgId = entry.sampleMsgId();
-        try {
-            TgCadenceMediaClient.DownloadedMedia downloaded =
-                    mediaClient.download(token.dialogMcpUrl(), token.dialogMcpToken(), msgId, false);
-            List<LlmContentPart.ImagePart> parts = extractImagePartsFromDownload(
-                    token, msgId, downloaded, entry.animated());
-            if (!parts.isEmpty() || !entry.animated()) {
-                return parts;
-            }
-        } catch (TgCadenceMediaClient.MediaDownloadException ex) {
-            if (!entry.animated()) {
-                log.debug("Static sticker download failed for msg_id={} status={} reason={}",
-                        msgId, ex.statusCode(), ex.reason());
-                return List.of();
-            }
-            log.debug("Full animated sticker download unavailable for msg_id={} status={} ({}), trying thumb_only=true",
-                    msgId, ex.statusCode(), ex.reason());
-        }
-        return downloadThumbnailFallback(token, msgId);
-    }
-
-    private List<LlmContentPart.ImagePart> extractImagePartsFromDownload(
-            MintedDialogTokenResponse token,
-            long msgId,
-            TgCadenceMediaClient.DownloadedMedia downloaded,
-            boolean animated) throws InterruptedException {
-        if (downloaded == null || downloaded.bytes().length == 0) {
-            return List.of();
-        }
-        if (isVideoWebm(downloaded)) {
-            List<LlmContentPart.ImagePart> keyframes = extractWebmKeyframes(downloaded.bytes());
-            return keyframes.isEmpty() ? downloadThumbnailFallback(token, msgId) : keyframes;
-        }
-        if (isTgsSticker(downloaded)) {
-            return downloadThumbnailFallback(token, msgId);
-        }
-        if (animated && !isSupportedRasterImageMime(downloaded.mimeType())) {
-            return List.of();
-        }
-        String imageMime = normalizeStickerImageMime(downloaded.mimeType(), "image/webp");
-        return List.of(new LlmContentPart.ImagePart(
-                imageMime, Base64.getEncoder().encodeToString(downloaded.bytes())));
-    }
-
-    private List<LlmContentPart.ImagePart> extractWebmKeyframes(byte[] bytes) throws InterruptedException {
-        if (bytes.length == 0) {
-            return List.of();
-        }
-        try {
-            List<byte[]> frames = videoMediaProcessor.extractKeyframes(bytes, ".webm", null);
-            if (frames == null || frames.isEmpty()) {
-                return List.of();
-            }
-            int limit = Math.min(MAX_WEBM_KEYFRAMES, frames.size());
-            List<LlmContentPart.ImagePart> parts = new ArrayList<>(limit);
-            for (int i = 0; i < limit; i++) {
-                byte[] frameBytes = frames.get(i);
-                if (frameBytes != null && frameBytes.length > 0) {
-                    parts.add(new LlmContentPart.ImagePart(
-                            "image/jpeg", Base64.getEncoder().encodeToString(frameBytes)));
-                }
-            }
-            return parts;
-        } catch (VideoMediaProcessor.MediaProcessingException ex) {
-            log.debug("Failed to extract .webm sticker keyframes ({}), falling back to thumbnail", ex.getMessage());
-            return List.of();
-        }
-    }
-
-    private List<LlmContentPart.ImagePart> downloadThumbnailFallback(
-            MintedDialogTokenResponse token, long msgId) throws InterruptedException {
-        try {
-            TgCadenceMediaClient.DownloadedMedia thumb =
-                    mediaClient.download(token.dialogMcpUrl(), token.dialogMcpToken(), msgId, true);
-            if (thumb.bytes().length == 0) {
-                return List.of();
-            }
-            if (isTgsSticker(thumb) || isVideoWebm(thumb)) {
-                return List.of();
-            }
-            String imageMime = normalizeStickerImageMime(thumb.mimeType(), "image/jpeg");
-            return List.of(new LlmContentPart.ImagePart(
-                    imageMime, Base64.getEncoder().encodeToString(thumb.bytes())));
-        } catch (TgCadenceMediaClient.MediaDownloadException ex) {
-            log.debug("Sticker thumbnail unavailable for msg_id={} status={} reason={}",
-                    msgId, ex.statusCode(), ex.reason());
-            return List.of();
-        }
-    }
-
-    private Optional<String> summarizeStickerImages(
-            long chatId,
-            String visionModel,
-            StickerContextEntry entry,
-            List<LlmContentPart.ImagePart> imageParts) throws InterruptedException {
-        String promptText = buildStickerVisionUserPrompt(entry);
-        List<LlmContentPart> parts = new ArrayList<>(1 + imageParts.size());
-        parts.add(new LlmContentPart.TextPart(promptText));
-        parts.addAll(imageParts);
-
-        LlmRequest request = new LlmRequest(
-                chatId,
-                "sticker-vision-" + entry.stickerId(),
-                visionModel,
-                null,
-                ReasoningEffort.NONE,
-                List.of(),
-                List.of(new PromptBlock(visionSystemPrompt, false)),
-                List.of(new LlmMessage(LlmMessage.Role.USER, parts, false, null, List.of())),
-                VISION_MAX_OUTPUT_TOKENS,
-                visionSummaryTimeout);
-
-        try {
-            String text = StyleProfileCuratorService.invokeLlmWithTimeout(
-                    llmRouter, "envoy-sticker-vision-" + chatId, request, visionSummaryTimeout.toMillis());
-            if (text == null || text.isBlank()) {
-                return Optional.empty();
-            }
-            return Optional.of(text.strip());
-        } catch (InterruptedException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            log.debug("Sticker vision summary failed for sticker_id={} model={}: {}",
-                    entry.stickerId(), visionModel, ex.getMessage());
-            return Optional.empty();
-        }
-    }
-
-    private String buildStickerVisionUserPrompt(StickerContextEntry entry) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("<sticker");
-        if (entry.stickerEmoji() != null && !entry.stickerEmoji().isBlank()) {
-            sb.append(" emoji=\"").append(entry.stickerEmoji().strip()).append('"');
-        }
-        if (entry.stickerSetName() != null && !entry.stickerSetName().isBlank()) {
-            sb.append(" set=\"").append(entry.stickerSetName().strip()).append('"');
-        }
-        sb.append(" animated=\"").append(entry.animated()).append("\">\n");
-        if (!entry.samples().isEmpty()) {
-            ContextWindow firstSample = entry.samples().getFirst();
-            if (firstSample != null && !firstSample.messages().isEmpty()) {
-                sb.append("Recent thread context:\n");
-                for (StyleCandidateMessage msg : firstSample.messages()) {
-                    if (msg != null && msg.text() != null && !msg.text().isBlank()) {
-                        sb.append("- ").append(msg.role()).append(": ").append(msg.text().strip()).append('\n');
-                    }
-                }
-            }
-        }
-        sb.append("</sticker>\nDescribe this sticker visually in one concise sentence.");
-        return sb.toString();
+        return visionSummarizer.populateMissing(candidates, visionModelByChatId).summariesByStickerId();
     }
 
     String buildPragmaticsUserPayload(
@@ -1663,51 +1183,17 @@ public class StickerEmojiPragmaticsService implements PragmaticsPort {
                 || "none".equalsIgnoreCase(config.model().trim());
     }
 
-    private static boolean isVideoWebm(TgCadenceMediaClient.DownloadedMedia media) {
-        if (media == null) {
-            return false;
-        }
-        String mime = media.mimeType() == null ? "" : media.mimeType().toLowerCase(Locale.ROOT);
-        if (mime.startsWith("video/webm") || mime.equals("video/mp4")) {
-            return true;
-        }
-        String fileName = media.fileName() == null ? "" : media.fileName().toLowerCase(Locale.ROOT);
-        return fileName.endsWith(".webm");
-    }
+    private record HintMergeResult(String json, boolean changed, boolean textEdited) {}
 
-    private static boolean isTgsSticker(TgCadenceMediaClient.DownloadedMedia media) {
-        if (media == null) {
-            return false;
-        }
-        String mime = media.mimeType() == null ? "" : media.mimeType().toLowerCase(Locale.ROOT);
-        if (mime.contains("tgsticker") || mime.equals("application/gzip") || mime.equals("application/x-gzip")) {
-            return true;
-        }
-        String fileName = media.fileName() == null ? "" : media.fileName().toLowerCase(Locale.ROOT);
-        return fileName.endsWith(".tgs");
-    }
+    private record HintEntryUpdate<E>(E entry, boolean textChanged, boolean disabledChanged) {}
 
-    private static boolean isSupportedRasterImageMime(String mimeType) {
-        if (mimeType == null || mimeType.isBlank()) {
-            return false;
-        }
-        String lower = mimeType.toLowerCase(Locale.ROOT);
-        return lower.equals("image/webp")
-                || lower.equals("image/jpeg")
-                || lower.equals("image/jpg")
-                || lower.equals("image/png")
-                || lower.equals("image/gif");
-    }
-
-    private static String normalizeStickerImageMime(String rawMime, String defaultMime) {
-        if (rawMime == null || rawMime.isBlank() || "application/octet-stream".equalsIgnoreCase(rawMime)) {
-            return defaultMime;
-        }
-        String lower = rawMime.strip().toLowerCase(Locale.ROOT);
-        return isSupportedRasterImageMime(lower) ? lower : defaultMime;
-    }
-
-    record PooledStickerVisionCandidate(long sourceChatId, StickerContextEntry entry) {}
+    private record HintMergeSpec<E, U>(
+            String itemLabel,
+            String fieldLabel,
+            Function<U, String> updateKey,
+            BiConsumer<String, U> updateValidator,
+            Function<E, String> entryKey,
+            BiFunction<E, U, HintEntryUpdate<E>> entryMerger) {}
 
     public record PriorDisabledFlags(
             Set<String> disabledStickerIds,
@@ -1738,15 +1224,6 @@ public class StickerEmojiPragmaticsService implements PragmaticsPort {
             boolean sessionEvicted,
             int visionSummariesAdded,
             String detail) {}
-
-    private record VisionPopulationResult(
-            Map<String, String> summariesByStickerId,
-            int addedCount) {}
-
-    private record InFlightRun(
-            CompletableFuture<PragmaticsCurationResult> future,
-            AtomicBoolean forceBypassMinTurns,
-            AtomicBoolean evictOnSuccess) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record PragmaticsLlmOutput(

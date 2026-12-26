@@ -7,7 +7,6 @@ import com.impatient0.envoy.llm.LlmRequest;
 import com.impatient0.envoy.llm.LlmResponse;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.llm.PromptBlock;
-import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.StyleCandidateMessage;
 import com.impatient0.envoy.mcp.StyleCandidateSnippet;
 import com.impatient0.envoy.mcp.StyleMetrics;
@@ -17,13 +16,13 @@ import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.policy.ToolpackShaper;
+import com.impatient0.envoy.runner.PerChatCurationCoordinator.InFlightRun;
+import com.impatient0.envoy.runner.StyleExcerptReconstructor.CandidateExcerptSelection;
+import com.impatient0.envoy.runner.StyleExcerptReconstructor.SnippetSource;
 import com.impatient0.envoy.state.ChatStyleProfile;
 import com.impatient0.envoy.state.ChatStyleProfileRepository;
 import com.impatient0.envoy.state.CuratedStyleExcerpt;
 import com.impatient0.envoy.state.CuratedStyleProfile;
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -39,13 +38,10 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.core.io.ClassPathResource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -66,12 +62,6 @@ public class StyleProfileCuratorService implements StyleCurationPort {
     static final int MAX_MANUAL_PRAGMATIC_NOTES = 8;
     private static final String CONTRACT_RESOURCE = "prompts/style-curator-contract.md";
     private static final String DEFAULT_INSTRUCTIONS_RESOURCE = "prompts/style-curator-instructions.md";
-    private static final Set<String> KNOWN_SLOTS = Set.of(
-            "multi_bubble_reply",
-            "owner_opener",
-            "quote_reply",
-            "reaction",
-            "concise_or_reaction");
 
     private static final List<CapabilitySpec> OUTBOUND_CAPABILITIES = List.of(
             new CapabilitySpec(
@@ -112,7 +102,7 @@ public class StyleProfileCuratorService implements StyleCurationPort {
     private final int maxOutputTokens;
     private final String contractPrompt;
     private final String defaultInstructionsPrompt;
-    private final ConcurrentHashMap<Long, InFlightRun> inFlightByChat = new ConcurrentHashMap<>();
+    private final PerChatCurationCoordinator<CurationResult> curationCoordinator;
 
     public StyleProfileCuratorService(
             ChatStyleProfileRepository repository,
@@ -148,14 +138,24 @@ public class StyleProfileCuratorService implements StyleCurationPort {
         this.contractPrompt = Objects.requireNonNull(contractPrompt, "contractPrompt must not be null").trim();
         this.defaultInstructionsPrompt = Objects.requireNonNull(
                 defaultInstructionsPrompt, "defaultInstructionsPrompt must not be null").trim();
+        this.curationCoordinator = new PerChatCurationCoordinator<>(
+                log,
+                "style",
+                "envoy-style-curator-",
+                sessionStore,
+                CurationResult::outcome,
+                CurationResult::sessionEvicted,
+                res -> new CurationResult(res.chatId(), res.outcome(), true, res.detail()),
+                (id, detail) -> new CurationResult(id, CurationOutcome.FAILED, false, detail),
+                id -> repository.markFailed(id, clock.instant()));
     }
 
     public static String defaultContractPrompt() {
-        return loadClasspathResource(CONTRACT_RESOURCE);
+        return PromptResourceLoader.loadClasspathResource(CONTRACT_RESOURCE);
     }
 
     public static String defaultInstructionsPrompt() {
-        return loadClasspathResource(DEFAULT_INSTRUCTIONS_RESOURCE);
+        return PromptResourceLoader.loadClasspathResource(DEFAULT_INSTRUCTIONS_RESOURCE);
     }
 
     @Override
@@ -264,75 +264,15 @@ public class StyleProfileCuratorService implements StyleCurationPort {
 
     private CompletableFuture<CurationResult> launchCoalesced(
             long chatId, ResolvedPolicy policy, StyleProfile initialProfileOrNull, boolean manual) {
-        while (true) {
-            InFlightRun existing = inFlightByChat.get(chatId);
-            if (existing != null) {
-                if (manual) {
-                    existing.evictOnSuccess().set(true);
-                    existing.forceBypassMinTurns().set(true);
-                    // Existing background run may have already passed the skip or eviction check;
-                    // enforce both invariants once it completes (after it has been removed from inFlightByChat).
-                    return existing.future().thenCompose(res -> {
-                        if (res.outcome() == CurationOutcome.SKIPPED) {
-                            return launchCoalesced(chatId, policy, null, true);
-                        }
-                        if (res.outcome() == CurationOutcome.READY && !res.sessionEvicted()) {
-                            sessionStore.evict(chatId);
-                            return CompletableFuture.completedFuture(
-                                    new CurationResult(res.chatId(), res.outcome(), true, res.detail()));
-                        }
-                        return CompletableFuture.completedFuture(res);
-                    });
-                }
-                return existing.future();
-            }
-
-            CompletableFuture<CurationResult> future = new CompletableFuture<>();
-            InFlightRun created = new InFlightRun(
-                    future,
-                    new AtomicBoolean(manual),
-                    new AtomicBoolean(manual));
-            if (inFlightByChat.putIfAbsent(chatId, created) == null) {
-                Thread.ofVirtual()
-                        .name("envoy-style-curator-" + chatId)
-                        .start(() -> executeAndComplete(chatId, policy, initialProfileOrNull, created));
-                return future;
-            }
-        }
-    }
-
-    private void executeAndComplete(
-            long chatId,
-            ResolvedPolicy policy,
-            StyleProfile initialProfileOrNull,
-            InFlightRun run) {
-        CurationResult result = null;
-        try {
-            result = executeCuration(chatId, policy, initialProfileOrNull, run);
-        } catch (Throwable ex) {
-            log.warn("Unexpected error during style curation for chat_id={}: {}", chatId, ex.getMessage(), ex);
-            try {
-                repository.markFailed(chatId, clock.instant());
-            } catch (RuntimeException dbEx) {
-                log.debug("Failed to record style curation failure for chat_id={}: {}", chatId, dbEx.getMessage());
-            }
-            result = new CurationResult(chatId, CurationOutcome.FAILED, false, ex.getMessage());
-        } finally {
-            // Remove from inFlightByChat strictly before completing the future so waiters and
-            // synchronous thenCompose follow-ups never coalesce onto an already-finished run.
-            inFlightByChat.remove(chatId, run);
-            run.future().complete(
-                    result != null
-                            ? result
-                            : new CurationResult(chatId, CurationOutcome.FAILED, false, "unexpected termination"));
-        }
+        return curationCoordinator.launchCoalesced(
+                chatId, manual, run -> executeCuration(chatId, policy, initialProfileOrNull, run));
     }
 
     private CurationResult executeCuration(
             long chatId,
             ResolvedPolicy policy,
             StyleProfile initialProfileOrNull,
-            InFlightRun run) {
+            InFlightRun<CurationResult> run) {
         PolicyCatalog.Defaults.StyleCurator config = currentConfig();
         String targetModel = resolveTargetModel(config, policy);
         if (targetModel == null) {
@@ -741,14 +681,24 @@ public class StyleProfileCuratorService implements StyleCurationPort {
         }
 
         int cap = Math.max(1, targetExcerpts);
-        List<CuratedStyleExcerpt> reconstructed = reconstructExcerpts(
-                parsed.excerpts(), rawBySnippetId, availableTools, cap, false);
-        if (reconstructed.isEmpty()) {
-            // Fail-open fallback: if every valid candidate was a dangling quote_reply, retain them
-            // rather than failing curation to empty.
-            reconstructed = reconstructExcerpts(
-                    parsed.excerpts(), rawBySnippetId, availableTools, cap, true);
+        boolean reactionToolAllowed = availableTools == null || availableTools.contains("send_reaction");
+        List<CandidateExcerptSelection> selections = new ArrayList<>(parsed.excerpts().size());
+        for (int i = 0; i < parsed.excerpts().size(); i++) {
+            CuratorLlmExcerpt candidate = parsed.excerpts().get(i);
+            selections.add(candidate == null
+                    ? null
+                    : new CandidateExcerptSelection(
+                            i, candidate.snippetId(), candidate.msgIds(), candidate.slot(), candidate.why()));
         }
+        List<CuratedStyleExcerpt> reconstructed = StyleExcerptReconstructor.reconstruct(
+                selections,
+                rawBySnippetId,
+                snippet -> new SnippetSource(0, snippet.kind(), snippet.messages()),
+                msg -> isActionableOwnerMessage(msg, availableTools),
+                reactionToolAllowed,
+                cap,
+                selected -> Optional.of(new CuratedStyleExcerpt(
+                        selected.snippetId(), selected.slot(), selected.why(), selected.verbatimMessages())));
 
         if (reconstructed.isEmpty()) {
             return Optional.empty();
@@ -762,149 +712,11 @@ public class StyleProfileCuratorService implements StyleCurationPort {
                 rawProfile.topReactions()));
     }
 
-    private static List<CuratedStyleExcerpt> reconstructExcerpts(
-            List<CuratorLlmExcerpt> candidates,
-            Map<String, StyleCandidateSnippet> rawBySnippetId,
-            Set<String> availableTools,
-            int cap,
-            boolean allowDanglingQuoteReply) {
-        List<CuratedStyleExcerpt> reconstructed = new ArrayList<>();
-        Set<String> seenSnippets = new HashSet<>();
-        // ADR 0013 §2: deduplicate selected owner msg_ids across excerpts so overlapping multi-turn
-        // candidates never emit duplicate owner turns in Block 2.
-        Set<Long> seenOwnerMsgIds = new HashSet<>();
-        // ADR 0015 §3.2: deduplicate pure reaction-only excerpts by reacted target msg_id.
-        Set<Long> seenReactedTargetMsgIds = new HashSet<>();
-        boolean reactionToolAllowed = availableTools == null || availableTools.contains("send_reaction");
-
-        for (CuratorLlmExcerpt candidate : candidates) {
-            if (reconstructed.size() >= cap) {
-                break;
-            }
-            if (candidate == null
-                    || candidate.snippetId() == null
-                    || candidate.snippetId().isBlank()
-                    || candidate.msgIds() == null
-                    || candidate.msgIds().isEmpty()) {
-                continue;
-            }
-            String snippetId = candidate.snippetId().strip();
-            if (seenSnippets.contains(snippetId)) {
-                continue;
-            }
-            StyleCandidateSnippet rawSnippet = rawBySnippetId.get(snippetId);
-            if (rawSnippet == null || rawSnippet.messages().isEmpty()) {
-                continue;
-            }
-
-            // Build per-snippet msg_id index strictly from rawSnippet.messages() to reject out-of-snippet IDs.
-            Set<Long> snippetMsgIds = new HashSet<>();
-            for (StyleCandidateMessage m : rawSnippet.messages()) {
-                if (m != null) {
-                    snippetMsgIds.add(m.msgId());
-                }
-            }
-            Set<Long> acceptedIds = new HashSet<>();
-            for (Long msgId : candidate.msgIds()) {
-                if (msgId != null && snippetMsgIds.contains(msgId)) {
-                    acceptedIds.add(msgId);
-                }
-            }
-            if (acceptedIds.isEmpty()) {
-                continue;
-            }
-
-            // Reconstruct strictly in chronological rawSnippet order directly from raw connector rows.
-            List<StyleCandidateMessage> verbatimMessages = new ArrayList<>();
-            Set<Long> excerptOwnerMsgIds = new HashSet<>();
-            List<Long> excerptChosenReactionMsgIds = new ArrayList<>();
-            boolean hasOwnerMessage = false;
-            boolean hasActionableOwnerMessage = false;
-            for (StyleCandidateMessage rawMsg : rawSnippet.messages()) {
-                if (rawMsg != null && acceptedIds.contains(rawMsg.msgId())) {
-                    boolean isOwner = "owner".equalsIgnoreCase(rawMsg.role());
-                    if (isOwner && (seenOwnerMsgIds.contains(rawMsg.msgId())
-                            || !excerptOwnerMsgIds.add(rawMsg.msgId()))) {
-                        continue;
-                    }
-                    verbatimMessages.add(rawMsg);
-                    if (isOwner) {
-                        hasOwnerMessage = true;
-                        if (isActionableOwnerMessage(rawMsg, availableTools)) {
-                            hasActionableOwnerMessage = true;
-                        }
-                    }
-                    if (hasOwnerChosenReaction(rawMsg)) {
-                        excerptChosenReactionMsgIds.add(rawMsg.msgId());
-                    }
-                }
-            }
-            boolean validOwnerTurn = hasOwnerMessage && hasActionableOwnerMessage;
-            boolean hasFreshReactionTarget = reactionToolAllowed
-                    && excerptChosenReactionMsgIds.stream().anyMatch(id -> !seenReactedTargetMsgIds.contains(id));
-            boolean validReactionOnlyTurn = !hasOwnerMessage && hasFreshReactionTarget;
-            if (verbatimMessages.isEmpty() || (!validOwnerTurn && !validReactionOnlyTurn)) {
-                continue;
-            }
-
-            String slot = normalizeSlot(candidate.slot(), rawSnippet.kind());
-            if (!allowDanglingQuoteReply && isDanglingQuoteReply(slot, verbatimMessages)) {
-                continue;
-            }
-
-            seenSnippets.add(snippetId);
-            seenOwnerMsgIds.addAll(excerptOwnerMsgIds);
-            seenReactedTargetMsgIds.addAll(excerptChosenReactionMsgIds);
-            String why = (candidate.why() == null || candidate.why().isBlank()) ? null : candidate.why().strip();
-            reconstructed.add(new CuratedStyleExcerpt(snippetId, slot, why, verbatimMessages));
-        }
-        return reconstructed;
-    }
-
-    static boolean isDanglingQuoteReply(String slot, List<StyleCandidateMessage> verbatimMessages) {
-        if (!"quote_reply".equals(slot)) {
-            return false;
-        }
-        boolean hasPeer = false;
-        Set<Long> excerptMsgIds = new HashSet<>(verbatimMessages.size());
-        for (StyleCandidateMessage msg : verbatimMessages) {
-            excerptMsgIds.add(msg.msgId());
-            if ("peer".equalsIgnoreCase(msg.role())) {
-                hasPeer = true;
-            }
-        }
-        if (!hasPeer) {
-            return true;
-        }
-        for (StyleCandidateMessage msg : verbatimMessages) {
-            if ("owner".equalsIgnoreCase(msg.role())
-                    && msg.replyToMsgId() != null
-                    && excerptMsgIds.contains(msg.replyToMsgId())) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    static boolean hasOwnerChosenReaction(StyleCandidateMessage msg) {
-        if (msg == null || msg.reactions() == null || msg.reactions().isEmpty()) {
-            return false;
-        }
-        for (MessageReaction reaction : msg.reactions()) {
-            if (reaction != null && reaction.chosen()) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static boolean isActionableOwnerMessage(StyleCandidateMessage msg, Set<String> availableTools) {
         if (availableTools == null) {
             return true;
         }
-        boolean isStickerOnly = "sticker".equalsIgnoreCase(msg.mediaType())
-                && (msg.text() == null || msg.text().isBlank());
-        if (isStickerOnly) {
+        if (StyleExcerptReconstructor.isStickerOnly(msg)) {
             return availableTools.contains("send_sticker");
         }
         return availableTools.contains("send_message");
@@ -965,7 +777,7 @@ public class StyleProfileCuratorService implements StyleCurationPort {
                     if ("owner".equalsIgnoreCase(persistedMsg.role())) {
                         hasOwner = true;
                     }
-                    if (hasOwnerChosenReaction(persistedMsg)) {
+                    if (StyleExcerptReconstructor.hasOwnerChosenReaction(persistedMsg)) {
                         hasChosenReaction = true;
                     }
                 }
@@ -1024,35 +836,6 @@ public class StyleProfileCuratorService implements StyleCurationPort {
         return out;
     }
 
-    private static String loadClasspathResource(String location) {
-        ClassPathResource resource = new ClassPathResource(location);
-        if (!resource.exists()) {
-            throw new IllegalStateException("Missing required classpath prompt resource: " + location);
-        }
-        try (InputStream in = resource.getInputStream()) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8).trim();
-        } catch (IOException ex) {
-            throw new IllegalStateException("Failed to read classpath prompt resource: " + location, ex);
-        }
-    }
-
-    static String normalizeSlot(String rawSlot, String rawSnippetKind) {
-        if (rawSlot != null && !rawSlot.isBlank()) {
-            String normalized = rawSlot.strip().toLowerCase(Locale.ROOT);
-            if (KNOWN_SLOTS.contains(normalized)) {
-                return normalized;
-            }
-        }
-        String kind = rawSnippetKind == null ? "" : rawSnippetKind.strip().toLowerCase(Locale.ROOT);
-        return switch (kind) {
-            case "owner_initiated" -> "owner_opener";
-            case "quote_reply" -> "quote_reply";
-            case "reaction" -> "reaction";
-            case "reaction_or_short" -> "concise_or_reaction";
-            default -> "multi_bubble_reply";
-        };
-    }
-
     static String extractJsonObject(String raw) {
         String trimmed = raw.strip();
         if (trimmed.startsWith("```")) {
@@ -1094,11 +877,6 @@ public class StyleProfileCuratorService implements StyleCurationPort {
             CurationOutcome outcome,
             boolean sessionEvicted,
             String detail) {}
-
-    private record InFlightRun(
-            CompletableFuture<CurationResult> future,
-            AtomicBoolean forceBypassMinTurns,
-            AtomicBoolean evictOnSuccess) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record CuratorLlmOutput(

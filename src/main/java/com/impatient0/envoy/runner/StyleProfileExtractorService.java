@@ -7,7 +7,6 @@ import com.impatient0.envoy.llm.LlmMessage;
 import com.impatient0.envoy.llm.LlmRequest;
 import com.impatient0.envoy.llm.LlmRouter;
 import com.impatient0.envoy.llm.PromptBlock;
-import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse.ContextWindow;
 import com.impatient0.envoy.mcp.StickerEmojiContextResponse.EmojiContextEntry;
@@ -23,8 +22,10 @@ import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyResolver;
 import com.impatient0.envoy.policy.ResolvedPolicy;
-import com.impatient0.envoy.runner.StickerEmojiPragmaticsService.PooledStickerVisionCandidate;
 import com.impatient0.envoy.runner.StickerEmojiPragmaticsService.PriorDisabledFlags;
+import com.impatient0.envoy.runner.StickerVisionSummarizer.StickerVisionCandidate;
+import com.impatient0.envoy.runner.StyleExcerptReconstructor.CandidateExcerptSelection;
+import com.impatient0.envoy.runner.StyleExcerptReconstructor.SnippetSource;
 import com.impatient0.envoy.state.ChatSettings;
 import com.impatient0.envoy.state.ChatSettingsRepository;
 import com.impatient0.envoy.state.CuratedPragmaticsProfile;
@@ -769,12 +770,29 @@ public class StyleProfileExtractorService {
         }
 
         int cap = Math.max(1, targetExcerpts);
-        List<AcceptedExcerptDraft> drafts = reconstructAndRedactExcerpts(
-                parsed.excerpts(), bySyntheticId, includeStickers, cap, false);
-        if (drafts.isEmpty()) {
-            drafts = reconstructAndRedactExcerpts(
-                    parsed.excerpts(), bySyntheticId, includeStickers, cap, true);
+        List<ExtractorLlmExcerpt> rawCandidates = parsed.excerpts();
+        List<CandidateExcerptSelection> selections = new ArrayList<>(rawCandidates.size());
+        for (int i = 0; i < rawCandidates.size(); i++) {
+            ExtractorLlmExcerpt candidate = rawCandidates.get(i);
+            selections.add(candidate == null
+                    ? null
+                    : new CandidateExcerptSelection(
+                            i, candidate.snippetId(), candidate.msgIds(), candidate.slot(), candidate.why()));
         }
+        List<AcceptedExcerptDraft> drafts = StyleExcerptReconstructor.reconstruct(
+                selections,
+                bySyntheticId,
+                snippet -> new SnippetSource(snippet.chatIdx(), snippet.kind(), snippet.messages()),
+                msg -> !StyleExcerptReconstructor.isStickerOnly(msg) || includeStickers,
+                true,
+                cap,
+                selected -> {
+                    ExtractorLlmExcerpt candidate = rawCandidates.get(selected.candidateIndex());
+                    // Fail-closed deterministic redaction application: reject the entire excerpt if any redaction fails.
+                    return applyExactSubstringRedactions(selected.verbatimMessages(), candidate.redactions())
+                            .map(redacted -> new AcceptedExcerptDraft(
+                                    selected.snippetId(), selected.slot(), selected.why(), redacted));
+                });
         if (drafts.isEmpty()) {
             return Optional.empty();
         }
@@ -824,112 +842,6 @@ public class StyleProfileExtractorService {
         return Optional.of(new Run1Result(
                 new CuratedStyleProfile(notes, finalExcerpts, topEmojis, topReactions),
                 List.copyOf(allHighlights)));
-    }
-
-    private static List<AcceptedExcerptDraft> reconstructAndRedactExcerpts(
-            List<ExtractorLlmExcerpt> candidates,
-            Map<String, PooledSnippet> bySyntheticId,
-            boolean includeStickers,
-            int cap,
-            boolean allowDanglingQuoteReply) {
-        List<AcceptedExcerptDraft> accepted = new ArrayList<>();
-        Set<String> seenSnippets = new HashSet<>();
-        Set<ChatMsgKey> seenOwnerKeys = new HashSet<>();
-        Set<ChatMsgKey> seenReactedTargetKeys = new HashSet<>();
-
-        for (ExtractorLlmExcerpt candidate : candidates) {
-            if (accepted.size() >= cap) {
-                break;
-            }
-            if (candidate == null
-                    || candidate.snippetId() == null
-                    || candidate.snippetId().isBlank()
-                    || candidate.msgIds() == null
-                    || candidate.msgIds().isEmpty()) {
-                continue;
-            }
-            String syntheticId = candidate.snippetId().strip();
-            if (seenSnippets.contains(syntheticId)) {
-                continue;
-            }
-            PooledSnippet rawSnippet = bySyntheticId.get(syntheticId);
-            if (rawSnippet == null || rawSnippet.messages().isEmpty()) {
-                continue;
-            }
-
-            Set<Long> snippetMsgIds = new HashSet<>();
-            for (StyleCandidateMessage m : rawSnippet.messages()) {
-                if (m != null) {
-                    snippetMsgIds.add(m.msgId());
-                }
-            }
-            Set<Long> requestedIds = new HashSet<>();
-            for (Long msgId : candidate.msgIds()) {
-                if (msgId != null && snippetMsgIds.contains(msgId)) {
-                    requestedIds.add(msgId);
-                }
-            }
-            if (requestedIds.isEmpty()) {
-                continue;
-            }
-
-            List<StyleCandidateMessage> verbatimMessages = new ArrayList<>();
-            Set<Long> excerptOwnerIds = new HashSet<>();
-            List<Long> excerptChosenReactionIds = new ArrayList<>();
-            boolean hasOwner = false;
-            boolean hasActionableOwner = false;
-            for (StyleCandidateMessage rawMsg : rawSnippet.messages()) {
-                if (rawMsg == null || !requestedIds.contains(rawMsg.msgId())) {
-                    continue;
-                }
-                boolean isOwner = "owner".equalsIgnoreCase(rawMsg.role());
-                ChatMsgKey key = new ChatMsgKey(rawSnippet.chatIdx(), rawMsg.msgId());
-                if (isOwner && (seenOwnerKeys.contains(key) || !excerptOwnerIds.add(rawMsg.msgId()))) {
-                    continue;
-                }
-                verbatimMessages.add(rawMsg);
-                if (isOwner) {
-                    hasOwner = true;
-                    if (isActionableOwnerMessage(rawMsg, includeStickers)) {
-                        hasActionableOwner = true;
-                    }
-                }
-                if (StyleProfileCuratorService.hasOwnerChosenReaction(rawMsg)) {
-                    excerptChosenReactionIds.add(rawMsg.msgId());
-                }
-            }
-
-            boolean validOwnerTurn = hasOwner && hasActionableOwner;
-            boolean hasFreshReaction = excerptChosenReactionIds.stream()
-                    .anyMatch(id -> !seenReactedTargetKeys.contains(new ChatMsgKey(rawSnippet.chatIdx(), id)));
-            boolean validReactionOnlyTurn = !hasOwner && hasFreshReaction;
-            if (verbatimMessages.isEmpty() || (!validOwnerTurn && !validReactionOnlyTurn)) {
-                continue;
-            }
-
-            String slot = StyleProfileCuratorService.normalizeSlot(candidate.slot(), rawSnippet.kind());
-            if (!allowDanglingQuoteReply && StyleProfileCuratorService.isDanglingQuoteReply(slot, verbatimMessages)) {
-                continue;
-            }
-
-            // Fail-closed deterministic redaction application: reject the entire excerpt if any redaction fails.
-            Optional<List<RedactedMessageDraft>> redactedOpt =
-                    applyExactSubstringRedactions(verbatimMessages, candidate.redactions());
-            if (redactedOpt.isEmpty()) {
-                continue;
-            }
-
-            seenSnippets.add(syntheticId);
-            for (Long oid : excerptOwnerIds) {
-                seenOwnerKeys.add(new ChatMsgKey(rawSnippet.chatIdx(), oid));
-            }
-            for (Long rid : excerptChosenReactionIds) {
-                seenReactedTargetKeys.add(new ChatMsgKey(rawSnippet.chatIdx(), rid));
-            }
-            String why = (candidate.why() == null || candidate.why().isBlank()) ? null : candidate.why().strip();
-            accepted.add(new AcceptedExcerptDraft(syntheticId, slot, why, redactedOpt.get()));
-        }
-        return accepted;
     }
 
     /**
@@ -1018,21 +930,12 @@ public class StyleProfileExtractorService {
         return Optional.of(List.copyOf(out));
     }
 
-    private static boolean isActionableOwnerMessage(StyleCandidateMessage msg, boolean includeStickers) {
-        boolean isStickerOnly = "sticker".equalsIgnoreCase(msg.mediaType())
-                && (msg.text() == null || msg.text().isBlank());
-        if (isStickerOnly) {
-            return includeStickers;
-        }
-        return true;
-    }
-
     static PooledPragmatics poolPragmatics(
             List<StickerEmojiContextResponse> contexts, boolean includeStickers) {
         Map<String, AggregatedSticker> stickersById = new LinkedHashMap<>();
         Map<String, AggregatedEmoji> emojisBySymbol = new LinkedHashMap<>();
         Map<String, AggregatedReaction> reactionsBySymbol = new LinkedHashMap<>();
-        List<PooledStickerVisionCandidate> visionCandidates = new ArrayList<>();
+        List<StickerVisionCandidate> visionCandidates = new ArrayList<>();
         int totalStickerMsgs = 0;
         int totalReactionMsgs = 0;
 
@@ -1052,7 +955,7 @@ public class StyleProfileExtractorService {
                     AggregatedSticker agg = stickersById.computeIfAbsent(sid, ignored -> new AggregatedSticker(s));
                     agg.merge(s);
                     if (s.sampleMsgId() != null && s.sampleMsgId() > 0 && ctx.chatId() > 0) {
-                        visionCandidates.add(new PooledStickerVisionCandidate(ctx.chatId(), s));
+                        visionCandidates.add(new StickerVisionCandidate(ctx.chatId(), s));
                     }
                 }
             }
@@ -1395,15 +1298,13 @@ public class StyleProfileExtractorService {
             String why,
             List<RedactedMessageDraft> messages) {}
 
-    private record ChatMsgKey(int chatIdx, long msgId) {}
-
     record PooledPragmatics(
             int totalSampleStickerMsgs,
             int totalSampleReactionMsgs,
             List<StickerContextEntry> stickers,
             List<EmojiContextEntry> emojis,
             List<ReactionContextEntry> reactions,
-            List<PooledStickerVisionCandidate> visionCandidates) {}
+            List<StickerVisionCandidate> visionCandidates) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record ExtractorLlmOutput(

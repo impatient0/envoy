@@ -21,14 +21,12 @@ import com.impatient0.envoy.state.CuratedStyleProfile;
 import com.impatient0.envoy.state.PolicyOverride;
 import com.impatient0.envoy.state.PolicyOverrideRepository;
 import com.impatient0.envoy.state.StickerVisualCacheRepository;
-import com.impatient0.envoy.state.StickerVisualEntry;
 import com.impatient0.envoy.state.StyleLibraryProfile;
 import com.impatient0.envoy.state.StyleLibraryRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -481,23 +479,7 @@ public class StyleLibraryService {
     }
 
     private Map<String, String> findVisualSummaries(Collection<String> stickerIds) {
-        if (stickerIds == null || stickerIds.isEmpty()) {
-            return Map.of();
-        }
-        List<StickerVisualEntry> entries = visualCacheRepository.findByStickerIds(stickerIds);
-        if (entries.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, String> out = new LinkedHashMap<>(entries.size());
-        for (StickerVisualEntry entry : entries) {
-            if (entry != null
-                    && entry.stickerId() != null
-                    && entry.visualSummary() != null
-                    && !entry.visualSummary().isBlank()) {
-                out.put(entry.stickerId(), entry.visualSummary().strip());
-            }
-        }
-        return out;
+        return StickerVisionSummarizer.findVisualSummaries(visualCacheRepository, stickerIds);
     }
 
     private List<ScopeReference> findReferencingScopes(
