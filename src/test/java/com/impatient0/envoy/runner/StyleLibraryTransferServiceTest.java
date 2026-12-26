@@ -19,7 +19,6 @@ import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
-import com.impatient0.envoy.runner.StyleLibraryService.SaveRequest;
 import com.impatient0.envoy.runner.StyleLibraryService.StyleLibraryConflictException;
 import com.impatient0.envoy.runner.StyleLibraryTransferService.ExportBundle;
 import com.impatient0.envoy.runner.StyleLibraryTransferService.ImportResult;

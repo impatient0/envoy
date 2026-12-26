@@ -18,13 +18,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.impatient0.envoy.admin.livemonitor.LiveContactQueryService;
 import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.policy.PolicyOverrideSchema.ScopeType;
+import com.impatient0.envoy.runner.DeleteResult;
+import com.impatient0.envoy.runner.ScopeReference;
+import com.impatient0.envoy.runner.StyleLibraryDetail;
 import com.impatient0.envoy.runner.StyleLibraryService;
-import com.impatient0.envoy.runner.StyleLibraryService.DeleteResult;
-import com.impatient0.envoy.runner.StyleLibraryService.ScopeReference;
 import com.impatient0.envoy.runner.StyleLibraryService.StyleLibraryConflictException;
-import com.impatient0.envoy.runner.StyleLibraryService.StyleLibraryDetail;
 import com.impatient0.envoy.runner.StyleLibraryService.StyleLibraryNotFoundException;
-import com.impatient0.envoy.runner.StyleLibraryService.StyleLibrarySummary;
+import com.impatient0.envoy.runner.StyleLibrarySummary;
 import com.impatient0.envoy.runner.StyleLibraryTransferService;
 import com.impatient0.envoy.runner.StyleLibraryTransferService.ExportBundle;
 import com.impatient0.envoy.runner.StyleLibraryTransferService.ExportPragmatics;

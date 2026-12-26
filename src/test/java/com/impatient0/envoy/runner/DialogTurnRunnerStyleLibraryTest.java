@@ -160,7 +160,7 @@ class DialogTurnRunnerStyleLibraryTest {
 
         styleLibraryService.create(
                 "client-voice",
-                new StyleLibraryService.SaveRequest(
+                new SaveRequest(
                         "Client Voice",
                         "Formal template",
                         new CuratedStyleProfile(
@@ -202,7 +202,7 @@ class DialogTurnRunnerStyleLibraryTest {
         // Create and then delete-raw behind the back of PolicyCatalog to exercise runtime missing-slug degradation.
         styleLibraryService.create(
                 "vanished-voice",
-                new StyleLibraryService.SaveRequest(
+                new SaveRequest(
                         "Vanished Voice", "", new CuratedStyleProfile(List.of("temp"), List.of(), List.of(), List.of()),
                         null, null, null, null));
         overrideService.patchScope(

@@ -1,6 +1,5 @@
 package com.impatient0.envoy.runner;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
 import com.impatient0.envoy.mcp.MessageReaction;
 import com.impatient0.envoy.mcp.StyleCandidateMessage;
 import com.impatient0.envoy.mcp.StyleMetrics;
@@ -973,85 +972,6 @@ public class StyleLibraryService {
             String pragmaticsJson,
             String sourceMetaJson,
             String curatedModel) {}
-
-    public record ValidatedSavePayload(
-            String name,
-            String description,
-            CuratedStyleProfile curated,
-            StyleMetrics metrics,
-            CuratedPragmaticsProfile pragmatics,
-            JsonNode sourceMeta,
-            String curatedModel) {}
-
-    public record SaveRequest(
-            @JsonProperty("name") String name,
-            @JsonProperty("description") String description,
-            @JsonProperty("curated") CuratedStyleProfile curated,
-            @JsonProperty("metrics") StyleMetrics metrics,
-            @JsonProperty("pragmatics") CuratedPragmaticsProfile pragmatics,
-            @JsonProperty("source_meta") JsonNode sourceMeta,
-            @JsonProperty("curated_model") String curatedModel) {}
-
-    public record ScopeReference(
-            @JsonProperty("scope_type") ScopeType scopeType,
-            @JsonProperty("scope_key") String scopeKey,
-            @JsonProperty("source") String source) {
-
-        public static final String SOURCE_SQLITE_OVERRIDE = "sqlite_override";
-        public static final String SOURCE_POLICIES_YAML = "policies_yaml";
-
-        public String scopeLabel() {
-            return scopeType.dbValue() + ":" + scopeKey;
-        }
-    }
-
-    public record StyleLibrarySummary(
-            @JsonProperty("slug") String slug,
-            @JsonProperty("name") String name,
-            @JsonProperty("description") String description,
-            @JsonProperty("curated_model") String curatedModel,
-            @JsonProperty("note_count") int noteCount,
-            @JsonProperty("excerpt_count") int excerptCount,
-            @JsonProperty("sticker_count") int stickerCount,
-            @JsonProperty("emoji_count") int emojiCount,
-            @JsonProperty("reaction_count") int reactionCount,
-            @JsonProperty("referencing_scopes") List<ScopeReference> referencingScopes,
-            @JsonProperty("created_at") Instant createdAt,
-            @JsonProperty("updated_at") Instant updatedAt) {
-
-        public StyleLibrarySummary {
-            referencingScopes = referencingScopes == null ? List.of() : List.copyOf(referencingScopes);
-        }
-    }
-
-    public record StyleLibraryDetail(
-            @JsonProperty("slug") String slug,
-            @JsonProperty("name") String name,
-            @JsonProperty("description") String description,
-            @JsonProperty("curated") CuratedStyleProfile curated,
-            @JsonProperty("metrics") StyleMetrics metrics,
-            @JsonProperty("pragmatics") CuratedPragmaticsProfile pragmatics,
-            @JsonProperty("source_meta") JsonNode sourceMeta,
-            @JsonProperty("curated_model") String curatedModel,
-            @JsonProperty("referencing_scopes") List<ScopeReference> referencingScopes,
-            @JsonProperty("created_at") Instant createdAt,
-            @JsonProperty("updated_at") Instant updatedAt) {
-
-        public StyleLibraryDetail {
-            referencingScopes = referencingScopes == null ? List.of() : List.copyOf(referencingScopes);
-        }
-    }
-
-    public record DeleteResult(
-            @JsonProperty("slug") String slug,
-            @JsonProperty("cleared_override_count") int clearedOverrideCount,
-            @JsonProperty("remaining_yaml_references") List<ScopeReference> remainingYamlReferences) {
-
-        public DeleteResult {
-            remainingYamlReferences =
-                    remainingYamlReferences == null ? List.of() : List.copyOf(remainingYamlReferences);
-        }
-    }
 
     public static final class StyleLibraryNotFoundException extends RuntimeException {
         public StyleLibraryNotFoundException(String message) {
