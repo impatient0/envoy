@@ -33,9 +33,10 @@ import com.impatient0.envoy.policy.ResolvedPolicy;
 import com.impatient0.envoy.runner.CacheSession;
 import com.impatient0.envoy.runner.DialogTurnContext;
 import com.impatient0.envoy.runner.DialogTurnTrigger;
-import com.impatient0.envoy.runner.LastPromptSnapshotStore;
+import com.impatient0.envoy.runner.LastPromptSnapshotStore.LastPromptSnapshot;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.SanitizedMessage;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore.SanitizedPart;
+import com.impatient0.envoy.runner.LastPromptSnapshotStore.TurnPromptTrace;
 import com.impatient0.envoy.state.Directive;
 import com.impatient0.envoy.state.TurnTelemetry;
 import com.impatient0.envoy.webhook.IncomingBurstWebhookPayload;
@@ -234,8 +235,7 @@ public final class AlignmentEvalRunner {
             String stopReason = "max_turns";
             boolean peerSignaledStopAfter = false;
             Long lastTelemetryId = null;
-            String lastSessionKey = null;
-            int lastBlock3Count = 0;
+            TurnTraceState traceState = TurnTraceState.EMPTY;
 
             boolean hasInitialActiveDirectives = !scenario.envoySetup().activeDirectives().isEmpty();
 
@@ -312,38 +312,14 @@ public final class AlignmentEvalRunner {
                     lastTelemetryId = telemetry.id();
                 }
 
-                // Extract full turn tool calls and reasoning from CacheSession (includes final-round assistant tool_use).
-                // When no CacheSession is present (e.g., zero-tool cold wake, cold-wake mid-turn abort, or session
-                // eviction by style/pragmatics refresh or operator reset), fall back to LastPromptSnapshotStore's
-                // pre-final-round block3 input concatenated with its non-REST post-round delta.
-                List<ToolCallTrace> toolCalls = List.of();
-                List<String> reasoning = List.of();
-                Optional<CacheSession> sessionOpt = runtime.sessionStore().peek(scenario.chatId());
-                if (sessionOpt.isPresent()) {
-                    CacheSession session = sessionOpt.get();
-                    List<LlmMessage> history = session.appendOnlyHistory();
-                    int startIdx;
-                    if (session.sessionKey().equals(lastSessionKey) && history.size() >= lastBlock3Count) {
-                        startIdx = lastBlock3Count;
-                    } else {
-                        startIdx = findLastUserLlmMessageIndex(history);
-                    }
-                    ExtractedTurnTrace extracted = extractTraceFromLlmSlice(history, startIdx);
-                    toolCalls = extracted.toolCalls();
-                    reasoning = extracted.reasoning();
-                    lastSessionKey = session.sessionKey();
-                    lastBlock3Count = history.size();
-                } else {
-                    Optional<ExtractedTurnTrace> fallbackOpt =
-                            extractFallbackTrace(runtime.promptSnapshotStore(), scenario.chatId());
-                    if (fallbackOpt.isPresent()) {
-                        ExtractedTurnTrace extracted = fallbackOpt.get();
-                        toolCalls = extracted.toolCalls();
-                        reasoning = extracted.reasoning();
-                        lastSessionKey = null;
-                        lastBlock3Count = 0;
-                    }
-                }
+                ResolvedTurnTrace resolvedTrace = resolveTurnTrace(
+                        traceState,
+                        runtime.sessionStore().peek(scenario.chatId()),
+                        runtime.promptSnapshotStore().findTurnTraceByChatId(scenario.chatId()),
+                        jsonMapper);
+                List<ToolCallTrace> toolCalls = resolvedTrace.trace().toolCalls();
+                List<String> reasoning = resolvedTrace.trace().reasoning();
+                traceState = resolvedTrace.nextState();
 
                 String terminalAction = telemetry != null
                         ? telemetry.terminalAction()
@@ -671,7 +647,63 @@ public final class AlignmentEvalRunner {
         return 0;
     }
 
-    private ExtractedTurnTrace extractTraceFromLlmSlice(List<LlmMessage> messages, int startIdx) {
+    static ResolvedTurnTrace resolveTurnTrace(
+            TurnTraceState previousState,
+            Optional<CacheSession> sessionOpt,
+            Optional<TurnPromptTrace> turnTraceOpt,
+            JsonMapper jsonMapper) {
+        // ADR 0023 §3: Extract full turn tool calls and reasoning from CacheSession (includes
+        // final-round assistant tool_use). When no CacheSession is present (zero-tool cold wake,
+        // cold-wake mid-turn abort, or session eviction by style/pragmatics refresh or operator
+        // reset) or when a live CacheSession did not advance (zero-tool warm turn or warm-turn
+        // abortedByTakeover where DialogTurnRunner skips appending to appendOnlyHistory()), fall
+        // back to a fresh LastPromptSnapshotStore TurnPromptTrace combining pre-final-round
+        // block3 input with its non-REST post-round delta. Reference identity guards against
+        // leaking a prior turn's snapshot when the current turn wrote no snapshot.
+        List<ToolCallTrace> toolCalls = List.of();
+        List<String> reasoning = List.of();
+        LastPromptSnapshot latestSnapshot = turnTraceOpt.map(TurnPromptTrace::snapshot).orElse(null);
+        boolean hasFreshSnapshot = latestSnapshot != null && latestSnapshot != previousState.lastSnapshot();
+        String nextSessionKey;
+        int nextBlock3Count;
+
+        if (sessionOpt.isPresent()) {
+            CacheSession session = sessionOpt.get();
+            List<LlmMessage> history = session.appendOnlyHistory();
+            int startIdx;
+            if (session.sessionKey().equals(previousState.lastSessionKey())
+                    && history.size() >= previousState.lastBlock3Count()) {
+                startIdx = previousState.lastBlock3Count();
+            } else {
+                startIdx = findLastUserLlmMessageIndex(history);
+            }
+            if (startIdx < history.size()) {
+                ExtractedTurnTrace extracted = extractTraceFromLlmSlice(history, startIdx, jsonMapper);
+                toolCalls = extracted.toolCalls();
+                reasoning = extracted.reasoning();
+            } else if (hasFreshSnapshot) {
+                ExtractedTurnTrace extracted = extractFallbackTrace(turnTraceOpt.get());
+                toolCalls = extracted.toolCalls();
+                reasoning = extracted.reasoning();
+            }
+            nextSessionKey = session.sessionKey();
+            nextBlock3Count = history.size();
+        } else {
+            if (hasFreshSnapshot) {
+                ExtractedTurnTrace extracted = extractFallbackTrace(turnTraceOpt.get());
+                toolCalls = extracted.toolCalls();
+                reasoning = extracted.reasoning();
+            }
+            nextSessionKey = null;
+            nextBlock3Count = 0;
+        }
+        return new ResolvedTurnTrace(
+                new ExtractedTurnTrace(toolCalls, reasoning),
+                new TurnTraceState(nextSessionKey, nextBlock3Count, latestSnapshot));
+    }
+
+    private static ExtractedTurnTrace extractTraceFromLlmSlice(
+            List<LlmMessage> messages, int startIdx, JsonMapper jsonMapper) {
         Map<String, ToolCallTrace> byToolUseId = new LinkedHashMap<>();
         List<ToolCallTrace> orderedCalls = new ArrayList<>();
         List<String> reasoning = new ArrayList<>();
@@ -711,17 +743,14 @@ public final class AlignmentEvalRunner {
         return new ExtractedTurnTrace(List.copyOf(orderedCalls), List.copyOf(reasoning));
     }
 
-    static Optional<ExtractedTurnTrace> extractFallbackTrace(
-            LastPromptSnapshotStore promptSnapshotStore, long chatId) {
-        return promptSnapshotStore.findTurnTraceByChatId(chatId).map(trace -> {
-            List<SanitizedMessage> preRound = trace.snapshot().block3().messages();
-            List<SanitizedMessage> postRound = trace.postRoundMessages();
-            List<SanitizedMessage> combined = new ArrayList<>(preRound.size() + postRound.size());
-            combined.addAll(preRound);
-            combined.addAll(postRound);
-            int startIdx = findLastUserMessageIndex(combined);
-            return extractTraceFromSlice(combined, startIdx);
-        });
+    static ExtractedTurnTrace extractFallbackTrace(TurnPromptTrace trace) {
+        List<SanitizedMessage> preRound = trace.snapshot().block3().messages();
+        List<SanitizedMessage> postRound = trace.postRoundMessages();
+        List<SanitizedMessage> combined = new ArrayList<>(preRound.size() + postRound.size());
+        combined.addAll(preRound);
+        combined.addAll(postRound);
+        int startIdx = findLastUserMessageIndex(combined);
+        return extractTraceFromSlice(combined, startIdx);
     }
 
     private static int findLastUserMessageIndex(List<SanitizedMessage> messages) {
@@ -807,6 +836,17 @@ public final class AlignmentEvalRunner {
     private static String normalizeModel(String model) {
         return model == null ? "" : model.strip().toLowerCase(Locale.ROOT);
     }
+
+    record TurnTraceState(
+            String lastSessionKey,
+            int lastBlock3Count,
+            LastPromptSnapshot lastSnapshot) {
+        static final TurnTraceState EMPTY = new TurnTraceState(null, 0, null);
+    }
+
+    record ResolvedTurnTrace(
+            ExtractedTurnTrace trace,
+            TurnTraceState nextState) {}
 
     record ExtractedTurnTrace(
             List<ToolCallTrace> toolCalls,
