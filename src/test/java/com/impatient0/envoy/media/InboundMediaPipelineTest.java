@@ -1,6 +1,7 @@
 package com.impatient0.envoy.media;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.impatient0.envoy.mcp.MediaMetadata;
 import com.impatient0.envoy.mcp.MessageRecord;
@@ -114,6 +115,36 @@ class InboundMediaPipelineTest {
         assertThat(plan.preLlmSilentEscalation()).isNotNull();
         assertThat(plan.preLlmSilentEscalation().reason()).isEqualTo("large_video");
         assertThat(plan.mediaGateNotices()).isEmpty();
+    }
+
+    @Test
+    void noopProcessorReturnsEmptyPlanAndRejectsNullInput() throws Exception {
+        ResolvedPolicy friendPolicy = resolver.resolve(9104L, List.of("friend"));
+        MessageRecord largeVideo = mediaMsg(
+                9104L,
+                58L,
+                "video",
+                McpFixtures.mediaMetadata(180.0, "clip.mp4", "video/mp4", null, 80_000_000L));
+        TurnMediaProcessor noop = TurnMediaProcessor.noop();
+
+        InboundMediaPipeline.TurnMediaPlan plan = noop.processTurnMedia(
+                new InboundMediaPipeline.TurnMediaInput(
+                        9104L,
+                        friendPolicy,
+                        "http://tg-cadence:8765/mcp/dialog",
+                        "tok",
+                        List.of(largeVideo),
+                        List.of(largeVideo),
+                        true,
+                        true,
+                        1));
+
+        assertThat(plan).isEqualTo(InboundMediaPipeline.TurnMediaPlan.empty());
+        assertThat(plan.shouldShortCircuitPreLlm()).isFalse();
+        assertThat(plan.pendingSoftStallEscalation()).isNull();
+        assertThatThrownBy(() -> noop.processTurnMedia(null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("input");
     }
 
     private static MessageRecord mediaMsg(

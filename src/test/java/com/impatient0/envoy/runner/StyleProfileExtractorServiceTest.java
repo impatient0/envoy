@@ -32,6 +32,7 @@ import com.impatient0.envoy.mcp.StyleMetrics;
 import com.impatient0.envoy.mcp.StyleProfile;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
+import com.impatient0.envoy.media.VideoMediaProcessor;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
@@ -146,7 +147,7 @@ class StyleProfileExtractorServiceTest {
                 (chatId, mode, ttl) -> new MintedDialogTokenResponse(
                         chatId, mode, T0.plusSeconds(ttl).getEpochSecond(), "http://127.0.0.1:8765/mcp/dialog", "tok-" + chatId),
                 mediaClient,
-                null,
+                mock(VideoMediaProcessor.class),
                 llmRouter,
                 catalogProvider,
                 new CacheSessionStore(),

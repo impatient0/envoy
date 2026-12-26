@@ -42,6 +42,7 @@ import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.policy.MediaPolicyEvaluator;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.testsupport.McpFixtures;
+import com.impatient0.envoy.testsupport.MediaFixtures;
 import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.policy.PolicyLoader;
 import com.impatient0.envoy.policy.PolicyResolver;
@@ -186,6 +187,7 @@ class DialogTurnRunnerFocusPacingTest {
                         "http://127.0.0.1:8765/mcp/dialog",
                         "tok-" + chatId + "-" + mode))
                 .tgCadenceReadOnly(fakeRo)
+                .inboundMediaPipeline(MediaFixtures.stubInboundMediaPipeline(clock))
                 .mediaArtifactRepository(stateConfig.mediaArtifactRepository(jdbi))
                 .focusPacingEngine(focusEngine)
                 .turnPacingClassifier(recordingClassifier)

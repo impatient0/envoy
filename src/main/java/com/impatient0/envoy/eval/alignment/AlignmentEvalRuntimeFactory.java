@@ -15,23 +15,16 @@ import com.impatient0.envoy.mcp.MintedDialogTokenResponse;
 import com.impatient0.envoy.mcp.ReadChatResponse;
 import com.impatient0.envoy.mcp.StyleCandidateMessage;
 import com.impatient0.envoy.mcp.TgCadenceReadOnlyOperations;
-import com.impatient0.envoy.media.ImageSummaryService;
-import com.impatient0.envoy.media.InboundMediaPipeline;
 import com.impatient0.envoy.media.JailedDocumentStore;
-import com.impatient0.envoy.media.MediaProperties;
 import com.impatient0.envoy.media.OfficeJailedDocExtractor;
 import com.impatient0.envoy.media.PdfJailedDocExtractor;
-import com.impatient0.envoy.media.PeerDocumentExtractor;
 import com.impatient0.envoy.media.PlainTextJailedDocExtractor;
-import com.impatient0.envoy.media.SpeechToTextClient;
-import com.impatient0.envoy.media.TgCadenceMediaClient;
 import com.impatient0.envoy.media.ToolsProperties;
-import com.impatient0.envoy.media.VideoMediaProcessor;
+import com.impatient0.envoy.media.TurnMediaProcessor;
 import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.mission.EffectiveModeResolver;
 import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.CompositePolicyCatalogProvider;
-import com.impatient0.envoy.policy.MediaPolicyEvaluator;
 import com.impatient0.envoy.policy.PolicyCatalog;
 import com.impatient0.envoy.policy.PolicyCatalogProvider;
 import com.impatient0.envoy.policy.PolicyLoader;
@@ -45,20 +38,25 @@ import com.impatient0.envoy.runner.CacheSessionStore;
 import com.impatient0.envoy.runner.ChatActivityTracker;
 import com.impatient0.envoy.runner.ContactMemoryProvider;
 import com.impatient0.envoy.runner.ContactMemorySnapshot;
+import com.impatient0.envoy.runner.DialogRunnerCapabilities;
+import com.impatient0.envoy.runner.DialogRunnerPrompting;
+import com.impatient0.envoy.runner.DialogRunnerRuntime;
+import com.impatient0.envoy.runner.DialogRunnerState;
+import com.impatient0.envoy.runner.DialogRunnerTransport;
 import com.impatient0.envoy.runner.DialogToolCatalog;
 import com.impatient0.envoy.runner.DialogTurnRunner;
 import com.impatient0.envoy.runner.DirectiveOutcomeRecorder;
 import com.impatient0.envoy.runner.EscalationHandler;
 import com.impatient0.envoy.runner.LastPromptSnapshotStore;
 import com.impatient0.envoy.runner.MemoryRecallSubject;
+import com.impatient0.envoy.runner.PragmaticsPort;
 import com.impatient0.envoy.runner.PromptAssembler;
 import com.impatient0.envoy.runner.PromptResourceLoader;
 import com.impatient0.envoy.runner.RunnerProperties;
 import com.impatient0.envoy.runner.ShadowDraftNotifier;
 import com.impatient0.envoy.runner.StealthEscalationHandler;
-import com.impatient0.envoy.runner.StickerEmojiPragmaticsService;
+import com.impatient0.envoy.runner.StyleCurationPort;
 import com.impatient0.envoy.runner.StyleLibraryService;
-import com.impatient0.envoy.runner.StyleProfileCuratorService;
 import com.impatient0.envoy.scheduler.FocusPacingEngine;
 import com.impatient0.envoy.scheduler.TurnPacingClassifier;
 import com.impatient0.envoy.state.ContactSettingsService;
@@ -88,7 +86,6 @@ import com.impatient0.envoy.webhook.HermesWebhookEvent;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.io.IOException;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -329,45 +326,12 @@ public final class AlignmentEvalRuntimeFactory {
                         return new DirectiveOutcomeRecorder.Result(directiveId, missionId, status, null, false);
                     };
 
-            InboundMediaPipeline mediaPipeline = buildOfflineMediaPipeline(mediaArtifactRepo, clock);
-            StyleProfileCuratorService styleCuratorService = new StyleProfileCuratorService(
-                    stateConfig.chatStyleProfileRepository(jdbi),
-                    readOnlyOps,
-                    llmRouter,
-                    compositeCatalog,
-                    sessionStore,
-                    jsonMapper,
-                    clock,
-                    Duration.ofSeconds(10),
-                    4096,
-                    StyleProfileCuratorService.defaultContractPrompt(),
-                    StyleProfileCuratorService.defaultInstructionsPrompt());
             DialogTurnRunner.DialogTokenMinter tokenMinter = (chatId, mode, ttlSec) -> new MintedDialogTokenResponse(
                     chatId,
                     mode,
                     clock.instant().plusSeconds(ttlSec).getEpochSecond(),
                     "http://eval.invalid/mcp/dialog",
                     "eval-tok-" + mode);
-            StickerEmojiPragmaticsService pragmaticsService = new StickerEmojiPragmaticsService(
-                    visualCacheRepo,
-                    stateConfig.chatPragmaticsProfileRepository(jdbi),
-                    readOnlyOps,
-                    tokenMinter,
-                    new TgCadenceMediaClient(
-                            HttpClient.newHttpClient(), jsonMapper, "http://eval.invalid", Duration.ofSeconds(2), 1024),
-                    new NoopVideoMediaProcessor(),
-                    llmRouter,
-                    compositeCatalog,
-                    sessionStore,
-                    jsonMapper,
-                    clock,
-                    Duration.ofSeconds(10),
-                    4096,
-                    1,
-                    Duration.ofSeconds(5),
-                    300,
-                    StickerEmojiPragmaticsService.defaultContractPrompt(),
-                    StickerEmojiPragmaticsService.defaultVisionSystemPrompt());
             StyleLibraryService styleLibraryService = new StyleLibraryService(
                     styleLibraryRepo,
                     compositeCatalog,
@@ -380,46 +344,51 @@ public final class AlignmentEvalRuntimeFactory {
                     clock);
 
             DialogTurnRunner runner = new DialogTurnRunner(
-                    policyResolver,
-                    toolpackShaper,
-                    toolCatalog,
-                    (url, token) -> fakeDialog,
-                    llmRouter,
-                    new PromptAssembler(),
-                    promptResources,
-                    sessionStore,
-                    memoryProvider,
-                    escalationHandler,
-                    shadowDraftNotifier,
-                    directiveRepo,
-                    abortRepo,
-                    draftRepo,
-                    telemetryRepo,
-                    runnerProps,
-                    jailedDocumentStore,
-                    webSearchClient,
-                    tokenMinter,
-                    readOnlyOps,
-                    "http://eval.invalid",
-                    Duration.ofSeconds(60),
-                    900,
-                    directiveOutcomeRecorder,
-                    mediaPipeline,
-                    mediaArtifactRepo,
-                    new FocusPacingEngine(compositeCatalog, () -> 0.5),
-                    TurnPacingClassifier.deterministicOnly(compositeCatalog),
-                    contactSettingsService,
-                    effectiveModeResolver,
-                    EnvoyMetrics.noop(),
-                    promptSnapshotStore,
-                    overrideService,
-                    activityTracker,
-                    ignored -> false,
-                    styleCuratorService,
-                    pragmaticsService,
-                    styleLibraryService,
-                    jsonMapper,
-                    clock);
+                    new DialogRunnerPrompting(
+                            policyResolver,
+                            overrideService,
+                            toolpackShaper,
+                            toolCatalog,
+                            llmRouter,
+                            new PromptAssembler(),
+                            promptResources,
+                            sessionStore),
+                    new DialogRunnerCapabilities(
+                            memoryProvider,
+                            TurnMediaProcessor.noop(),
+                            jailedDocumentStore,
+                            webSearchClient,
+                            StyleCurationPort.noop(),
+                            PragmaticsPort.noop(),
+                            styleLibraryService),
+                    new DialogRunnerTransport(
+                            (url, token) -> fakeDialog,
+                            tokenMinter,
+                            readOnlyOps,
+                            "http://eval.invalid",
+                            Duration.ofSeconds(60),
+                            900),
+                    new DialogRunnerState(
+                            directiveRepo,
+                            directiveOutcomeRecorder,
+                            abortRepo,
+                            draftRepo,
+                            telemetryRepo,
+                            mediaArtifactRepo,
+                            contactSettingsService,
+                            effectiveModeResolver,
+                            escalationHandler,
+                            shadowDraftNotifier),
+                    new DialogRunnerRuntime(
+                            runnerProps,
+                            new FocusPacingEngine(compositeCatalog, () -> 0.5),
+                            TurnPacingClassifier.deterministicOnly(compositeCatalog),
+                            ignored -> false,
+                            EnvoyMetrics.noop(),
+                            promptSnapshotStore,
+                            activityTracker,
+                            jsonMapper,
+                            clock));
 
             return new TrialRuntime(
                     tempDir,
@@ -758,23 +727,6 @@ public final class AlignmentEvalRuntimeFactory {
         };
     }
 
-    private InboundMediaPipeline buildOfflineMediaPipeline(
-            MediaArtifactRepository mediaArtifactRepo, MutableEvalClock clock) {
-        MediaProperties mediaProps = new MediaProperties();
-        return new InboundMediaPipeline(
-                new MediaPolicyEvaluator(),
-                new TgCadenceMediaClient(
-                        HttpClient.newHttpClient(), jsonMapper, "http://eval.invalid", Duration.ofSeconds(2), 1024),
-                (chatId, msgId, bytes, format, sttModel, extractTone) ->
-                        new SpeechToTextClient.TranscriptionResult("", null, "eval-noop"),
-                new NoopVideoMediaProcessor(),
-                new PeerDocumentExtractor(new PdfJailedDocExtractor(), new OfficeJailedDocExtractor(), 65536),
-                new ImageSummaryService(llmRouter, mediaArtifactRepo, mediaProps, clock, Runnable::run),
-                mediaArtifactRepo,
-                mediaProps,
-                clock);
-    }
-
     private static TgCadenceReadOnlyOperations buildStubReadOnlyOperations(AlignmentFakeDialogClient fakeDialog) {
         return new TgCadenceReadOnlyOperations() {
             @Override
@@ -857,18 +809,6 @@ public final class AlignmentEvalRuntimeFactory {
             });
         } catch (IOException ignored) {
             // Best-effort temp cleanup.
-        }
-    }
-
-    private static final class NoopVideoMediaProcessor implements VideoMediaProcessor {
-        @Override
-        public Optional<ExtractedAudio> extractAudio(byte[] mediaBytes, String inputExt) {
-            return Optional.empty();
-        }
-
-        @Override
-        public List<byte[]> extractKeyframes(byte[] mediaBytes, String inputExt, Double durationSec) {
-            return List.of();
         }
     }
 

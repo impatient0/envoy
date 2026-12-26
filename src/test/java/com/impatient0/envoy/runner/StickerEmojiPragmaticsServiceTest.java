@@ -8,6 +8,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
@@ -551,9 +552,9 @@ class StickerEmojiPragmaticsServiceTest {
                 visualRepo,
                 pragmaticsRepo,
                 new StubRoClient(rawContext, new AtomicInteger()),
-                null,
-                null,
-                null,
+                mock(DialogTurnRunner.DialogTokenMinter.class),
+                mock(TgCadenceMediaClient.class),
+                mock(VideoMediaProcessor.class),
                 llmRouter,
                 catalogProvider,
                 sessionStore,
@@ -685,9 +686,9 @@ class StickerEmojiPragmaticsServiceTest {
                 visualRepo,
                 pragmaticsRepo,
                 new StubRoClient(StickerEmojiContextResponse.empty(chatId), roCalls),
-                null,
-                null,
-                null,
+                mock(DialogTurnRunner.DialogTokenMinter.class),
+                mock(TgCadenceMediaClient.class),
+                mock(VideoMediaProcessor.class),
                 llmRouter,
                 catalogProvider,
                 sessionStore,
@@ -727,10 +728,10 @@ class StickerEmojiPragmaticsServiceTest {
                 visualRepo,
                 pragmaticsRepo,
                 new StubRoClient(null, new AtomicInteger()),
-                null,
-                null,
-                null,
-                null,
+                mock(DialogTurnRunner.DialogTokenMinter.class),
+                mock(TgCadenceMediaClient.class),
+                mock(VideoMediaProcessor.class),
+                mock(LlmRouter.class),
                 PolicyCatalogProvider.staticCatalog(enabledCatalog),
                 sessionStore,
                 JSON_MAPPER,
@@ -855,9 +856,9 @@ class StickerEmojiPragmaticsServiceTest {
                 visualRepo,
                 pragmaticsRepo,
                 roClient,
-                null,
-                null,
-                null,
+                mock(DialogTurnRunner.DialogTokenMinter.class),
+                mock(TgCadenceMediaClient.class),
+                mock(VideoMediaProcessor.class),
                 llmRouter,
                 catalogProvider,
                 sessionStore,
@@ -931,9 +932,9 @@ class StickerEmojiPragmaticsServiceTest {
                 visualRepo,
                 pragmaticsRepo,
                 roClient,
-                null,
-                null,
-                null,
+                mock(DialogTurnRunner.DialogTokenMinter.class),
+                mock(TgCadenceMediaClient.class),
+                mock(VideoMediaProcessor.class),
                 llmRouter,
                 catalogProvider,
                 sessionStore,
@@ -988,9 +989,9 @@ class StickerEmojiPragmaticsServiceTest {
                 visualRepo,
                 pragmaticsRepo,
                 new StubRoClient(StickerEmojiContextResponse.empty(chatId), new AtomicInteger()),
-                null,
-                null,
-                null,
+                mock(DialogTurnRunner.DialogTokenMinter.class),
+                mock(TgCadenceMediaClient.class),
+                mock(VideoMediaProcessor.class),
                 llmRouter,
                 catalogProvider,
                 sessionStore,
@@ -1098,9 +1099,9 @@ class StickerEmojiPragmaticsServiceTest {
                                         new ReactionContextEntry("🔥", 9, List.of(sampleWindow(603L, null, "yo"))),
                                         new ReactionContextEntry("👍", 5, List.of(sampleWindow(604L, null, "ok"))))),
                         new AtomicInteger()),
-                null,
-                null,
-                null,
+                mock(DialogTurnRunner.DialogTokenMinter.class),
+                mock(TgCadenceMediaClient.class),
+                mock(VideoMediaProcessor.class),
                 llmRouter,
                 catalogProvider,
                 sessionStore,
@@ -1199,9 +1200,9 @@ class StickerEmojiPragmaticsServiceTest {
                 visualRepo,
                 pragmaticsRepo,
                 new StubRoClient(StickerEmojiContextResponse.empty(chatId), new AtomicInteger()),
-                null,
-                null,
-                null,
+                mock(DialogTurnRunner.DialogTokenMinter.class),
+                mock(TgCadenceMediaClient.class),
+                mock(VideoMediaProcessor.class),
                 llmRouter,
                 catalogProvider,
                 sessionStore,
@@ -1327,6 +1328,66 @@ class StickerEmojiPragmaticsServiceTest {
             lastMaxReactions = maxReactions;
             return response;
         }
+    }
+
+    @Test
+    void noopPortDisablesCurationAndConstructorRejectsNullDependencies() {
+        ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(9099L, List.of("friend"));
+        PragmaticsPort noop = PragmaticsPort.noop();
+
+        assertThat(noop.isEnabledFor(friendPolicy)).isFalse();
+        assertThat(noop.resolvePragmaticsForBlock2(9099L)).isEmpty();
+        assertThat(noop.maybeTriggerBackgroundCurationOnColdWake(9099L, friendPolicy)).isEmpty();
+        assertThat(noop.findVisualSummaries(List.of("stk_1"))).isEmpty();
+
+        TgCadenceReadOnlyOperations ro = new StubRoClient(StickerEmojiContextResponse.empty(9099L), new AtomicInteger());
+        DialogTurnRunner.DialogTokenMinter minter = mock(DialogTurnRunner.DialogTokenMinter.class);
+        TgCadenceMediaClient media = mock(TgCadenceMediaClient.class);
+        VideoMediaProcessor video = mock(VideoMediaProcessor.class);
+        Duration timeout = Duration.ofSeconds(10);
+        String contract = StickerEmojiPragmaticsService.defaultContractPrompt();
+        String visionPrompt = StickerEmojiPragmaticsService.defaultVisionSystemPrompt();
+
+        assertThatThrownBy(() -> new StickerEmojiPragmaticsService(
+                        visualRepo, pragmaticsRepo, null, minter, media, video, llmRouter, catalogProvider,
+                        sessionStore, JSON_MAPPER, clock, timeout, 4096, 1, timeout, 300, contract, visionPrompt))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("tgCadenceReadOnly");
+        assertThatThrownBy(() -> new StickerEmojiPragmaticsService(
+                        visualRepo, pragmaticsRepo, ro, null, media, video, llmRouter, catalogProvider,
+                        sessionStore, JSON_MAPPER, clock, timeout, 4096, 1, timeout, 300, contract, visionPrompt))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("tokenMinter");
+        assertThatThrownBy(() -> new StickerEmojiPragmaticsService(
+                        visualRepo, pragmaticsRepo, ro, minter, null, video, llmRouter, catalogProvider,
+                        sessionStore, JSON_MAPPER, clock, timeout, 4096, 1, timeout, 300, contract, visionPrompt))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("mediaClient");
+        assertThatThrownBy(() -> new StickerEmojiPragmaticsService(
+                        visualRepo, pragmaticsRepo, ro, minter, media, null, llmRouter, catalogProvider,
+                        sessionStore, JSON_MAPPER, clock, timeout, 4096, 1, timeout, 300, contract, visionPrompt))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("videoMediaProcessor");
+        assertThatThrownBy(() -> new StickerEmojiPragmaticsService(
+                        visualRepo, pragmaticsRepo, ro, minter, media, video, null, catalogProvider,
+                        sessionStore, JSON_MAPPER, clock, timeout, 4096, 1, timeout, 300, contract, visionPrompt))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("llmRouter");
+        assertThatThrownBy(() -> new StickerEmojiPragmaticsService(
+                        visualRepo, pragmaticsRepo, ro, minter, media, video, llmRouter, catalogProvider,
+                        null, JSON_MAPPER, clock, timeout, 4096, 1, timeout, 300, contract, visionPrompt))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("sessionStore");
+        assertThatThrownBy(() -> new StickerEmojiPragmaticsService(
+                        visualRepo, pragmaticsRepo, ro, minter, media, video, llmRouter, catalogProvider,
+                        sessionStore, JSON_MAPPER, clock, null, 4096, 1, timeout, 300, contract, visionPrompt))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("requestTimeout");
+        assertThatThrownBy(() -> new StickerEmojiPragmaticsService(
+                        visualRepo, pragmaticsRepo, ro, minter, media, video, llmRouter, catalogProvider,
+                        sessionStore, JSON_MAPPER, clock, timeout, 4096, 1, null, 300, contract, visionPrompt))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("visionSummaryTimeout");
     }
 
     private static final class MutableClock extends Clock {

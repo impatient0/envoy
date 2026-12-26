@@ -1259,6 +1259,42 @@ class StyleProfileCuratorServiceTest {
         }
     }
 
+    @Test
+    void noopPortDisablesCurationAndConstructorRejectsNullDependencies() {
+        ResolvedPolicy friendPolicy = new PolicyResolver(catalogProvider).resolve(7099L, List.of("friend"));
+        StyleCurationPort noop = StyleCurationPort.noop();
+
+        assertThat(noop.isEnabledFor(friendPolicy)).isFalse();
+        assertThat(noop.resolveCuratedForBlock2(7099L)).isEmpty();
+        assertThat(noop.maybeTriggerBackgroundCurationOnColdWake(7099L, friendPolicy, null)).isEmpty();
+
+        TgCadenceReadOnlyOperations ro = new StubRoClient(sampleRawProfile(30, 106L), new AtomicInteger());
+        Duration timeout = Duration.ofSeconds(10);
+        String contract = StyleProfileCuratorService.defaultContractPrompt();
+        String instructions = StyleProfileCuratorService.defaultInstructionsPrompt();
+
+        assertThatThrownBy(() -> new StyleProfileCuratorService(
+                        repo, null, llmRouter, catalogProvider, sessionStore, JSON_MAPPER, clock,
+                        timeout, 4096, contract, instructions))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("tgCadenceReadOnly");
+        assertThatThrownBy(() -> new StyleProfileCuratorService(
+                        repo, ro, null, catalogProvider, sessionStore, JSON_MAPPER, clock,
+                        timeout, 4096, contract, instructions))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("llmRouter");
+        assertThatThrownBy(() -> new StyleProfileCuratorService(
+                        repo, ro, llmRouter, catalogProvider, null, JSON_MAPPER, clock,
+                        timeout, 4096, contract, instructions))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("sessionStore");
+        assertThatThrownBy(() -> new StyleProfileCuratorService(
+                        repo, ro, llmRouter, catalogProvider, sessionStore, JSON_MAPPER, clock,
+                        null, 4096, contract, instructions))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("requestTimeout");
+    }
+
     private static final class MutableClock extends Clock {
         private final AtomicReference<Instant> now;
 

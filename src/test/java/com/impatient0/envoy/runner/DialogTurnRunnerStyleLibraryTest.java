@@ -234,8 +234,8 @@ class DialogTurnRunnerStyleLibraryTest {
             }
         };
 
-        StyleProfileCuratorService curatorMock = mock(StyleProfileCuratorService.class);
-        StickerEmojiPragmaticsService pragmaticsMock = mock(StickerEmojiPragmaticsService.class);
+        StyleCurationPort curatorMock = mock(StyleCurationPort.class);
+        PragmaticsPort pragmaticsMock = mock(PragmaticsPort.class);
 
         LlmProperties llmProps = new LlmProperties();
         llmProps.setDefaultProvider("openrouter");

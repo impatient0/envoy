@@ -6,6 +6,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
@@ -44,6 +45,7 @@ import com.impatient0.envoy.testsupport.McpFixtures;
 import com.impatient0.envoy.testsupport.RunnerFixtures;
 import com.impatient0.envoy.media.MediaProperties;
 import com.impatient0.envoy.media.TgCadenceMediaClient;
+import com.impatient0.envoy.media.VideoMediaProcessor;
 import com.impatient0.envoy.media.WebSearchClient;
 import com.impatient0.envoy.observability.EnvoyMetrics;
 import com.impatient0.envoy.policy.MediaPolicyEvaluator;
@@ -711,7 +713,7 @@ class DialogTurnRunnerStickerPragmaticsIntegrationTest {
                         wireMock.baseUrl(),
                         Duration.ofSeconds(5),
                         1_048_576L),
-                null,
+                mock(VideoMediaProcessor.class),
                 llmRouter,
                 catalogProvider,
                 sessionStore,

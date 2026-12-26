@@ -68,7 +68,7 @@ import tools.jackson.databind.json.JsonMapper;
  * fails open without overwriting prior {@code ready} profiles, and performs targeted
  * {@link CacheSession} eviction on first-ever population, manual refresh, or operator edits.
  */
-public class StickerEmojiPragmaticsService {
+public class StickerEmojiPragmaticsService implements PragmaticsPort {
 
     private static final Logger log = LoggerFactory.getLogger(StickerEmojiPragmaticsService.class);
     private static final String CONTRACT_RESOURCE = "prompts/pragmatics-curator-contract.md";
@@ -133,18 +133,21 @@ public class StickerEmojiPragmaticsService {
                 visualCacheRepository, "visualCacheRepository must not be null");
         this.pragmaticsRepository = Objects.requireNonNull(
                 pragmaticsRepository, "pragmaticsRepository must not be null");
-        this.tgCadenceReadOnly = tgCadenceReadOnly;
-        this.tokenMinter = tokenMinter;
-        this.mediaClient = mediaClient;
-        this.videoMediaProcessor = videoMediaProcessor;
-        this.llmRouter = llmRouter;
+        this.tgCadenceReadOnly =
+                Objects.requireNonNull(tgCadenceReadOnly, "tgCadenceReadOnly must not be null");
+        this.tokenMinter = Objects.requireNonNull(tokenMinter, "tokenMinter must not be null");
+        this.mediaClient = Objects.requireNonNull(mediaClient, "mediaClient must not be null");
+        this.videoMediaProcessor =
+                Objects.requireNonNull(videoMediaProcessor, "videoMediaProcessor must not be null");
+        this.llmRouter = Objects.requireNonNull(llmRouter, "llmRouter must not be null");
         this.policyCatalogProvider = Objects.requireNonNull(
                 policyCatalogProvider, "policyCatalogProvider must not be null");
-        this.sessionStore = sessionStore;
+        this.sessionStore = Objects.requireNonNull(sessionStore, "sessionStore must not be null");
         this.jsonMapper = Objects.requireNonNull(jsonMapper, "jsonMapper must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
 
-        Duration resolvedTimeout = requestTimeout == null ? DEFAULT_REQUEST_TIMEOUT : requestTimeout;
+        Duration resolvedTimeout =
+                Objects.requireNonNull(requestTimeout, "requestTimeout must not be null");
         if (resolvedTimeout.isNegative() || resolvedTimeout.isZero()) {
             throw new IllegalArgumentException("envoy.style-curator.timeout must be positive");
         }
@@ -156,7 +159,7 @@ public class StickerEmojiPragmaticsService {
                     "envoy.style-curator.max-vision-summaries-per-run must not be negative");
         }
         Duration resolvedVisionTimeout =
-                visionSummaryTimeout == null ? DEFAULT_VISION_SUMMARY_TIMEOUT : visionSummaryTimeout;
+                Objects.requireNonNull(visionSummaryTimeout, "visionSummaryTimeout must not be null");
         if (resolvedVisionTimeout.isNegative() || resolvedVisionTimeout.isZero()) {
             throw new IllegalArgumentException("visionSummaryTimeout must be positive");
         }
@@ -183,6 +186,7 @@ public class StickerEmojiPragmaticsService {
         return policyCatalogProvider.current().defaults().styleCurator();
     }
 
+    @Override
     public boolean isEnabledFor(ResolvedPolicy policy) {
         PolicyCatalog.Defaults.StyleCurator config = currentConfig();
         return config.pragmaticsEnabled()
@@ -194,6 +198,7 @@ public class StickerEmojiPragmaticsService {
      * {@code visual_summary} strings from SQLite without blocking on network or LLM I/O
      * (ADR 0013 §2–§3).
      */
+    @Override
     public Optional<ResolvedPragmaticsProfile> resolvePragmaticsForBlock2(long chatId) {
         if (chatId <= 0) {
             return Optional.empty();
@@ -336,6 +341,7 @@ public class StickerEmojiPragmaticsService {
      * Non-blocking batch lookup of cached global visual descriptions keyed by {@code sticker_id}
      * (ADR 0013 §2–§3).
      */
+    @Override
     public Map<String, String> findVisualSummaries(Collection<String> stickerIds) {
         if (stickerIds == null || stickerIds.isEmpty()) {
             return Map.of();
@@ -401,6 +407,7 @@ public class StickerEmojiPragmaticsService {
      * pragmatics curation when {@code pragmatics_enabled == true}, curator model is configured, and
      * {@code !pinned} if either no curated row exists yet or {@code now - curated_at >= refresh_interval}.
      */
+    @Override
     public Optional<CompletableFuture<PragmaticsCurationResult>> maybeTriggerBackgroundCurationOnColdWake(
             long chatId, ResolvedPolicy policy) {
         if (chatId <= 0) {
@@ -411,7 +418,7 @@ public class StickerEmojiPragmaticsService {
             return Optional.empty();
         }
         String targetModel = StyleProfileCuratorService.resolveTargetModel(config, policy);
-        if (targetModel == null || llmRouter == null || tgCadenceReadOnly == null) {
+        if (targetModel == null) {
             return Optional.empty();
         }
         Optional<ChatPragmaticsProfile> existingOpt = pragmaticsRepository.findByChatId(chatId);
@@ -451,12 +458,6 @@ public class StickerEmojiPragmaticsService {
         if (targetModel == null) {
             throw new IllegalStateException(
                     "Style curator is disabled (defaults.style_curator.model is blank or contact model is none)");
-        }
-        if (tgCadenceReadOnly == null) {
-            throw new IllegalStateException("tg-cadence /mcp/ro client is not configured");
-        }
-        if (llmRouter == null) {
-            throw new IllegalStateException("LlmRouter is not configured");
         }
         pragmaticsRepository.markRefreshing(chatId, clock.instant());
         return launchCoalesced(chatId, policy, true);
@@ -719,7 +720,7 @@ public class StickerEmojiPragmaticsService {
                 nextPinned,
                 clock.instant());
         pragmaticsRepository.upsert(updated);
-        if (contentEdited && sessionStore != null) {
+        if (contentEdited) {
             sessionStore.evict(chatId);
         }
         return updated;
@@ -734,7 +735,7 @@ public class StickerEmojiPragmaticsService {
             throw new IllegalArgumentException("chat_id must be a positive integer");
         }
         int deleted = pragmaticsRepository.deleteByChatId(chatId);
-        if (deleted > 0 && sessionStore != null) {
+        if (deleted > 0) {
             sessionStore.evict(chatId);
         }
         return deleted > 0;
@@ -755,9 +756,7 @@ public class StickerEmojiPragmaticsService {
                             return launchCoalesced(chatId, policy, true);
                         }
                         if (res.outcome() == CurationOutcome.READY && !res.sessionEvicted()) {
-                            if (sessionStore != null) {
-                                sessionStore.evict(chatId);
-                            }
+                            sessionStore.evict(chatId);
                             return CompletableFuture.completedFuture(new PragmaticsCurationResult(
                                     res.chatId(), res.outcome(), true, res.visionSummariesAdded(), res.detail()));
                         }
@@ -813,7 +812,7 @@ public class StickerEmojiPragmaticsService {
                     chatId, CurationOutcome.SKIPPED, false, 0, "pragmatics_enabled is false");
         }
         String targetModel = StyleProfileCuratorService.resolveTargetModel(config, policy);
-        if (targetModel == null || llmRouter == null || tgCadenceReadOnly == null) {
+        if (targetModel == null) {
             return new PragmaticsCurationResult(
                     chatId, CurationOutcome.FAILED, false, 0, "pragmatics_curator disabled");
         }
@@ -851,7 +850,7 @@ public class StickerEmojiPragmaticsService {
                 pragmaticsRepository.restoreReadyIfCurated(chatId, now);
             }
             boolean shouldEvict = run.evictOnSuccess().get() && !wasEffectivelyEmpty;
-            if (shouldEvict && sessionStore != null) {
+            if (shouldEvict) {
                 sessionStore.evict(chatId);
             }
             return new PragmaticsCurationResult(
@@ -963,7 +962,7 @@ public class StickerEmojiPragmaticsService {
         // ADR 0013 §2: evict active CacheSession immediately on first-ever pragmatics population
         // or explicit manual refresh; routine staleness refreshes take effect on next cold wake.
         boolean shouldEvict = run.evictOnSuccess().get() || wasEffectivelyEmpty;
-        if (shouldEvict && sessionStore != null) {
+        if (shouldEvict) {
             sessionStore.evict(chatId);
         }
         log.info(
@@ -1017,7 +1016,7 @@ public class StickerEmojiPragmaticsService {
                 .toList();
         Map<String, String> summariesById = new LinkedHashMap<>(findVisualSummaries(allIds));
 
-        if (maxVisionSummariesPerRun == 0 || mediaClient == null || tokenMinter == null || llmRouter == null) {
+        if (maxVisionSummariesPerRun == 0) {
             return summariesById;
         }
 
@@ -1133,7 +1132,7 @@ public class StickerEmojiPragmaticsService {
                 .toList();
         Map<String, String> summariesById = new LinkedHashMap<>(findVisualSummaries(allIds));
 
-        if (maxVisionSummariesPerRun == 0 || mediaClient == null || tokenMinter == null || policy == null) {
+        if (maxVisionSummariesPerRun == 0 || policy == null) {
             return new VisionPopulationResult(summariesById, 0);
         }
 
@@ -1286,7 +1285,7 @@ public class StickerEmojiPragmaticsService {
     }
 
     private List<LlmContentPart.ImagePart> extractWebmKeyframes(byte[] bytes) throws InterruptedException {
-        if (videoMediaProcessor == null || bytes.length == 0) {
+        if (bytes.length == 0) {
             return List.of();
         }
         try {
